@@ -10,7 +10,7 @@
 ## 关键约束
 - 必读 [输入与 Pencil 规则](../rules/input-and-pencil.md)。
 - `touchesMoved` 内禁止堆分配、锁或 `NSArray` 扩容拷贝；直接以值类型调用 `sf_input_push_sample`。
-- `UIHoverGestureRecognizer` 高级倾角/高度字段须用 `#available(iOS 16.1, *)` 守卫；Pencil Pro 轻捏须用 `#available(iOS 17.5, *)` 守卫。
+- `UIHoverGestureRecognizer` 的 `zOffset` 须用 `#available(iOS 16.1, *)`、`altitudeAngle` / `azimuthUnitVector` 须用 `#available(iOS 16.4, *)` 守卫；Pencil Pro 轻捏须用 `#available(iOS 17.5, *)` 守卫。
 
 ## 验证
 - 本地：`cargo test -p sf-ink --locked`（含多线程 SPSC 100k 压测与预测尾替换单测）

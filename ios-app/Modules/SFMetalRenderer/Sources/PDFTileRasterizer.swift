@@ -8,7 +8,8 @@ import CSampiFolioCore
 /// formulas, and ink lock pixel-exact during pinch-zoom and inertia scrolling.
 public final class PDFTileRasterizer {
     private let tilePool: SparseTilePool
-    private let queue = DispatchQueue(label: "com.sampifolio.pdf.tiler", qos: .utility, attributes: .concurrent)
+    // Serial queue keeps CGPDFDocument / CGPDFPage rendering thread-safe across all iPadOS versions (B3 fix).
+    private let queue = DispatchQueue(label: "com.sampifolio.pdf.tiler", qos: .utility)
     private var document: CGPDFDocument?
     private let lock = NSLock()
     private var cachedSlots: [TileCoord: Int] = [:]

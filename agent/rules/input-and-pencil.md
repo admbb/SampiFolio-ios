@@ -6,6 +6,6 @@
 - 异步回填点（`ESTIMATED_PATCH = 1<<3`）通过 `estimationUpdateIndex` 匹配并修正压感/倾角；抬笔时先应用已有回填，再提交至异步烘焙与 WAL。
 - Apple Pencil 2 API 兼容性（最低 iPadOS 16.0）：
   - `UIPencilInteraction` 双击事件在 iPadOS 16.0+ 可用；
-  - `UIHoverGestureRecognizer` 的 `zOffset` / `altitudeAngle` / `azimuthUnitVector` 须使用 `#available(iOS 16.1, *)` 守卫；
+  - `UIHoverGestureRecognizer` 的 `zOffset` 须使用 `#available(iOS 16.1, *)` 守卫，`altitudeAngle` / `azimuthUnitVector` 须使用 `#available(iOS 16.4, *)` 守卫；
   - `UIPencilInteractionSqueeze`（Pencil Pro 轻捏）须使用 `#available(iOS 17.5, *)` 守卫。
 - 防误触与手势分离：当存在活跃 Pencil 笔触时锁定拒绝手掌单指触摸；双指缩放/平移/轻点撤回、三指轻点重做与 Pencil 绘制严格解耦。

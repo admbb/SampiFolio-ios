@@ -314,6 +314,25 @@ impl SFEngine {
         self.doc.pages.iter().position(|p| p.id == page_id)
     }
 
+    fn record_page_op(&mut self, page_id_str: &str, paper_style: u8, opacity: u8, ts_ms: i64) {
+        let op = self.lamport.tick();
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: op,
+                target_op_id: 0,
+                page_id: string_id_to_bytes16(page_id_str),
+                op_kind: OP_KIND_UPSERT_PAGE,
+                payload_encoding: ENCODING_RAW,
+                flags: 0,
+            },
+            payload: encode_page_payload(page_id_str, paper_style, opacity.min(100), ts_ms),
+        };
+        self.crdt_state.apply(rec.clone());
+        if let Some(writer) = &self.wal_writer {
+            let _ = writer.append_async(rec);
+        }
+    }
+
     fn record_stroke_op(&mut self, page_id_str: &str, stroke: &mut InkStroke, ts_ms: i64) {
         let op = self.lamport.tick();
         let (version, nonce) = op.to_collab_stamp();
@@ -539,11 +558,15 @@ pub unsafe extern "C" fn sf_engine_set_paper(
     if let Some(eng) = engine.as_mut() {
         eng.doc.paper_theme = PaperTheme::from_u8(paper_theme);
         let page_idx = eng.current_page_index;
-        {
+        let clamped_opacity = opacity.min(100);
+        let page_id_str = {
             let page = eng.current_page_mut();
             page.paper_style = PaperStyle::from_u8(paper_style);
-            page.paper_options.opacity = opacity.min(100);
-        }
+            page.paper_options.opacity = clamped_opacity;
+            page.id.clone()
+        };
+        // N5 fix: persist paper style & opacity change as an OP_KIND_UPSERT_PAGE record.
+        eng.record_page_op(&page_id_str, paper_style, clamped_opacity, 0);
         eng.tile_manager.invalidate_world_rect(
             page_idx as u32,
             [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
@@ -564,28 +587,24 @@ pub unsafe extern "C" fn sf_engine_add_page(
     if !sf_protocol::mathnote_v2::is_safe_id(page_id_str) {
         return -1;
     }
-    let idx = eng.doc.pages.len();
-    let mut page = sf_protocol::model::NotePage::new(page_id_str);
-    page.paper_style = PaperStyle::from_u8(paper_style);
-    page.paper_options.opacity = opacity.min(100);
-    eng.doc.pages.push(page);
-
-    let op = eng.lamport.tick();
-    let rec = WalRecord {
-        header: OpHeader {
-            op_id: op,
-            target_op_id: 0,
-            page_id: string_id_to_bytes16(page_id_str),
-            op_kind: OP_KIND_UPSERT_PAGE,
-            payload_encoding: ENCODING_RAW,
-            flags: 0,
-        },
-        payload: encode_page_payload(page_id_str, paper_style, opacity.min(100), 0),
+    let clamped_opacity = opacity.min(100);
+    // N6 fix: deduplicate by page_id — update existing page instead of appending a duplicate.
+    let idx = if let Some(existing_idx) = eng.page_index_by_id(page_id_str) {
+        eng.doc.pages[existing_idx].paper_style = PaperStyle::from_u8(paper_style);
+        eng.doc.pages[existing_idx].paper_options.opacity = clamped_opacity;
+        existing_idx
+    } else {
+        let new_idx = eng.doc.pages.len();
+        let mut page = sf_protocol::model::NotePage::new(page_id_str);
+        page.paper_style = PaperStyle::from_u8(paper_style);
+        page.paper_options.opacity = clamped_opacity;
+        eng.doc.pages.push(page);
+        new_idx
     };
-    eng.crdt_state.apply(rec.clone());
-    if let Some(writer) = &eng.wal_writer {
-        let _ = writer.append_async(rec);
-    }
+
+    eng.record_page_op(page_id_str, paper_style, clamped_opacity, 0);
+    eng.tile_manager
+        .invalidate_world_rect(idx as u32, [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT]);
     idx as i32
 }
 
@@ -1359,6 +1378,14 @@ mod tests {
             // N4: create an empty page with Engineering style (5) and opacity 90.
             let empty_idx = sf_engine_add_page(eng, c"empty-page-1".as_ptr(), 5, 90);
             assert_eq!(empty_idx, 1);
+            // N6: re-adding the same page_id updates in place instead of creating a duplicate page.
+            let dup_idx = sf_engine_add_page(eng, c"empty-page-1".as_ptr(), 5, 85);
+            assert_eq!(dup_idx, 1);
+            assert_eq!((&*eng).doc.pages.len(), 2);
+
+            // N5: change page 0 paper style to Polar (8) opacity 70 and verify WAL persistence.
+            (*eng).current_page_index = 0;
+            sf_engine_set_paper(eng, 8, 0, 70);
 
             // Helper stroke on page 0 -> undo -> redo (should persist after reopen).
             assert!(sf_input_push_sample(
@@ -1453,9 +1480,12 @@ mod tests {
             assert!(sf_wal_open(eng2, wal_c.as_ptr(), c"nb-n2n4".as_ptr()));
             let e2 = &*eng2;
             assert_eq!(e2.doc.pages.len(), 2);
+            assert_eq!(e2.doc.pages[0].paper_style, PaperStyle::Polar);
+            assert_eq!(e2.doc.pages[0].paper_options.opacity, 70);
             assert_eq!(e2.doc.pages[0].strokes.len(), 1);
             assert_eq!(e2.doc.pages[1].id, "empty-page-1");
             assert_eq!(e2.doc.pages[1].paper_style, PaperStyle::Engineering);
+            assert_eq!(e2.doc.pages[1].paper_options.opacity, 85);
             assert_eq!(e2.doc.pages[1].strokes.len(), 0);
             sf_engine_destroy(eng2);
         }

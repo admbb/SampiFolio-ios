@@ -24,7 +24,7 @@ public final class PencilInteractionBridge: NSObject, UIPencilInteractionDelegat
         guard let view = gesture.view else { return }
         let pt = gesture.location(in: view)
         var altitude: CGFloat = .pi * 0.5
-        if #available(iOS 16.1, *) {
+        if #available(iOS 16.4, *) {
             altitude = gesture.altitudeAngle
         }
         switch gesture.state {

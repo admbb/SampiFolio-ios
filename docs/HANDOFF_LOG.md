@@ -26,4 +26,11 @@
 - **N4 / N4b（空页持久化 & CRDT 键隔离）**：`encode_page_payload` 使用保留元素键 `"$page"` 避免与用户元素键冲突；导出 `sf_engine_add_page` 并于 `rebuild_pages_from_crdt` 优先回放页面元数据。
 - **CI Swift 修复**：`SFMathBridge.swift` 新增符合 `Error`/`LocalizedError` 的 `SFMathError`，修复 `Result<String, String>` 编译失败；补齐 `Foundation` 与 `CryptoKit` 显式引用。
 
+## 2026-12-23 — iOS 16.4 守卫、`checkout@v5` 与最终低优建议清零（N5 / N6 / B2 / B3）
+- **Pencil CI 修复**：`PencilInteractionBridge.swift` 将 `altitudeAngle` 可用性守卫从 `#available(iOS 16.1, *)` 修正为 `#available(iOS 16.4, *)`，同步更新 `agent/` 文档。
+- **CI 升级 & B2**：`ci.yml` / `build-ipa.yml` 全部升级为 `actions/checkout@v5`；`build-ipa.yml` 移除尚无实现分支的 `signing_mode` 选择项，明确现阶段固定输出未签名 `.ipa`。
+- **B3**：`PDFTileRasterizer.swift` 改为串行 `DispatchQueue`，消除多线程并发访问 `CGPDFDocument` 的安全隐患。
+- **N5 / N6**：抽取 `record_page_op`，使 `sf_engine_set_paper` 将纸张样式/透明度变更写入 CRDT-WAL；`sf_engine_add_page` 按 `page_id` 查重原地更新，杜绝重复页；回归测试通过。
+
+
 

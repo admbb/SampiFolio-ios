@@ -2,14 +2,6 @@ name: Build iPadOS IPA
 
 on:
   workflow_dispatch:
-    inputs:
-      signing_mode:
-        description: "Build signing mode"
-        type: choice
-        default: unsigned
-        options:
-          - unsigned
-          - signed
   push:
     tags:
       - "v*"
@@ -22,7 +14,7 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios

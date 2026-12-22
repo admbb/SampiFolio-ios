@@ -5,7 +5,7 @@
 3. **Metal FP64 编译报错**：Metal Shading Language 不支持 `double` / `f64`。所有 GPU 结构体和着色器必须使用 `float` / `half` / `uint32_t` / `int32_t`。
 4. **SPSC 伪共享（False Sharing）**：`head` 和 `tail` 原子变量放在同一条 64B 缓存行上会导致 M 系列多核 L1 缓存乒乓，吞吐暴跌。**解法**：各自 `#[repr(align(64))]` 独立对齐。
 5. **predictedTouches 误入持久化**：预测点必须带 `IS_PREDICTED` 标志并在下次真实点到来时截断，绝不可写进 `.sfwal` 或烘焙进瓦片。
-6. **iPadOS 16.0 API 可用性**：`UIHoverGestureRecognizer.zOffset` / `altitudeAngle` / `azimuthUnitVector` 是 **iOS 16.1+**，`UIPencilInteraction` Squeeze 是 **iOS 17.5+**，必须写 `#available` 守卫，否则最低版本 16.0 编译或真机崩溃。
+6. **iPadOS 16.0 API 可用性**：`UIHoverGestureRecognizer.zOffset` 是 **iOS 16.1+**，`altitudeAngle` / `azimuthUnitVector` 是 **iOS 16.4+**，`UIPencilInteraction` Squeeze 是 **iOS 17.5+**，必须写 `#available` 守卫，否则最低版本 16.0 编译失败或真机崩溃。
 7. **Gitea/Forgejo 误触发 GitHub Actions**：所有 `.github/workflows/*.yml` 的 job 必须带 `if: github.server_url == 'https://github.com'`。
 8. **荧光笔自交变深**：普通 Alpha 混合在笔迹折返自交处会叠加变暗。Layer A 和 Layer B 都需使用 max/clamp 覆盖率或独立离屏笔划层合成。
 9. **WAL 恢复必须按 `page_id` 分组**：严禁把 CRDT 记录全部塞进 `current_page_mut()`，否则多页笔记崩溃恢复或合并后会塌缩成一页（见 `sf-ffi` `rebuild_pages_from_crdt`）。
