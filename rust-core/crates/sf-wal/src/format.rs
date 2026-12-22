@@ -318,6 +318,39 @@ pub fn decode_element_id_from_payload(payload: &[u8]) -> Result<String, String> 
         .map_err(|_| "invalid element id utf8".into())
 }
 
+/// Reserved CRDT `element_id` for document-level metadata ops (`OP_KIND_UPDATE_NOTEBOOK_META`, N7 fix).
+pub const RESERVED_DOC_ELEMENT_ID: &str = "$doc";
+
+/// Encodes document-level metadata (`paper_theme`, `canvas_mode`).
+/// Wire layout: `[i64 ts_ms][u16 key_len=4]["$doc"][u8 paper_theme][u8 canvas_mode]`
+pub fn encode_notebook_meta_payload(
+    paper_theme: u8,
+    canvas_mode: u8,
+    timestamp_ms: i64,
+) -> Vec<u8> {
+    let key = RESERVED_DOC_ELEMENT_ID.as_bytes();
+    let mut out = Vec::with_capacity(12 + key.len());
+    out.extend_from_slice(&timestamp_ms.to_le_bytes());
+    out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+    out.extend_from_slice(key);
+    out.push(paper_theme);
+    out.push(canvas_mode);
+    out
+}
+
+pub fn decode_notebook_meta_payload(payload: &[u8]) -> Result<(i64, u8, u8), String> {
+    if payload.len() < 12 {
+        return Err("truncated notebook meta payload".into());
+    }
+    let timestamp_ms = i64::from_le_bytes(payload[0..8].try_into().unwrap());
+    let key_len = u16::from_le_bytes(payload[8..10].try_into().unwrap()) as usize;
+    let pos = 10 + key_len;
+    if payload.len() < pos + 2 {
+        return Err("truncated notebook meta body".into());
+    }
+    Ok((timestamp_ms, payload[pos], payload[pos + 1]))
+}
+
 /// Reserved CRDT `element_id` for page-level metadata ops (`$` is forbidden in user `is_safe_id`).
 pub const RESERVED_PAGE_ELEMENT_ID: &str = "$page";
 

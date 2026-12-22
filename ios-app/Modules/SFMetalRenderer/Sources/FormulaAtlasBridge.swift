@@ -7,28 +7,137 @@ import SFModel
 /// Renders KaTeX Computer Modern `FormulaItem` cards into high-DPI Metal textures
 /// keyed by zoom bucket so formulas composite inside the exact same Metal render pass
 /// as paper, PDF tiles, baked ink tiles, and live strokes (zero drift).
+///
+/// Optimizations (P4 + P5):
+/// - Byte-budgeted LRU cache (`maxEntries = 128`, `maxBytes = 64 MiB`).
+/// - Async background rasterization with lock-guarded `inFlightKeys` deduplication so
+///   pinch-zoom LOD upgrades never stall the 120Hz render thread or duplicate work.
 public final class FormulaAtlasBridge {
-    private let device: MTLDevice
-    private var cache: [String: (texture: MTLTexture, scaleBucket: Int)] = [:]
-    private let lock = NSLock()
-
-    public init(device: MTLDevice) {
-        self.device = device
+    private struct CacheEntry {
+        let texture: MTLTexture
+        let scaleBucket: Int
+        let byteSize: Int
+        var lastUsedTick: UInt64
     }
 
-    public func texture(for item: SFFormulaItem, effectiveScale: CGFloat) -> MTLTexture? {
+    public let maxEntries: Int
+    public let maxBytes: Int
+
+    private let device: MTLDevice
+    private let renderQueue = DispatchQueue(label: "com.sampifolio.formula.atlas", qos: .userInitiated)
+    private var cache: [String: CacheEntry] = [:]
+    private var inFlightKeys: Set<String> = []
+    private var totalBytes: Int = 0
+    private var tick: UInt64 = 0
+    private let lock = NSLock()
+
+    public init(
+        device: MTLDevice,
+        maxEntries: Int = 128,
+        maxBytes: Int = 64 * 1024 * 1024
+    ) {
+        self.device = device
+        self.maxEntries = max(16, maxEntries)
+        self.maxBytes = max(4 * 1024 * 1024, maxBytes)
+    }
+
+    /// Returns a cached texture immediately when available.
+    /// When `onReady` is supplied, missing or lower-LOD textures are rasterized asynchronously
+    /// with in-flight deduplication so the 120Hz frame loop never blocks on CoreText/CGContext.
+    public func texture(
+        for item: SFFormulaItem,
+        effectiveScale: CGFloat,
+        onReady: (() -> Void)? = nil
+    ) -> MTLTexture? {
         let bucket = max(1, min(4, Int(ceil(effectiveScale))))
+        let flightKey = "\(item.id)@\(bucket)"
+
         lock.lock()
-        if let hit = cache[item.id], hit.scaleBucket >= bucket {
+        tick &+= 1
+        let existing = cache[item.id]
+        if let hit = existing, hit.scaleBucket >= bucket {
+            cache[item.id]?.lastUsedTick = tick
             lock.unlock()
             return hit.texture
         }
+        if let hit = existing {
+            cache[item.id]?.lastUsedTick = tick
+        }
+
+        if let onReady = onReady {
+            let shouldStart = inFlightKeys.insert(flightKey).inserted
+            lock.unlock()
+            if shouldStart {
+                renderQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let rendered = self.rasterize(item: item, bucket: bucket)
+                    self.lock.lock()
+                    self.inFlightKeys.remove(flightKey)
+                    if let (tex, bytes) = rendered {
+                        self.storeLocked(id: item.id, texture: tex, bucket: bucket, byteSize: bytes)
+                    }
+                    self.lock.unlock()
+                    if rendered != nil {
+                        onReady()
+                    }
+                }
+            }
+            // Return existing lower-LOD texture if present (zero blank flash during zoom upgrade).
+            return existing?.texture
+        }
         lock.unlock()
 
+        // Synchronous fallback when no async callback is provided.
+        guard let (tex, bytes) = rasterize(item: item, bucket: bucket) else {
+            return existing?.texture
+        }
+        lock.lock()
+        storeLocked(id: item.id, texture: tex, bucket: bucket, byteSize: bytes)
+        lock.unlock()
+        return tex
+    }
+
+    public func clear() {
+        lock.lock()
+        cache.removeAll()
+        totalBytes = 0
+        lock.unlock()
+    }
+
+    private func storeLocked(id: String, texture: MTLTexture, bucket: Int, byteSize: Int) {
+        if let old = cache[id] {
+            if old.scaleBucket > bucket {
+                return
+            }
+            totalBytes -= old.byteSize
+        }
+        tick &+= 1
+        cache[id] = CacheEntry(
+            texture: texture,
+            scaleBucket: bucket,
+            byteSize: byteSize,
+            lastUsedTick: tick
+        )
+        totalBytes += byteSize
+        evictLocked()
+    }
+
+    private func evictLocked() {
+        while cache.count > maxEntries || totalBytes > maxBytes {
+            guard let oldest = cache.min(by: { $0.value.lastUsedTick < $1.value.lastUsedTick }) else {
+                break
+            }
+            totalBytes -= oldest.value.byteSize
+            cache.removeValue(forKey: oldest.key)
+        }
+    }
+
+    private func rasterize(item: SFFormulaItem, bucket: Int) -> (MTLTexture, Int)? {
         let w = max(64, Int(ceil(item.worldRect.width * CGFloat(bucket))))
         let h = max(32, Int(ceil(item.worldRect.height * CGFloat(bucket))))
         let bytesPerRow = w * 4
-        var buffer = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let byteSize = bytesPerRow * h
+        var buffer = [UInt8](repeating: 0, count: byteSize)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         buffer.withUnsafeMutableBytes { raw in
@@ -74,16 +183,6 @@ public final class FormulaAtlasBridge {
                 )
             }
         }
-
-        lock.lock()
-        cache[item.id] = (tex, bucket)
-        lock.unlock()
-        return tex
-    }
-
-    public func clear() {
-        lock.lock()
-        cache.removeAll()
-        lock.unlock()
+        return (tex, byteSize)
     }
 }

@@ -29,8 +29,8 @@ use sf_ink::undo::{UndoEntry, UndoStack};
 use sf_protocol::crdt::{string_id_to_bytes16, DeviceId, LamportGenerator};
 use sf_protocol::mathnote_v2::{export_mathnote_v2, import_mathnote_v2};
 use sf_protocol::model::{
-    argb_to_rgba_f32, InkStroke, NotebookDoc, PaperStyle, PaperTheme, PenNibStyle, PencilGrade,
-    ToolType,
+    argb_to_rgba_f32, CanvasMode, InkStroke, NotebookDoc, PaperStyle, PaperTheme, PenNibStyle,
+    PencilGrade, ToolType,
 };
 use sf_scene::encoder::{encode_tile_scene, write_scene_into_shared_buffers};
 use sf_scene::gpu_types::{
@@ -40,10 +40,11 @@ use sf_scene::gpu_types::{
 use sf_scene::paper_gen::{A4_LOGICAL_HEIGHT, A4_LOGICAL_WIDTH};
 use sf_scene::tile_manager::{select_lod, SparseTileManager, TileKey};
 use sf_wal::format::{
-    decode_element_id_from_payload, decode_page_payload, decode_stroke_payload,
-    encode_page_payload, encode_stroke_payload, encode_tombstone_payload, OpHeader, WalFileHeader,
-    WalRecord, ENCODING_RAW, ENCODING_ZIGZAG_STROKE, OP_FLAG_TOMBSTONE, OP_KIND_ADD_STROKE,
-    OP_KIND_ERASE_TOMBSTONE, OP_KIND_UPSERT_PAGE,
+    decode_element_id_from_payload, decode_notebook_meta_payload, decode_page_payload,
+    decode_stroke_payload, encode_notebook_meta_payload, encode_page_payload,
+    encode_stroke_payload, encode_tombstone_payload, OpHeader, WalFileHeader, WalRecord,
+    ENCODING_RAW, ENCODING_ZIGZAG_STROKE, OP_FLAG_TOMBSTONE, OP_KIND_ADD_STROKE,
+    OP_KIND_ERASE_TOMBSTONE, OP_KIND_UPDATE_NOTEBOOK_META, OP_KIND_UPSERT_PAGE,
 };
 use sf_wal::merge::CrdtWalState;
 use sf_wal::reader::recover_wal;
@@ -150,8 +151,10 @@ pub struct SFEngine {
     active_in_flight: bool,
     doc: NotebookDoc,
     stroke_index_map: HashMap<u64, usize>,
+    stroke_id_to_spatial: HashMap<String, u64>,
     next_spatial_id: u64,
     spatial_index: SpatialIndex,
+    live_stroke_count: u32,
     tile_manager: SparseTileManager,
     undo_stack: UndoStack,
     lamport: LamportGenerator,
@@ -180,8 +183,10 @@ impl SFEngine {
             active_in_flight: false,
             doc: NotebookDoc::new("default-notebook", "数学讲义"),
             stroke_index_map: HashMap::new(),
+            stroke_id_to_spatial: HashMap::new(),
             next_spatial_id: 1,
             spatial_index: SpatialIndex::new(),
+            live_stroke_count: 0,
             tile_manager: SparseTileManager::new(tile_cap),
             undo_stack: UndoStack::new(),
             lamport: LamportGenerator::new(device_id, 0, 0),
@@ -218,22 +223,27 @@ impl SFEngine {
     fn rebuild_spatial_index(&mut self) {
         self.spatial_index.clear();
         self.stroke_index_map.clear();
+        self.stroke_id_to_spatial.clear();
         self.next_spatial_id = 1;
+        let mut live_count = 0u32;
         let idx = self
             .current_page_index
             .min(self.doc.pages.len().saturating_sub(1));
         if let Some(page) = self.doc.pages.get(idx) {
             for (pos, stroke) in page.strokes.iter().enumerate() {
                 if !stroke.is_deleted {
+                    live_count = live_count.saturating_add(1);
                     if let Some(aabb) = stroke.aabb() {
                         let sid = self.next_spatial_id;
                         self.next_spatial_id += 1;
                         self.spatial_index.insert(sid, aabb);
                         self.stroke_index_map.insert(sid, pos);
+                        self.stroke_id_to_spatial.insert(stroke.id.clone(), sid);
                     }
                 }
             }
         }
+        self.live_stroke_count = live_count;
         self.indexed_page_index = idx;
     }
 
@@ -249,6 +259,16 @@ impl SFEngine {
         let mut grouped: BTreeMap<[u8; 16], Vec<InkStroke>> = BTreeMap::new();
         for rec in self.crdt_state.live_records() {
             match rec.header.op_kind {
+                OP_KIND_UPDATE_NOTEBOOK_META => {
+                    if let Ok((_, theme_u8, mode_u8)) = decode_notebook_meta_payload(&rec.payload) {
+                        self.doc.paper_theme = PaperTheme::from_u8(theme_u8);
+                        self.doc.mode = if mode_u8 == 1 {
+                            CanvasMode::Infinite
+                        } else {
+                            CanvasMode::A4Paged
+                        };
+                    }
+                }
                 OP_KIND_UPSERT_PAGE => {
                     if let Ok((_, page_id_str, style_u8, opacity)) =
                         decode_page_payload(&rec.payload)
@@ -404,25 +424,8 @@ impl SFEngine {
         let aabb = stroke.aabb();
         let page_id_str = self.current_page_mut().id.clone();
         let page_idx = self.current_page_index;
-        let pos = {
-            let p = self.current_page_mut();
-            let pos = p.strokes.len();
-            p.strokes.push(stroke.clone());
-            pos
-        };
-        if let Some(b) = aabb {
-            let sid = self.next_spatial_id;
-            self.next_spatial_id += 1;
-            self.spatial_index.insert(sid, b);
-            self.stroke_index_map.insert(sid, pos);
-            self.tile_manager.invalidate_world_rect(page_idx as u32, b);
-        }
-        self.undo_stack.push(UndoEntry::AddStroke {
-            page_id: page_id_str.clone(),
-            stroke_id: stroke_id.clone(),
-        });
-
         let ts_ms = (timestamp_ns / 1_000_000) as i64;
+        // P6 fix: encode WAL payload BEFORE moving `stroke` into `p.strokes` (no points clone).
         let rec = WalRecord {
             header: OpHeader {
                 op_id: op,
@@ -434,6 +437,25 @@ impl SFEngine {
             },
             payload: encode_stroke_payload(&stroke, ts_ms),
         };
+        let pos = {
+            let p = self.current_page_mut();
+            let pos = p.strokes.len();
+            p.strokes.push(stroke);
+            pos
+        };
+        self.live_stroke_count = self.live_stroke_count.saturating_add(1);
+        if let Some(b) = aabb {
+            let sid = self.next_spatial_id;
+            self.next_spatial_id += 1;
+            self.spatial_index.insert(sid, b);
+            self.stroke_index_map.insert(sid, pos);
+            self.stroke_id_to_spatial.insert(stroke_id.clone(), sid);
+            self.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        self.undo_stack.push(UndoEntry::AddStroke {
+            page_id: page_id_str,
+            stroke_id,
+        });
         self.crdt_state.apply(rec.clone());
         if let Some(writer) = &self.wal_writer {
             let _ = writer.append_async(rec);
@@ -565,8 +587,24 @@ pub unsafe extern "C" fn sf_engine_set_paper(
             page.paper_options.opacity = clamped_opacity;
             page.id.clone()
         };
-        // N5 fix: persist paper style & opacity change as an OP_KIND_UPSERT_PAGE record.
+        // N5 + N7 fix: persist both page style/opacity AND document-level paper_theme.
         eng.record_page_op(&page_id_str, paper_style, clamped_opacity, 0);
+        let theme_op = eng.lamport.tick();
+        let meta_rec = WalRecord {
+            header: OpHeader {
+                op_id: theme_op,
+                target_op_id: 0,
+                page_id: [0u8; 16],
+                op_kind: OP_KIND_UPDATE_NOTEBOOK_META,
+                payload_encoding: ENCODING_RAW,
+                flags: 0,
+            },
+            payload: encode_notebook_meta_payload(paper_theme, eng.doc.mode as u8, 0),
+        };
+        eng.crdt_state.apply(meta_rec.clone());
+        if let Some(writer) = &eng.wal_writer {
+            let _ = writer.append_async(meta_rec);
+        }
         eng.tile_manager.invalidate_world_rect(
             page_idx as u32,
             [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
@@ -622,11 +660,20 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
                 return false;
             };
             let mut dirty = None;
+            let mut changed = false;
             for s in &mut eng.doc.pages[page_idx].strokes {
-                if s.id == stroke_id {
+                if s.id == stroke_id && !s.is_deleted {
                     s.is_deleted = true;
                     dirty = s.aabb();
+                    changed = true;
                     break;
+                }
+            }
+            if changed && page_idx == eng.indexed_page_index {
+                eng.live_stroke_count = eng.live_stroke_count.saturating_sub(1);
+                if let Some(sid) = eng.stroke_id_to_spatial.remove(&stroke_id) {
+                    eng.spatial_index.remove(sid);
+                    eng.stroke_index_map.remove(&sid);
                 }
             }
             if let Some(aabb) = dirty {
@@ -641,14 +688,24 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
                 return false;
             };
             let mut restored = None;
-            for s in &mut eng.doc.pages[page_idx].strokes {
-                if s.id == stroke_id {
+            for (pos, s) in eng.doc.pages[page_idx].strokes.iter_mut().enumerate() {
+                if s.id == stroke_id && s.is_deleted {
                     s.is_deleted = false;
-                    restored = Some((s.aabb(), s.clone()));
+                    restored = Some((pos, s.aabb(), s.clone()));
                     break;
                 }
             }
-            if let Some((dirty, mut stroke_copy)) = restored {
+            if let Some((pos, dirty, mut stroke_copy)) = restored {
+                if page_idx == eng.indexed_page_index {
+                    eng.live_stroke_count = eng.live_stroke_count.saturating_add(1);
+                    if let Some(aabb) = dirty {
+                        let sid = eng.next_spatial_id;
+                        eng.next_spatial_id += 1;
+                        eng.spatial_index.insert(sid, aabb);
+                        eng.stroke_index_map.insert(sid, pos);
+                        eng.stroke_id_to_spatial.insert(stroke_id.clone(), sid);
+                    }
+                }
                 if let Some(aabb) = dirty {
                     eng.tile_manager
                         .invalidate_world_rect(page_idx as u32, aabb);
@@ -675,14 +732,24 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
                 return false;
             };
             let mut restored = None;
-            for s in &mut eng.doc.pages[page_idx].strokes {
-                if s.id == stroke_id {
+            for (pos, s) in eng.doc.pages[page_idx].strokes.iter_mut().enumerate() {
+                if s.id == stroke_id && s.is_deleted {
                     s.is_deleted = false;
-                    restored = Some((s.aabb(), s.clone()));
+                    restored = Some((pos, s.aabb(), s.clone()));
                     break;
                 }
             }
-            if let Some((dirty, mut stroke_copy)) = restored {
+            if let Some((pos, dirty, mut stroke_copy)) = restored {
+                if page_idx == eng.indexed_page_index {
+                    eng.live_stroke_count = eng.live_stroke_count.saturating_add(1);
+                    if let Some(aabb) = dirty {
+                        let sid = eng.next_spatial_id;
+                        eng.next_spatial_id += 1;
+                        eng.spatial_index.insert(sid, aabb);
+                        eng.stroke_index_map.insert(sid, pos);
+                        eng.stroke_id_to_spatial.insert(stroke_id.clone(), sid);
+                    }
+                }
                 if let Some(aabb) = dirty {
                     eng.tile_manager
                         .invalidate_world_rect(page_idx as u32, aabb);
@@ -697,11 +764,20 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
                 return false;
             };
             let mut dirty = None;
+            let mut changed = false;
             for s in &mut eng.doc.pages[page_idx].strokes {
-                if s.id == stroke_id {
+                if s.id == stroke_id && !s.is_deleted {
                     s.is_deleted = true;
                     dirty = s.aabb();
+                    changed = true;
                     break;
+                }
+            }
+            if changed && page_idx == eng.indexed_page_index {
+                eng.live_stroke_count = eng.live_stroke_count.saturating_sub(1);
+                if let Some(sid) = eng.stroke_id_to_spatial.remove(&stroke_id) {
+                    eng.spatial_index.remove(sid);
+                    eng.stroke_index_map.remove(&sid);
                 }
             }
             if let Some(aabb) = dirty {
@@ -839,12 +915,8 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         eng.pending_bake_key = eng.tile_manager.pop_dirty();
     }
 
-    let stroke_count = eng
-        .doc
-        .pages
-        .get(eng.current_page_index)
-        .map(|p| p.strokes.iter().filter(|s| !s.is_deleted).count())
-        .unwrap_or(0) as u32;
+    // P1 fix: O(1) cached live stroke count instead of scanning 100k strokes at 120Hz.
+    let stroke_count = eng.live_stroke_count;
 
     SFFrameOutput {
         live_vertex_count,
@@ -1383,9 +1455,9 @@ mod tests {
             assert_eq!(dup_idx, 1);
             assert_eq!((&*eng).doc.pages.len(), 2);
 
-            // N5: change page 0 paper style to Polar (8) opacity 70 and verify WAL persistence.
+            // N5 + N7: change page 0 paper style to Polar (8), theme to BlackboardGreen (4), opacity 70.
             (*eng).current_page_index = 0;
-            sf_engine_set_paper(eng, 8, 0, 70);
+            sf_engine_set_paper(eng, 8, 4, 70);
 
             // Helper stroke on page 0 -> undo -> redo (should persist after reopen).
             assert!(sf_input_push_sample(
@@ -1422,7 +1494,11 @@ mod tests {
                 },
             );
             assert!(sf_engine_undo(eng));
+            assert_eq!((&*eng).live_stroke_count, 0);
+            assert_eq!((&*eng).spatial_index.len(), 0);
             assert!(sf_engine_redo(eng));
+            assert_eq!((&*eng).live_stroke_count, 1);
+            assert_eq!((&*eng).spatial_index.len(), 1);
 
             // N2b: draw a second stroke on page 0, switch to page 1, then undo -> deletes on page 0!
             assert!(sf_input_push_sample(
@@ -1479,14 +1555,19 @@ mod tests {
             let eng2 = sf_engine_create(cfg);
             assert!(sf_wal_open(eng2, wal_c.as_ptr(), c"nb-n2n4".as_ptr()));
             let e2 = &*eng2;
+            assert_eq!(e2.doc.paper_theme, PaperTheme::BlackboardGreen);
             assert_eq!(e2.doc.pages.len(), 2);
             assert_eq!(e2.doc.pages[0].paper_style, PaperStyle::Polar);
             assert_eq!(e2.doc.pages[0].paper_options.opacity, 70);
             assert_eq!(e2.doc.pages[0].strokes.len(), 1);
+            assert_eq!(e2.live_stroke_count, 1);
+            assert_eq!(e2.spatial_index.len(), 1);
             assert_eq!(e2.doc.pages[1].id, "empty-page-1");
             assert_eq!(e2.doc.pages[1].paper_style, PaperStyle::Engineering);
             assert_eq!(e2.doc.pages[1].paper_options.opacity, 85);
             assert_eq!(e2.doc.pages[1].strokes.len(), 0);
+            // Empty undo stack on fresh session.
+            assert!(!sf_engine_undo(eng2));
             sf_engine_destroy(eng2);
         }
 

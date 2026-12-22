@@ -195,7 +195,7 @@ public final class FrameCompositor {
         // 3. Formula cards rendered in the exact same Metal frame
         let effScale = cameraScale * contentScale
         for item in formulas {
-            guard let tex = formulaBridge.texture(for: item, effectiveScale: effScale) else { continue }
+            guard let tex = formulaBridge.texture(for: item, effectiveScale: effScale, onReady: onAsyncTileReady) else { continue }
             var q = SFGpuDrawQuad(
                 world_rect: sf_float4_t(x: Float(item.worldRect.origin.x), y: Float(item.worldRect.origin.y),
                                         z: Float(item.worldRect.width), w: Float(item.worldRect.height)),

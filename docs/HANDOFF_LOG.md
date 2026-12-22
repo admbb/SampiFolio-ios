@@ -32,5 +32,12 @@
 - **B3**：`PDFTileRasterizer.swift` 改为串行 `DispatchQueue`，消除多线程并发访问 `CGPDFDocument` 的安全隐患。
 - **N5 / N6**：抽取 `record_page_op`，使 `sf_engine_set_paper` 将纸张样式/透明度变更写入 CRDT-WAL；`sf_engine_add_page` 按 `page_id` 查重原地更新，杜绝重复页；回归测试通过。
 
+## 2026-12-23 — 第六轮优化与 `paper_theme` 持久化（N7 + P1–P6）
+- **N7**：启用 `OP_KIND_UPDATE_NOTEBOOK_META`（保留键 `"$doc"`），将文档级 `paper_theme`/`mode` 独立写入 CRDT-WAL，不在每页 payload 冗余重复。
+- **P1 / P2 / P6**：`SFEngine` 维护 `O(1)` 缓存 `live_stroke_count` 与反向索引 `stroke_id_to_spatial`（擦除/撤销即时从 `spatial_index` 移除、恢复时插回）；`commit_active_stroke` 先 `encode_stroke_payload` 再移动 `push(stroke)` 消除深拷贝。
+- **P3**：`SparseTilePool` 改为分层池——热区 64 槽固定在 `MTLHeap`，溢出槽位用独立 `MTLTexture` 以便内存告警时真正归还 OS 物理内存（避免对仍活跃的 `MTLHeap` 调 `setPurgeableState(.empty)` 破坏热瓦片）。
+- **P4 / P5**：`FormulaAtlasBridge` 增加字节预算 + 项数双重 LRU（`128` 项 / `64 MiB`）与锁内 `inFlightKeys` 异步升档去重，缩放过渡期继续渲染旧低分纹理（零闪烁、不堵 120Hz 主线程）。
+
+
 
 
