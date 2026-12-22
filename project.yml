@@ -90,6 +90,7 @@ targets:
       - target: SFModel
       - sdk: Network.framework
       - sdk: Security.framework
+      - sdk: CryptoKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.network

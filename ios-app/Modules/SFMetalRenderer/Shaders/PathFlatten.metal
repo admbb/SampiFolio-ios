@@ -58,7 +58,22 @@ kernel void path_flatten_cs(
     }
 
     uint base_idx = atomic_fetch_add_explicit(flat_count, n_segs, memory_order_relaxed);
+    if (base_idx >= cfg.max_flat_segments) {
+        return;
+    }
     if (base_idx + n_segs > cfg.max_flat_segments) {
+        // N1 fix: overwrite straddling tail slots with zero-radius sentinels so
+        // TileBinning never reads stale geometry from a previous bake pass.
+        for (uint k = base_idx; k < cfg.max_flat_segments; ++k) {
+            SFShaderFlatSegment sentinel;
+            sentinel.a = float2(-1e6);
+            sentinel.b = float2(-1e6);
+            sentinel.r0 = 0.0;
+            sentinel.r1 = 0.0;
+            sentinel.style_index = 0u;
+            sentinel.flags = 0u;
+            flat_segments[k] = sentinel;
+        }
         return;
     }
 

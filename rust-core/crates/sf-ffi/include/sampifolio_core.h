@@ -190,6 +190,8 @@ void sf_engine_set_brush(SFEngine *engine, uint8_t tool, uint8_t nib_style,
                          uint32_t color_argb, float width, float alpha);
 void sf_engine_set_paper(SFEngine *engine, uint8_t paper_style,
                          uint8_t paper_theme, uint8_t opacity);
+int32_t sf_engine_add_page(SFEngine *engine, const char *page_id_utf8,
+                           uint8_t paper_style, uint8_t opacity);
 bool sf_engine_undo(SFEngine *engine);
 bool sf_engine_redo(SFEngine *engine);
 uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);

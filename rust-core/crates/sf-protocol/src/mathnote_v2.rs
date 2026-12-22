@@ -80,11 +80,17 @@ pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
         if arr.len() > MAX_POINTS_PER_STROKE {
             return Err("stroke point count exceeds limit".into());
         }
-        points.reserve(arr.len());
+        const MAX_COORD: f64 = 1_000_000.0;
+        points.reserve(arr.len().min(4096));
         for p in arr {
+            let x = p.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let y = p.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            if !x.is_finite() || !y.is_finite() {
+                return Err("non-finite stroke coordinate".into());
+            }
             points.push(StrokePoint::new(
-                p.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
-                p.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                x.clamp(-MAX_COORD, MAX_COORD) as f32,
+                y.clamp(-MAX_COORD, MAX_COORD) as f32,
                 p.get("pressure").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32,
                 p.get("tilt").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
             ));

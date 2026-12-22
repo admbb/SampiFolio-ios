@@ -317,3 +317,52 @@ pub fn decode_element_id_from_payload(payload: &[u8]) -> Result<String, String> 
         .map(String::from)
         .map_err(|_| "invalid element id utf8".into())
 }
+
+/// Reserved CRDT `element_id` for page-level metadata ops (`$` is forbidden in user `is_safe_id`).
+pub const RESERVED_PAGE_ELEMENT_ID: &str = "$page";
+
+/// Encodes a page metadata record (`OP_KIND_UPSERT_PAGE`) so empty pages survive crash recovery (N4 + N4b fix).
+/// Wire layout: `[i64 ts_ms][u16 key_len=5]["$page"][u16 page_id_len][page_id_utf8][u8 paper_style][u8 opacity]`
+pub fn encode_page_payload(
+    page_id: &str,
+    paper_style: u8,
+    paper_opacity: u8,
+    timestamp_ms: i64,
+) -> Vec<u8> {
+    let key = RESERVED_PAGE_ELEMENT_ID.as_bytes();
+    let id_bytes = page_id.as_bytes();
+    let mut out = Vec::with_capacity(14 + key.len() + id_bytes.len());
+    out.extend_from_slice(&timestamp_ms.to_le_bytes());
+    out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+    out.extend_from_slice(key);
+    out.extend_from_slice(&(id_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(id_bytes);
+    out.push(paper_style);
+    out.push(paper_opacity.min(100));
+    out
+}
+
+pub fn decode_page_payload(payload: &[u8]) -> Result<(i64, String, u8, u8), String> {
+    if payload.len() < 12 {
+        return Err("truncated page payload".into());
+    }
+    let timestamp_ms = i64::from_le_bytes(payload[0..8].try_into().unwrap());
+    let key_len = u16::from_le_bytes(payload[8..10].try_into().unwrap()) as usize;
+    let mut pos = 10;
+    if payload.len() < pos + key_len + 2 {
+        return Err("truncated page key".into());
+    }
+    pos += key_len;
+    let id_len = u16::from_le_bytes(payload[pos..pos + 2].try_into().unwrap()) as usize;
+    pos += 2;
+    if payload.len() < pos + id_len + 2 {
+        return Err("truncated page id".into());
+    }
+    let id = core::str::from_utf8(&payload[pos..pos + id_len])
+        .map(String::from)
+        .map_err(|_| "invalid page id utf8")?;
+    pos += id_len;
+    let paper_style = payload[pos];
+    let paper_opacity = payload[pos + 1].min(100);
+    Ok((timestamp_ms, id, paper_style, paper_opacity))
+}

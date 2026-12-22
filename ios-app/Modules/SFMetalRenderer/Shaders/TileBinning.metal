@@ -23,6 +23,10 @@ kernel void tile_binning_cs(
     }
 
     SFShaderFlatSegment seg = flat_segments[gid];
+    // Skip zero-radius sentinel segments emitted on flat_count overflow (N1 fix).
+    if (seg.r0 <= 0.0 && seg.r1 <= 0.0) {
+        return;
+    }
     float2 a = float2(seg.a);
     float2 b = float2(seg.b);
     float pad = max(seg.r0, seg.r1) + 2.0;

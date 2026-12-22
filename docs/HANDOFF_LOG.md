@@ -19,3 +19,11 @@
 - 高（H1–H4）：`AsyncWalWriter` 改为粘性错误传播不再吞掉 `write_all` 错误；`WALNotebookStore` 增加 `isSafeIdentifier` 与前缀校验封堵路径穿越；`SFNetworkServices` 增加 `CollabSecurityPolicy`（公网强制 `wss://`、可选证书钉扎/Bearer token/AES-256-GCM/JSON 校验）与 mDNS 人工确认标记；`CanvasMetalView` 用弱引用 `DisplayLinkProxy` 打破循环引用并在 `willMove(toWindow:)` / `tearDown()` 安全启停。
 - 中（M1–M9）与低（L1–L10）：Keychain 显式 `WhenUnlockedThisDeviceOnly` + 原子更新；AI SSE 多行事件组装/HTTP 检查/超时/取消；`collect_visible_tiles` 改 `HashSet`；`recover_wal` 显式上报损坏偏移与原因；`decode_stroke_payload` / `json` / `mathnote_v2` 限额防内存放大与未转义控制字符；`frameSemaphore` 严格检查超时返回值；`visibleTileScratch` 扩至 512 并动态倍增；手势路由仅允许 pan+pinch 并行；流式 SHA-256、URL-safe Base64、消除 `unreachable!()`、预分配 stroke id、上报 `truncated_cubics`、`WebDavReachability` 三态与上传下载方法、`MetalContext` 错误日志、LRU 去重防 slot 0 冲突与 NaN/极端视口坐标安全钳制。
 
+## 2026-12-23 — 第二轮审计修复（N1/N1b、N2/N2b、N3、N4/N4b）与 CI Swift 编译修复
+- **N1 / N1b（Metal Compute 幽灵线 & 分桶截断）**：`PathFlatten.metal` 跨界溢出时将 `[base_idx, max_flat_segments)` 写入零半径哨兵，`TileBinning.metal` 跳过哨兵（严格防并发残留读）；`ComputeBakeScheduler.swift` 将 `binGrid` 扩展至 `min(maxFlatSegments, max(1, cubic_count * 16))`。
+- **N2 / N2b（Redo 持久化 & 跨页 Undo）**：`UndoEntry` 增加 `page_id`；抽取 `record_stroke_op` / `record_tombstone_op`，确保 `undo`（删除/复活）与 `redo`（复活/再删）全部按原始页写 CRDT-WAL（高 `OpId` 覆盖旧墓碑）。
+- **N3（极值坐标防护）**：`spatial_index.rs` 拦截非有限/反向 AABB、钳制至 `±1e6` 且单轴跨度 `<= 512`；`mathnote_v2.rs` 导入校验有限性并钳制坐标。
+- **N4 / N4b（空页持久化 & CRDT 键隔离）**：`encode_page_payload` 使用保留元素键 `"$page"` 避免与用户元素键冲突；导出 `sf_engine_add_page` 并于 `rebuild_pages_from_crdt` 优先回放页面元数据。
+- **CI Swift 修复**：`SFMathBridge.swift` 新增符合 `Error`/`LocalizedError` 的 `SFMathError`，修复 `Result<String, String>` 编译失败；补齐 `Foundation` 与 `CryptoKit` 显式引用。
+
+

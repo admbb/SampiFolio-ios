@@ -1,9 +1,10 @@
 //! CRDT-compatible undo/redo history emitting compensating append-only events.
+//! Tracks `page_id` per entry so cross-page undo/redo always targets the origin page (N2b fix).
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoEntry {
-    AddStroke { stroke_id: String },
-    EraseStroke { stroke_id: String },
+    AddStroke { page_id: String, stroke_id: String },
+    EraseStroke { page_id: String, stroke_id: String },
 }
 
 #[derive(Default, Debug)]

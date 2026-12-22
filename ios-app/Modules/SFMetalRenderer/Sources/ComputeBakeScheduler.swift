@@ -1,3 +1,4 @@
+import Foundation
 import Metal
 import CSampiFolioCore
 
@@ -85,7 +86,11 @@ public final class ComputeBakeScheduler {
         encoder.setBuffer(buffers.subtileCountsBuffer, offset: 0, index: 2)
         encoder.setBuffer(buffers.subtileIndicesBuffer, offset: 0, index: 3)
         encoder.setBytes(&cfg, length: MemoryLayout<SFGpuComputeConfig>.stride, index: 4)
-        let binGrid = MTLSize(width: max(1, Int(batch.cubic_count) * 4), height: 1, depth: 1)
+        let binGrid = MTLSize(
+            width: min(UnifiedBufferPool.maxFlatSegments, max(1, Int(batch.cubic_count) * 16)),
+            height: 1,
+            depth: 1
+        )
         encoder.dispatchThreads(binGrid, threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
 
         encoder.memoryBarrier(scope: .buffers)

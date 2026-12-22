@@ -40,9 +40,10 @@ use sf_scene::gpu_types::{
 use sf_scene::paper_gen::{A4_LOGICAL_HEIGHT, A4_LOGICAL_WIDTH};
 use sf_scene::tile_manager::{select_lod, SparseTileManager, TileKey};
 use sf_wal::format::{
-    decode_element_id_from_payload, decode_stroke_payload, encode_stroke_payload,
-    encode_tombstone_payload, OpHeader, WalFileHeader, WalRecord, ENCODING_RAW,
-    ENCODING_ZIGZAG_STROKE, OP_FLAG_TOMBSTONE, OP_KIND_ADD_STROKE, OP_KIND_ERASE_TOMBSTONE,
+    decode_element_id_from_payload, decode_page_payload, decode_stroke_payload,
+    encode_page_payload, encode_stroke_payload, encode_tombstone_payload, OpHeader, WalFileHeader,
+    WalRecord, ENCODING_RAW, ENCODING_ZIGZAG_STROKE, OP_FLAG_TOMBSTONE, OP_KIND_ADD_STROKE,
+    OP_KIND_ERASE_TOMBSTONE, OP_KIND_UPSERT_PAGE,
 };
 use sf_wal::merge::CrdtWalState;
 use sf_wal::reader::recover_wal;
@@ -236,25 +237,46 @@ impl SFEngine {
         self.indexed_page_index = idx;
     }
 
-    /// Rebuilds every page's strokes grouped by `rec.header.page_id` so multi-page
-    /// notebooks NEVER collapse onto a single page during WAL recovery or merge (C1 fix).
+    /// Rebuilds every page's metadata and strokes grouped by `rec.header.page_id` so multi-page
+    /// notebooks (including empty pages) NEVER collapse or disappear on WAL recovery (C1 + N4 + N4b).
     fn rebuild_pages_from_crdt(&mut self) {
-        let mut grouped: BTreeMap<[u8; 16], Vec<InkStroke>> = BTreeMap::new();
-        for rec in self.crdt_state.live_records() {
-            if rec.header.op_kind == OP_KIND_ADD_STROKE {
-                if let Ok((_, stroke)) = decode_stroke_payload(&rec.payload) {
-                    grouped.entry(rec.header.page_id).or_default().push(stroke);
-                }
-            } else if rec.header.op_kind == OP_KIND_ERASE_TOMBSTONE {
-                let _ = decode_element_id_from_payload(&rec.payload);
-            }
-        }
-
-        // Clear existing stroke vectors before repopulating so tombstoned pages become empty.
         let mut page_lookup: HashMap<[u8; 16], usize> = HashMap::new();
         for (idx, page) in self.doc.pages.iter_mut().enumerate() {
             page.strokes.clear();
             page_lookup.insert(string_id_to_bytes16(&page.id), idx);
+        }
+
+        let mut grouped: BTreeMap<[u8; 16], Vec<InkStroke>> = BTreeMap::new();
+        for rec in self.crdt_state.live_records() {
+            match rec.header.op_kind {
+                OP_KIND_UPSERT_PAGE => {
+                    if let Ok((_, page_id_str, style_u8, opacity)) =
+                        decode_page_payload(&rec.payload)
+                    {
+                        let pid = rec.header.page_id;
+                        if let Some(&idx) = page_lookup.get(&pid) {
+                            self.doc.pages[idx].paper_style = PaperStyle::from_u8(style_u8);
+                            self.doc.pages[idx].paper_options.opacity = opacity;
+                        } else {
+                            let new_idx = self.doc.pages.len();
+                            let mut np = sf_protocol::model::NotePage::new(page_id_str);
+                            np.paper_style = PaperStyle::from_u8(style_u8);
+                            np.paper_options.opacity = opacity;
+                            self.doc.pages.push(np);
+                            page_lookup.insert(pid, new_idx);
+                        }
+                    }
+                }
+                OP_KIND_ADD_STROKE => {
+                    if let Ok((_, stroke)) = decode_stroke_payload(&rec.payload) {
+                        grouped.entry(rec.header.page_id).or_default().push(stroke);
+                    }
+                }
+                OP_KIND_ERASE_TOMBSTONE => {
+                    let _ = decode_element_id_from_payload(&rec.payload);
+                }
+                _ => {}
+            }
         }
 
         let mut dirty_pages = HashSet::new();
@@ -286,6 +308,51 @@ impl SFEngine {
             self.current_page_index as u32,
             [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
         );
+    }
+
+    fn page_index_by_id(&self, page_id: &str) -> Option<usize> {
+        self.doc.pages.iter().position(|p| p.id == page_id)
+    }
+
+    fn record_stroke_op(&mut self, page_id_str: &str, stroke: &mut InkStroke, ts_ms: i64) {
+        let op = self.lamport.tick();
+        let (version, nonce) = op.to_collab_stamp();
+        stroke.version = version;
+        stroke.version_nonce = nonce;
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: op,
+                target_op_id: 0,
+                page_id: string_id_to_bytes16(page_id_str),
+                op_kind: OP_KIND_ADD_STROKE,
+                payload_encoding: ENCODING_ZIGZAG_STROKE,
+                flags: 0,
+            },
+            payload: encode_stroke_payload(stroke, ts_ms),
+        };
+        self.crdt_state.apply(rec.clone());
+        if let Some(writer) = &self.wal_writer {
+            let _ = writer.append_async(rec);
+        }
+    }
+
+    fn record_tombstone_op(&mut self, page_id_str: &str, element_id: &str, ts_ms: i64) {
+        let op = self.lamport.tick();
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: op,
+                target_op_id: 0,
+                page_id: string_id_to_bytes16(page_id_str),
+                op_kind: OP_KIND_ERASE_TOMBSTONE,
+                payload_encoding: ENCODING_RAW,
+                flags: OP_FLAG_TOMBSTONE,
+            },
+            payload: encode_tombstone_payload(element_id, ts_ms),
+        };
+        self.crdt_state.apply(rec.clone());
+        if let Some(writer) = &self.wal_writer {
+            let _ = writer.append_async(rec);
+        }
     }
 
     fn commit_active_stroke(&mut self, timestamp_ns: u64) {
@@ -332,6 +399,7 @@ impl SFEngine {
             self.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
         self.undo_stack.push(UndoEntry::AddStroke {
+            page_id: page_id_str.clone(),
             stroke_id: stroke_id.clone(),
         });
 
@@ -484,6 +552,44 @@ pub unsafe extern "C" fn sf_engine_set_paper(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_add_page(
+    engine: *mut SFEngine,
+    page_id_utf8: *const c_char,
+    paper_style: u8,
+    opacity: u8,
+) -> i32 {
+    let (Some(eng), Some(page_id_str)) = (engine.as_mut(), cstr_to_str(page_id_utf8)) else {
+        return -1;
+    };
+    if !sf_protocol::mathnote_v2::is_safe_id(page_id_str) {
+        return -1;
+    }
+    let idx = eng.doc.pages.len();
+    let mut page = sf_protocol::model::NotePage::new(page_id_str);
+    page.paper_style = PaperStyle::from_u8(paper_style);
+    page.paper_options.opacity = opacity.min(100);
+    eng.doc.pages.push(page);
+
+    let op = eng.lamport.tick();
+    let rec = WalRecord {
+        header: OpHeader {
+            op_id: op,
+            target_op_id: 0,
+            page_id: string_id_to_bytes16(page_id_str),
+            op_kind: OP_KIND_UPSERT_PAGE,
+            payload_encoding: ENCODING_RAW,
+            flags: 0,
+        },
+        payload: encode_page_payload(page_id_str, paper_style, opacity.min(100), 0),
+    };
+    eng.crdt_state.apply(rec.clone());
+    if let Some(writer) = &eng.wal_writer {
+        let _ = writer.append_async(rec);
+    }
+    idx as i32
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
     let Some(eng) = engine.as_mut() else {
         return false;
@@ -492,11 +598,12 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
         return false;
     };
     match entry {
-        UndoEntry::AddStroke { stroke_id } => {
-            let page_id_str = eng.current_page_mut().id.clone();
-            let page_idx = eng.current_page_index;
+        UndoEntry::AddStroke { page_id, stroke_id } => {
+            let Some(page_idx) = eng.page_index_by_id(&page_id) else {
+                return false;
+            };
             let mut dirty = None;
-            for s in &mut eng.current_page_mut().strokes {
+            for s in &mut eng.doc.pages[page_idx].strokes {
                 if s.id == stroke_id {
                     s.is_deleted = true;
                     dirty = s.aabb();
@@ -507,37 +614,27 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
                 eng.tile_manager
                     .invalidate_world_rect(page_idx as u32, aabb);
             }
-            let op = eng.lamport.tick();
-            let rec = WalRecord {
-                header: OpHeader {
-                    op_id: op,
-                    target_op_id: 0,
-                    page_id: string_id_to_bytes16(&page_id_str),
-                    op_kind: OP_KIND_ERASE_TOMBSTONE,
-                    payload_encoding: ENCODING_RAW,
-                    flags: OP_FLAG_TOMBSTONE,
-                },
-                payload: encode_tombstone_payload(&stroke_id, 0),
-            };
-            eng.crdt_state.apply(rec.clone());
-            if let Some(writer) = &eng.wal_writer {
-                let _ = writer.append_async(rec);
-            }
+            eng.record_tombstone_op(&page_id, &stroke_id, 0);
             true
         }
-        UndoEntry::EraseStroke { stroke_id } => {
-            let page_idx = eng.current_page_index;
-            let mut dirty = None;
-            for s in &mut eng.current_page_mut().strokes {
+        UndoEntry::EraseStroke { page_id, stroke_id } => {
+            let Some(page_idx) = eng.page_index_by_id(&page_id) else {
+                return false;
+            };
+            let mut restored = None;
+            for s in &mut eng.doc.pages[page_idx].strokes {
                 if s.id == stroke_id {
                     s.is_deleted = false;
-                    dirty = s.aabb();
+                    restored = Some((s.aabb(), s.clone()));
                     break;
                 }
             }
-            if let Some(aabb) = dirty {
-                eng.tile_manager
-                    .invalidate_world_rect(page_idx as u32, aabb);
+            if let Some((dirty, mut stroke_copy)) = restored {
+                if let Some(aabb) = dirty {
+                    eng.tile_manager
+                        .invalidate_world_rect(page_idx as u32, aabb);
+                }
+                eng.record_stroke_op(&page_id, &mut stroke_copy, 0);
             }
             true
         }
@@ -553,26 +650,35 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
         return false;
     };
     match entry {
-        UndoEntry::AddStroke { stroke_id } => {
-            let page_idx = eng.current_page_index;
-            let mut dirty = None;
-            for s in &mut eng.current_page_mut().strokes {
+        UndoEntry::AddStroke { page_id, stroke_id } => {
+            // N2 + N2b fix: resolve origin page by `page_id` and persist resurrection with higher OpId.
+            let Some(page_idx) = eng.page_index_by_id(&page_id) else {
+                return false;
+            };
+            let mut restored = None;
+            for s in &mut eng.doc.pages[page_idx].strokes {
                 if s.id == stroke_id {
                     s.is_deleted = false;
-                    dirty = s.aabb();
+                    restored = Some((s.aabb(), s.clone()));
                     break;
                 }
             }
-            if let Some(aabb) = dirty {
-                eng.tile_manager
-                    .invalidate_world_rect(page_idx as u32, aabb);
+            if let Some((dirty, mut stroke_copy)) = restored {
+                if let Some(aabb) = dirty {
+                    eng.tile_manager
+                        .invalidate_world_rect(page_idx as u32, aabb);
+                }
+                eng.record_stroke_op(&page_id, &mut stroke_copy, 0);
             }
             true
         }
-        UndoEntry::EraseStroke { stroke_id } => {
-            let page_idx = eng.current_page_index;
+        UndoEntry::EraseStroke { page_id, stroke_id } => {
+            // N2 + N2b fix: resolve origin page by `page_id` and persist re-erase tombstone.
+            let Some(page_idx) = eng.page_index_by_id(&page_id) else {
+                return false;
+            };
             let mut dirty = None;
-            for s in &mut eng.current_page_mut().strokes {
+            for s in &mut eng.doc.pages[page_idx].strokes {
                 if s.id == stroke_id {
                     s.is_deleted = true;
                     dirty = s.aabb();
@@ -583,6 +689,7 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
                 eng.tile_manager
                     .invalidate_world_rect(page_idx as u32, aabb);
             }
+            eng.record_tombstone_op(&page_id, &stroke_id, 0);
             true
         }
     }
@@ -1224,6 +1331,132 @@ mod tests {
                     "page {idx} should retain exactly 1 stroke"
                 );
             }
+            sf_engine_destroy(eng2);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_undo_redo_multipage_and_empty_page_persist_across_wal() {
+        let dir = std::env::temp_dir().join(format!("sf_ffi_n2n4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_file = dir.join("n2n4.sfwal");
+        let wal_c = CString::new(wal_file.to_str().unwrap()).unwrap();
+
+        let cfg = SFEngineConfig {
+            device_id: [0x33; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 256,
+            max_compute_cubics: 512,
+            max_compute_styles: 64,
+        };
+
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng, wal_c.as_ptr(), c"nb-n2n4".as_ptr()));
+            // N4: create an empty page with Engineering style (5) and opacity 90.
+            let empty_idx = sf_engine_add_page(eng, c"empty-page-1".as_ptr(), 5, 90);
+            assert_eq!(empty_idx, 1);
+
+            // Helper stroke on page 0 -> undo -> redo (should persist after reopen).
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 10.0,
+                    y: 20.0,
+                    force: 0.6,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 1_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 50.0,
+                    y: 60.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 2_000_000,
+                    ..Default::default()
+                }
+            ));
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    page_index: 0,
+                    ..Default::default()
+                },
+            );
+            assert!(sf_engine_undo(eng));
+            assert!(sf_engine_redo(eng));
+
+            // N2b: draw a second stroke on page 0, switch to page 1, then undo -> deletes on page 0!
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 120.0,
+                    y: 120.0,
+                    force: 0.6,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 3_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 160.0,
+                    y: 160.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 4_000_000,
+                    ..Default::default()
+                }
+            ));
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    page_index: 0,
+                    ..Default::default()
+                },
+            );
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    page_index: 1,
+                    ..Default::default()
+                },
+            );
+            assert!(sf_engine_undo(eng));
+            assert!(sf_wal_flush(eng));
+            sf_engine_destroy(eng);
+
+            // Reopen and verify:
+            // - page 0 has ONLY the first (redone) stroke; second stroke stayed tombstoned
+            // - empty page 1 preserved with Engineering style and 0 strokes
+            let eng2 = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng2, wal_c.as_ptr(), c"nb-n2n4".as_ptr()));
+            let e2 = &*eng2;
+            assert_eq!(e2.doc.pages.len(), 2);
+            assert_eq!(e2.doc.pages[0].strokes.len(), 1);
+            assert_eq!(e2.doc.pages[1].id, "empty-page-1");
+            assert_eq!(e2.doc.pages[1].paper_style, PaperStyle::Engineering);
+            assert_eq!(e2.doc.pages[1].strokes.len(), 0);
             sf_engine_destroy(eng2);
         }
 
