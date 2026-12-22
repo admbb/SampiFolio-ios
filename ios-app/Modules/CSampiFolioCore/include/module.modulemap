@@ -1,0 +1,4 @@
+module CSampiFolioCore {
+    header "CSampiFolioBridge.h"
+    export *
+}

@@ -1,0 +1,229 @@
+#ifndef SAMPIFOLIO_CORE_H
+#define SAMPIFOLIO_CORE_H
+
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * Constants (must match sf-scene/src/gpu_types.rs & sf-ink/src/ring_buffer.rs)
+ * ============================================================================ */
+
+#define SF_TILE_SIZE_PX 512u
+#define SF_SUBTILE_SIZE_PX 16u
+
+#define SF_LAYER_PDF_BG 0u
+#define SF_LAYER_STATIC_INK 1u
+
+#define SF_SAMPLE_PHASE_BEGAN 0u
+#define SF_SAMPLE_PHASE_MOVED 1u
+#define SF_SAMPLE_PHASE_ENDED 2u
+#define SF_SAMPLE_PHASE_CANCELLED 3u
+#define SF_SAMPLE_PHASE_HOVER 4u
+
+#define SF_SAMPLE_FLAG_IS_PENCIL (1u << 0)
+#define SF_SAMPLE_FLAG_IS_PREDICTED (1u << 1)
+#define SF_SAMPLE_FLAG_IS_COALESCED (1u << 2)
+#define SF_SAMPLE_FLAG_ESTIMATED_PATCH (1u << 3)
+
+#define SF_STYLE_FLAG_ROUND_CAP (1u << 0)
+#define SF_STYLE_FLAG_PENCIL_GRAIN (1u << 1)
+#define SF_STYLE_FLAG_HIGHLIGHTER (1u << 2)
+#define SF_STYLE_FLAG_DASHED (1u << 3)
+#define SF_STYLE_FLAG_PAPER_RULE (1u << 4)
+
+/* ============================================================================
+ * Opaque Engine Handle
+ * ============================================================================ */
+
+typedef struct SFEngine SFEngine;
+
+/* ============================================================================
+ * POD Structures (byte-exact with Rust #[repr(C)] and Metal ShaderTypes.h)
+ * ============================================================================ */
+
+typedef struct SFRawInputSample {
+    float x;
+    float y;
+    float force;
+    float altitude;
+    float azimuth_x;
+    float azimuth_y;
+    uint64_t timestamp_ns;
+    uint64_t estimation_index;
+    uint32_t stroke_seq;
+    uint8_t phase;
+    uint8_t flags;
+    uint16_t _pad;
+} SFRawInputSample;
+
+typedef struct SFEngineConfig {
+    uint8_t device_id[16];
+    uint32_t tile_pool_capacity;
+    uint32_t max_live_vertices;
+    uint32_t max_compute_cubics;
+    uint32_t max_compute_styles;
+} SFEngineConfig;
+
+typedef struct SFLiveStrokeVertex {
+    float pos[2];
+    float uv[2];
+    float color[4];
+    float half_width;
+    float edge_dist;
+    float hardness;
+    uint32_t flags;
+} SFLiveStrokeVertex;
+
+typedef struct SFGpuCubicSegment {
+    float p0[2];
+    float p1[2];
+    float p2[2];
+    float p3[2];
+    float r0;
+    float r1;
+    uint32_t style_index;
+    uint32_t flags;
+} SFGpuCubicSegment;
+
+typedef struct SFGpuStyleRecord {
+    float color[4];
+    float dash_len;
+    float dash_gap;
+    float opacity;
+    uint32_t flags;
+} SFGpuStyleRecord;
+
+typedef struct SFGpuTileDescriptor {
+    float world_origin[2];
+    float world_extent;
+    float lod_scale;
+    uint32_t slot_index;
+    uint32_t layer_kind;
+    uint32_t segment_offset;
+    uint32_t segment_count;
+} SFGpuTileDescriptor;
+
+typedef struct SFSharedBuffers {
+    SFLiveStrokeVertex *live_vertex_ptr;
+    uint32_t live_vertex_cap;
+    uint32_t _pad0;
+    SFGpuCubicSegment *cubic_ptr;
+    uint32_t cubic_cap;
+    uint32_t _pad1;
+    SFGpuStyleRecord *style_ptr;
+    uint32_t style_cap;
+    uint32_t _pad2;
+} SFSharedBuffers;
+
+typedef struct SFFrameRequest {
+    float viewport_w;
+    float viewport_h;
+    float camera_offset_x;
+    float camera_offset_y;
+    float camera_scale;
+    float content_scale;
+    uint32_t page_index;
+    uint64_t timestamp_ns;
+} SFFrameRequest;
+
+typedef struct SFFrameOutput {
+    uint32_t live_vertex_count;
+    uint8_t active_stroke_in_flight;
+    uint8_t hover_visible;
+    uint8_t has_pending_bake;
+    uint8_t _pad;
+    float hover_x;
+    float hover_y;
+    float hover_altitude;
+    int32_t target_lod;
+    uint32_t total_strokes;
+    uint64_t lamport_clock;
+} SFFrameOutput;
+
+typedef struct SFBakeBatchOutput {
+    uint32_t cubic_count;
+    uint32_t style_count;
+    uint32_t slot_index;
+    int32_t lod_level;
+    float tile_world_origin[2];
+    float tile_world_extent;
+    float lod_scale;
+    float page_color[4];
+    float rule_color[4];
+    uint32_t page_index;
+    int32_t tile_x;
+    int32_t tile_y;
+    uint8_t has_work;
+    uint8_t _pad[3];
+} SFBakeBatchOutput;
+
+typedef struct SFBytesResult {
+    uint8_t *ptr;
+    size_t len;
+} SFBytesResult;
+
+typedef struct SFStringResult {
+    char *ptr;
+    bool ok;
+} SFStringResult;
+
+/* ============================================================================
+ * Exported C-ABI Functions
+ * ============================================================================ */
+
+SFEngine *sf_engine_create(SFEngineConfig config);
+void sf_engine_destroy(SFEngine *engine);
+void sf_engine_bind_shared_buffers(SFEngine *engine, SFSharedBuffers buffers);
+
+bool sf_input_push_sample(SFEngine *engine, SFRawInputSample sample);
+uint64_t sf_input_dropped_count(const SFEngine *engine);
+
+void sf_engine_set_brush(SFEngine *engine, uint8_t tool, uint8_t nib_style,
+                         uint32_t color_argb, float width, float alpha);
+void sf_engine_set_paper(SFEngine *engine, uint8_t paper_style,
+                         uint8_t paper_theme, uint8_t opacity);
+bool sf_engine_undo(SFEngine *engine);
+bool sf_engine_redo(SFEngine *engine);
+uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);
+
+SFFrameOutput sf_engine_step_frame(SFEngine *engine, SFFrameRequest req);
+SFBakeBatchOutput sf_engine_prepare_next_bake(SFEngine *engine);
+void sf_engine_mark_tile_ready(SFEngine *engine, uint32_t page_index,
+                               uint32_t layer_kind, int32_t lod_level,
+                               int32_t tile_x, int32_t tile_y);
+uint32_t sf_engine_collect_visible_tiles(const SFEngine *engine,
+                                         uint32_t page_index,
+                                         uint32_t layer_kind,
+                                         float min_x, float min_y,
+                                         float max_x, float max_y,
+                                         int32_t target_lod,
+                                         SFGpuTileDescriptor *out_tiles,
+                                         uint32_t out_cap);
+
+bool sf_wal_open(SFEngine *engine, const char *path, const char *notebook_id_utf8);
+bool sf_wal_flush(SFEngine *engine);
+uint32_t sf_wal_merge_file(SFEngine *engine, const char *path);
+
+SFStringResult sf_export_mathnote_v2(const SFEngine *engine);
+bool sf_import_mathnote_v2(SFEngine *engine, const char *json_utf8);
+
+SFStringResult sf_math_calculate(const char *expr_utf8, int32_t op, double a, double b);
+SFStringResult sf_math_latex_to_geogebra(const char *latex_utf8);
+
+const char *sf_core_version(void);
+uint32_t sf_tile_size_px(void);
+void sf_string_free(char *ptr);
+void sf_bytes_free(SFBytesResult res);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SAMPIFOLIO_CORE_H */

@@ -1,0 +1,421 @@
+//! Bidirectional Android `.mathnote` v2 and `PagedStore v2` serializer/deserializer.
+
+use std::collections::BTreeMap;
+
+use crate::json::{self, JsonValue};
+use crate::model::*;
+
+pub fn stroke_to_json(s: &InkStroke) -> JsonValue {
+    let mut m = BTreeMap::new();
+    m.insert("id".into(), JsonValue::String(s.id.clone()));
+    m.insert(
+        "tool".into(),
+        JsonValue::String(s.tool.android_name().into()),
+    );
+    m.insert(
+        "color".into(),
+        JsonValue::Number((s.color_argb as i32) as f64),
+    );
+    m.insert("width".into(), JsonValue::Number(s.width as f64));
+    m.insert("alpha".into(), JsonValue::Number(s.alpha as f64));
+    m.insert(
+        "nibStyle".into(),
+        JsonValue::String(s.nib_style.android_name().into()),
+    );
+    m.insert("dashed".into(), JsonValue::Bool(s.dashed));
+    m.insert("filled".into(), JsonValue::Bool(s.filled));
+    m.insert("doubleArrow".into(), JsonValue::Bool(s.double_arrow));
+    m.insert("version".into(), JsonValue::Number(s.version as f64));
+    m.insert(
+        "versionNonce".into(),
+        JsonValue::Number(s.version_nonce as f64),
+    );
+    m.insert("isDeleted".into(), JsonValue::Bool(s.is_deleted));
+    m.insert("inkFormatVersion".into(), JsonValue::Number(1.0));
+    m.insert("layerId".into(), JsonValue::Number(s.layer_id as f64));
+    let pts = s
+        .points
+        .iter()
+        .map(|p| {
+            let mut pm = BTreeMap::new();
+            pm.insert("x".into(), JsonValue::Number(p.x as f64));
+            pm.insert("y".into(), JsonValue::Number(p.y as f64));
+            pm.insert("pressure".into(), JsonValue::Number(p.pressure as f64));
+            pm.insert("tilt".into(), JsonValue::Number(p.tilt as f64));
+            JsonValue::Object(pm)
+        })
+        .collect();
+    m.insert("points".into(), JsonValue::Array(pts));
+    JsonValue::Object(m)
+}
+
+pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .ok_or("missing stroke id")?
+        .to_string();
+    let tool = ToolType::from_android_name(v.get("tool").and_then(|x| x.as_str()).unwrap_or("PEN"));
+    let color_argb = v
+        .get("color")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0xFF0F172A_u32 as i32 as i64) as i32 as u32;
+    let width = v.get("width").and_then(|x| x.as_f64()).unwrap_or(3.0) as f32;
+    let alpha = v
+        .get("alpha")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(255)
+        .clamp(0, 255) as u8;
+    let nib_style = PenNibStyle::from_android_name(
+        v.get("nibStyle")
+            .and_then(|x| x.as_str())
+            .unwrap_or("FOUNTAIN"),
+    );
+    let mut points = Vec::new();
+    if let Some(arr) = v.get("points").and_then(|x| x.as_array()) {
+        points.reserve(arr.len());
+        for p in arr {
+            points.push(StrokePoint::new(
+                p.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                p.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                p.get("pressure").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32,
+                p.get("tilt").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+            ));
+        }
+    }
+    Ok(InkStroke {
+        id,
+        tool,
+        color_argb,
+        width,
+        alpha,
+        points,
+        nib_style,
+        dashed: v.get("dashed").and_then(|x| x.as_bool()).unwrap_or(false),
+        filled: v.get("filled").and_then(|x| x.as_bool()).unwrap_or(false),
+        double_arrow: v
+            .get("doubleArrow")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        version: v.get("version").and_then(|x| x.as_i64()).unwrap_or(0),
+        version_nonce: v.get("versionNonce").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        is_deleted: v
+            .get("isDeleted")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        layer_id: v.get("layerId").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+    })
+}
+
+pub fn formula_to_json(f: &FormulaCard) -> JsonValue {
+    let mut m = BTreeMap::new();
+    m.insert("id".into(), JsonValue::String(f.id.clone()));
+    m.insert("x".into(), JsonValue::Number(f.x as f64));
+    m.insert("y".into(), JsonValue::Number(f.y as f64));
+    m.insert("latex".into(), JsonValue::String(f.latex.clone()));
+    m.insert("fontSize".into(), JsonValue::Number(f.font_size as f64));
+    m.insert(
+        "bgColor".into(),
+        JsonValue::Number((f.bg_color_argb as i32) as f64),
+    );
+    m.insert("version".into(), JsonValue::Number(f.version as f64));
+    m.insert(
+        "versionNonce".into(),
+        JsonValue::Number(f.version_nonce as f64),
+    );
+    m.insert("isDeleted".into(), JsonValue::Bool(f.is_deleted));
+    JsonValue::Object(m)
+}
+
+pub fn formula_from_json(v: &JsonValue) -> Result<FormulaCard, String> {
+    Ok(FormulaCard {
+        id: v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .ok_or("missing formula id")?
+            .to_string(),
+        x: v.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        y: v.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        latex: v
+            .get("latex")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        font_size: v.get("fontSize").and_then(|x| x.as_f64()).unwrap_or(34.0) as f32,
+        bg_color_argb: v.get("bgColor").and_then(|x| x.as_i64()).unwrap_or(0) as i32 as u32,
+        version: v.get("version").and_then(|x| x.as_i64()).unwrap_or(0),
+        version_nonce: v.get("versionNonce").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        is_deleted: v
+            .get("isDeleted")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+    })
+}
+
+pub fn page_to_json(p: &NotePage) -> JsonValue {
+    let mut m = BTreeMap::new();
+    m.insert("id".into(), JsonValue::String(p.id.clone()));
+    m.insert(
+        "paperStyle".into(),
+        JsonValue::String(p.paper_style.android_name().into()),
+    );
+    let mut opts = BTreeMap::new();
+    opts.insert(
+        "density".into(),
+        JsonValue::String(p.paper_options.density.android_name().into()),
+    );
+    opts.insert(
+        "opacity".into(),
+        JsonValue::Number(p.paper_options.opacity as f64),
+    );
+    opts.insert(
+        "hideGridInPdf".into(),
+        JsonValue::Bool(p.paper_options.hide_grid_in_pdf),
+    );
+    m.insert("paperOptions".into(), JsonValue::Object(opts));
+    m.insert("bookmarked".into(), JsonValue::Bool(p.bookmarked));
+    if let Some(pdf) = &p.pdf_file_name {
+        m.insert("pdfFileName".into(), JsonValue::String(pdf.clone()));
+    }
+    m.insert(
+        "pdfPageIndex".into(),
+        JsonValue::Number(p.pdf_page_index as f64),
+    );
+    m.insert(
+        "strokes".into(),
+        JsonValue::Array(p.strokes.iter().map(stroke_to_json).collect()),
+    );
+    m.insert(
+        "formulas".into(),
+        JsonValue::Array(p.formulas.iter().map(formula_to_json).collect()),
+    );
+    m.insert("texts".into(), JsonValue::Array(Vec::new()));
+    m.insert("graphs".into(), JsonValue::Array(Vec::new()));
+    m.insert("videos".into(), JsonValue::Array(Vec::new()));
+    m.insert("images".into(), JsonValue::Array(Vec::new()));
+    m.insert("geogebras".into(), JsonValue::Array(Vec::new()));
+    m.insert("tapes".into(), JsonValue::Array(Vec::new()));
+    m.insert("version".into(), JsonValue::Number(p.version as f64));
+    m.insert(
+        "versionNonce".into(),
+        JsonValue::Number(p.version_nonce as f64),
+    );
+    m.insert("isDeleted".into(), JsonValue::Bool(p.is_deleted));
+    JsonValue::Object(m)
+}
+
+pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .ok_or("missing page id")?
+        .to_string();
+    let paper_style = PaperStyle::from_android_name(
+        v.get("paperStyle")
+            .and_then(|x| x.as_str())
+            .unwrap_or("GRID"),
+    );
+    let paper_options = if let Some(opts) = v.get("paperOptions") {
+        PaperOptions {
+            density: PaperDensity::from_android_name(
+                opts.get("density")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("STANDARD"),
+            ),
+            opacity: opts
+                .get("opacity")
+                .and_then(|x| x.as_i64())
+                .unwrap_or(100)
+                .clamp(0, 100) as u8,
+            hide_grid_in_pdf: opts
+                .get("hideGridInPdf")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+        }
+    } else {
+        PaperOptions::default()
+    };
+    let mut strokes = Vec::new();
+    if let Some(arr) = v.get("strokes").and_then(|x| x.as_array()) {
+        for sv in arr {
+            strokes.push(stroke_from_json(sv)?);
+        }
+    }
+    let mut formulas = Vec::new();
+    if let Some(arr) = v.get("formulas").and_then(|x| x.as_array()) {
+        for fv in arr {
+            formulas.push(formula_from_json(fv)?);
+        }
+    }
+    Ok(NotePage {
+        id,
+        paper_style,
+        paper_options,
+        bookmarked: v
+            .get("bookmarked")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        pdf_file_name: v
+            .get("pdfFileName")
+            .and_then(|x| x.as_str())
+            .map(String::from),
+        pdf_page_index: v.get("pdfPageIndex").and_then(|x| x.as_i64()).unwrap_or(-1) as i32,
+        strokes,
+        formulas,
+        texts: Vec::new(),
+        images: Vec::new(),
+        graphs: Vec::new(),
+        version: v.get("version").and_then(|x| x.as_i64()).unwrap_or(0),
+        version_nonce: v.get("versionNonce").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        is_deleted: v
+            .get("isDeleted")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+    })
+}
+
+/// Export a `NotebookDoc` into an Android-compatible `.mathnote` v2 JSON string.
+pub fn export_mathnote_v2(doc: &NotebookDoc) -> String {
+    let mut m = BTreeMap::new();
+    m.insert("id".into(), JsonValue::String(doc.id.clone()));
+    m.insert("title".into(), JsonValue::String(doc.title.clone()));
+    m.insert("subject".into(), JsonValue::String(doc.subject.clone()));
+    m.insert(
+        "mode".into(),
+        JsonValue::String(doc.mode.android_name().into()),
+    );
+    m.insert(
+        "paperTheme".into(),
+        JsonValue::String(doc.paper_theme.android_name().into()),
+    );
+    m.insert(
+        "activePageIndex".into(),
+        JsonValue::Number(doc.active_page_index as f64),
+    );
+    m.insert(
+        "pages".into(),
+        JsonValue::Array(doc.pages.iter().map(page_to_json).collect()),
+    );
+    m.insert(
+        "updatedAt".into(),
+        JsonValue::Number(doc.updated_at_ms as f64),
+    );
+    m.insert("media_blobs".into(), JsonValue::Object(BTreeMap::new()));
+    m.insert("sampifolioVersion".into(), JsonValue::Number(2.0));
+    JsonValue::Object(m).to_json_string()
+}
+
+/// Import an Android `.mathnote` v2 JSON string into `NotebookDoc`.
+pub fn import_mathnote_v2(raw: &str) -> Result<NotebookDoc, String> {
+    let v = json::parse(raw)?;
+    if let Some(ver) = v.get("sampifolioVersion").and_then(|x| x.as_i64()) {
+        if ver != 2 {
+            return Err(format!("unsupported sampifolioVersion: {ver}"));
+        }
+    }
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .ok_or("missing notebook id")?
+        .to_string();
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .unwrap_or("数学讲义笔记")
+        .to_string();
+    let subject = v
+        .get("subject")
+        .and_then(|x| x.as_str())
+        .unwrap_or("数学")
+        .to_string();
+    let mode =
+        CanvasMode::from_android_name(v.get("mode").and_then(|x| x.as_str()).unwrap_or("A4_PAGED"));
+    let paper_theme = PaperTheme::from_android_name(
+        v.get("paperTheme")
+            .and_then(|x| x.as_str())
+            .unwrap_or("WARM_IVORY"),
+    );
+    let active_page_index = v
+        .get("activePageIndex")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0)
+        .max(0) as usize;
+    let updated_at_ms = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
+    let mut pages = Vec::new();
+    if let Some(arr) = v.get("pages").and_then(|x| x.as_array()) {
+        for pv in arr {
+            pages.push(page_from_json(pv)?);
+        }
+    }
+    if pages.is_empty() {
+        return Err("notebook has no pages".into());
+    }
+    Ok(NotebookDoc {
+        id,
+        title,
+        subject,
+        mode,
+        paper_theme,
+        active_page_index: active_page_index.min(pages.len() - 1),
+        pages,
+        updated_at_ms,
+    })
+}
+
+/// Validates Android-compatible element/page/notebook identifiers (`[A-Za-z0-9_-]{1,128}`).
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mathnote_v2_round_trip() {
+        let mut doc = NotebookDoc::new("book-101", "函数与导数");
+        doc.paper_theme = PaperTheme::BlackboardGreen;
+        doc.pages[0].paper_style = PaperStyle::Engineering;
+        doc.pages[0].strokes.push(InkStroke {
+            id: "s-1".into(),
+            tool: ToolType::Pen,
+            color_argb: 0xFFFFFFFF,
+            width: 3.5,
+            alpha: 255,
+            points: vec![
+                StrokePoint::new(10.0, 20.0, 0.5, 0.1),
+                StrokePoint::new(50.0, 80.0, 0.8, 0.2),
+            ],
+            nib_style: PenNibStyle::Calligraphy,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 7,
+            version_nonce: 12345,
+            is_deleted: false,
+            layer_id: 0,
+        });
+        doc.pages[0].formulas.push(FormulaCard {
+            id: "f-1".into(),
+            x: 120.0,
+            y: 160.0,
+            latex: r"\int_0^1 x^2\,dx = \frac{1}{3}".into(),
+            font_size: 36.0,
+            bg_color_argb: 0,
+            version: 2,
+            version_nonce: 88,
+            is_deleted: false,
+        });
+
+        let raw = export_mathnote_v2(&doc);
+        assert!(raw.contains("\"sampifolioVersion\":2"));
+        assert!(raw.contains("\"BLACKBOARD_GREEN\""));
+        assert!(raw.contains("\"ENGINEERING\""));
+        let decoded = import_mathnote_v2(&raw).unwrap();
+        assert_eq!(decoded, doc);
+    }
+}

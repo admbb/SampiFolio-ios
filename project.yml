@@ -1,0 +1,262 @@
+name: SampiFolio
+options:
+  bundleIdPrefix: com.sampifolio
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "2"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    SWIFT_INCLUDE_PATHS: "$(SRCROOT)/ios-app/Modules/CSampiFolioCore/include"
+    HEADER_SEARCH_PATHS: "$(SRCROOT)/ios-app/Modules/CSampiFolioCore/include $(SRCROOT)/rust-core/crates/sf-ffi/include"
+    MTL_HEADER_SEARCH_PATHS: "$(SRCROOT)/ios-app/Modules/CSampiFolioCore/include"
+    MTL_LANGUAGE_REVISION: Metal30
+    ENABLE_BITCODE: NO
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  SFModel:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFModel/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.model
+
+  SFMetalRenderer:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFMetalRenderer/Sources
+    dependencies:
+      - target: SFModel
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.metalrenderer
+
+  SFInkCanvas:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFInkCanvas/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFMetalRenderer
+      - sdk: UIKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: Metal.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.inkcanvas
+
+  SFStorage:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFStorage/Sources
+    dependencies:
+      - target: SFModel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.storage
+
+  SFMath:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFMath/Sources
+    dependencies:
+      - target: SFModel
+      - sdk: CoreText.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.math
+
+  SFNetwork:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFNetwork/Sources
+    dependencies:
+      - target: SFModel
+      - sdk: Network.framework
+      - sdk: Security.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.network
+
+  SFUIKitDesign:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFUIKitDesign/Sources
+    dependencies:
+      - target: SFModel
+      - sdk: UIKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.uikitdesign
+
+  SFNotebookFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFNotebookFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFStorage
+      - target: SFUIKitDesign
+      - sdk: UIKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.notebook
+
+  SFCalculatorFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFCalculatorFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFMath
+      - target: SFUIKitDesign
+      - sdk: UIKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.calculator
+
+  SFCollabFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFCollabFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFNetwork
+      - target: SFStorage
+      - target: SFUIKitDesign
+      - sdk: UIKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.collab
+
+  SFOCRFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFOCRFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFNetwork
+      - target: SFUIKitDesign
+      - sdk: UIKit.framework
+      - sdk: Vision.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ocr
+
+  SFAIFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFAIFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFNetwork
+      - target: SFMath
+      - target: SFUIKitDesign
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ai
+
+  SFMediaWindowFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFMediaWindowFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFUIKitDesign
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.mediawindow
+
+  SampiFolioApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios-app/App/Sources
+      - path: ios-app/App/Resources/LaunchScreen.storyboard
+      - path: ios-app/App/Resources/Assets.xcassets
+      - path: ios-app/App/Resources/Bundled/Fonts
+        buildPhase: resources
+        type: group
+        includes:
+          - "*.ttf"
+      - path: ios-app/Modules/SFMetalRenderer/Shaders
+        includes:
+          - "*.metal"
+    dependencies:
+      - target: SFModel
+      - target: SFMetalRenderer
+      - target: SFInkCanvas
+      - target: SFStorage
+      - target: SFMath
+      - target: SFNetwork
+      - target: SFUIKitDesign
+      - target: SFNotebookFeature
+      - target: SFCalculatorFeature
+      - target: SFCollabFeature
+      - target: SFOCRFeature
+      - target: SFAIFeature
+      - target: SFMediaWindowFeature
+      - framework: ios-app/Frameworks/SampiFolioCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad
+        INFOPLIST_FILE: ios-app/App/Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        OTHER_LDFLAGS: "-ObjC -lc++"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+
+  SampiFolioTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ios-app/App/Tests
+    dependencies:
+      - target: SampiFolioApp
+      - target: SFModel
+      - target: SFMetalRenderer
+      - target: SFMath
+      - target: SFStorage
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SampiFolioApp.app/SampiFolioApp"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  SampiFolioApp:
+    build:
+      targets:
+        SampiFolioApp: all
+        SampiFolioTests: [test]
+    test:
+      targets:
+        - SampiFolioTests

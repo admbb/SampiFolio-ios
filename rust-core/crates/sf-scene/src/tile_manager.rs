@@ -1,0 +1,281 @@
+//! 512×512 unified sparse tile directory, multi-LOD selection, coarse-LOD fallback,
+//! dirty invalidation queue, and fixed-budget LRU physical slot allocator.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::gpu_types::{LAYER_STATIC_INK, TILE_SIZE_PX};
+
+pub const MIN_LOD: i32 = -1; // 0.5x
+pub const MAX_LOD: i32 = 3; // 8.0x
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TileKey {
+    pub page_index: u32,
+    pub layer_kind: u32, // LAYER_PDF_BG (0) or LAYER_STATIC_INK (1)
+    pub lod_level: i32,  // -1..=3
+    pub tile_x: i32,
+    pub tile_y: i32,
+}
+
+impl TileKey {
+    pub fn lod_scale(lod_level: i32) -> f32 {
+        2.0_f32.powi(lod_level)
+    }
+
+    pub fn world_extent(lod_level: i32) -> f32 {
+        (TILE_SIZE_PX as f32) / Self::lod_scale(lod_level)
+    }
+
+    pub fn world_origin(self) -> [f32; 2] {
+        let ext = Self::world_extent(self.lod_level);
+        [self.tile_x as f32 * ext, self.tile_y as f32 * ext]
+    }
+}
+
+/// Maps effective pixel scale (`camera.scale * content_scale`) to target discrete LOD level.
+pub fn select_lod(effective_scale: f32) -> i32 {
+    if effective_scale <= 0.0 || !effective_scale.is_finite() {
+        return 0;
+    }
+    let level = effective_scale.log2().ceil() as i32;
+    level.clamp(MIN_LOD, MAX_LOD)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TileSlot {
+    pub slot_index: u32,
+    pub generation: u64,
+    pub ready: bool,
+    pub last_used_frame: u64,
+}
+
+/// Tracks physical slots inside the Metal `SparseTilePool` (MTLHeap or texture array).
+pub struct SparseTileManager {
+    capacity: u32,
+    next_free_slot: u32,
+    entries: HashMap<TileKey, TileSlot>,
+    lru: VecDeque<TileKey>,
+    dirty_queue: VecDeque<TileKey>,
+    frame_counter: u64,
+}
+
+impl SparseTileManager {
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            capacity: capacity.max(16),
+            next_free_slot: 0,
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+            dirty_queue: VecDeque::new(),
+            frame_counter: 0,
+        }
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.capacity
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.frame_counter = self.frame_counter.saturating_add(1);
+    }
+
+    /// Shrinks budget on `didReceiveMemoryWarning` and returns evicted keys.
+    pub fn trim_to(&mut self, target_count: usize) -> Vec<TileKey> {
+        let mut evicted = Vec::new();
+        while self.entries.len() > target_count {
+            if let Some(oldest) = self.lru.pop_front() {
+                if self.entries.remove(&oldest).is_some() {
+                    evicted.push(oldest);
+                }
+            } else {
+                break;
+            }
+        }
+        evicted
+    }
+
+    /// Ensures a physical slot exists for `key`, evicting the LRU entry when full.
+    pub fn acquire_slot(&mut self, key: TileKey) -> TileSlot {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            slot.last_used_frame = self.frame_counter;
+            return *slot;
+        }
+        let slot_index = if self.next_free_slot < self.capacity {
+            let s = self.next_free_slot;
+            self.next_free_slot += 1;
+            s
+        } else if let Some(evict_key) = self.lru.pop_front() {
+            let old = self.entries.remove(&evict_key);
+            old.map(|s| s.slot_index).unwrap_or(0)
+        } else {
+            0
+        };
+        let slot = TileSlot {
+            slot_index,
+            generation: 1,
+            ready: false,
+            last_used_frame: self.frame_counter,
+        };
+        self.entries.insert(key, slot);
+        self.lru.push_back(key);
+        slot
+    }
+
+    pub fn mark_ready(&mut self, key: TileKey) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            slot.ready = true;
+            slot.last_used_frame = self.frame_counter;
+        }
+    }
+
+    pub fn get(&self, key: &TileKey) -> Option<&TileSlot> {
+        self.entries.get(key)
+    }
+
+    /// Looks up the exact tile or falls back to a ready coarser LOD tile (zero white flash).
+    pub fn resolve_with_fallback(&self, key: TileKey) -> Option<(TileKey, TileSlot)> {
+        if let Some(slot) = self.entries.get(&key).copied().filter(|s| s.ready) {
+            return Some((key, slot));
+        }
+        let mut lod = key.lod_level - 1;
+        while lod >= MIN_LOD {
+            let factor = 2_i32.pow((key.lod_level - lod) as u32);
+            let parent = TileKey {
+                page_index: key.page_index,
+                layer_kind: key.layer_kind,
+                lod_level: lod,
+                tile_x: key.tile_x.div_euclid(factor),
+                tile_y: key.tile_y.div_euclid(factor),
+            };
+            if let Some(slot) = self.entries.get(&parent).copied().filter(|s| s.ready) {
+                return Some((parent, slot));
+            }
+            lod -= 1;
+        }
+        None
+    }
+
+    /// Computes all visible tile keys for the viewport world rect `[min_x, min_y, max_x, max_y]`.
+    pub fn visible_tiles(
+        &self,
+        page_index: u32,
+        layer_kind: u32,
+        world_rect: [f32; 4],
+        lod_level: i32,
+    ) -> Vec<TileKey> {
+        let ext = TileKey::world_extent(lod_level);
+        let x0 = (world_rect[0] / ext).floor() as i32;
+        let y0 = (world_rect[1] / ext).floor() as i32;
+        let x1 = (world_rect[2] / ext).floor() as i32;
+        let y1 = (world_rect[3] / ext).floor() as i32;
+
+        let mut out = Vec::new();
+        for ty in y0..=y1 {
+            for tx in x0..=x1 {
+                out.push(TileKey {
+                    page_index,
+                    layer_kind,
+                    lod_level,
+                    tile_x: tx,
+                    tile_y: ty,
+                });
+            }
+        }
+        out
+    }
+
+    /// Invalidates all static-ink tiles overlapping `world_aabb` across every cached LOD.
+    pub fn invalidate_world_rect(&mut self, page_index: u32, world_aabb: [f32; 4]) {
+        for lod in MIN_LOD..=MAX_LOD {
+            let ext = TileKey::world_extent(lod);
+            let x0 = (world_aabb[0] / ext).floor() as i32;
+            let y0 = (world_aabb[1] / ext).floor() as i32;
+            let x1 = (world_aabb[2] / ext).floor() as i32;
+            let y1 = (world_aabb[3] / ext).floor() as i32;
+            for ty in y0..=y1 {
+                for tx in x0..=x1 {
+                    let key = TileKey {
+                        page_index,
+                        layer_kind: LAYER_STATIC_INK,
+                        lod_level: lod,
+                        tile_x: tx,
+                        tile_y: ty,
+                    };
+                    if let Some(slot) = self.entries.get_mut(&key) {
+                        slot.ready = false;
+                        slot.generation = slot.generation.saturating_add(1);
+                        self.dirty_queue.push_back(key);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn enqueue_dirty(&mut self, key: TileKey) {
+        if !self.dirty_queue.contains(&key) {
+            self.dirty_queue.push_back(key);
+        }
+    }
+
+    pub fn pop_dirty(&mut self) -> Option<TileKey> {
+        self.dirty_queue.pop_front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coarse_lod_fallback_and_lru_eviction() {
+        let mut mgr = SparseTileManager::new(16);
+        let coarse = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 0,
+            tile_x: 0,
+            tile_y: 0,
+        };
+        let slot = mgr.acquire_slot(coarse);
+        mgr.mark_ready(coarse);
+
+        let fine = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 1,
+            tile_x: 1,
+            tile_y: 1,
+        };
+        let (resolved_key, resolved_slot) = mgr.resolve_with_fallback(fine).unwrap();
+        assert_eq!(resolved_key, coarse);
+        assert_eq!(resolved_slot.slot_index, slot.slot_index);
+
+        for i in 0..24 {
+            let k = TileKey {
+                page_index: 0,
+                layer_kind: LAYER_STATIC_INK,
+                lod_level: 0,
+                tile_x: i,
+                tile_y: 0,
+            };
+            mgr.acquire_slot(k);
+        }
+        assert!(mgr.len() <= 16);
+    }
+
+    #[test]
+    fn lod_selection_bounds() {
+        assert_eq!(select_lod(0.25), -1);
+        assert_eq!(select_lod(1.0), 0);
+        assert_eq!(select_lod(2.0), 1);
+        assert_eq!(select_lod(16.0), 3);
+    }
+}

@@ -1,0 +1,36 @@
+# Rust build artifacts
+rust-core/target/
+**/target/
+
+# Xcode / XcodeGen generated artifacts
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+dist/
+ios-app/Frameworks/SampiFolioCore.xcframework/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Signing & secrets (NEVER commit)
+*.p12
+*.cer
+*.mobileprovision
+*.pem
+*.key
+.env
+.env.*
+
+# macOS / editor noise
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
+
+# Runtime / test outputs
+*.sfwal
+*.sfsnap
+*.mathnote
+tmp/

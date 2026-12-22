@@ -1,0 +1,9 @@
+[package]
+name = "sf-ink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sf-protocol = { path = "../sf-protocol" }
+sf-scene = { path = "../sf-scene" }

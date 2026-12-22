@@ -1,0 +1,317 @@
+//! Binary wire encoding for `.sfwal` file header, 64-byte `OpHeader`,
+//! and ZigZag delta-quantized stroke point compression.
+
+use sf_protocol::crdt::{DeviceId, OpId};
+use sf_protocol::model::{InkStroke, PenNibStyle, StrokePoint, ToolType};
+
+use crate::crc32c::crc32c;
+
+pub const WAL_MAGIC: [u8; 4] = *b"SFWL";
+pub const WAL_FORMAT_VERSION: u32 = 1;
+pub const WAL_HEADER_SIZE: usize = 64;
+pub const OP_HEADER_SIZE: usize = 64;
+pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+
+pub const OP_KIND_ADD_STROKE: u16 = 1;
+pub const OP_KIND_ERASE_TOMBSTONE: u16 = 2;
+pub const OP_KIND_SPLIT_STROKE: u16 = 3;
+pub const OP_KIND_UPSERT_FORMULA: u16 = 4;
+pub const OP_KIND_UPSERT_TEXT: u16 = 5;
+pub const OP_KIND_UPSERT_IMAGE: u16 = 6;
+pub const OP_KIND_UPSERT_GRAPH: u16 = 7;
+pub const OP_KIND_UPSERT_GEOGEBRA: u16 = 8;
+pub const OP_KIND_UPSERT_TAPE: u16 = 9;
+pub const OP_KIND_TRANSFORM_ELEMENTS: u16 = 10;
+pub const OP_KIND_UPSERT_PAGE: u16 = 11;
+pub const OP_KIND_DELETE_PAGE: u16 = 12;
+pub const OP_KIND_REORDER_PAGES: u16 = 13;
+pub const OP_KIND_UPDATE_PAPER: u16 = 14;
+pub const OP_KIND_UPDATE_NOTEBOOK_META: u16 = 15;
+
+pub const ENCODING_RAW: u16 = 0;
+pub const ENCODING_ZIGZAG_STROKE: u16 = 1;
+pub const OP_FLAG_TOMBSTONE: u32 = 1 << 0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalFileHeader {
+    pub notebook_id: [u8; 16],
+    pub created_at_ms: i64,
+    pub base_clock: u64,
+    pub flags: u32,
+}
+
+impl WalFileHeader {
+    pub fn encode(&self) -> [u8; WAL_HEADER_SIZE] {
+        let mut buf = [0u8; WAL_HEADER_SIZE];
+        buf[0..4].copy_from_slice(&WAL_MAGIC);
+        buf[4..8].copy_from_slice(&WAL_FORMAT_VERSION.to_le_bytes());
+        buf[8..24].copy_from_slice(&self.notebook_id);
+        buf[24..32].copy_from_slice(&self.created_at_ms.to_le_bytes());
+        buf[32..40].copy_from_slice(&self.base_clock.to_le_bytes());
+        buf[40..44].copy_from_slice(&self.flags.to_le_bytes());
+        let sum = crc32c(&buf[0..60]);
+        buf[60..64].copy_from_slice(&sum.to_le_bytes());
+        buf
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, String> {
+        if buf.len() < WAL_HEADER_SIZE {
+            return Err("truncated WAL header".into());
+        }
+        if buf[0..4] != WAL_MAGIC {
+            return Err("invalid WAL magic".into());
+        }
+        let ver = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+        if ver != WAL_FORMAT_VERSION {
+            return Err(format!("unsupported WAL version {ver}"));
+        }
+        let expected = u32::from_le_bytes(buf[60..64].try_into().unwrap());
+        if crc32c(&buf[0..60]) != expected {
+            return Err("WAL header CRC32C mismatch".into());
+        }
+        let mut notebook_id = [0u8; 16];
+        notebook_id.copy_from_slice(&buf[8..24]);
+        Ok(Self {
+            notebook_id,
+            created_at_ms: i64::from_le_bytes(buf[24..32].try_into().unwrap()),
+            base_clock: u64::from_le_bytes(buf[32..40].try_into().unwrap()),
+            flags: u32::from_le_bytes(buf[40..44].try_into().unwrap()),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpHeader {
+    pub op_id: OpId,
+    pub target_op_id: u64,
+    pub page_id: [u8; 16],
+    pub op_kind: u16,
+    pub payload_encoding: u16,
+    pub flags: u32,
+}
+
+impl OpHeader {
+    pub fn encode(&self) -> [u8; OP_HEADER_SIZE] {
+        let mut buf = [0u8; OP_HEADER_SIZE];
+        buf[0..16].copy_from_slice(&self.op_id.device_id.0);
+        buf[16..24].copy_from_slice(&self.op_id.clock.to_le_bytes());
+        buf[24..32].copy_from_slice(&self.op_id.seq.to_le_bytes());
+        buf[32..40].copy_from_slice(&self.target_op_id.to_le_bytes());
+        buf[40..56].copy_from_slice(&self.page_id);
+        buf[56..58].copy_from_slice(&self.op_kind.to_le_bytes());
+        buf[58..60].copy_from_slice(&self.payload_encoding.to_le_bytes());
+        buf[60..64].copy_from_slice(&self.flags.to_le_bytes());
+        buf
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<Self, String> {
+        if buf.len() < OP_HEADER_SIZE {
+            return Err("truncated OpHeader".into());
+        }
+        let mut dev = [0u8; 16];
+        dev.copy_from_slice(&buf[0..16]);
+        let clock = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+        let seq = u64::from_le_bytes(buf[24..32].try_into().unwrap());
+        let target_op_id = u64::from_le_bytes(buf[32..40].try_into().unwrap());
+        let mut page_id = [0u8; 16];
+        page_id.copy_from_slice(&buf[40..56]);
+        let op_kind = u16::from_le_bytes(buf[56..58].try_into().unwrap());
+        let payload_encoding = u16::from_le_bytes(buf[58..60].try_into().unwrap());
+        let flags = u32::from_le_bytes(buf[60..64].try_into().unwrap());
+        Ok(Self {
+            op_id: OpId::new(clock, DeviceId::from_bytes(dev), seq),
+            target_op_id,
+            page_id,
+            op_kind,
+            payload_encoding,
+            flags,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalRecord {
+    pub header: OpHeader,
+    pub payload: Vec<u8>,
+}
+
+impl WalRecord {
+    pub fn encode_frame(&self) -> Vec<u8> {
+        let frame_len = OP_HEADER_SIZE + self.payload.len();
+        let mut out = Vec::with_capacity(8 + frame_len);
+        out.extend_from_slice(&(frame_len as u32).to_le_bytes());
+        let hdr = self.header.encode();
+        let mut body = Vec::with_capacity(frame_len);
+        body.extend_from_slice(&hdr);
+        body.extend_from_slice(&self.payload);
+        let sum = crc32c(&body);
+        out.extend_from_slice(&sum.to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+}
+
+fn write_varint_u64(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn read_varint_u64(data: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *data.get(*pos).ok_or("truncated varint")?;
+        *pos += 1;
+        result |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(result);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return Err("varint overflow".into());
+        }
+    }
+}
+
+#[inline]
+fn zigzag_encode(n: i64) -> u64 {
+    ((n << 1) ^ (n >> 63)) as u64
+}
+
+#[inline]
+fn zigzag_decode(z: u64) -> i64 {
+    ((z >> 1) as i64) ^ -((z & 1) as i64)
+}
+
+/// Encodes an `InkStroke` payload using quantized ZigZag delta compression (0.01 world-unit precision).
+pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + stroke.points.len() * 6);
+    out.extend_from_slice(&timestamp_ms.to_le_bytes());
+    let id_bytes = stroke.id.as_bytes();
+    out.extend_from_slice(&(id_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(id_bytes);
+    out.push(stroke.tool as u8);
+    out.push(stroke.nib_style as u8);
+    out.push(stroke.alpha);
+    let mut style_flags = 0u8;
+    if stroke.dashed {
+        style_flags |= 1;
+    }
+    if stroke.filled {
+        style_flags |= 2;
+    }
+    if stroke.double_arrow {
+        style_flags |= 4;
+    }
+    out.push(style_flags);
+    out.extend_from_slice(&stroke.color_argb.to_le_bytes());
+    out.extend_from_slice(&stroke.width.to_le_bytes());
+    out.extend_from_slice(&stroke.layer_id.to_le_bytes());
+    write_varint_u64(stroke.points.len() as u64, &mut out);
+
+    let (mut px, mut py, mut pp, mut pt) = (0i64, 0i64, 0i64, 0i64);
+    for p in &stroke.points {
+        let qx = (p.x * 100.0).round() as i64;
+        let qy = (p.y * 100.0).round() as i64;
+        let qp = (p.pressure * 1000.0).round() as i64;
+        let qt = (p.tilt * 1000.0).round() as i64;
+        write_varint_u64(zigzag_encode(qx - px), &mut out);
+        write_varint_u64(zigzag_encode(qy - py), &mut out);
+        write_varint_u64(zigzag_encode(qp - pp), &mut out);
+        write_varint_u64(zigzag_encode(qt - pt), &mut out);
+        px = qx;
+        py = qy;
+        pp = qp;
+        pt = qt;
+    }
+    out
+}
+
+pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
+    if data.len() < 10 {
+        return Err("truncated stroke payload".into());
+    }
+    let timestamp_ms = i64::from_le_bytes(data[0..8].try_into().unwrap());
+    let id_len = u16::from_le_bytes(data[8..10].try_into().unwrap()) as usize;
+    let mut pos = 10;
+    if pos + id_len + 16 > data.len() {
+        return Err("truncated stroke header".into());
+    }
+    let id = core::str::from_utf8(&data[pos..pos + id_len])
+        .map_err(|_| "invalid stroke id utf8")?
+        .to_string();
+    pos += id_len;
+    let tool = ToolType::from_u8(data[pos]);
+    let nib_style = PenNibStyle::from_u8(data[pos + 1]);
+    let alpha = data[pos + 2];
+    let style_flags = data[pos + 3];
+    pos += 4;
+    let color_argb = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+    let width = f32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
+    let layer_id = i32::from_le_bytes(data[pos + 8..pos + 12].try_into().unwrap());
+    pos += 12;
+
+    let count = read_varint_u64(data, &mut pos)? as usize;
+    if count > 1_000_000 {
+        return Err("stroke point count exceeds limit".into());
+    }
+    let mut points = Vec::with_capacity(count);
+    let (mut qx, mut qy, mut qp, mut qt) = (0i64, 0i64, 0i64, 0i64);
+    for _ in 0..count {
+        qx += zigzag_decode(read_varint_u64(data, &mut pos)?);
+        qy += zigzag_decode(read_varint_u64(data, &mut pos)?);
+        qp += zigzag_decode(read_varint_u64(data, &mut pos)?);
+        qt += zigzag_decode(read_varint_u64(data, &mut pos)?);
+        points.push(StrokePoint::new(
+            qx as f32 * 0.01,
+            qy as f32 * 0.01,
+            qp as f32 * 0.001,
+            qt as f32 * 0.001,
+        ));
+    }
+
+    Ok((
+        timestamp_ms,
+        InkStroke {
+            id,
+            tool,
+            color_argb,
+            width,
+            alpha,
+            points,
+            nib_style,
+            dashed: style_flags & 1 != 0,
+            filled: style_flags & 2 != 0,
+            double_arrow: style_flags & 4 != 0,
+            version: 0,
+            version_nonce: 0,
+            is_deleted: false,
+            layer_id,
+        },
+    ))
+}
+
+pub fn encode_tombstone_payload(element_id: &str, timestamp_ms: i64) -> Vec<u8> {
+    let bytes = element_id.as_bytes();
+    let mut out = Vec::with_capacity(10 + bytes.len());
+    out.extend_from_slice(&timestamp_ms.to_le_bytes());
+    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+pub fn decode_element_id_from_payload(payload: &[u8]) -> Result<String, String> {
+    if payload.len() < 10 {
+        return Err("truncated payload".into());
+    }
+    let id_len = u16::from_le_bytes(payload[8..10].try_into().unwrap()) as usize;
+    if payload.len() < 10 + id_len {
+        return Err("truncated element id".into());
+    }
+    core::str::from_utf8(&payload[10..10 + id_len])
+        .map(String::from)
+        .map_err(|_| "invalid element id utf8".into())
+}

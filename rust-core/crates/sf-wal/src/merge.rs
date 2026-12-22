@@ -1,0 +1,217 @@
+//! Deterministic conflict-free CRDT log merge (LWW-Element-Set with tombstone preservation).
+
+use std::collections::BTreeMap;
+
+use sf_protocol::crdt::OpId;
+
+use crate::format::{decode_element_id_from_payload, WalRecord, OP_FLAG_TOMBSTONE};
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ElementKey {
+    pub page_id: [u8; 16],
+    pub element_id: String,
+}
+
+/// Commutative, associative, and idempotent CRDT state folded from one or more `.sfwal` streams.
+#[derive(Default, Debug)]
+pub struct CrdtWalState {
+    latest: BTreeMap<ElementKey, (OpId, WalRecord)>,
+    max_clock: u64,
+}
+
+impl CrdtWalState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn max_clock(&self) -> u64 {
+        self.max_clock
+    }
+
+    pub fn len(&self) -> usize {
+        self.latest.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.latest.is_empty()
+    }
+
+    /// Merges a single `WalRecord`. Returns `true` if it became the new winning state.
+    pub fn apply(&mut self, rec: WalRecord) -> bool {
+        if rec.header.op_id.clock > self.max_clock {
+            self.max_clock = rec.header.op_id.clock;
+        }
+        let element_id = match decode_element_id_from_payload(&rec.payload) {
+            Ok(id) => id,
+            Err(_) => return false,
+        };
+        let key = ElementKey {
+            page_id: rec.header.page_id,
+            element_id,
+        };
+        match self.latest.get(&key) {
+            Some((existing_op, _)) if *existing_op >= rec.header.op_id => false,
+            _ => {
+                let op = rec.header.op_id;
+                self.latest.insert(key, (op, rec));
+                true
+            }
+        }
+    }
+
+    pub fn merge_records(&mut self, records: impl IntoIterator<Item = WalRecord>) -> usize {
+        let mut applied = 0usize;
+        for r in records {
+            if self.apply(r) {
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    /// Returns all live (non-tombstoned) winning records.
+    pub fn live_records(&self) -> impl Iterator<Item = &WalRecord> {
+        self.latest
+            .values()
+            .filter(|(_, r)| r.header.flags & OP_FLAG_TOMBSTONE == 0)
+            .map(|(_, r)| r)
+    }
+
+    /// Returns all winning records including tombstones (for compaction/snapshots).
+    pub fn all_records(&self) -> impl Iterator<Item = &WalRecord> {
+        self.latest.values().map(|(_, r)| r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::{
+        decode_stroke_payload, encode_stroke_payload, encode_tombstone_payload, OpHeader,
+        WalFileHeader, ENCODING_RAW, ENCODING_ZIGZAG_STROKE, OP_KIND_ADD_STROKE,
+        OP_KIND_ERASE_TOMBSTONE,
+    };
+    use crate::reader::recover_wal;
+    use crate::writer::AsyncWalWriter;
+    use sf_protocol::crdt::DeviceId;
+    use sf_protocol::model::{InkStroke, PenNibStyle, StrokePoint, ToolType};
+
+    fn sample_stroke(id: &str, x: f32) -> InkStroke {
+        InkStroke {
+            id: id.into(),
+            tool: ToolType::Pen,
+            color_argb: 0xFF112233,
+            width: 3.0,
+            alpha: 255,
+            points: vec![
+                StrokePoint::new(x, 10.0, 0.5, 0.0),
+                StrokePoint::new(x + 12.5, 25.25, 0.75, 0.1),
+            ],
+            nib_style: PenNibStyle::Fountain,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 0,
+            version_nonce: 0,
+            is_deleted: false,
+            layer_id: 0,
+        }
+    }
+
+    #[test]
+    fn wal_append_torn_tail_recovery_and_crdt_merge() {
+        let dir = std::env::temp_dir().join(format!("sf_wal_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let wal_path = dir.join("device_a.sfwal");
+        let nb_id = [7u8; 16];
+        let page_id = [1u8; 16];
+        let dev_a = DeviceId::from_seed("ipad-a");
+        let dev_b = DeviceId::from_seed("android-b");
+
+        let s1 = sample_stroke("stroke-1", 10.0);
+        let r1 = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(1, dev_a, 1),
+                target_op_id: 0,
+                page_id,
+                op_kind: OP_KIND_ADD_STROKE,
+                payload_encoding: ENCODING_ZIGZAG_STROKE,
+                flags: 0,
+            },
+            payload: encode_stroke_payload(&s1, 1000),
+        };
+        let r2 = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(2, dev_a, 2),
+                target_op_id: 0,
+                page_id,
+                op_kind: OP_KIND_ERASE_TOMBSTONE,
+                payload_encoding: ENCODING_RAW,
+                flags: OP_FLAG_TOMBSTONE,
+            },
+            payload: encode_tombstone_payload("stroke-2", 1001),
+        };
+
+        {
+            let writer = AsyncWalWriter::open(
+                &wal_path,
+                WalFileHeader {
+                    notebook_id: nb_id,
+                    created_at_ms: 999,
+                    base_clock: 0,
+                    flags: 0,
+                },
+            )
+            .unwrap();
+            writer.append_async(r1.clone()).unwrap();
+            writer.append_async(r2.clone()).unwrap();
+            writer.flush().unwrap();
+        }
+
+        // Simulate crash with a half-written trailing frame.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&wal_path)
+                .unwrap();
+            f.write_all(&[0x55, 0x00, 0x00, 0x00, 0xde, 0xad, 0xbe])
+                .unwrap();
+        }
+
+        let report = recover_wal(&wal_path, true).unwrap();
+        assert_eq!(report.records.len(), 2);
+        assert_eq!(report.truncated_tail_bytes, 7);
+        let (_, decoded_s1) = decode_stroke_payload(&report.records[0].payload).unwrap();
+        assert_eq!(decoded_s1.id, "stroke-1");
+        assert!((decoded_s1.points[1].y - 25.25).abs() < 0.02);
+
+        // Concurrent remote op from device B with lower clock loses to tombstone on stroke-2.
+        let r2_old = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(1, dev_b, 1),
+                target_op_id: 0,
+                page_id,
+                op_kind: OP_KIND_ADD_STROKE,
+                payload_encoding: ENCODING_ZIGZAG_STROKE,
+                flags: 0,
+            },
+            payload: encode_stroke_payload(&sample_stroke("stroke-2", 50.0), 1000),
+        };
+
+        // Merge in two different orders -> identical live set!
+        let mut ab = CrdtWalState::new();
+        ab.merge_records(vec![r1.clone(), r2.clone(), r2_old.clone()]);
+        ab.merge_records(vec![r1.clone()]); // idempotent duplicate
+
+        let mut ba = CrdtWalState::new();
+        ba.merge_records(vec![r2_old, r2, r1]);
+
+        let live_ab: Vec<_> = ab.live_records().cloned().collect();
+        let live_ba: Vec<_> = ba.live_records().cloned().collect();
+        assert_eq!(live_ab, live_ba);
+        assert_eq!(live_ab.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

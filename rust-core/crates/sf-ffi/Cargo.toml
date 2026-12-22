@@ -1,0 +1,16 @@
+[package]
+name = "sf-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sampifolio_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+sf-protocol = { path = "../sf-protocol" }
+sf-ink = { path = "../sf-ink" }
+sf-scene = { path = "../sf-scene" }
+sf-wal = { path = "../sf-wal" }
+sf-math = { path = "../sf-math" }

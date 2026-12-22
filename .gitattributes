@@ -1,0 +1,18 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.metal text eol=lf
+*.h text eol=lf
+*.c text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.swift text eol=lf
+*.md text eol=lf
+*.modulemap text eol=lf
+*.ps1 text eol=crlf
+*.ttf binary
+*.png binary
+*.jpg binary
+*.pdf binary
+*.a binary

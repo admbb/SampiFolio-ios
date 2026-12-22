@@ -1,0 +1,108 @@
+import Metal
+import Foundation
+
+/// Owns the MTLDevice, dual command queues (120Hz display queue + async compute bake queue),
+/// and precompiled Metal 3 render/compute pipeline states from `default.metallib`.
+public final class MetalContext {
+    public let device: MTLDevice
+    public let displayQueue: MTLCommandQueue
+    public let computeBakeQueue: MTLCommandQueue
+    public let library: MTLLibrary
+
+    // Render pipelines (single-pass frame compositor)
+    public let paperBackdropPipeline: MTLRenderPipelineState
+    public let tileQuadPipeline: MTLRenderPipelineState
+    public let liveStrokePipeline: MTLRenderPipelineState
+    public let hoverReticlePipeline: MTLRenderPipelineState
+
+    // Compute pipelines (Vello-inspired 3-stage analytical vector rasterizer)
+    public let pathFlattenPipeline: MTLComputePipelineState
+    public let tileBinningPipeline: MTLComputePipelineState
+    public let fineRasterAAPipeline: MTLComputePipelineState
+
+    public let linearSampler: MTLSamplerState
+
+    public init?(pixelFormat: MTLPixelFormat = .bgra8Unorm) {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let displayQueue = device.makeCommandQueue(),
+              let computeBakeQueue = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary() else {
+            return nil
+        }
+
+        self.device = device
+        self.displayQueue = displayQueue
+        self.computeBakeQueue = computeBakeQueue
+        self.library = library
+
+        let samplerDesc = MTLSamplerDescriptor()
+        samplerDesc.minFilter = .linear
+        samplerDesc.magFilter = .linear
+        samplerDesc.sAddressMode = .clampToEdge
+        samplerDesc.tAddressMode = .clampToEdge
+        guard let sampler = device.makeSamplerState(descriptor: samplerDesc) else {
+            return nil
+        }
+        self.linearSampler = sampler
+
+        do {
+            self.paperBackdropPipeline = try Self.makePipeline(
+                device: device, library: library,
+                vertex: "paper_backdrop_vs", fragment: "paper_backdrop_fs",
+                pixelFormat: pixelFormat, blending: false
+            )
+            self.tileQuadPipeline = try Self.makePipeline(
+                device: device, library: library,
+                vertex: "tile_quad_vs", fragment: "tile_quad_fs",
+                pixelFormat: pixelFormat, blending: true
+            )
+            self.liveStrokePipeline = try Self.makePipeline(
+                device: device, library: library,
+                vertex: "live_stroke_vs", fragment: "live_stroke_fs",
+                pixelFormat: pixelFormat, blending: true
+            )
+            self.hoverReticlePipeline = try Self.makePipeline(
+                device: device, library: library,
+                vertex: "hover_reticle_vs", fragment: "hover_reticle_fs",
+                pixelFormat: pixelFormat, blending: true
+            )
+
+            guard let flattenFn = library.makeFunction(name: "path_flatten_cs"),
+                  let binFn = library.makeFunction(name: "tile_binning_cs"),
+                  let fineFn = library.makeFunction(name: "fine_raster_aa_cs") else {
+                return nil
+            }
+            self.pathFlattenPipeline = try device.makeComputePipelineState(function: flattenFn)
+            self.tileBinningPipeline = try device.makeComputePipelineState(function: binFn)
+            self.fineRasterAAPipeline = try device.makeComputePipelineState(function: fineFn)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func makePipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        vertex: String,
+        fragment: String,
+        pixelFormat: MTLPixelFormat,
+        blending: Bool
+    ) throws -> MTLRenderPipelineState {
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = library.makeFunction(name: vertex)
+        desc.fragmentFunction = library.makeFunction(name: fragment)
+        let att = desc.colorAttachments[0]!
+        att.pixelFormat = pixelFormat
+        if blending {
+            // Premultiplied alpha blending (SrcOver)
+            att.isBlendingEnabled = true
+            att.rgbBlendOperation = .add
+            att.alphaBlendOperation = .add
+            att.sourceRGBBlendFactor = .one
+            att.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            att.sourceAlphaBlendFactor = .one
+            att.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        return try device.makeRenderPipelineState(descriptor: desc)
+    }
+}

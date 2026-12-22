@@ -1,0 +1,73 @@
+import Foundation
+import CoreGraphics
+
+/// Evaluates pan, pinch-zoom, and inertia spring physics inside the `CADisplayLink`
+/// callback BEFORE `nextDrawable()`, guaranteeing zero UIScrollView/CA frame drift.
+public final class ViewportPhysicsController {
+    public var offset: CGPoint = CGPoint(x: 40, y: 40)
+    public var scale: CGFloat = 1.0
+    public let minScale: CGFloat = 0.35
+    public let maxScale: CGFloat = 8.0
+
+    private var velocity: CGPoint = .zero
+    private var lastViewportSize: CGSize = .zero
+
+    public init() {}
+
+    public func fitPageWidth(viewportSize: CGSize, pageSize: CGSize = CGSize(width: 1190, height: 1684)) {
+        guard viewportSize.width > 0 else { return }
+        lastViewportSize = viewportSize
+        let margin: CGFloat = 48.0
+        let fitScale = max(minScale, min(maxScale, (viewportSize.width - margin * 2) / pageSize.width))
+        scale = fitScale
+        offset = CGPoint(
+            x: (viewportSize.width - pageSize.width * fitScale) * 0.5,
+            y: 36.0
+        )
+        velocity = .zero
+    }
+
+    public func screenToWorld(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x - offset.x) / max(scale, 0.001), y: (p.y - offset.y) / max(scale, 0.001))
+    }
+
+    public func pan(delta: CGPoint) {
+        offset.x += delta.x
+        offset.y += delta.y
+        velocity = .zero
+    }
+
+    public func zoom(factor: CGFloat, anchorScreen: CGPoint) {
+        let oldScale = scale
+        let newScale = max(minScale, min(maxScale, oldScale * factor))
+        guard newScale != oldScale else { return }
+        let ratio = newScale / oldScale
+        offset.x = anchorScreen.x - (anchorScreen.x - offset.x) * ratio
+        offset.y = anchorScreen.y - (anchorScreen.y - offset.y) * ratio
+        scale = newScale
+        velocity = .zero
+    }
+
+    public func beginInertia(velocityPerSec: CGPoint) {
+        velocity = velocityPerSec
+    }
+
+    /// Steps inertia decay for `dt` seconds. Returns `true` if camera is still moving.
+    public func step(dt: CFTimeInterval) -> Bool {
+        let speed = hypot(velocity.x, velocity.y)
+        guard speed > 4.0 else {
+            velocity = .zero
+            return false
+        }
+        offset.x += velocity.x * CGFloat(dt)
+        offset.y += velocity.y * CGFloat(dt)
+        let decay = pow(0.06, dt) // silky ProMotion exponential friction
+        velocity.x *= CGFloat(decay)
+        velocity.y *= CGFloat(decay)
+        return true
+    }
+
+    public func resetZoom(viewportSize: CGSize) {
+        fitPageWidth(viewportSize: viewportSize)
+    }
+}

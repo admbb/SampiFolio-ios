@@ -1,0 +1,83 @@
+name: SampiFolio iPadOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-and-architecture:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+      - name: Format check
+        run: cargo fmt --manifest-path rust-core/Cargo.toml --all -- --check
+      - name: Clippy strict check
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Rust unit tests (locked)
+        run: cargo test --manifest-path rust-core/Cargo.toml --workspace --locked
+      - name: Architecture & docs navigation gate
+        run: bash scripts/check-architecture.sh
+
+  ios-sim-and-metal:
+    if: github.server_url == 'https://github.com'
+    runs-on: macos-15
+    needs: rust-and-architecture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+      - name: Build Rust XCFramework (iOS Simulator)
+        run: bash scripts/build-rust-ios.sh --sim-only
+      - name: Compile Metal 3 shaders standalone (MSL 3.0 / iPadOS 16.0+)
+        run: |
+          set -euo pipefail
+          OUT="$(mktemp -d)"
+          for f in ios-app/Modules/SFMetalRenderer/Shaders/*.metal; do
+            base="$(basename "$f" .metal)"
+            echo "Compiling $f ..."
+            xcrun -sdk iphoneos metal -c -std=metal3.0 -mios-version-min=16.0 \
+              -I ios-app/Modules/CSampiFolioCore/include \
+              "$f" -o "$OUT/$base.air"
+          done
+          xcrun -sdk iphoneos metallib "$OUT"/*.air -o "$OUT/default.metallib"
+          ls -lh "$OUT/default.metallib"
+      - name: Install XcodeGen & generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build & test on iPad Simulator
+        run: |
+          set -euo pipefail
+          DEST_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          for rt, devs in sorted(data.items(), reverse=True):
+              if "iOS" not in rt:
+                  continue
+              for d in devs:
+                  if "iPad" in d["name"]:
+                      print(d["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Using iPad Simulator UDID: $DEST_ID"
+          xcodebuild test \
+            -project SampiFolio.xcodeproj \
+            -scheme SampiFolioApp \
+            -destination "platform=iOS Simulator,id=$DEST_ID" \
+            CODE_SIGNING_ALLOWED=NO

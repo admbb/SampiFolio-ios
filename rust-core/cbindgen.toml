@@ -1,0 +1,25 @@
+language = "C"
+header = "/* Generated / verified C-ABI header for SampiFolioCore (iPadOS 16.0+) */"
+include_guard = "SAMPIFOLIO_CORE_H"
+pragma_once = true
+no_includes = false
+sys_includes = ["stdint.h", "stdbool.h", "stddef.h"]
+
+[export]
+include = [
+    "SFRawInputSample",
+    "SFEngineConfig",
+    "SFSharedBuffers",
+    "SFFrameRequest",
+    "SFFrameOutput",
+    "SFGpuCameraUniform",
+    "SFLiveStrokeVertex",
+    "SFGpuCubicSegment",
+    "SFGpuStyleRecord",
+    "SFGpuTileDescriptor",
+    "SFGpuDrawQuad",
+    "SFGpuPaperUniform",
+    "SFGpuComputeConfig",
+    "SFBytesResult",
+    "SFStringResult",
+]
