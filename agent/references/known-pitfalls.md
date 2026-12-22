@@ -10,3 +10,4 @@
 8. **荧光笔自交变深**：普通 Alpha 混合在笔迹折返自交处会叠加变暗。Layer A 和 Layer B 都需使用 max/clamp 覆盖率或独立离屏笔划层合成。
 9. **WAL 恢复必须按 `page_id` 分组**：严禁把 CRDT 记录全部塞进 `current_page_mut()`，否则多页笔记崩溃恢复或合并后会塌缩成一页（见 `sf-ffi` `rebuild_pages_from_crdt`）。
 10. **Metal 完成回调跨线程竞态与 `CADisplayLink` 循环引用**：`sf_engine_mark_tile_ready` 必须派回主线程并在 `tearDown()` 中先 `invalidate()` 调度器与 DisplayLink；`CADisplayLink` 必须经弱引用 Proxy 持有视图，禁止直接强引用 `self`。
+11. **XcodeGen `framework.static` 默认误 embed**：`project.yml` 中引用 `type: framework.static` 目标若不显式加 `embed: false`，XcodeGen 会将其拷贝进 `App.app/Frameworks/`，若缺少 `Info.plist` 会导致安装失败（`"Info.plist missing"`）。静态库依赖必须统一设 `embed: false` 并开启 `GENERATE_INFOPLIST_FILE: YES`。
