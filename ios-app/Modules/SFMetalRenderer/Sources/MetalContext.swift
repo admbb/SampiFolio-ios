@@ -1,9 +1,13 @@
 import Metal
 import Foundation
+import os
 
 /// Owns the MTLDevice, dual command queues (120Hz display queue + async compute bake queue),
 /// and precompiled Metal 3 render/compute pipeline states from `default.metallib`.
 public final class MetalContext {
+    private static let logger = Logger(subsystem: "com.sampifolio.ipad", category: "MetalContext")
+    public private(set) static var lastInitError: String?
+
     public let device: MTLDevice
     public let displayQueue: MTLCommandQueue
     public let computeBakeQueue: MTLCommandQueue
@@ -23,10 +27,18 @@ public final class MetalContext {
     public let linearSampler: MTLSamplerState
 
     public init?(pixelFormat: MTLPixelFormat = .bgra8Unorm) {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let displayQueue = device.makeCommandQueue(),
-              let computeBakeQueue = device.makeCommandQueue(),
-              let library = device.makeDefaultLibrary() else {
+        Self.lastInitError = nil
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            Self.recordError("MTLCreateSystemDefaultDevice() returned nil")
+            return nil
+        }
+        guard let displayQueue = device.makeCommandQueue(),
+              let computeBakeQueue = device.makeCommandQueue() else {
+            Self.recordError("Failed to create Metal command queues")
+            return nil
+        }
+        guard let library = device.makeDefaultLibrary() else {
+            Self.recordError("Failed to load default.metallib")
             return nil
         }
 
@@ -41,6 +53,7 @@ public final class MetalContext {
         samplerDesc.sAddressMode = .clampToEdge
         samplerDesc.tAddressMode = .clampToEdge
         guard let sampler = device.makeSamplerState(descriptor: samplerDesc) else {
+            Self.recordError("Failed to create linear sampler state")
             return nil
         }
         self.linearSampler = sampler
@@ -70,14 +83,21 @@ public final class MetalContext {
             guard let flattenFn = library.makeFunction(name: "path_flatten_cs"),
                   let binFn = library.makeFunction(name: "tile_binning_cs"),
                   let fineFn = library.makeFunction(name: "fine_raster_aa_cs") else {
+                Self.recordError("Missing compute shader entry point in default.metallib")
                 return nil
             }
             self.pathFlattenPipeline = try device.makeComputePipelineState(function: flattenFn)
             self.tileBinningPipeline = try device.makeComputePipelineState(function: binFn)
             self.fineRasterAAPipeline = try device.makeComputePipelineState(function: fineFn)
         } catch {
+            Self.recordError("Metal pipeline creation failed: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    private static func recordError(_ message: String) {
+        lastInitError = message
+        logger.error("\(message, privacy: .public)")
     }
 
     private static func makePipeline(
@@ -94,7 +114,6 @@ public final class MetalContext {
         let att = desc.colorAttachments[0]!
         att.pixelFormat = pixelFormat
         if blending {
-            // Premultiplied alpha blending (SrcOver)
             att.isBlendingEnabled = true
             att.rgbBlendOperation = .add
             att.alphaBlendOperation = .add

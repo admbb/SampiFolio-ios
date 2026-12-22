@@ -17,7 +17,7 @@ public final class FrameCompositor {
 
     private let frameSemaphore = DispatchSemaphore(value: UnifiedBufferPool.inFlightFrames)
     private var frameIndex = 0
-    private var visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: 128)
+    private var visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: 512)
     public var formulas: [SFFormulaItem] = []
     public var hasPDF = false
 
@@ -45,7 +45,10 @@ public final class FrameCompositor {
         timestampNs: UInt64,
         onAsyncTileReady: @escaping () -> Void
     ) -> Bool {
-        _ = frameSemaphore.wait(timeout: .now() + .milliseconds(16))
+        // M7 fix: honor semaphore timeout instead of encoding past the triple-buffer limit.
+        guard frameSemaphore.wait(timeout: .now() + .milliseconds(16)) == .success else {
+            return true
+        }
         let slotIdx = frameIndex % UnifiedBufferPool.inFlightFrames
         frameIndex &+= 1
 
@@ -152,12 +155,24 @@ public final class FrameCompositor {
             }
         }
 
-        let tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
+        var tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
             sf_engine_collect_visible_tiles(
                 engine, pageIndex, SF_LAYER_STATIC_INK,
                 minX, minY, maxX, maxY, output.target_lod,
                 buf.baseAddress, UInt32(buf.count)
             )
+        }
+        // M8 fix: dynamically grow scratch buffer if a huge low-LOD viewport fills it.
+        if Int(tileCount) >= visibleTileScratch.count && visibleTileScratch.count < 2048 {
+            let newCap = min(2048, visibleTileScratch.count * 2)
+            visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: newCap)
+            tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
+                sf_engine_collect_visible_tiles(
+                    engine, pageIndex, SF_LAYER_STATIC_INK,
+                    minX, minY, maxX, maxY, output.target_lod,
+                    buf.baseAddress, UInt32(buf.count)
+                )
+            }
         }
         for i in 0..<Int(tileCount) {
             let td = visibleTileScratch[i]

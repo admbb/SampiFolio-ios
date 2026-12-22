@@ -160,6 +160,7 @@ typedef struct SFBakeBatchOutput {
     uint32_t page_index;
     int32_t tile_x;
     int32_t tile_y;
+    uint32_t truncated_cubics;
     uint8_t has_work;
     uint8_t _pad[3];
 } SFBakeBatchOutput;

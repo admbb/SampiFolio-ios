@@ -76,6 +76,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     }
 
     deinit {
+        // C2 & H4 teardown order: stop CADisplayLink and async Metal bake callbacks
+        // BEFORE flushing and destroying the Rust engine handle.
+        canvasView?.tearDown()
         if let engine = engine {
             _ = sf_wal_flush(engine)
             sf_engine_destroy(engine)

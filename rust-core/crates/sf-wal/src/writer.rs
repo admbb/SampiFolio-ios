@@ -1,4 +1,5 @@
-//! Non-blocking background WAL writer thread performing batched sequential appends.
+//! Non-blocking background WAL writer thread performing batched sequential appends
+//! with sticky error reporting so silent data loss cannot happen (H1 fix).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -38,7 +39,8 @@ impl AsyncWalWriter {
             let hdr_bytes = header.encode();
             file.write_all(&hdr_bytes)
                 .map_err(|e| format!("write WAL header failed: {e}"))?;
-            let _ = file.sync_data();
+            file.sync_data()
+                .map_err(|e| format!("sync WAL header failed: {e}"))?;
         }
 
         let (tx, rx) = mpsc::channel::<WriterMsg>();
@@ -46,35 +48,50 @@ impl AsyncWalWriter {
             .name("sf-wal-writer".into())
             .spawn(move || {
                 let mut batch = Vec::with_capacity(16 * 1024);
+                let mut last_err: Option<String> = None;
+
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         WriterMsg::Append(rec) => {
                             batch.extend_from_slice(&rec.encode_frame());
-                            // Coalesce immediately available queued ops into one write syscall.
+                            // Coalesce immediately available appends into one write syscall.
                             while let Ok(extra) = rx.try_recv() {
                                 match extra {
                                     WriterMsg::Append(r) => {
                                         batch.extend_from_slice(&r.encode_frame());
                                     }
                                     WriterMsg::Flush(ack) => {
-                                        let res = write_and_sync(&mut file, &mut batch);
+                                        let res = flush_with_sticky_err(
+                                            &mut file,
+                                            &mut batch,
+                                            &mut last_err,
+                                        );
                                         let _ = ack.send(res);
+                                        break;
                                     }
                                     WriterMsg::Shutdown => {
-                                        let _ = write_and_sync(&mut file, &mut batch);
+                                        let _ = flush_with_sticky_err(
+                                            &mut file,
+                                            &mut batch,
+                                            &mut last_err,
+                                        );
                                         return;
                                     }
                                 }
                             }
-                            let _ = file.write_all(&batch);
-                            batch.clear();
+                            if !batch.is_empty() {
+                                if let Err(e) = file.write_all(&batch) {
+                                    last_err = Some(format!("WAL write failed: {e}"));
+                                }
+                                batch.clear();
+                            }
                         }
                         WriterMsg::Flush(ack) => {
-                            let res = write_and_sync(&mut file, &mut batch);
+                            let res = flush_with_sticky_err(&mut file, &mut batch, &mut last_err);
                             let _ = ack.send(res);
                         }
                         WriterMsg::Shutdown => {
-                            let _ = write_and_sync(&mut file, &mut batch);
+                            let _ = flush_with_sticky_err(&mut file, &mut batch, &mut last_err);
                             return;
                         }
                     }
@@ -93,10 +110,10 @@ impl AsyncWalWriter {
     pub fn append_async(&self, record: WalRecord) -> Result<(), String> {
         self.tx
             .send(WriterMsg::Append(record))
-            .map_err(|_| "WAL writer channel closed".into())
+            .map_err(|_| String::from("WAL writer channel closed"))
     }
 
-    /// Flushes and fsyncs all previously enqueued records.
+    /// Flushes and fsyncs all previously enqueued records, surfacing any earlier write error.
     pub fn flush(&self) -> Result<(), String> {
         let (ack_tx, ack_rx) = mpsc::channel();
         self.tx
@@ -117,12 +134,22 @@ impl Drop for AsyncWalWriter {
     }
 }
 
-fn write_and_sync(file: &mut File, batch: &mut Vec<u8>) -> Result<(), String> {
+fn flush_with_sticky_err(
+    file: &mut File,
+    batch: &mut Vec<u8>,
+    last_err: &mut Option<String>,
+) -> Result<(), String> {
     if !batch.is_empty() {
-        file.write_all(batch)
-            .map_err(|e| format!("WAL write failed: {e}"))?;
+        if let Err(e) = file.write_all(batch) {
+            *last_err = Some(format!("WAL write failed: {e}"));
+        }
         batch.clear();
     }
-    file.sync_data()
-        .map_err(|e| format!("WAL sync_data failed: {e}"))
+    if let Err(e) = file.sync_data() {
+        *last_err = Some(format!("WAL sync_data failed: {e}"));
+    }
+    match last_err.take() {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }

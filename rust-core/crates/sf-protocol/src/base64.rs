@@ -1,4 +1,4 @@
-//! Pure-std RFC 4648 Base64 codec (zero external dependencies).
+//! Pure-std RFC 4648 Base64 codec supporting both standard (`+/`) and URL-safe (`-_`, padded or unpadded).
 
 const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -30,19 +30,23 @@ fn val(c: u8) -> Option<u8> {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
         b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
         _ => None,
     }
 }
 
 pub fn decode(input: &str) -> Result<Vec<u8>, String> {
-    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.is_empty() {
         return Ok(Vec::new());
     }
-    if !clean.len().is_multiple_of(4) {
+    // Accept unpadded URL-safe Base64 inputs cleanly (L8 fix).
+    let rem = clean.len() % 4;
+    if rem == 1 {
         return Err("invalid base64 length".into());
+    } else if rem > 0 {
+        clean.resize(clean.len() + (4 - rem), b'=');
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
     for chunk in clean.as_chunks::<4>().0 {
@@ -75,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_round_trip() {
+    fn base64_round_trip_and_urlsafe() {
         for sample in [
             b"".as_slice(),
             b"f",
@@ -87,5 +91,8 @@ mod tests {
             let enc = encode(sample);
             assert_eq!(decode(&enc).unwrap(), sample);
         }
+        assert_eq!(decode("-_8").unwrap(), vec![0xfb, 0xff]);
+        assert_eq!(decode("-_8=").unwrap(), vec![0xfb, 0xff]);
+        assert!(decode("a").is_err());
     }
 }

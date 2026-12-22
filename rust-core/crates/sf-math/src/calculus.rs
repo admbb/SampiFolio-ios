@@ -25,7 +25,7 @@ pub(super) fn outer_derivative(f: &str, u: &Expr) -> Expr {
         "sinh" => call("cosh"),
         "cosh" => call("sinh"),
         "tanh" => inv(square(call("cosh"))),
-        _ => unreachable!(),
+        _ => Num(0.),
     }
 }
 

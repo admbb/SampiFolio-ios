@@ -214,4 +214,18 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn crafted_oversized_stroke_point_count_is_rejected() {
+        let mut payload = vec![0u8; 8]; // timestamp
+        payload.extend_from_slice(&1u16.to_le_bytes()); // id len
+        payload.push(b'x'); // id
+        payload.extend_from_slice(&[0, 0, 255, 0]); // tool/nib/alpha/flags
+        payload.extend_from_slice(&0u32.to_le_bytes()); // color
+        payload.extend_from_slice(&1.0f32.to_le_bytes()); // width
+        payload.extend_from_slice(&0i32.to_le_bytes()); // layer
+                                                        // varint encoding of 200_000 (> MAX_POINTS_PER_STROKE = 100_000)
+        payload.extend_from_slice(&[0xc0, 0x9a, 0x0c]);
+        assert!(decode_stroke_payload(&payload).is_err());
+    }
 }

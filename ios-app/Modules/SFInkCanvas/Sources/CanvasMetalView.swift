@@ -5,6 +5,19 @@ import SFModel
 import SFMetalRenderer
 import CSampiFolioCore
 
+/// Weak proxy preventing `CADisplayLink` from creating a retain cycle with `CanvasMetalView` (H4 fix).
+private final class DisplayLinkProxy: NSObject {
+    weak var target: CanvasMetalView?
+
+    init(target: CanvasMetalView) {
+        self.target = target
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        target?.handleDisplayLinkTick(link)
+    }
+}
+
 /// Pure UIKit + `CAMetalLayer` main stage host (ZERO SwiftUI, ZERO `MTKView`, ZERO `UIScrollView`).
 /// - Captures 240Hz coalesced, predicted, and estimated-update Apple Pencil samples
 ///   directly into the Rust lock-free SPSC ring buffer (`sf_input_push_sample`).
@@ -62,7 +75,26 @@ public final class CanvasMetalView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     deinit {
+        tearDown()
+    }
+
+    /// Deterministically invalidates CADisplayLink and async bake callbacks before engine destruction.
+    public func tearDown() {
         displayLink?.invalidate()
+        displayLink = nil
+        compositor.bakeScheduler.invalidate()
+    }
+
+    public override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            displayLink?.isPaused = true
+        } else {
+            if displayLink == nil {
+                setupDisplayLink()
+            }
+            wakeDisplayLink()
+        }
     }
 
     public override func layoutSubviews() {
@@ -164,13 +196,15 @@ public final class CanvasMetalView: UIView {
     }
 
     private func setupDisplayLink() {
-        let link = CADisplayLink(target: self, selector: #selector(onDisplayLinkTick(_:)))
+        displayLink?.invalidate()
+        let proxy = DisplayLinkProxy(target: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         self.displayLink = link
     }
 
-    @objc private func onDisplayLinkTick(_ link: CADisplayLink) {
+    fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
         guard bounds.width > 0 && bounds.height > 0 else { return }
         let now = link.timestamp
         let dt = lastFrameTime == 0 ? (1.0 / 120.0) : min(0.05, now - lastFrameTime)

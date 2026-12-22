@@ -1,4 +1,5 @@
-//! Crash-safe sequential `.sfwal` reader with automatic torn-tail truncation recovery.
+//! Crash-safe sequential `.sfwal` reader with automatic torn-tail truncation
+//! and explicit mid-file corruption reporting (M4 fix).
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,10 +15,12 @@ pub struct RecoveryReport {
     pub records: Vec<WalRecord>,
     pub valid_bytes: u64,
     pub truncated_tail_bytes: u64,
+    pub corrupted_offset: Option<u64>,
+    pub corrupted_reason: Option<String>,
     pub max_clock: u64,
 }
 
-/// Reads all valid records from `path`, gracefully ignoring & optionally truncating a torn tail.
+/// Reads all valid records from `path`, gracefully handling & optionally truncating a torn tail.
 pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryReport, String> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -38,32 +41,48 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
     let mut offset = WAL_HEADER_SIZE as u64;
     let mut records = Vec::new();
     let mut max_clock = header.base_clock;
+    let mut corrupted_offset = None;
+    let mut corrupted_reason = None;
     let mut prefix = [0u8; 8];
 
     while offset + 8 <= file_len {
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| format!("seek failed: {e}"))?;
         if file.read_exact(&mut prefix).is_err() {
+            corrupted_offset = Some(offset);
+            corrupted_reason = Some("short frame prefix read".into());
             break;
         }
         let frame_len = u32::from_le_bytes(prefix[0..4].try_into().unwrap()) as usize;
         let expected_crc = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
         if !(OP_HEADER_SIZE..=MAX_FRAME_LEN).contains(&frame_len) {
+            corrupted_offset = Some(offset);
+            corrupted_reason = Some(format!("invalid frame length {frame_len}"));
             break;
         }
         if offset + 8 + frame_len as u64 > file_len {
+            corrupted_offset = Some(offset);
+            corrupted_reason = Some("truncated trailing frame".into());
             break;
         }
         let mut body = vec![0u8; frame_len];
         if file.read_exact(&mut body).is_err() {
+            corrupted_offset = Some(offset);
+            corrupted_reason = Some("short frame body read".into());
             break;
         }
         if crc32c(&body) != expected_crc {
+            corrupted_offset = Some(offset);
+            corrupted_reason = Some("frame CRC32C mismatch".into());
             break;
         }
         let op_hdr = match OpHeader::decode(&body[..OP_HEADER_SIZE]) {
             Ok(h) => h,
-            Err(_) => break,
+            Err(e) => {
+                corrupted_offset = Some(offset);
+                corrupted_reason = Some(e);
+                break;
+            }
         };
         if op_hdr.op_id.clock > max_clock {
             max_clock = op_hdr.op_id.clock;
@@ -73,6 +92,11 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
             payload: body[OP_HEADER_SIZE..].to_vec(),
         });
         offset += 8 + frame_len as u64;
+    }
+
+    if offset < file_len && corrupted_offset.is_none() {
+        corrupted_offset = Some(offset);
+        corrupted_reason = Some("incomplete trailing header bytes".into());
     }
 
     let truncated_tail_bytes = file_len.saturating_sub(offset);
@@ -87,6 +111,8 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
         records,
         valid_bytes: offset,
         truncated_tail_bytes,
+        corrupted_offset,
+        corrupted_reason,
         max_clock,
     })
 }

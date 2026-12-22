@@ -14,6 +14,7 @@ use crate::paper_gen::generate_paper_segments;
 pub struct EncodedScene {
     pub cubics: Vec<GpuCubicSegment>,
     pub styles: Vec<GpuStyleRecord>,
+    pub truncated_cubics: usize,
 }
 
 /// Encodes paper rules and intersecting strokes for a single 512×512 tile bake pass.
@@ -27,6 +28,7 @@ pub fn encode_tile_scene(
 ) -> EncodedScene {
     let mut cubics = Vec::with_capacity(256);
     let mut styles = Vec::with_capacity(strokes.len() + 2);
+    let mut truncated_cubics = 0usize;
 
     let (_, _, rule_argb, _) = theme.colors_argb();
     let mut rule_rgba = argb_to_rgba_f32(rule_argb);
@@ -106,6 +108,8 @@ pub fn encode_tile_scene(
                     style_index,
                     flags,
                 });
+            } else {
+                truncated_cubics += 1;
             }
             continue;
         }
@@ -113,6 +117,7 @@ pub fn encode_tile_scene(
         // Catmull-Rom -> Cubic Bézier conversion for smooth analytical GPU tessellation.
         for i in 0..(pts.len() - 1) {
             if cubics.len() >= max_cubics {
+                truncated_cubics += (pts.len() - 1) - i;
                 break;
             }
             let p0 = if i > 0 { pts[i - 1] } else { pts[i] };
@@ -141,7 +146,11 @@ pub fn encode_tile_scene(
         }
     }
 
-    EncodedScene { cubics, styles }
+    EncodedScene {
+        cubics,
+        styles,
+        truncated_cubics,
+    }
 }
 
 /// Zero-copy writes encoded cubic segments and styles into caller-provided shared MTLBuffer pointers.

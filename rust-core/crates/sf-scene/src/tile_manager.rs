@@ -103,6 +103,7 @@ impl SparseTileManager {
     }
 
     /// Ensures a physical slot exists for `key`, evicting the LRU entry when full.
+    /// Loops over stale LRU entries so two live tiles can never alias the same slot (L9 fix).
     pub fn acquire_slot(&mut self, key: TileKey) -> TileSlot {
         if let Some(slot) = self.entries.get_mut(&key) {
             slot.last_used_frame = self.frame_counter;
@@ -112,11 +113,24 @@ impl SparseTileManager {
             let s = self.next_free_slot;
             self.next_free_slot += 1;
             s
-        } else if let Some(evict_key) = self.lru.pop_front() {
-            let old = self.entries.remove(&evict_key);
-            old.map(|s| s.slot_index).unwrap_or(0)
         } else {
-            0
+            let mut evicted = None;
+            while let Some(evict_key) = self.lru.pop_front() {
+                if let Some(old) = self.entries.remove(&evict_key) {
+                    evicted = Some(old.slot_index);
+                    break;
+                }
+            }
+            if let Some(s) = evicted {
+                s
+            } else {
+                // Fallback if entries and LRU ever desynced: pick first unused slot deterministically.
+                let used: std::collections::HashSet<u32> =
+                    self.entries.values().map(|s| s.slot_index).collect();
+                (0..self.capacity)
+                    .find(|s| !used.contains(s))
+                    .unwrap_or(self.capacity - 1)
+            }
         };
         let slot = TileSlot {
             slot_index,
@@ -163,6 +177,27 @@ impl SparseTileManager {
         None
     }
 
+    /// Safely converts a world-space rect into clamped integer tile coords (L10 fix).
+    fn tile_coord_bounds(world_rect: [f32; 4], ext: f32) -> Option<(i32, i32, i32, i32)> {
+        if !ext.is_finite()
+            || ext <= 0.0
+            || !world_rect.iter().all(|v| v.is_finite())
+            || world_rect[2] < world_rect[0]
+            || world_rect[3] < world_rect[1]
+        {
+            return None;
+        }
+        const MAX_COORD: f32 = 10_000.0;
+        let x0 = (world_rect[0] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
+        let y0 = (world_rect[1] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
+        let x1 = (world_rect[2] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
+        let y1 = (world_rect[3] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
+        if x1 < x0 || y1 < y0 {
+            return None;
+        }
+        Some((x0, y0, x1, y1))
+    }
+
     /// Computes all visible tile keys for the viewport world rect `[min_x, min_y, max_x, max_y]`.
     pub fn visible_tiles(
         &self,
@@ -172,10 +207,9 @@ impl SparseTileManager {
         lod_level: i32,
     ) -> Vec<TileKey> {
         let ext = TileKey::world_extent(lod_level);
-        let x0 = (world_rect[0] / ext).floor() as i32;
-        let y0 = (world_rect[1] / ext).floor() as i32;
-        let x1 = (world_rect[2] / ext).floor() as i32;
-        let y1 = (world_rect[3] / ext).floor() as i32;
+        let Some((x0, y0, x1, y1)) = Self::tile_coord_bounds(world_rect, ext) else {
+            return Vec::new();
+        };
 
         let mut out = Vec::new();
         for ty in y0..=y1 {
@@ -196,10 +230,9 @@ impl SparseTileManager {
     pub fn invalidate_world_rect(&mut self, page_index: u32, world_aabb: [f32; 4]) {
         for lod in MIN_LOD..=MAX_LOD {
             let ext = TileKey::world_extent(lod);
-            let x0 = (world_aabb[0] / ext).floor() as i32;
-            let y0 = (world_aabb[1] / ext).floor() as i32;
-            let x1 = (world_aabb[2] / ext).floor() as i32;
-            let y1 = (world_aabb[3] / ext).floor() as i32;
+            let Some((x0, y0, x1, y1)) = Self::tile_coord_bounds(world_aabb, ext) else {
+                return;
+            };
             for ty in y0..=y1 {
                 for tx in x0..=x1 {
                     let key = TileKey {
@@ -277,5 +310,19 @@ mod tests {
         assert_eq!(select_lod(1.0), 0);
         assert_eq!(select_lod(2.0), 1);
         assert_eq!(select_lod(16.0), 3);
+    }
+
+    #[test]
+    fn nan_and_extreme_rects_are_safe() {
+        let mgr = SparseTileManager::new(16);
+        assert!(mgr
+            .visible_tiles(0, LAYER_STATIC_INK, [f32::NAN, 0.0, 100.0, 100.0], 0)
+            .is_empty());
+        assert!(mgr
+            .visible_tiles(0, LAYER_STATIC_INK, [f32::NEG_INFINITY, 0.0, 10.0, 10.0], 0)
+            .is_empty());
+        assert!(mgr
+            .visible_tiles(0, LAYER_STATIC_INK, [200.0, 0.0, 100.0, 100.0], 0)
+            .is_empty());
     }
 }

@@ -122,10 +122,17 @@ fn write_escaped_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
+pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_JSON_NODES: usize = 500_000;
+
 pub fn parse(input: &str) -> Result<JsonValue, String> {
+    if input.len() > MAX_JSON_BYTES {
+        return Err("JSON payload exceeds maximum allowed size".into());
+    }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        node_count: 0,
     };
     let val = parser.parse_value(0)?;
     parser.skip_ws();
@@ -140,6 +147,7 @@ const MAX_DEPTH: usize = 64;
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    node_count: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -169,6 +177,10 @@ impl<'a> Parser<'a> {
     fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
         if depth > MAX_DEPTH {
             return Err("JSON nesting depth exceeded".into());
+        }
+        self.node_count += 1;
+        if self.node_count > MAX_JSON_NODES {
+            return Err("JSON node limit exceeded".into());
         }
         self.skip_ws();
         match self.peek().ok_or("unexpected EOF")? {
@@ -239,6 +251,11 @@ impl<'a> Parser<'a> {
                         }
                         _ => return Err("invalid escape sequence".into()),
                     }
+                }
+                c if c < 0x20 => {
+                    return Err(format!(
+                        "unescaped control character 0x{c:02x} in JSON string"
+                    ));
                 }
                 c if c < 0x80 => out.push(c as char),
                 _ => {
@@ -368,5 +385,12 @@ mod tests {
         assert_eq!(v.get("ok").unwrap().as_bool(), Some(true));
         let re = parse(&v.to_json_string()).unwrap();
         assert_eq!(v, re);
+    }
+
+    #[test]
+    fn json_rejects_unescaped_control_char() {
+        assert!(parse("\"bad\nline\"").is_err());
+        assert!(parse("\"bad\x07bell\"").is_err());
+        assert!(parse("\"good\\nline\"").is_ok());
     }
 }

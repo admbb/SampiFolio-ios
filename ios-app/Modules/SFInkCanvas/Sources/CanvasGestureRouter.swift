@@ -1,6 +1,8 @@
 import UIKit
 
 /// Strict Apple Pencil vs finger input separation + palm rejection + 2/3-finger gestures.
+/// M9 fix: only 2-finger pan and pinch recognize simultaneously; 2/3-finger tap undo/redo
+/// wait for pan to fail so quick pans do not misfire as undo/redo.
 public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
     public weak var canvasView: UIView?
     public var onPan: ((CGPoint) -> Void)?
@@ -9,6 +11,8 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
     public var onTwoFingerTapUndo: (() -> Void)?
     public var onThreeFingerTapRedo: (() -> Void)?
 
+    private var panGesture: UIPanGestureRecognizer?
+    private var pinchGesture: UIPinchGestureRecognizer?
     private var lastPanPoint: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1.0
 
@@ -27,12 +31,17 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         let undoTap = UITapGestureRecognizer(target: self, action: #selector(handleUndoTap))
         undoTap.numberOfTouchesRequired = 2
         undoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        undoTap.require(toFail: pan)
         undoTap.delegate = self
 
         let redoTap = UITapGestureRecognizer(target: self, action: #selector(handleRedoTap))
         redoTap.numberOfTouchesRequired = 3
         redoTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        redoTap.require(toFail: pan)
         redoTap.delegate = self
+
+        self.panGesture = pan
+        self.pinchGesture = pinch
 
         view.addGestureRecognizer(pan)
         view.addGestureRecognizer(pinch)
@@ -44,7 +53,10 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        true
+        let isPanPinchPair =
+            (gestureRecognizer === panGesture && otherGestureRecognizer === pinchGesture) ||
+            (gestureRecognizer === pinchGesture && otherGestureRecognizer === panGesture)
+        return isPanPinchPair
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {

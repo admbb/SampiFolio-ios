@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 use crate::json::{self, JsonValue};
 use crate::model::*;
 
+pub const MAX_MATHNOTE_PAGES: usize = 2_000;
+pub const MAX_STROKES_PER_PAGE: usize = 200_000;
+pub const MAX_POINTS_PER_STROKE: usize = 100_000;
+
 pub fn stroke_to_json(s: &InkStroke) -> JsonValue {
     let mut m = BTreeMap::new();
     m.insert("id".into(), JsonValue::String(s.id.clone()));
@@ -73,6 +77,9 @@ pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
     );
     let mut points = Vec::new();
     if let Some(arr) = v.get("points").and_then(|x| x.as_array()) {
+        if arr.len() > MAX_POINTS_PER_STROKE {
+            return Err("stroke point count exceeds limit".into());
+        }
         points.reserve(arr.len());
         for p in arr {
             points.push(StrokePoint::new(
@@ -237,6 +244,9 @@ pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
     };
     let mut strokes = Vec::new();
     if let Some(arr) = v.get("strokes").and_then(|x| x.as_array()) {
+        if arr.len() > MAX_STROKES_PER_PAGE {
+            return Err("page stroke count exceeds limit".into());
+        }
         for sv in arr {
             strokes.push(stroke_from_json(sv)?);
         }
@@ -343,6 +353,9 @@ pub fn import_mathnote_v2(raw: &str) -> Result<NotebookDoc, String> {
     let updated_at_ms = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
     let mut pages = Vec::new();
     if let Some(arr) = v.get("pages").and_then(|x| x.as_array()) {
+        if arr.len() > MAX_MATHNOTE_PAGES {
+            return Err("notebook page count exceeds limit".into());
+        }
         for pv in arr {
             pages.push(page_from_json(pv)?);
         }

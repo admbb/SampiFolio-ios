@@ -3,12 +3,19 @@ import CSampiFolioCore
 
 /// Dispatches the Vello-inspired 3-stage Metal 3 Compute vector pipeline
 /// (`path_flatten_cs` -> `tile_binning_cs` -> `fine_raster_aa_cs`) on the
-/// dedicated async compute queue, never stalling the 120Hz display queue.
+/// dedicated async compute queue.
+///
+/// Concurrency guarantee (C2 fix):
+/// - GPU compute work executes asynchronously on `computeBakeQueue`.
+/// - `sf_engine_mark_tile_ready` is ALWAYS marshaled back to `DispatchQueue.main.async`
+///   so `SFEngine::tile_manager` is accessed exclusively on the Main Thread alongside
+///   `sf_engine_step_frame`, eliminating cross-thread HashMap data races and teardown UAF.
 public final class ComputeBakeScheduler {
     private let context: MetalContext
     private let buffers: UnifiedBufferPool
     private let tilePool: SparseTilePool
     private var inFlight = false
+    private var isInvalidated = false
     private let lock = NSLock()
 
     public init(context: MetalContext, buffers: UnifiedBufferPool, tilePool: SparseTilePool) {
@@ -17,13 +24,20 @@ public final class ComputeBakeScheduler {
         self.tilePool = tilePool
     }
 
+    /// Marks the scheduler torn down so late GPU completion handlers never touch a destroyed engine.
+    public func invalidate() {
+        lock.lock()
+        isInvalidated = true
+        lock.unlock()
+    }
+
     /// Attempts to kick off one dirty tile bake if the compute queue is idle.
     public func scheduleIfIdle(
         engine: OpaquePointer,
         onTileReady: @escaping () -> Void
     ) {
         lock.lock()
-        guard !inFlight else {
+        guard !inFlight, !isInvalidated else {
             lock.unlock()
             return
         }
@@ -52,7 +66,6 @@ public final class ComputeBakeScheduler {
             rule_color: sf_float4_t(x: batch.rule_color.0, y: batch.rule_color.1, z: batch.rule_color.2, w: batch.rule_color.3)
         )
 
-        // Stage 1: Adaptive cubic Bézier flattening into local tile-pixel space.
         if batch.cubic_count > 0 {
             encoder.setComputePipelineState(context.pathFlattenPipeline)
             encoder.setBuffer(buffers.cubicBuffer, offset: 0, index: 0)
@@ -65,7 +78,6 @@ public final class ComputeBakeScheduler {
             encoder.dispatchThreads(grid, threadsPerThreadgroup: tg)
         }
 
-        // Stage 2: Sub-tile binning (32x32 grid of 16x16 pixel subtiles).
         encoder.memoryBarrier(scope: .buffers)
         encoder.setComputePipelineState(context.tileBinningPipeline)
         encoder.setBuffer(buffers.flatSegmentBuffer, offset: 0, index: 0)
@@ -76,7 +88,6 @@ public final class ComputeBakeScheduler {
         let binGrid = MTLSize(width: max(1, Int(batch.cubic_count) * 4), height: 1, depth: 1)
         encoder.dispatchThreads(binGrid, threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
 
-        // Stage 3: Fine analytical coverage AA rasterization into the 512x512 tile texture.
         encoder.memoryBarrier(scope: .buffers)
         encoder.setComputePipelineState(context.fineRasterAAPipeline)
         encoder.setBuffer(buffers.flatSegmentBuffer, offset: 0, index: 0)
@@ -97,13 +108,16 @@ public final class ComputeBakeScheduler {
         let ty = batch.tile_y
 
         cmdBuffer.addCompletedHandler { [weak self] _ in
-            sf_engine_mark_tile_ready(engine, pageIdx, SF_LAYER_STATIC_INK, lod, tx, ty)
-            if let self = self {
+            DispatchQueue.main.async {
+                guard let self = self else { return }
                 self.lock.lock()
+                let cancelled = self.isInvalidated
                 self.inFlight = false
                 self.lock.unlock()
+                guard !cancelled else { return }
+                sf_engine_mark_tile_ready(engine, pageIdx, SF_LAYER_STATIC_INK, lod, tx, ty)
+                onTileReady()
             }
-            onTileReady()
         }
         cmdBuffer.commit()
     }

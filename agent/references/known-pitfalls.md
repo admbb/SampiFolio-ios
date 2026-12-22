@@ -8,3 +8,5 @@
 6. **iPadOS 16.0 API 可用性**：`UIHoverGestureRecognizer.zOffset` / `altitudeAngle` / `azimuthUnitVector` 是 **iOS 16.1+**，`UIPencilInteraction` Squeeze 是 **iOS 17.5+**，必须写 `#available` 守卫，否则最低版本 16.0 编译或真机崩溃。
 7. **Gitea/Forgejo 误触发 GitHub Actions**：所有 `.github/workflows/*.yml` 的 job 必须带 `if: github.server_url == 'https://github.com'`。
 8. **荧光笔自交变深**：普通 Alpha 混合在笔迹折返自交处会叠加变暗。Layer A 和 Layer B 都需使用 max/clamp 覆盖率或独立离屏笔划层合成。
+9. **WAL 恢复必须按 `page_id` 分组**：严禁把 CRDT 记录全部塞进 `current_page_mut()`，否则多页笔记崩溃恢复或合并后会塌缩成一页（见 `sf-ffi` `rebuild_pages_from_crdt`）。
+10. **Metal 完成回调跨线程竞态与 `CADisplayLink` 循环引用**：`sf_engine_mark_tile_ready` 必须派回主线程并在 `tearDown()` 中先 `invalidate()` 调度器与 DisplayLink；`CADisplayLink` 必须经弱引用 Proxy 持有视图，禁止直接强引用 `self`。

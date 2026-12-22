@@ -254,11 +254,13 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
     let layer_id = i32::from_le_bytes(data[pos + 8..pos + 12].try_into().unwrap());
     pos += 12;
 
+    const MAX_POINTS_PER_STROKE: usize = 100_000;
     let count = read_varint_u64(data, &mut pos)? as usize;
-    if count > 1_000_000 {
+    if count > MAX_POINTS_PER_STROKE {
         return Err("stroke point count exceeds limit".into());
     }
-    let mut points = Vec::with_capacity(count);
+    // Cap initial allocation to prevent memory amplification from crafted WAL frames (M5 fix).
+    let mut points = Vec::with_capacity(count.min(4096));
     let (mut qx, mut qy, mut qp, mut qt) = (0i64, 0i64, 0i64, 0i64);
     for _ in 0..count {
         qx += zigzag_decode(read_varint_u64(data, &mut pos)?);

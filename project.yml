@@ -244,6 +244,7 @@ targets:
       - target: SFMetalRenderer
       - target: SFMath
       - target: SFStorage
+      - target: SFNetwork
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad.tests

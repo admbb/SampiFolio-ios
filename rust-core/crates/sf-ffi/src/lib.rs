@@ -10,8 +10,9 @@
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 use core::ptr;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use sf_ink::curve_fit::ActiveStrokeBuffer;
@@ -118,6 +119,7 @@ pub struct SFBakeBatchOutput {
     pub page_index: u32,
     pub tile_x: i32,
     pub tile_y: i32,
+    pub truncated_cubics: u32,
     pub has_work: u8,
     pub _pad: [u8; 3],
 }
@@ -156,6 +158,7 @@ pub struct SFEngine {
     wal_writer: Option<AsyncWalWriter>,
     shared: SFSharedBuffers,
     current_page_index: usize,
+    indexed_page_index: usize,
     pending_bake_key: Option<TileKey>,
 }
 
@@ -195,6 +198,7 @@ impl SFEngine {
                 _pad2: 0,
             },
             current_page_index: 0,
+            indexed_page_index: 0,
             pending_bake_key: None,
         }
     }
@@ -229,6 +233,59 @@ impl SFEngine {
                 }
             }
         }
+        self.indexed_page_index = idx;
+    }
+
+    /// Rebuilds every page's strokes grouped by `rec.header.page_id` so multi-page
+    /// notebooks NEVER collapse onto a single page during WAL recovery or merge (C1 fix).
+    fn rebuild_pages_from_crdt(&mut self) {
+        let mut grouped: BTreeMap<[u8; 16], Vec<InkStroke>> = BTreeMap::new();
+        for rec in self.crdt_state.live_records() {
+            if rec.header.op_kind == OP_KIND_ADD_STROKE {
+                if let Ok((_, stroke)) = decode_stroke_payload(&rec.payload) {
+                    grouped.entry(rec.header.page_id).or_default().push(stroke);
+                }
+            } else if rec.header.op_kind == OP_KIND_ERASE_TOMBSTONE {
+                let _ = decode_element_id_from_payload(&rec.payload);
+            }
+        }
+
+        // Clear existing stroke vectors before repopulating so tombstoned pages become empty.
+        let mut page_lookup: HashMap<[u8; 16], usize> = HashMap::new();
+        for (idx, page) in self.doc.pages.iter_mut().enumerate() {
+            page.strokes.clear();
+            page_lookup.insert(string_id_to_bytes16(&page.id), idx);
+        }
+
+        let mut dirty_pages = HashSet::new();
+        for (pid, strokes) in grouped {
+            let target_idx = if let Some(&idx) = page_lookup.get(&pid) {
+                idx
+            } else {
+                // 32-char lowercase hex passes `is_safe_id` and round-trips through `string_id_to_bytes16`.
+                let hex_id = DeviceId::from_bytes(pid).to_hex();
+                let new_idx = self.doc.pages.len();
+                self.doc
+                    .pages
+                    .push(sf_protocol::model::NotePage::new(hex_id));
+                page_lookup.insert(pid, new_idx);
+                new_idx
+            };
+            self.doc.pages[target_idx].strokes = strokes;
+            dirty_pages.insert(target_idx);
+        }
+
+        self.rebuild_spatial_index();
+        for page_idx in dirty_pages {
+            self.tile_manager.invalidate_world_rect(
+                page_idx as u32,
+                [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
+            );
+        }
+        self.tile_manager.invalidate_world_rect(
+            self.current_page_index as u32,
+            [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
+        );
     }
 
     fn commit_active_stroke(&mut self, timestamp_ns: u64) {
@@ -240,7 +297,8 @@ impl SFEngine {
         }
         let op = self.lamport.tick();
         let (version, nonce) = op.to_collab_stamp();
-        let stroke_id = format!("st-{}-{}", op.clock, op.seq);
+        let mut stroke_id = String::with_capacity(32);
+        let _ = write!(&mut stroke_id, "st-{}-{}", op.clock, op.seq);
         let stroke = InkStroke {
             id: stroke_id.clone(),
             tool: self.brush.tool,
@@ -551,7 +609,11 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         return SFFrameOutput::default();
     };
     eng.tile_manager.begin_frame();
-    eng.current_page_index = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
+    let requested_page = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
+    eng.current_page_index = requested_page;
+    if eng.indexed_page_index != requested_page {
+        eng.rebuild_spatial_index();
+    }
 
     // 1. Drain all samples from the lock-free SPSC ring buffer.
     eng.drain_scratch.clear();
@@ -738,6 +800,7 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         page_index: key.page_index,
         tile_x: key.tile_x,
         tile_y: key.tile_y,
+        truncated_cubics: scene.truncated_cubics.min(u32::MAX as usize) as u32,
         has_work: 1,
         _pad: [0; 3],
     }
@@ -789,17 +852,16 @@ pub unsafe extern "C" fn sf_engine_collect_visible_tiles(
         [min_x, min_y, max_x, max_y],
         target_lod,
     );
-    let mut emitted = Vec::new();
+    let mut emitted = HashSet::new();
     let mut count = 0u32;
     for k in keys {
         if count >= out_cap {
             break;
         }
         if let Some((rk, slot)) = eng.tile_manager.resolve_with_fallback(k) {
-            if emitted.contains(&rk) {
+            if !emitted.insert(rk) {
                 continue;
             }
-            emitted.push(rk);
             *out_tiles.add(count as usize) = GpuTileDescriptor {
                 world_origin: rk.world_origin(),
                 world_extent: TileKey::world_extent(rk.lod_level),
@@ -839,20 +901,7 @@ pub unsafe extern "C" fn sf_wal_open(
         if let Ok(report) = recover_wal(wal_path, true) {
             eng.lamport.observe(report.max_clock);
             eng.crdt_state.merge_records(report.records);
-            let mut restored = Vec::new();
-            for rec in eng.crdt_state.live_records() {
-                if rec.header.op_kind == OP_KIND_ADD_STROKE {
-                    if let Ok((_, stroke)) = decode_stroke_payload(&rec.payload) {
-                        restored.push(stroke);
-                    }
-                }
-            }
-            eng.current_page_mut().strokes = restored;
-            eng.rebuild_spatial_index();
-            eng.tile_manager.invalidate_world_rect(
-                eng.current_page_index as u32,
-                [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
-            );
+            eng.rebuild_pages_from_crdt();
         }
     }
 
@@ -890,22 +939,7 @@ pub unsafe extern "C" fn sf_wal_merge_file(engine: *mut SFEngine, path: *const c
     eng.lamport.observe(report.max_clock);
     let applied = eng.crdt_state.merge_records(report.records);
     if applied > 0 {
-        let mut live = Vec::new();
-        for rec in eng.crdt_state.live_records() {
-            if rec.header.op_kind == OP_KIND_ADD_STROKE {
-                if let Ok((_, stroke)) = decode_stroke_payload(&rec.payload) {
-                    live.push(stroke);
-                }
-            } else if rec.header.op_kind == OP_KIND_ERASE_TOMBSTONE {
-                let _ = decode_element_id_from_payload(&rec.payload);
-            }
-        }
-        eng.current_page_mut().strokes = live;
-        eng.rebuild_spatial_index();
-        eng.tile_manager.invalidate_world_rect(
-            eng.current_page_index as u32,
-            [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
-        );
+        eng.rebuild_pages_from_crdt();
     }
     applied as u32
 }
@@ -1107,5 +1141,92 @@ mod tests {
 
             sf_engine_destroy(eng);
         }
+    }
+
+    #[test]
+    fn ffi_wal_recovery_preserves_multi_page_ownership() {
+        let dir = std::env::temp_dir().join(format!("sf_ffi_multipage_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_file = dir.join("multi.sfwal");
+        let wal_c = CString::new(wal_file.to_str().unwrap()).unwrap();
+
+        let cfg = SFEngineConfig {
+            device_id: [0x22; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 256,
+            max_compute_cubics: 512,
+            max_compute_styles: 64,
+        };
+
+        // Session 1: write strokes to page 0, page 1, and page 2.
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng, wal_c.as_ptr(), c"nb-multi".as_ptr()));
+            (*eng)
+                .doc
+                .pages
+                .push(sf_protocol::model::NotePage::new("page-1"));
+            (*eng)
+                .doc
+                .pages
+                .push(sf_protocol::model::NotePage::new("page-2"));
+
+            for page_idx in 0u32..3 {
+                (*eng).current_page_index = page_idx as usize;
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x: 20.0 + page_idx as f32 * 50.0,
+                        y: 30.0,
+                        force: 0.6,
+                        phase: SAMPLE_PHASE_BEGAN,
+                        timestamp_ns: (page_idx as u64 + 1) * 1_000_000,
+                        ..Default::default()
+                    }
+                ));
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x: 80.0 + page_idx as f32 * 50.0,
+                        y: 90.0,
+                        force: 0.7,
+                        phase: SAMPLE_PHASE_ENDED,
+                        timestamp_ns: (page_idx as u64 + 1) * 2_000_000,
+                        ..Default::default()
+                    }
+                ));
+                let _ = sf_engine_step_frame(
+                    eng,
+                    SFFrameRequest {
+                        viewport_w: 800.0,
+                        viewport_h: 600.0,
+                        camera_scale: 1.0,
+                        content_scale: 2.0,
+                        page_index: page_idx,
+                        ..Default::default()
+                    },
+                );
+            }
+            assert!(sf_wal_flush(eng));
+            sf_engine_destroy(eng);
+        }
+
+        // Session 2: reopen from scratch and verify 3 separate pages with 1 stroke each.
+        unsafe {
+            let eng2 = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng2, wal_c.as_ptr(), c"nb-multi".as_ptr()));
+            assert_eq!((*eng2).doc.pages.len(), 3);
+            for (idx, p) in (*eng2).doc.pages.iter().enumerate() {
+                assert_eq!(
+                    p.strokes.len(),
+                    1,
+                    "page {idx} should retain exactly 1 stroke"
+                );
+            }
+            sf_engine_destroy(eng2);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,11 +23,12 @@ public final class CollabRoomViewController: UIViewController {
             statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
         ])
 
-        discovery.onServersChanged = { [weak self] names in
-            if names.isEmpty {
+        discovery.onServersChanged = { [weak self] services in
+            if services.isEmpty {
                 self?.statusLabel.text = "暂未发现局域网协作房间（请确认 Android 端或 collab-server 已启动）"
             } else {
-                self?.statusLabel.text = "已发现协作服务：\n" + names.joined(separator: "\n")
+                let lines = services.map { "• \($0.name) (\($0.domain)) — 需手动确认" }
+                self?.statusLabel.text = "已发现协作服务：\n" + lines.joined(separator: "\n")
             }
         }
         discovery.start()
