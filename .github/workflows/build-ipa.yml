@@ -3,6 +3,8 @@ name: Build iPadOS IPA
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -66,3 +68,12 @@ jobs:
         with:
           files: dist/SampiFolio-iPad-unsigned.ipa
           generate_release_notes: true
+      - name: Publish rolling GitHub Release on main / manual dispatch
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ipad-latest
+          target_commitish: ${{ github.sha }}
+          name: SampiFolio iPadOS Latest (Unsigned)
+          prerelease: true
+          files: dist/SampiFolio-iPad-unsigned.ipa

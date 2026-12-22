@@ -5,6 +5,6 @@
    ```bash
    git push github main
    ```
-3. **手动出未签名包**：在 GitHub Actions 选择 `Build iPadOS IPA` → `Run workflow`（默认 `signing_mode: unsigned`）。
-4. **Tag 发布**：推送 `v0.1.0` 等语义化 Tag，自动编译 Release LTO `aarch64-apple-ios` XCFramework、打包 `SampiFolio-iPad-unsigned.ipa` 并挂到 GitHub Release。
-5. （未来启用签名包时）在 GitHub Repo Secrets 配置 `IOS_P12_BASE64`、`IOS_P12_PASSWORD`、`IOS_PROVISION_PROFILE_BASE64`，运行 workflow 时选 `signing_mode: signed`。
+3. **自动滚动 Release（`main` push / 手动触发）**：`build-ipa.yml` 会自动编译 Release LTO `aarch64-apple-ios` XCFramework，产出 `SampiFolio-iPad-unsigned.ipa`，并更新 GitHub 预发布 Release **`ipad-latest`**。
+4. **正式版本 Tag 发布**：推送 `v0.1.0` 等语义化 Tag，自动创建对应版本的正式 GitHub Release 并附带 `SampiFolio-iPad-unsigned.ipa`。
+5. 如需在 Actions 页面手动重打，选择 `Build iPadOS IPA` → `Run workflow`。
