@@ -45,6 +45,9 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 for width: CGFloat in [360, 540, 810] {
                     controller.view.frame = CGRect(x: 0, y: 0, width: width, height: 740)
                     controller.view.layoutIfNeeded()
+                    controller.view.layoutIfNeeded()
+                    let columns = descendants(controller.view).first { $0.accessibilityIdentifier == "hub.columns" } as? UIStackView
+                    XCTAssertEqual(columns?.axis, width == 810 ? .horizontal : .vertical)
                     if width == 360 || width == 810 {
                         let name = controller is InsertHubViewController ? "Insert" : "More"
                         let mode = style == .light ? "light" : "dark"

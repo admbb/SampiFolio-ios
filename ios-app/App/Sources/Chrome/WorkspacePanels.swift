@@ -364,6 +364,39 @@ final class BookshelfDrawerView: UIView {
     }
 }
 
+/// Preserve the two groups and their controls while a sheet becomes a narrow dock.
+private final class HubColumns: UIStackView {
+    let first = UIStackView()
+    let second = UIStackView()
+
+    init(rowSpacing: CGFloat) {
+        super.init(frame: .zero)
+        accessibilityIdentifier = "hub.columns"
+        translatesAutoresizingMaskIntoConstraints = false
+        axis = .vertical
+        spacing = 18
+        for group in [first, second] {
+            group.axis = .vertical
+            group.spacing = rowSpacing
+            addArrangedSubview(group)
+        }
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func layoutSubviews() {
+        let wide = bounds.width >= 680 && traitCollection.preferredContentSizeCategory <= .extraLarge
+        let next: NSLayoutConstraint.Axis = wide ? .horizontal : .vertical
+        if axis != next {
+            axis = next
+            distribution = wide ? .fillEqually : .fill
+            alignment = wide ? .top : .fill
+        }
+        super.layoutSubviews()
+    }
+}
+
 /// Right-edge Insert Hub matching Android `InsertHubSheet` layout & sections.
 final class InsertHubViewController: UIViewController {
     enum Item {
@@ -380,35 +413,34 @@ final class InsertHubViewController: UIViewController {
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
+        let columns = HubColumns(rowSpacing: 8)
+        var stack = columns.first
+        scroll.addSubview(columns)
         view.addSubview(scroll)
 
-        addSection("常用快捷", to: stack)
+        addSection("常用工具", to: stack)
         addRow(icon: "rectangle.fill", tint: .systemOrange, title: "答案胶带", subtitle: "点击揭晓 / 遮盖答案", item: .tape, to: stack)
         addRow(icon: "doc.on.clipboard", tint: SFDesignTokens.accent, title: "剪贴板粘贴", subtitle: "自动识别图片 / LaTeX 公式 / 文本", item: .paste, to: stack)
         addRow(icon: "photo", tint: .systemBlue, title: "插入图片", subtitle: "从文件选取并缩放", item: .image, to: stack)
         addRow(icon: "textformat", tint: .label, title: "文本注释", subtitle: "点击画布位置插入文本卡", item: .text, to: stack)
 
-        addSection("数学与科学", to: stack)
-        addRow(icon: "square.on.circle", tint: .systemTeal, title: "Excalidraw 元件库", subtitle: "坐标系 / 数轴 / 单位圆 / 立体几何", item: .excalidraw, to: stack)
-        addRow(icon: "sum", tint: SFDesignTokens.accent, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
-        addRow(icon: "books.vertical", tint: SFDesignTokens.accentIndigo, title: "公式速查库 (20 表)", subtitle: "小初高大学公式 + 拼音检索 + JSON 导入", item: .formulaLibrary, to: stack)
-        addRow(icon: "plus.slash.minus", tint: SFDesignTokens.accent, title: "科学计算器", subtitle: "0–9 按键 / 三角对数 / 浮动窗口", item: .scientificCalc, to: stack)
-        addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, title: "计算器与绘图工作台", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
-        addRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra, to: stack)
-        addRow(icon: "doc.badge.arrow.up", tint: .systemPurple, title: "导入 .ggb 构造文件", subtitle: "直接加载至离线 GeoGebra 浮窗", item: .ggbFile, to: stack)
-
         addSection("多媒体与文档", to: stack)
-        addRow(icon: "doc.richtext", tint: .systemRed, title: "导入 PDF 讲义", subtitle: "作为底图瓦片异步渲染", item: .pdf, to: stack)
+        addRow(icon: "doc.richtext", tint: .systemRed, title: "导入 PDF 讲义", subtitle: "在 PDF 页面上书写和批注", item: .pdf, to: stack)
         addRow(icon: "rectangle.stack", tint: SFDesignTokens.accentIndigo, title: "参考 PDF 浮窗", subtitle: "可拖拽缩放独立阅读窗口", item: .refPDF, to: stack)
         addRow(icon: "play.circle", tint: .systemIndigo, title: "视频笔记卡片", subtitle: "浮动视频播放窗口", item: .video, to: stack)
         addRow(icon: "rectangle.on.rectangle.angled", tint: .systemPurple, title: "Slidev 课件批注", subtitle: "逐页独立手写批注层", item: .slidev, to: stack)
 
-        addSection("AI 智能转换", to: stack)
+        stack = columns.second
+        addSection("数学与科学", to: stack)
+        addRow(icon: "square.on.circle", tint: .systemTeal, title: "Excalidraw 元件库", subtitle: "坐标系 / 数轴 / 单位圆 / 立体几何", item: .excalidraw, to: stack)
+        addRow(icon: "sum", tint: SFDesignTokens.accent, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
+        addRow(icon: "books.vertical", tint: SFDesignTokens.accentIndigo, title: "公式速查库 (20 表)", subtitle: "按学段浏览，支持拼音检索和导入", item: .formulaLibrary, to: stack)
+        addRow(icon: "plus.slash.minus", tint: SFDesignTokens.accent, title: "科学计算器", subtitle: "在浮窗中计算三角函数和对数", item: .scientificCalc, to: stack)
+        addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, title: "计算器与绘图工作台", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
+        addRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra, to: stack)
+        addRow(icon: "doc.badge.arrow.up", tint: .systemPurple, title: "导入 .ggb 文件", subtitle: "在 GeoGebra 浮窗中打开", item: .ggbFile, to: stack)
+
+        addSection("手写识别", to: stack)
         addRow(icon: "function", tint: .systemIndigo, title: "手写转公式", subtitle: "识别当前画布内容为 LaTeX", item: .ocrFormula, to: stack)
         addRow(icon: "text.viewfinder", tint: .systemIndigo, title: "手写转文字", subtitle: "识别当前画布内容为文本", item: .ocrText, to: stack)
 
@@ -418,11 +450,11 @@ final class InsertHubViewController: UIViewController {
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
     }
 
@@ -471,7 +503,9 @@ final class InsertHubViewController: UIViewController {
         chevron.tintColor = .tertiaryLabel
         chevron.isUserInteractionEnabled = false
 
-        let row = UIStackView(arrangedSubviews: [badge, textStack, UIView(), chevron])
+        let row = UIStackView(arrangedSubviews: [badge, textStack, chevron])
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
         row.alignment = .center
         row.spacing = 12
         row.isUserInteractionEnabled = false
@@ -542,11 +576,9 @@ final class MoreHubViewController: UIViewController {
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
+        let columns = HubColumns(rowSpacing: 12)
+        var stack = columns.first
+        scroll.addSubview(columns)
         view.addSubview(scroll)
 
         stack.addArrangedSubview(makeSectionHeader("导出与备份"))
@@ -574,6 +606,7 @@ final class MoreHubViewController: UIViewController {
             ("gearshape.fill", "应用设置", SFDesignTokens.accentIndigo, .openAppSettings)
         ]))
 
+        stack = columns.second
         stack.addArrangedSubview(makeSectionHeader("工作区"))
         stack.addArrangedSubview(makeCardRow([
             ("rectangle.split.2x1", "左右分屏对照", SFDesignTokens.accent, .toggleCompare),
@@ -612,12 +645,14 @@ final class MoreHubViewController: UIViewController {
         labelStack.axis = .vertical
         labelStack.spacing = 2
         let pTitle = UILabel()
+        pTitle.numberOfLines = 0
         pTitle.text = "仅 Apple Pencil 书写"
         pTitle.font = .systemFont(ofSize: 16, weight: .medium)
         let pSub = UILabel()
         pSub.text = "开启后手指仅用于平移与双指缩放"
         pSub.font = .systemFont(ofSize: 12)
         pSub.textColor = .secondaryLabel
+        pSub.numberOfLines = 0
         labelStack.addArrangedSubview(pTitle)
         labelStack.addArrangedSubview(pSub)
 
@@ -625,7 +660,8 @@ final class MoreHubViewController: UIViewController {
         sw.onTintColor = SFDesignTokens.switchTint
         sw.isOn = pencilOnlyMode
         sw.accessibilityLabel = "仅 Apple Pencil 书写"
-        sw.addAction(UIAction { [weak self] _ in
+        sw.addAction(UIAction { [weak self, weak sw] _ in
+            guard let sw else { return }
             self?.onAction?(.togglePencilOnly(sw.isOn))
         }, for: .valueChanged)
 
@@ -656,6 +692,7 @@ final class MoreHubViewController: UIViewController {
         hSub.font = .systemFont(ofSize: 12)
         hSub.textColor = .secondaryLabel
         hSub.numberOfLines = 0
+        hTitle.numberOfLines = 0
         hudLabelStack.addArrangedSubview(hTitle)
         hudLabelStack.addArrangedSubview(hSub)
 
@@ -663,7 +700,8 @@ final class MoreHubViewController: UIViewController {
         hudSwitch.onTintColor = SFDesignTokens.switchTint
         hudSwitch.isOn = showPerfHUD
         hudSwitch.accessibilityLabel = "性能与内存 HUD"
-        hudSwitch.addAction(UIAction { [weak self] _ in
+        hudSwitch.addAction(UIAction { [weak self, weak hudSwitch] _ in
+            guard let hudSwitch else { return }
             self?.onAction?(.togglePerfHUD(hudSwitch.isOn))
         }, for: .valueChanged)
 
@@ -686,11 +724,11 @@ final class MoreHubViewController: UIViewController {
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
     }
 
@@ -711,16 +749,28 @@ final class MoreHubViewController: UIViewController {
         list.clipsToBounds = true
         for (symbol, title, tint, action) in items {
             let button = UIButton(type: .system)
-            var configuration = UIButton.Configuration.plain()
-            configuration.title = title
-            configuration.image = UIImage(systemName: symbol)
-            configuration.imagePadding = 14
-            configuration.titleLineBreakMode = .byWordWrapping
-            configuration.baseForegroundColor = .label
-            configuration.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
-            button.configuration = configuration
-            button.tintColor = tint
-            button.contentHorizontalAlignment = .leading
+            let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: SFDesignTokens.actionSymbolConfiguration))
+            icon.tintColor = tint
+            icon.contentMode = .scaleAspectFit
+            let label = UILabel()
+            label.font = .preferredFont(forTextStyle: .body)
+            label.adjustsFontForContentSizeCategory = true
+            label.text = title
+            label.numberOfLines = 0
+            let content = UIStackView(arrangedSubviews: [icon, label])
+            content.isUserInteractionEnabled = false
+            content.translatesAutoresizingMaskIntoConstraints = false
+            content.spacing = 12
+            content.alignment = .center
+            button.addSubview(content)
+            NSLayoutConstraint.activate([
+                icon.widthAnchor.constraint(equalToConstant: 22),
+                content.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 16),
+                content.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -16),
+                content.topAnchor.constraint(equalTo: button.topAnchor, constant: 10),
+                content.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -10)
+            ])
+            button.configurationUpdateHandler = { button in content.alpha = button.isHighlighted ? 0.55 : 1 }
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
             button.accessibilityLabel = title
             button.addAction(UIAction { [weak self] _ in
