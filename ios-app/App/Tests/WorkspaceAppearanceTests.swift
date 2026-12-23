@@ -605,7 +605,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertLessThanOrEqual(pill.bounds.width, 52)
         XCTAssertEqual(pill.frame.maxX, container.bounds.maxX - 12, accuracy: 0.5)
         XCTAssertEqual(pill.frame.maxY, container.bounds.maxY - 12, accuracy: 0.5)
-        XCTAssertEqual(descendants(pill).compactMap { $0 as? SFGlassMaterialView }.count, 1)
+        XCTAssertEqual(descendants(pill).compactMap { $0 as? UIVisualEffectView }.filter { $0.accessibilityIdentifier == "pagePill.material" }.count, 1)
         XCTAssertTrue(pill.pageButtonForTesting.showsMenuAsPrimaryAction)
 
         let rightEdge = pill.frame.maxX
@@ -694,16 +694,16 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let leftWheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
         leftWheel.setExpanded(true)
         leftWheel.layoutIfNeeded()
-        let leftGlass = try XCTUnwrap(descendants(leftWheel).first { $0.accessibilityIdentifier == "brush.material" } as? SFGlassMaterialView)
+        let leftGlass = try XCTUnwrap(descendants(leftWheel).first { $0.accessibilityIdentifier == "brush.material" } as? UIVisualEffectView)
         XCTAssertEqual(leftGlass.bounds.size, CGSize(width: 224, height: 224))
-        XCTAssertEqual(leftGlass.shape, .topRightCorner(224))
+        XCTAssertEqual(leftWheel.glassShapeForTesting, .topRightCorner(224))
 
         let rightWheel = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
         rightWheel.setExpanded(true)
         rightWheel.layoutIfNeeded()
-        let rightGlass = try XCTUnwrap(descendants(rightWheel).first { $0.accessibilityIdentifier == "quick.material" } as? SFGlassMaterialView)
+        let rightGlass = try XCTUnwrap(descendants(rightWheel).first { $0.accessibilityIdentifier == "quick.material" } as? UIVisualEffectView)
         XCTAssertEqual(rightGlass.bounds.size, CGSize(width: 196, height: 392))
-        XCTAssertEqual(rightGlass.shape, .leftCorners(196))
+        XCTAssertEqual(rightWheel.glassShapeForTesting, .leftCorners(196))
 
         // 2. Independent wheel scaling baselines (80% / 100% / 130%)
         leftWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))

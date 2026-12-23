@@ -825,7 +825,7 @@ private final class InsertHotCell: UICollectionViewCell {
     }
 
     func configure(with entry: SFInsertCatalogEntry, customActions: [UIAccessibilityCustomAction]) {
-        iconView.image = UIImage(systemName: entry.symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
+        iconView.image = UIImage(systemName: entry.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
         iconView.tintColor = entry.tint
         label.text = entry.shortTitle
         isAccessibilityElement = true
@@ -899,7 +899,7 @@ private final class InsertRowCell: UICollectionViewCell {
 
     func configure(with entry: SFInsertCatalogEntry, customActions: [UIAccessibilityCustomAction]) {
         badge.backgroundColor = entry.tint.withAlphaComponent(0.14)
-        iconView.image = UIImage(systemName: entry.symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        iconView.image = UIImage(systemName: entry.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
         iconView.tintColor = entry.tint
         label.text = entry.shortTitle
         isAccessibilityElement = true

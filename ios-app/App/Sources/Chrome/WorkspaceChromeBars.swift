@@ -548,9 +548,9 @@ final class WorkspacePagePill: UIView {
 
     private let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
     private let contentStack = UIStackView()
-    private let pageBtn = PagePillHitButton(type: .system)
+    private let pageBtn = PagePillHitButton(type: .custom)
     private let dotLabel = UILabel()
-    private let zoomBtn = PagePillHitButton(type: .system)
+    private let zoomBtn = PagePillHitButton(type: .custom)
     private var minWidthConstraint: NSLayoutConstraint!
     private var heightConstraint: NSLayoutConstraint!
 
@@ -630,7 +630,7 @@ final class WorkspacePagePill: UIView {
         pageBtn.titleLabel?.lineBreakMode = .byClipping
         pageBtn.titleLabel?.adjustsFontSizeToFitWidth = false
         pageBtn.contentEdgeInsets = .zero
-        pageBtn.setContentHuggingPriority(.required, for: .horizontal)
+        pageBtn.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         pageBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         pageBtn.showsMenuAsPrimaryAction = true
         pageBtn.accessibilityIdentifier = "pagePill.pageButton"
@@ -662,7 +662,7 @@ final class WorkspacePagePill: UIView {
         zoomBtn.titleLabel?.lineBreakMode = .byClipping
         zoomBtn.titleLabel?.adjustsFontSizeToFitWidth = false
         zoomBtn.contentEdgeInsets = .zero
-        zoomBtn.setContentHuggingPriority(.required, for: .horizontal)
+        zoomBtn.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         zoomBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         zoomBtn.accessibilityIdentifier = "pagePill.zoomButton"
         zoomBtn.accessibilityTraits = [.button]
@@ -679,10 +679,11 @@ final class WorkspacePagePill: UIView {
         contentStack.addArrangedSubview(pageBtn)
 
         let minW = widthAnchor.constraint(greaterThanOrEqualToConstant: Self.collapsedMinWidth)
-        minW.priority = UILayoutPriority(999)
+        minW.priority = .required
         minWidthConstraint = minW
 
-        heightConstraint = heightAnchor.constraint(greaterThanOrEqualToConstant: Self.standardHeight)
+        heightConstraint = heightAnchor.constraint(equalToConstant: Self.standardHeight)
+        heightConstraint.priority = UILayoutPriority(999)
 
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
@@ -691,13 +692,14 @@ final class WorkspacePagePill: UIView {
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
 
             heightConstraint,
+            heightAnchor.constraint(greaterThanOrEqualToConstant: Self.standardHeight),
             minWidthConstraint,
 
             contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalPadding),
             contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalPadding),
             contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4)
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 1),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -1)
         ])
 
         applyZoomVisibility(actualSize: true)
@@ -791,6 +793,7 @@ final class WorkspacePagePill: UIView {
         rebuildPageMenu()
         invalidateIntrinsicContentSize()
         setNeedsLayout()
+        superview?.setNeedsLayout()
     }
 
     /// Updates zoom readout from the raw physical canvas scale (V12 §17.3).
@@ -845,6 +848,7 @@ final class WorkspacePagePill: UIView {
             transitionID = UUID()
             apply()
             setNeedsLayout()
+            superview?.setNeedsLayout()
         }
     }
 
@@ -993,6 +997,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     var effectiveRadius: CGFloat {
         Self.wheelSize * effectiveScale
     }
+    var glassShapeForTesting: SFDesignTokens.GlassShape? { wheelGlass.shape }
     private let arcView = BrushQuarterArcCanvasView()
     private let pinBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)
@@ -1899,6 +1904,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     var effectiveRadius: CGFloat {
         activeRadius * effectiveScale
     }
+    var glassShapeForTesting: SFDesignTokens.GlassShape? { wheelGlass.shape }
     private let discBg = QuickHalfDiscCanvasView()
     private let pinBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)

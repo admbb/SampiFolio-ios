@@ -47,7 +47,7 @@ struct SFInsertCatalogEntry {
     let id: SFInsertItemID
     let fullTitle: String
     let shortTitle: String
-    let symbolName: String
+    let symbol: String
     let tint: UIColor
     let nativeSection: SFInsertSectionKind? // nil for default hot 4 items
     let hint: String
@@ -56,25 +56,25 @@ struct SFInsertCatalogEntry {
 enum SFInsertCatalog {
     static let entries: [SFInsertCatalogEntry] = [
         // Hot 4
-        .init(id: .tape, fullTitle: "答案胶带", shortTitle: "答案胶带", symbolName: "rectangle.fill", tint: .systemOrange, nativeSection: nil, hint: "插入可遮挡与揭晓答案的胶带"),
-        .init(id: .paste, fullTitle: "剪贴板粘贴", shortTitle: "剪贴板", symbolName: "doc.on.clipboard", tint: SFDesignTokens.brandAccent, nativeSection: nil, hint: "自动识别图片、LaTeX 公式或文本"),
-        .init(id: .image, fullTitle: "插入图片", shortTitle: "图片", symbolName: "photo", tint: SFDesignTokens.brandAccent, nativeSection: nil, hint: "从文件选取图片并插入画布"),
-        .init(id: .text, fullTitle: "文本注释", shortTitle: "文本", symbolName: "doc.text", tint: SFDesignTokens.brandAccent, nativeSection: nil, hint: "进入文本放置模式，轻点画布插入"),
+        .init(id: .tape, fullTitle: "答案胶带", shortTitle: "答案胶带", symbol: "rectangle.fill", tint: .systemOrange, nativeSection: nil, hint: "插入可遮挡与揭晓答案的胶带"),
+        .init(id: .paste, fullTitle: "剪贴板粘贴", shortTitle: "剪贴板", symbol: "doc.on.clipboard", tint: SFDesignTokens.brandAccent, nativeSection: nil, hint: "自动识别图片、LaTeX 公式或文本"),
+        .init(id: .image, fullTitle: "插入图片", shortTitle: "图片", symbol: "photo", tint: SFDesignTokens.brandAccent, nativeSection: nil, hint: "从文件选取图片并插入画布"),
+        .init(id: .text, fullTitle: "文本注释", shortTitle: "文本", symbol: "doc.text", tint: SFDesignTokens.brandAccent, nativeSection: nil, hint: "进入文本放置模式，轻点画布插入"),
         // Math & Science (9)
-        .init(id: .formula, fullTitle: "LaTeX 公式", shortTitle: "公式", symbolName: "sum", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "打开矢量公式编辑器"),
-        .init(id: .geogebra, fullTitle: "GeoGebra", shortTitle: "几何", symbolName: "globe", tint: .systemPurple, nativeSection: .math, hint: "打开离线动态几何浮窗"),
-        .init(id: .excalidraw, fullTitle: "图形元件", shortTitle: "图形元件", symbolName: "square.on.circle", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "坐标系、数轴、单位圆与立体几何"),
-        .init(id: .scientificCalc, fullTitle: "科学计算器", shortTitle: "科学计算", symbolName: "plus.slash.minus", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "打开独立科学计算器浮窗"),
-        .init(id: .formulaLibrary, fullTitle: "公式速查库", shortTitle: "速查库", symbolName: "books.vertical", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "按学段检索常用公式并导入"),
-        .init(id: .calculator, fullTitle: "计算与绘图", shortTitle: "绘图", symbolName: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "函数绘图、求导与积分工作台"),
-        .init(id: .ggbFile, fullTitle: "导入 .ggb", shortTitle: "导入 .ggb", symbolName: "doc.badge.arrow.up", tint: .systemPurple, nativeSection: .math, hint: "在 GeoGebra 中打开 .ggb 文件"),
-        .init(id: .ocrFormula, fullTitle: "手写转公式", shortTitle: "转公式", symbolName: "function", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "识别当前画布内容为 LaTeX"),
-        .init(id: .ocrText, fullTitle: "手写转文字", shortTitle: "转文字", symbolName: "text.viewfinder", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "识别当前画布内容为纯文本"),
+        .init(id: .formula, fullTitle: "LaTeX 公式", shortTitle: "公式", symbol: "sum", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "打开矢量公式编辑器"),
+        .init(id: .geogebra, fullTitle: "GeoGebra", shortTitle: "几何", symbol: "globe", tint: .systemPurple, nativeSection: .math, hint: "打开离线动态几何浮窗"),
+        .init(id: .excalidraw, fullTitle: "图形元件", shortTitle: "图形元件", symbol: "square.on.circle", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "坐标系、数轴、单位圆与立体几何"),
+        .init(id: .scientificCalc, fullTitle: "科学计算器", shortTitle: "科学计算", symbol: "plus.slash.minus", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "打开独立科学计算器浮窗"),
+        .init(id: .formulaLibrary, fullTitle: "公式速查库", shortTitle: "速查库", symbol: "books.vertical", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "按学段检索常用公式并导入"),
+        .init(id: .calculator, fullTitle: "计算与绘图", shortTitle: "绘图", symbol: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "函数绘图、求导与积分工作台"),
+        .init(id: .ggbFile, fullTitle: "导入 .ggb", shortTitle: "导入 .ggb", symbol: "doc.badge.arrow.up", tint: .systemPurple, nativeSection: .math, hint: "在 GeoGebra 中打开 .ggb 文件"),
+        .init(id: .ocrFormula, fullTitle: "手写转公式", shortTitle: "转公式", symbol: "function", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "识别当前画布内容为 LaTeX"),
+        .init(id: .ocrText, fullTitle: "手写转文字", shortTitle: "转文字", symbol: "text.viewfinder", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "识别当前画布内容为纯文本"),
         // Media & Documents (4)
-        .init(id: .pdf, fullTitle: "导入 PDF", shortTitle: "导入 PDF", symbolName: "doc.richtext", tint: .systemRed, nativeSection: .media, hint: "在 PDF 讲义页面上书写批注"),
-        .init(id: .refPDF, fullTitle: "参考 PDF", shortTitle: "参考 PDF", symbolName: "rectangle.stack", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开可缩放的独立参考 PDF 浮窗"),
-        .init(id: .video, fullTitle: "视频笔记", shortTitle: "视频笔记", symbolName: "play.circle", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开浮动视频播放窗口"),
-        .init(id: .slidev, fullTitle: "Slidev 批注", shortTitle: "Slidev", symbolName: "rectangle.on.rectangle.angled", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "逐页独立手写课件批注层")
+        .init(id: .pdf, fullTitle: "导入 PDF", shortTitle: "导入 PDF", symbol: "doc.richtext", tint: .systemRed, nativeSection: .media, hint: "在 PDF 讲义页面上书写批注"),
+        .init(id: .refPDF, fullTitle: "参考 PDF", shortTitle: "参考 PDF", symbol: "rectangle.stack", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开可缩放的独立参考 PDF 浮窗"),
+        .init(id: .video, fullTitle: "视频笔记", shortTitle: "视频笔记", symbol: "play.circle", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开浮动视频播放窗口"),
+        .init(id: .slidev, fullTitle: "Slidev 批注", shortTitle: "Slidev", symbol: "rectangle.on.rectangle.angled", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "逐页独立手写课件批注层")
     ]
 
     static let byID: [String: SFInsertCatalogEntry] = Dictionary(uniqueKeysWithValues: entries.map { ($0.id.rawValue, $0) })
