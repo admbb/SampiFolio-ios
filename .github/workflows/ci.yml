@@ -92,8 +92,9 @@ jobs:
             while sleep 0.3; do
               for marker in "$apps"/*/tmp/{Delete-light,More-dark}.ready; do
                 name=$(basename "$marker" .ready)
+                touch "$marker.capturing"
                 xcrun simctl io "$DEST_ID" screenshot "$RUNNER_TEMP/display/$name.png"
-                rm -f "$marker"
+                rm -f "$marker" "$marker.capturing"
               done
             done
           ) &

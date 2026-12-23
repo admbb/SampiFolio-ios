@@ -200,8 +200,10 @@ final class WorkspaceAppearanceTests: XCTestCase {
             XCTAssertTrue(controller.view.window === window)
             let marker = FileManager.default.temporaryDirectory.appendingPathComponent(dark ? "More-dark.ready" : "Delete-light.ready")
             try Data().write(to: marker)
-            for _ in 0..<40 {
-                if !FileManager.default.fileExists(atPath: marker.path) { break }
+            let capture = marker.appendingPathExtension("capturing")
+            for attempt in 0..<450 {
+                let capturing = FileManager.default.fileExists(atPath: capture.path)
+                if !capturing && (attempt >= 40 || !FileManager.default.fileExists(atPath: marker.path)) { break }
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
             try? FileManager.default.removeItem(at: marker)
