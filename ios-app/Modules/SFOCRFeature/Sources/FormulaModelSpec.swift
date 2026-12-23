@@ -218,11 +218,13 @@ public enum FormulaModelError: LocalizedError, Sendable {
     }
 }
 
-public enum FormulaFallbackReason: Equatable, Sendable {
+public enum FormulaFallbackReason: LocalizedError, Equatable, Sendable {
     case notInstalled
     case corrupted(String)
     case inferenceFailed(String)
     case blankInput
+
+    public var errorDescription: String? { userHint }
 
     public var userHint: String {
         switch self {

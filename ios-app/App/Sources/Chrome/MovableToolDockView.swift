@@ -43,12 +43,12 @@ public final class MovableToolDockView: UIView {
         backgroundColor = .clear
         layer.cornerRadius = SFDesignTokens.cornerPill
         layer.cornerCurve = .continuous
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.11, radius: 20, offsetY: 6)
+        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.08, radius: 14, offsetY: 4)
 
         glassView.clipsToBounds = true
         glassView.layer.cornerRadius = SFDesignTokens.cornerPill
         glassView.layer.cornerCurve = .continuous
-        glassView.layer.borderWidth = 0.6
+        glassView.layer.borderWidth = 1 / UIScreen.main.scale
         glassView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         glassView.contentView.backgroundColor = SFDesignTokens.surfaceLight.withAlphaComponent(0.45)
         addSubview(glassView)
@@ -158,6 +158,11 @@ public final class MovableToolDockView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        glassView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+    }
+
     public func syncBrush(_ newBrush: SFBrushState) {
         brush = newBrush
         updateActiveHighlight()
@@ -248,12 +253,11 @@ public final class MovableToolDockView: UIView {
         insertBtn.backgroundColor = SFDesignTokens.accentBlue
         insertBtn.tintColor = .white
         insertBtn.accessibilityLabel = "插入到画布"
-        insertBtn.layer.cornerRadius = 17
-        SFDesignTokens.applyFloatingShadow(to: insertBtn, opacity: 0.28, radius: 8, offsetY: 3)
+        insertBtn.layer.cornerRadius = 22
         insertBtn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            insertBtn.widthAnchor.constraint(equalToConstant: 34),
-            insertBtn.heightAnchor.constraint(equalToConstant: 34)
+            insertBtn.widthAnchor.constraint(equalToConstant: 44),
+            insertBtn.heightAnchor.constraint(equalToConstant: 44)
         ])
         insertBtn.addAction(UIAction { [weak self] _ in
             self?.onAction?(.insert)
@@ -448,8 +452,8 @@ public final class MovableToolDockView: UIView {
         b.layer.cornerRadius = 17
         b.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            b.widthAnchor.constraint(equalToConstant: 36),
-            b.heightAnchor.constraint(equalToConstant: 36)
+            b.widthAnchor.constraint(equalToConstant: 44),
+            b.heightAnchor.constraint(equalToConstant: 44)
         ])
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

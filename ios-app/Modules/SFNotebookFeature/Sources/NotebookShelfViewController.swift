@@ -7,6 +7,7 @@ import SFUIKitDesign
 /// A4/Infinite canvas toggle, and `.mathnote` v2 import/export hub.
 public final class NotebookShelfViewController: UIViewController {
     private let library = NotebookLibraryStore()
+    private var adaptiveRows: [UIStackView] = []
     public var isOpenInWorkspace: ((String) -> Bool)?
     public var activeNotebookId: String = "default-ipad-notebook"
     public var currentStyle: SFPaperStyle = .grid
@@ -26,7 +27,7 @@ public final class NotebookShelfViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "笔记书架与底纸"
+        title = "笔记本"
         view.backgroundColor = .systemGroupedBackground
         let densityKey = "sf.paper.density.\(activeNotebookId)"
         let storedDensity = UserDefaults.standard.object(forKey: densityKey) as? Float ?? 1.0
@@ -50,6 +51,7 @@ public final class NotebookShelfViewController: UIViewController {
         ])
         actions.spacing = 8
         actions.distribution = .fillEqually
+        adaptiveRows.append(actions)
         stack.addArrangedSubview(actions)
 
         let mathnoteRow = UIStackView(arrangedSubviews: [
@@ -58,6 +60,7 @@ public final class NotebookShelfViewController: UIViewController {
         ])
         mathnoteRow.spacing = 8
         mathnoteRow.distribution = .fillEqually
+        adaptiveRows.append(mathnoteRow)
         stack.addArrangedSubview(mathnoteRow)
 
         // Canvas mode toggle
@@ -93,10 +96,11 @@ public final class NotebookShelfViewController: UIViewController {
         }
 
         // Paper themes with live color swatches
-        stack.addArrangedSubview(makeHeader("纸张主题（0ms Metal 解析切换）"))
+        stack.addArrangedSubview(makeHeader("纸张颜色"))
         let themeRow = UIStackView()
         themeRow.spacing = 6
         themeRow.distribution = .fillEqually
+        adaptiveRows.append(themeRow)
         for theme in SFPaperTheme.allCases {
             let pageRGB = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
             let ruleRGB = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
@@ -149,7 +153,7 @@ public final class NotebookShelfViewController: UIViewController {
         stack.addArrangedSubview(density)
 
         // 11 Paper styles
-        stack.addArrangedSubview(makeHeader("11 种数学底纸（解析抗锯齿 fwidth）"))
+        stack.addArrangedSubview(makeHeader("纸张样式"))
         for style in SFPaperStyle.allCases {
             let btn = UIButton(type: .system)
             btn.setTitle(style.displayName + (style == currentStyle ? "  ✓" : ""), for: .normal)
@@ -182,10 +186,21 @@ public final class NotebookShelfViewController: UIViewController {
         ])
     }
 
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let useVerticalRows = view.bounds.width < 520 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        for row in adaptiveRows {
+            let axis: NSLayoutConstraint.Axis = useVerticalRows ? .vertical : .horizontal
+            if row.axis != axis { row.axis = axis }
+        }
+    }
+
     private func makeHeader(_ text: String) -> UILabel {
         let l = UILabel()
         l.text = text
         l.font = .preferredFont(forTextStyle: .subheadline)
+        l.adjustsFontForContentSizeCategory = true
+        l.numberOfLines = 0
         l.textColor = .secondaryLabel
         return l
     }
@@ -193,12 +208,15 @@ public final class NotebookShelfViewController: UIViewController {
     private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        b.titleLabel?.numberOfLines = 2
+        b.titleLabel?.textAlignment = .center
         b.backgroundColor = color
         b.setTitleColor(textColor, for: .normal)
         b.layer.cornerRadius = SFDesignTokens.cornerCard
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }

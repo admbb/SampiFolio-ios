@@ -50,11 +50,15 @@ final class BookshelfDrawerView: UIView {
 
         let titleLabel = UILabel()
         titleLabel.text = "我的书架"
-        titleLabel.font = .systemFont(ofSize: 20, weight: .bold)
+        titleLabel.font = .preferredFont(forTextStyle: .title2)
+        titleLabel.adjustsFontForContentSizeCategory = true
 
         let closeBtn = UIButton(type: .system)
         closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         closeBtn.tintColor = .secondaryLabel
+        closeBtn.accessibilityLabel = "关闭书架"
+        closeBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        closeBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         closeBtn.addAction(UIAction { [weak self] _ in self?.dismissDrawer() }, for: .touchUpInside)
 
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), closeBtn])
@@ -102,6 +106,8 @@ final class BookshelfDrawerView: UIView {
 
         let leading = panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -360)
         panelLeading = leading
+        let preferredWidth = panel.widthAnchor.constraint(equalToConstant: 340)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scrim.topAnchor.constraint(equalTo: topAnchor),
             scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -111,7 +117,8 @@ final class BookshelfDrawerView: UIView {
             leading,
             panel.topAnchor.constraint(equalTo: topAnchor),
             panel.bottomAnchor.constraint(equalTo: bottomAnchor),
-            panel.widthAnchor.constraint(equalToConstant: 340),
+            preferredWidth,
+            panel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
 
             root.topAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.topAnchor, constant: 16),
             root.bottomAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.bottomAnchor, constant: -16),
@@ -156,7 +163,8 @@ final class BookshelfDrawerView: UIView {
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let heading = UILabel()
         heading.text = "笔记本列表"
-        heading.font = .systemFont(ofSize: 12, weight: .semibold)
+        heading.font = .preferredFont(forTextStyle: .subheadline)
+        heading.adjustsFontForContentSizeCategory = true
         heading.textColor = .secondaryLabel
         listStack.addArrangedSubview(heading)
 
@@ -174,8 +182,9 @@ final class BookshelfDrawerView: UIView {
             let badge = isCurrent ? " · 当前" : ""
             row.setTitle("\(meta.title)\(badge)\n\(meta.subject) · \(meta.paperStyle.displayName)", for: .normal)
             row.setTitleColor(.label, for: .normal)
-            row.titleLabel?.numberOfLines = 2
-            row.titleLabel?.font = .systemFont(ofSize: 14, weight: isCurrent ? .semibold : .regular)
+            row.titleLabel?.numberOfLines = 0
+            row.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            row.titleLabel?.adjustsFontForContentSizeCategory = true
             row.contentEdgeInsets = UIEdgeInsets(top: 12, left: 22, bottom: 12, right: 14)
 
             // Colored cover spine indicator aligned with SFBookCover
@@ -240,7 +249,7 @@ final class BookshelfDrawerView: UIView {
         config.baseForegroundColor = fg
         config.cornerStyle = .large
         b.configuration = config
-        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }
@@ -654,17 +663,18 @@ final class SideDockedPanelHostView: UIView {
         layer.cornerRadius = SFDesignTokens.cornerPanel
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.6
-        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 24, offsetY: 8)
 
-        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
 
         pinBtn.setImage(UIImage(systemName: "pin"), for: .normal)
         pinBtn.tintColor = .secondaryLabel
         pinBtn.accessibilityLabel = "固定侧边面板"
-        pinBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
-        pinBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        pinBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        pinBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         pinBtn.addAction(UIAction { [weak self] _ in
             self?.isPinned.toggle()
         }, for: .touchUpInside)
@@ -673,8 +683,8 @@ final class SideDockedPanelHostView: UIView {
         closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         closeBtn.tintColor = .secondaryLabel
         closeBtn.accessibilityLabel = "关闭侧边面板"
-        closeBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
-        closeBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        closeBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        closeBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         closeBtn.addAction(UIAction { [weak self] _ in self?.hide() }, for: .touchUpInside)
 
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), pinBtn, closeBtn])
@@ -699,7 +709,7 @@ final class SideDockedPanelHostView: UIView {
             header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            header.heightAnchor.constraint(equalToConstant: 34),
+            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             sep.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             sep.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -715,6 +725,11 @@ final class SideDockedPanelHostView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+    }
 
     func show(_ vc: UIViewController, title: String, in parent: UIViewController) {
         clearEmbedded()

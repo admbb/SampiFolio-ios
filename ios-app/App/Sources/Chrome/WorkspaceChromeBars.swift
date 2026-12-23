@@ -26,8 +26,8 @@ final class WorkspaceTopLeftPill: UIView {
         bookshelfBtn.setImage(UIImage(systemName: "books.vertical"), for: .normal)
         bookshelfBtn.tintColor = .label
         bookshelfBtn.accessibilityLabel = "书架"
-        bookshelfBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        bookshelfBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        bookshelfBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        bookshelfBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         bookshelfBtn.addAction(UIAction { [weak self] _ in self?.onOpenBookshelf?() }, for: .touchUpInside)
 
         titleBtn.setTitle("数学讲义", for: .normal)
@@ -65,7 +65,9 @@ final class WorkspaceTopLeftPill: UIView {
     func update(title: String, mode: SFCanvasMode) {
         currentMode = mode
         titleBtn.setTitle(title, for: .normal)
+        titleBtn.accessibilityValue = title
         modeBtn.setTitle(mode == .a4Paged ? "A4 ▾" : "无限 ▾", for: .normal)
+        modeBtn.accessibilityValue = mode.displayName
         var actions: [UIMenuElement] = SFCanvasMode.allCases.map { item in
             UIAction(title: item.displayName, state: item == mode ? .on : .off) { [weak self] _ in
                 self?.onSelectMode?(item)
@@ -101,6 +103,7 @@ final class WorkspaceTopRightPill: UIView {
     private let bookmarkBtn = UIButton(type: .system)
     private let moreBtn = UIButton(type: .system)
     private var extrasExpanded = false
+    private var isCompact = false
 
     var onOpenReference: (() -> Void)?
     var onToggleCompare: (() -> Void)?
@@ -226,13 +229,14 @@ final class WorkspaceTopRightPill: UIView {
         btn.layer.cornerRadius = 17
         btn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 36),
-            btn.heightAnchor.constraint(equalToConstant: 36)
+            btn.widthAnchor.constraint(equalToConstant: 44),
+            btn.heightAnchor.constraint(equalToConstant: 44)
         ])
     }
 
     private func toggleExtras() {
         extrasExpanded.toggle()
+        expandBtn.accessibilityLabel = extrasExpanded ? "收起课堂工具" : "展开协作、投屏与课堂工具"
         expandBtn.setImage(UIImage(systemName: extrasExpanded ? "chevron.right.2" : "line.3.horizontal"), for: .normal)
         UIView.animate(withDuration: 0.2) {
             self.extrasStack.isHidden = !self.extrasExpanded
@@ -242,14 +246,47 @@ final class WorkspaceTopRightPill: UIView {
     }
 
     func updateCompact(isCompact: Bool) {
-        if isCompact && extrasExpanded {
-            toggleExtras()
+        guard self.isCompact != isCompact else { return }
+        self.isCompact = isCompact
+        if isCompact {
+            extrasExpanded = false
+            extrasStack.isHidden = true
+            extrasStack.alpha = 0
+            expandBtn.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+            expandBtn.accessibilityLabel = "工作区工具"
+            expandBtn.showsMenuAsPrimaryAction = true
+            expandBtn.menu = compactMenu()
+        } else {
+            expandBtn.showsMenuAsPrimaryAction = false
+            expandBtn.menu = nil
+            expandBtn.setImage(UIImage(systemName: "line.3.horizontal"), for: .normal)
+            expandBtn.accessibilityLabel = "展开协作、投屏与课堂工具"
         }
+        geoBtn.isHidden = isCompact
+        aiBtn.isHidden = isCompact
+        bookmarkBtn.isHidden = isCompact
+    }
+
+    private func compactMenu() -> UIMenu {
+        let tools: [UIMenuElement] = [
+            UIAction(title: "资料预览", image: UIImage(systemName: "folder")) { [weak self] _ in self?.onOpenReference?() },
+            UIAction(title: "左右分屏对照", image: UIImage(systemName: "rectangle.split.2x1")) { [weak self] _ in self?.onToggleCompare?() },
+            UIAction(title: "局域网协作", image: UIImage(systemName: "person.2")) { [weak self] _ in self?.onOpenCollab?() },
+            castBtn.menu ?? UIMenu(title: "投屏", children: []),
+            UIAction(title: "课堂计时器", image: UIImage(systemName: "timer")) { [weak self] _ in self?.onToggleTimer?() },
+            UIAction(title: "聚光灯演示", image: UIImage(systemName: "flashlight.on.fill")) { [weak self] _ in self?.onToggleSpotlight?() },
+            UIAction(title: "随堂草稿纸", image: UIImage(systemName: "note.text")) { [weak self] _ in self?.onToggleScratchpad?() },
+            UIAction(title: "GeoGebra", image: UIImage(systemName: "point.3.connected.trianglepath.dotted")) { [weak self] _ in self?.onToggleGeoGebra?() },
+            UIAction(title: "AI 助教", image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.onOpenAI?() },
+            UIAction(title: "切换书签", image: UIImage(systemName: "bookmark")) { [weak self] _ in self?.onToggleBookmark?() }
+        ]
+        return UIMenu(children: tools)
     }
 
     func updateBookmark(_ bookmarked: Bool) {
         bookmarkBtn.setImage(UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark"), for: .normal)
         bookmarkBtn.tintColor = bookmarked ? .systemOrange : .label
+        bookmarkBtn.accessibilityValue = bookmarked ? "已添加" : "未添加"
     }
 
     func updateCompareActive(_ active: Bool) {
@@ -275,6 +312,7 @@ final class WorkspaceTopRightPill: UIView {
                 self?.onSelectPresentationMode?(2)
             }
         ])
+        if isCompact { expandBtn.menu = compactMenu() }
     }
 
     func updateClassroomStates(timerVisible: Bool, spotlightVisible: Bool, scratchpadVisible: Bool) {
@@ -357,8 +395,8 @@ final class WorkspacePagePill: UIView {
     private func configureSmallBtn(_ btn: UIButton) {
         btn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 32),
-            btn.heightAnchor.constraint(equalToConstant: 34)
+            btn.widthAnchor.constraint(equalToConstant: 44),
+            btn.heightAnchor.constraint(equalToConstant: 44)
         ])
     }
 
@@ -366,12 +404,14 @@ final class WorkspacePagePill: UIView {
         let safeCount = max(1, count)
         let safeIndex = max(0, min(safeCount - 1, index))
         pageBtn.setTitle("\(safeIndex + 1) / \(safeCount)", for: .normal)
+        pageBtn.accessibilityValue = "第 \(safeIndex + 1) 页，共 \(safeCount) 页"
         prevBtn.isEnabled = safeIndex > 0
         nextBtn.isEnabled = safeIndex + 1 < safeCount
     }
 
     func updateZoomPercent(_ pct: Int) {
         zoomBtn.setTitle("\(pct)%", for: .normal)
+        zoomBtn.accessibilityValue = "\(pct)%"
     }
 }
 

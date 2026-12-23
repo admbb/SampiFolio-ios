@@ -139,7 +139,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        let isCompact = safe.width < 600
+        let isCompact = safe.width < 1000
         topRightPill.updateCompact(isCompact: isCompact)
 
         // Reserve corner space so the draggable dock never collides with top pills, BrushWheel, or PagePill.
@@ -148,7 +148,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let topRightReserve: CGFloat = !focusMode ? max(180, topRightPill.bounds.width + 12) : 0
         let bottomLeftReserve: CGFloat = showBrush ? (brushWheel.isExpanded ? 210 : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
-        let topClearance: CGFloat = dock.edge == .top ? 54 : 60
+        let topClearance: CGFloat = 68
         dock.fit(
             in: safe,
             avoidTopLeft: topLeftReserve,
