@@ -1266,7 +1266,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             insert(.formula(SFFormulaItem(worldRect: CGRect(x: 36, y: 48, width: 420, height: 96), latex: cleaned)))
         } else {
             let tags = problem.effectiveTags.joined(separator: " / ")
-            let body = [problem.title, tags.isEmpty ? nil : "标签：\(tags)", problem.stage.displayName].compactMap { $0 }.joined(separator: "\n")
+            let body = [problem.title, tags.isEmpty ? nil : "标签：\(tags)", problem.stage.rawValue].compactMap { $0 }.joined(separator: "\n")
             insert(.text(SFTextCard(worldRect: CGRect(x: 36, y: 48, width: 380, height: 110), text: body)))
         }
         showToast("已插入题目：\(problem.title)")
