@@ -444,9 +444,15 @@ public final class WebDavSettingsViewController: UIViewController {
     private let urlField = UITextField()
     private let userField = UITextField()
     private let passField = UITextField()
+    private let autoSwitch = UISwitch()
+    private let intervalSeg = UISegmentedControl(items: ["退后台自动备份", "每 15 分钟自动备份"])
+    private let lastBackupLabel = UILabel()
     private let statusLabel = UILabel()
+    public var currentDeviceID: String?
     public var onBackupRequested: ((WebDavSyncClient, String, String) async -> String)?
     public var onMergeRequested: ((WebDavSyncClient, String, String, String) async -> String)?
+    public var onListDevicesRequested: ((WebDavSyncClient, String, String) async -> Result<[String], Error>)?
+    public var onAutoBackupPolicyChanged: (() -> Void)?
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -482,17 +488,53 @@ public final class WebDavSettingsViewController: UIViewController {
         statusLabel.textColor = .secondaryLabel
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
 
+        autoSwitch.isOn = UserDefaults.standard.bool(forKey: "sf.webdav.autoBackup")
+        autoSwitch.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            UserDefaults.standard.set(self.autoSwitch.isOn, forKey: "sf.webdav.autoBackup")
+            self.intervalSeg.isEnabled = self.autoSwitch.isOn
+            self.onAutoBackupPolicyChanged?()
+        }, for: .valueChanged)
+
+        let autoTitle = UILabel()
+        autoTitle.text = "自动备份当前笔记本"
+        autoTitle.font = .preferredFont(forTextStyle: .body)
+        let autoRow = UIStackView(arrangedSubviews: [autoTitle, UIView(), autoSwitch])
+        autoRow.alignment = .center
+
+        intervalSeg.selectedSegmentIndex = UserDefaults.standard.integer(forKey: "sf.webdav.autoInterval") == 1 ? 1 : 0
+        intervalSeg.isEnabled = autoSwitch.isOn
+        intervalSeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            UserDefaults.standard.set(self.intervalSeg.selectedSegmentIndex, forKey: "sf.webdav.autoInterval")
+            self.onAutoBackupPolicyChanged?()
+        }, for: .valueChanged)
+
+        lastBackupLabel.numberOfLines = 0
+        lastBackupLabel.font = .preferredFont(forTextStyle: .footnote)
+        lastBackupLabel.textColor = .secondaryLabel
+        refreshLastBackupLabel()
+
         let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.testConnection()
         }
         let backupBtn = makeBtn("立即上传备份当前笔记本", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15), textColor: SFDesignTokens.accentTeal) { [weak self] in
             self?.triggerBackup()
         }
-        let mergeBtn = makeBtn("下载并合并设备日志", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.15), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+        let listBtn = makeBtn("查看远端设备备份并合并", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.15), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+            self?.listRemoteDevices()
+        }
+        let mergeBtn = makeBtn("按设备 UUID 手动合并", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
             self?.promptMerge()
         }
 
-        let stack = UIStackView(arrangedSubviews: [urlField, userField, passField, testBtn, backupBtn, mergeBtn, statusLabel])
+        let stack = UIStackView(arrangedSubviews: [
+            urlField, userField, passField,
+            testBtn, backupBtn, listBtn, mergeBtn,
+            SFDesignTokens.sectionLabel("自动备份策略"),
+            autoRow, intervalSeg, lastBackupLabel,
+            statusLabel
+        ])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -548,13 +590,68 @@ public final class WebDavSettingsViewController: UIViewController {
         }
     }
 
+    private func refreshLastBackupLabel() {
+        let lastStatus = UserDefaults.standard.string(forKey: "sf.webdav.lastBackupStatus") ?? "尚未自动或手动备份"
+        if let ts = UserDefaults.standard.object(forKey: "sf.webdav.lastBackupAt") as? TimeInterval, ts > 0 {
+            let date = Date(timeIntervalSince1970: ts)
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyy-MM-dd HH:mm"
+            lastBackupLabel.text = "最近备份：\(fmt.string(from: date)) · \(lastStatus)"
+        } else {
+            lastBackupLabel.text = "最近备份：\(lastStatus)"
+        }
+    }
+
     private func triggerBackup() {
         guard let (url, user, pass) = saveCredentials(), let handler = onBackupRequested else { return }
         statusLabel.text = "正在上传 `.sfwal`…"
         let client = WebDavSyncClient(endpoint: url)
         Task { @MainActor in
             let msg = await handler(client, user, pass)
-            statusLabel.text = msg
+            self.statusLabel.text = msg
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
+            UserDefaults.standard.set(msg, forKey: "sf.webdav.lastBackupStatus")
+            self.refreshLastBackupLabel()
+        }
+    }
+
+    private func listRemoteDevices() {
+        guard let (url, user, pass) = saveCredentials(), let handler = onListDevicesRequested else {
+            statusLabel.text = "请先填写有效的 HTTPS 地址"
+            return
+        }
+        statusLabel.text = "正在拉取远端设备列表…"
+        let client = WebDavSyncClient(endpoint: url)
+        Task { @MainActor in
+            let res = await handler(client, user, pass)
+            switch res {
+            case .failure(let err):
+                self.statusLabel.text = "❌ 读取远端列表失败：\(err.localizedDescription)"
+            case .success(let devices):
+                if devices.isEmpty {
+                    self.statusLabel.text = "远端尚无当前笔记本的设备备份。"
+                    return
+                }
+                self.statusLabel.text = "共发现 \(devices.count) 台设备备份。"
+                let sheet = UIAlertController(title: "选择要合并的远端设备", message: "点选设备日志下载并 CRDT 合并到当前笔记本", preferredStyle: .actionSheet)
+                for id in devices {
+                    let tag = (id == self.currentDeviceID) ? "（本机）" : ""
+                    sheet.addAction(UIAlertAction(title: "\(id)\(tag)", style: .default) { [weak self] _ in
+                        guard let self = self, let mergeHandler = self.onMergeRequested else { return }
+                        self.statusLabel.text = "正在下载并合并 \(id)…"
+                        Task { @MainActor in
+                            self.statusLabel.text = await mergeHandler(client, user, pass, id)
+                        }
+                    })
+                }
+                sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+                if let pop = sheet.popoverPresentationController {
+                    pop.sourceView = self.view
+                    pop.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+                    pop.permittedArrowDirections = []
+                }
+                self.present(sheet, animated: true)
+            }
         }
     }
 

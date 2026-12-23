@@ -119,6 +119,35 @@
      - 扩展 `FormulaModelSpec.swift`（`FormulaModelID` + `Pix2TextModelSpec`）与 `FormulaModelStore.swift`（按模型 ID 隔离存储、支持 3 文件断点续传/校验/原子安装/本地文件夹导入）。
      - 新增 `Pix2TextMFR15Engine.swift`（RGB `[0.5,0.5,0.5]` 归一化白底裁剪预处理 + KV-Cache 自回归推理 + `105s` 空闲卸载 + 内存告警卸载），并更新 `FormulaRecognitionService`、`FormulaModelManagerViewController`（顶部模型切换器）与 `OCRResultViewController`。
 
+## 2026-12-23 — Android 对齐剩余 7 项功能补齐（本地完成，未提交）
+- 已推送基线 `d42fb12`（run `51252091064` `macos-15` 全绿，未签名 IPA `19,075,512` 字节）。
+- 排除项（按用户确认不做）：笔记本版本历史与一键回滚、App 内更新检查卡片、安卓系统级语音助手 / 桌面小组件 / SAF 文件夹。
+- 本轮本地补齐（待用户指令「提交 / 推送」后由 `macos-15` CI 与 M1 iPad 真机验收）：
+  1. **一笔成型（Hold-to-Snap 智能图形吸附）**：`sf-ffi` 导出 `sf_engine_snap_active_stroke`（`0` 无 / `1` 直线 / `2` 矩形 / `3` 椭圆，复用 `sf_ink::smart_shape::recognize_shape` + `synthesize_geometry`），`CanvasMetalView` 接入 0.48s 悬停检测与触觉反馈，`WorkspaceViewController` 接通提示。
+  2. **科学计算器 4 合 1 面板**：`ScientificCalculatorView.swift` + `CalculatorAdvancedPanels.swift`（计算 / 方程 / 取值表 / 矩阵，含分步判别式、2×2 克莱姆法则、2×2 & 3×3 矩阵运算、插入公式与绘图工作台跳转）。
+  3. **局域网协作摄像头扫码入房**：新增 `CollabQRScannerViewController.swift`（`AVCaptureSession` + 模拟器/无权限降级），`Info.plist` 增加 `NSCameraUsageDescription`，`project.yml` `SFCollabFeature` 增加 `AVFoundation.framework`。
+  4. **GeoGebra 自定义模板管理**：`FloatingGeoGebraWindow.swift` 增加 `Application Support/SampiFolioGeoTemplates/` 保存/加载/删除菜单，`WorkspaceViewController` 接通 `gv.onRequestPresenter`。
+  5. **AI 助教 Markdown 分块渲染 + 离线公式预览**：新增 `MarkdownBlockRenderer.swift`（纯 UIKit 原生分块排版 + 单实例复用离线 `katex/index.html` 预览，支持 `$$`/`\[`/`$`/`\(` 与一键复制/插入公式），`project.yml` `SFAIFeature` 增加 `WebKit.framework`，流式阶段保留纯文本防抖动、完成后自动切换排版预览。
+  6. **独立「视频 / 网页 / Slidev 链接导入」面板**：新增 `VideoLauncherViewController.swift`（剪贴板 HTTPS 提取、自动判断/网页浮窗/Slidev 三模式、本地视频选择、15 条持久化历史与长按填入/删除），替换 `WorkspaceViewController.presentVideoLauncher()` 的简易弹窗并移除冗余 `promptOnlineVideoURL()`。
+  7. **浮动窗口布局记忆**：新增 `WindowLayoutStore.swift`（`UserDefaults` 持久化并按 `safeArea` 钳制），为 GeoGebra、科学计算器、参考 PDF 与视频浮窗统一接通 `onFrameCommitted`。
+  8. **WebDAV 自动备份策略与多设备列表**：`WebDavSyncClient` 新增 `listDirectory`（`PROPFIND Depth: 1`）与 `listRemoteDeviceIDs`；`WebDavSettingsViewController` 新增退后台/每 15 分钟自动备份开关、最近备份时间与状态、远端设备列表点选合并；`WorkspaceViewController` 与 `SceneDelegate` 接通后台与定时非阻塞自动备份。
+- 本地校验：Rust `fmt`/`clippy`/`test`（**54/54** 通过，本轮 Rust 无新增改动）、SF Symbols（61/61 命中清单与 XCTest）、零 SwiftUI（0 命中）、括号配平全通过、`check-agent-docs.ps1` 通过（`AGENTS.md=17` 行、45 文件、96 链接）。未执行 `xcodebuild` / Metal / 真机验收，待用户确认提交后由 GitHub Actions `macos-15` 构建验收。
+
+## 2026-12-23 — 对照远端安卓 V1.0.0（`006508e`）全量补齐（本地完成，未提交）
+- 对照仓库：`http://192.168.100.159:3000/csn/sampifolio-andriod.git`（`006508e`, `V1.0.0`）。
+- 本轮新增与升级（纯 UIKit + Metal + Rust，零 SwiftUI，零内置模型权重）：
+  1. **一笔成型升级**：`sf-ink/src/smart_shape.rs` + `sf-ffi` 补齐 6° 水平/垂直角吸附、三角形（4）、正圆（5）、正方形（6），新增 3 项 Rust 单测。
+  2. **等号对齐参考线**：新增 `EqualsAlignGuide.swift` 并在 `CanvasMetalView` 挂载，检测 850ms 内两短横 `=` 后显示 6s 垂直青色虚线与悬停十字准星。
+  3. **独立公式速查库 + 20 张高中/大学公式表**：新增 `FormulaLibraryData.swift`（小学/初中/高中/大学内置公式 + 2 基础/11 高中/7 大学公式表 + `CFStringTransform` 拼音首字母检索 + JSON 公式包导入）与 `FormulaLibraryViewController.swift`（单条或整表 `\begin{array}{ll}` 插入画布）。
+  4. **科学计算器进阶对齐**：新增 `ExactMathEngines.swift`（`SFRational`、`SFExactMatrixEngine` 2–4×2–4 精确分数矩阵 `det/rank/RREF/A⁻¹/Aᵀ/伴随/kA/A^k/A+B/A−B/A×B`、`SFHighSchoolCalcEngine` 复数/向量/`∑`/`∏`/二项概率/`Φ(z)`/泰勒/回归/统计/三元一次方程组），升级 `ScientificCalculatorView`（5 页签 + `#id` 历史引用）与 `CalculatorAdvancedPanels`。
+  5. **AI 多轮对话 + 提示词模板 + 跨窗口保活**：新增 `AIPromptSettings.swift`（`AssistantConversation.shared` 保留最近 3 轮上下文、`SFAIPromptSettingsStore` 全局/学段提示词、快捷模板、自定义 OCR 提示词、插入背景色、`AIPromptSettingsViewController`），升级 `AITutorViewController`。
+  6. **在线 OCR 多源回退 + `PaddleOCR-VL-0.9B` 规格卡片**：新增 `OnlineOcrClient.swift`（DeepSeek / Gemini / 豆包 / 自定义 HTTPS OpenAI 兼容端点，Keychain 存储）与 `PaddleVlModelSpec.swift`（实验级 Q8 档开关与模型页说明），接入 `OCRResultViewController` 与 `FormulaModelManagerViewController`。
+  7. **Excalidraw 官方元件市场**：新增 `ExcalidrawMarketStore.swift`，将 `ExcalidrawLibraryViewController` 升级为「本地内置 / 我的元件 / 官方市场」3 Tab，支持搜索、jsDelivr 镜像切换、离线缓存目录、预览大图、安装与卸载。
+  8. **抖音分享解析 + 封面抓取 + Slidev 增强**：新增 `DouyinAndCoverServices.swift` 接入 `VideoLauncherViewController`；`SlidevCoursewareViewController` 注入 Netlify 角标屏蔽脚本并新增「截图插入画布」。
+  9. **聚光灯 / 纸张设置 / 外接投屏**：`SpotlightOverlayView` 支持圆形聚光灯 / 矩形幕布切换与双指缩放；`NotebookShelfViewController` 增加「仅当前页 / 整本笔记」与 `hideGridInPdf`（`WorkspaceExportCoordinator` 生效）；`PresentationSceneDelegate` 支持完整适配 / 铺满裁切切换。
+  10. **资源中心 + 协作视口跟随/资产同步 + WebDAV 内容寻址归档**：新增 `ResourceCenterViewController.swift`（9 分类 + 笔记收藏夹 + 最近视频）；`RoomSync.swift` 新增 `viewport_sync`（60ms 节流广播/接收）与 `room_asset`（哈希去重）；`WALNotebookStore.swift` 新增 `uploadContentAddressedBackup`（`blobs/<sha256>` + `manifest.json`）与 `downloadVerifiedBlob`（`project.yml` 为 `SFStorage` 补充 `CryptoKit.framework`）。
+- 本地校验：Rust `fmt`/`clippy`/`test`（**57/57** 通过）、SF Symbols（63/63 命中清单与 XCTest）、零 SwiftUI（0 命中）、28 个改动 Swift 文件括号配平全通过、`check-agent-docs.ps1` 通过（`AGENTS.md=17` 行、45 文件、96 链接）。未执行 `xcodebuild` / Metal / 真机验收，待用户指令「提交 / 推送」后交由 GitHub Actions `macos-15` 构建验收。
+
 
 
 

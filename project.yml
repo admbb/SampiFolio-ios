@@ -80,6 +80,7 @@ targets:
       - path: ios-app/Modules/SFStorage/Sources
     dependencies:
       - target: SFModel
+      - sdk: CryptoKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.storage
@@ -171,6 +172,7 @@ targets:
       - sdk: UIKit.framework
       - sdk: Network.framework
       - sdk: CoreImage.framework
+      - sdk: AVFoundation.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.collab
@@ -229,6 +231,7 @@ targets:
       - target: SFMath
       - target: SFUIKitDesign
       - sdk: UIKit.framework
+      - sdk: WebKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ai

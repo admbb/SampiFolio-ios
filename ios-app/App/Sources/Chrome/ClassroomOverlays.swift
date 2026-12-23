@@ -511,6 +511,7 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
 
 /// Classroom countdown/stopwatch timer pill.
 final class ClassroomTimerPillView: UIView {
+    private let glass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
     private let label = UILabel()
     private var timer: Timer?
     private var elapsed = 0
@@ -522,19 +523,22 @@ final class ClassroomTimerPillView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = SFDesignTokens.surfaceLight
-        layer.cornerRadius = 18
-        layer.borderWidth = 0.5
-        layer.borderColor = UIColor.separator.cgColor
+        backgroundColor = .clear
+        layer.cornerRadius = 24
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        SFDesignTokens.configureGlassShape(glass, shape: .capsule)
+        addSubview(glass)
 
         label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         label.text = "00:00"
 
         toggle.setImage(UIImage(systemName: "play.fill"), for: .normal)
+        toggle.accessibilityLabel = "开始计时"
         toggle.addAction(UIAction { [weak self] _ in self?.toggleTimer() }, for: .touchUpInside)
 
         let close = UIButton(type: .system)
         close.setImage(UIImage(systemName: "xmark"), for: .normal)
+        close.accessibilityLabel = "关闭计时器"
         close.addAction(UIAction { [weak self] _ in
             self?.pause()
             self?.isHidden = true
@@ -542,6 +546,7 @@ final class ClassroomTimerPillView: UIView {
 
         let mode = UIButton(type: .system)
         mode.setImage(UIImage(systemName: "timer"), for: .normal)
+        mode.accessibilityLabel = "选择计时模式"
         mode.showsMenuAsPrimaryAction = true
         mode.menu = UIMenu(children: [0, 1, 3, 5, 10, 15, 30].map { minutes in
             UIAction(title: minutes == 0 ? "重新正计时" : "倒计时 \(minutes) 分钟") { [weak self] _ in
@@ -551,12 +556,20 @@ final class ClassroomTimerPillView: UIView {
                 self?.refresh()
             }
         })
+        [mode, toggle, close].forEach { button in
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
         let stack = UIStackView(arrangedSubviews: [mode, label, toggle, close])
         stack.spacing = 8
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        glass.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -567,11 +580,19 @@ final class ClassroomTimerPillView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !SFDesignTokens.usesNativeGlass {
+            SFDesignTokens.configureGlassShape(glass, shape: .capsule)
+        }
+    }
+
     func pause() {
         if let anchor { accumulated += ProcessInfo.processInfo.systemUptime - anchor }
         anchor = nil
         timer?.invalidate()
         toggle.setImage(UIImage(systemName: "play.fill"), for: .normal)
+        toggle.accessibilityLabel = "开始计时"
     }
 
     private func refresh() {
@@ -589,6 +610,7 @@ final class ClassroomTimerPillView: UIView {
         if anchor != nil { pause(); return }
         anchor = ProcessInfo.processInfo.systemUptime
         toggle.setImage(UIImage(systemName: "pause.fill"), for: .normal)
+        toggle.accessibilityLabel = "暂停计时"
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.refresh()
         }
@@ -599,15 +621,37 @@ final class ClassroomTimerPillView: UIView {
     }
 }
 
-/// Interactive classroom presentation spotlight mask.
+/// Interactive classroom presentation spotlight mask with circle/rectangle mode & pinch resize.
 final class SpotlightOverlayView: UIView {
+    enum MaskShape: Int {
+        case circle = 0
+        case rectangle = 1
+    }
+
     private var centerPt = CGPoint(x: 400, y: 300)
-    private let holeRadius: CGFloat = 140
+    private var holeRadius: CGFloat = 140
+    private var shape: MaskShape = .circle
+    private let shapeSeg = UISegmentedControl(items: ["圆形聚光灯", "矩形幕布"])
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        shapeSeg.selectedSegmentIndex = 0
+        shapeSeg.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
+        shapeSeg.translatesAutoresizingMaskIntoConstraints = false
+        shapeSeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.shape = MaskShape(rawValue: self.shapeSeg.selectedSegmentIndex) ?? .circle
+            self.setNeedsDisplay()
+        }, for: .valueChanged)
+        addSubview(shapeSeg)
+        NSLayoutConstraint.activate([
+            shapeSeg.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 18),
+            shapeSeg.centerXAnchor.constraint(equalTo: centerXAnchor)
+        ])
+
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
+        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:))))
         let close = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
         close.numberOfTapsRequired = 2
         addGestureRecognizer(close)
@@ -618,20 +662,40 @@ final class SpotlightOverlayView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        ctx.setFillColor(UIColor.black.withAlphaComponent(0.68).cgColor)
+        ctx.setFillColor(UIColor.black.withAlphaComponent(0.70).cgColor)
         ctx.fill(rect)
         ctx.setBlendMode(.clear)
-        let r = CGRect(x: centerPt.x - holeRadius, y: centerPt.y - holeRadius, width: holeRadius * 2, height: holeRadius * 2)
-        ctx.fillEllipse(in: r)
-        ctx.setBlendMode(.normal)
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.75).cgColor)
-        ctx.setLineWidth(2)
-        ctx.strokeEllipse(in: r)
+        if shape == .circle {
+            let r = CGRect(x: centerPt.x - holeRadius, y: centerPt.y - holeRadius, width: holeRadius * 2, height: holeRadius * 2)
+            ctx.fillEllipse(in: r)
+            ctx.setBlendMode(.normal)
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.8).cgColor)
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: r)
+        } else {
+            let r = CGRect(x: centerPt.x - holeRadius * 1.45, y: centerPt.y - holeRadius * 0.72, width: holeRadius * 2.9, height: holeRadius * 1.44)
+            let path = UIBezierPath(roundedRect: r, cornerRadius: 12)
+            ctx.addPath(path.cgPath)
+            ctx.fillPath()
+            ctx.setBlendMode(.normal)
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.8).cgColor)
+            ctx.setLineWidth(2)
+            ctx.addPath(path.cgPath)
+            ctx.strokePath()
+        }
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
         centerPt = gr.location(in: self)
         setNeedsDisplay()
+    }
+
+    @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
+        if gr.state == .changed {
+            holeRadius = max(60, min(420, holeRadius * gr.scale))
+            gr.scale = 1.0
+            setNeedsDisplay()
+        }
     }
 
     @objc private func handleDoubleTap() {

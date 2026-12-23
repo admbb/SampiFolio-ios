@@ -93,6 +93,8 @@
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>SampiFolio 需要本地网络权限以发现并连接局域网协作白板（_sampifolio._tcp）。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>SampiFolio 需要使用相机扫描局域网协作房间的二维码。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_sampifolio._tcp</string>

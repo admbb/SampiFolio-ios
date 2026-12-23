@@ -11,6 +11,10 @@ public final class AITutorViewController: UIViewController {
     private let apiKeyField = UITextField()
     private let promptField = UITextView()
     private let responseView = UITextView()
+    private let responseModeSeg = UISegmentedControl(items: ["原文", "分块", "公式预览"])
+    private let markdownView = MarkdownBlockStackView()
+    private let katexPreviewView = MarkdownKaTeXPreviewView()
+    private var katexAvailable = true
     private let responseStatusLabel = UILabel()
     private let snapshotSwitch = UISwitch()
     private let modelField = UITextField()
@@ -22,10 +26,16 @@ public final class AITutorViewController: UIViewController {
     private weak var copyButton: UIButton?
     private weak var insertButton: UIButton?
     private var selectedStage: SFTeachingStage = .example
+    private let stageSeg = UISegmentedControl(items: SFTeachingStage.allCases.map(\.rawValue))
+    private let quickPromptScroll = UIScrollView()
+    private let quickPromptStack = UIStackView()
+    private var lastSubmittedPrompt = ""
+    private var lastProviderKey = ""
 
     public var isEmbedded: Bool = false
     public var attachedSnapshot: UIImage?
     public var onInsertAnswerCard: ((SFTextCard) -> Void)?
+    public var onInsertFormula: ((String) -> Void)?
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -74,6 +84,26 @@ public final class AITutorViewController: UIViewController {
         responseView.accessibilityLabel = "助教回答"
         SFDesignTokens.styleContentSurface(responseView)
         responseView.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
+        responseModeSeg.selectedSegmentIndex = 0
+        responseModeSeg.addAction(UIAction { [weak self] _ in
+            self?.applyResponseDisplayMode()
+        }, for: .valueChanged)
+        markdownView.isHidden = true
+        markdownView.onCopyLatex = { [weak self] _ in
+            self?.responseStatusLabel.text = "已复制公式 LaTeX。"
+        }
+        markdownView.onInsertFormula = { [weak self] latex in
+            self?.onInsertFormula?(latex)
+        }
+        katexPreviewView.isHidden = true
+        katexPreviewView.onFallbackNeeded = { [weak self] in
+            guard let self = self else { return }
+            self.katexAvailable = false
+            if self.responseModeSeg.selectedSegmentIndex == 2 {
+                self.responseModeSeg.selectedSegmentIndex = 1
+                self.applyResponseDisplayMode()
+            }
+        }
         responseStatusLabel.text = "输入问题后开始解答。"
         responseStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         responseStatusLabel.adjustsFontForContentSizeCategory = true
@@ -93,9 +123,32 @@ public final class AITutorViewController: UIViewController {
         let stageSeg = UISegmentedControl(items: SFTeachingStage.allCases.map(\.rawValue))
         stageSeg.selectedSegmentIndex = SFTeachingStage.allCases.firstIndex(of: selectedStage) ?? 2
         stageSeg.addAction(UIAction { [weak self] _ in
-            guard SFTeachingStage.allCases.indices.contains(stageSeg.selectedSegmentIndex) else { return }
-            self?.selectedStage = SFTeachingStage.allCases[stageSeg.selectedSegmentIndex]
+            guard let self = self, SFTeachingStage.allCases.indices.contains(stageSeg.selectedSegmentIndex) else { return }
+            self.selectedStage = SFTeachingStage.allCases[stageSeg.selectedSegmentIndex]
+            self.rebuildQuickPrompts()
         }, for: .valueChanged)
+
+        quickPromptScroll.showsHorizontalScrollIndicator = false
+        quickPromptScroll.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        quickPromptStack.spacing = 6
+        quickPromptStack.translatesAutoresizingMaskIntoConstraints = false
+        quickPromptScroll.addSubview(quickPromptStack)
+        NSLayoutConstraint.activate([
+            quickPromptStack.topAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.topAnchor),
+            quickPromptStack.bottomAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.bottomAnchor),
+            quickPromptStack.leadingAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.leadingAnchor),
+            quickPromptStack.trailingAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.trailingAnchor),
+            quickPromptStack.heightAnchor.constraint(equalTo: quickPromptScroll.frameLayoutGuide.heightAnchor)
+        ])
+        rebuildQuickPrompts()
+
+        // Restore latest persisted conversation answer so switching dock/sheet never loses context.
+        if !AssistantConversation.shared.latestAnswer.isEmpty {
+            answerText = AssistantConversation.shared.latestAnswer
+            responseView.text = answerText
+            let turns = AssistantConversation.shared.messages.count / 2
+            responseStatusLabel.text = "已保留最近对话上下文（共 \(turns) 轮）。"
+        }
 
         let sendBtn = makeBtn("开始解答", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.sendPrompt()
@@ -121,10 +174,41 @@ public final class AITutorViewController: UIViewController {
             guard let self = self else { return }
             let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
-            self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt))
+            let bg = SFAIPromptSettingsStore.noteBackgroundARGB()
+            self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt, bgColorARGB: bg))
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
         insertBtn.setTitleColor(.label, for: .normal)
+        let promptSettingsBtn = UIButton(type: .system)
+        promptSettingsBtn.setTitle("提示词与模板", for: .normal)
+        promptSettingsBtn.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
+        promptSettingsBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        promptSettingsBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let vc = AIPromptSettingsViewController()
+            vc.onChanged = { [weak self] in self?.rebuildQuickPrompts() }
+            let nav = UINavigationController(rootViewController: vc)
+            vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) })
+            self.present(nav, animated: true)
+        }, for: .touchUpInside)
+
+        let clearConvBtn = UIButton(type: .system)
+        clearConvBtn.setTitle("新对话", for: .normal)
+        clearConvBtn.setImage(UIImage(systemName: "arrow.counterclockwise"), for: .normal)
+        clearConvBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        clearConvBtn.tintColor = .systemRed
+        clearConvBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            AssistantConversation.shared.clear()
+            self.answerText = ""
+            self.responseView.text = ""
+            self.responseModeSeg.selectedSegmentIndex = 0
+            self.applyResponseDisplayMode()
+            self.responseStatusLabel.text = "已开启新对话，上下文已清空。"
+            self.updateAnswerActions()
+        }, for: .touchUpInside)
+        let metaRow = UIStackView(arrangedSubviews: [promptSettingsBtn, UIView(), clearConvBtn])
+        metaRow.alignment = .center
         stopButton = stopBtn
         copyButton = copyBtn
         insertButton = insertBtn
@@ -148,7 +232,7 @@ public final class AITutorViewController: UIViewController {
             settings.isHidden.toggle()
             settingsButton?.accessibilityValue = settings.isHidden ? "已收起" : "已展开"
         }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("提问"), stageSeg, promptField, snapshotRow, btnRow, SFDesignTokens.sectionLabel("回答"), responseStatusLabel, responseView, settingsButton, settings])
+        let stack = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("提问"), stageSeg, quickPromptScroll, promptField, snapshotRow, btnRow, metaRow, SFDesignTokens.sectionLabel("回答"), responseModeSeg, responseStatusLabel, responseView, markdownView, katexPreviewView, settingsButton, settings])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -210,22 +294,30 @@ public final class AITutorViewController: UIViewController {
 
         let model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !model.isEmpty else { responseStatusLabel.text = "请在服务设置中输入模型名称。"; return }
-        var userContent: Any = promptField.text ?? ""
+        let userText = promptField.text ?? ""
+        var userContent: Any = userText
         if snapshotSwitch.isOn {
             guard let image = attachedSnapshot, let jpeg = image.jpegData(compressionQuality: 0.8) else {
                 responseStatusLabel.text = "无法处理画布截图，请重试或关闭截图后再发送。"
                 return
             }
-            userContent = [["type": "text", "text": promptField.text ?? ""],
+            userContent = [["type": "text", "text": userText],
                            ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]]] as [[String: Any]]
         }
+        let providerKey = "\(rawURL)|\(model)"
+        lastSubmittedPrompt = userText
+        lastProviderKey = providerKey
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": SFAIPromptSettingsStore.effectiveSystemPrompt(for: selectedStage)]
+        ]
+        for pair in AssistantConversation.shared.historyPayload(for: providerKey, maxTurns: 3) {
+            messages.append(pair)
+        }
+        messages.append(["role": "user", "content": userContent])
         let payload: [String: Any] = [
             "model": model,
             "stream": true,
-            "messages": [
-                ["role": "system", "content": "你是 SampiFolio 数学助教，当前教学阶段：\(selectedStage.rawValue)。"],
-                ["role": "user", "content": userContent]
-            ]
+            "messages": messages
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
             responseStatusLabel.text = "无法准备请求，请重试。"
@@ -233,6 +325,8 @@ public final class AITutorViewController: UIViewController {
         }
         answerText = ""
         responseView.text = ""
+        responseModeSeg.selectedSegmentIndex = 0
+        applyResponseDisplayMode()
         isStreaming = true
         responseStatusLabel.text = "正在生成回答…"
         updateAnswerActions()
@@ -257,7 +351,18 @@ public final class AITutorViewController: UIViewController {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.requestID == id else { return }
                     self.isStreaming = false
-                    self.responseStatusLabel.text = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未收到回答，请检查服务设置后重试。" : "回答已完成。"
+                    let hasText = !self.answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if hasText {
+                        AssistantConversation.shared.latestAnswer = self.answerText
+                        AssistantConversation.shared.messages.append(SFAIChatMessage(isUser: true, text: self.lastSubmittedPrompt, provider: self.lastProviderKey, complete: true))
+                        AssistantConversation.shared.messages.append(SFAIChatMessage(isUser: false, text: self.answerText, provider: self.lastProviderKey, complete: true))
+                    }
+                    let turns = AssistantConversation.shared.messages.count / 2
+                    self.responseStatusLabel.text = hasText ? "回答已完成（当前保留 \(turns) 轮上下文）。" : "未收到回答，请检查服务设置后重试。"
+                    if hasText && self.responseModeSeg.selectedSegmentIndex == 0 {
+                        self.responseModeSeg.selectedSegmentIndex = self.katexAvailable ? 2 : 1
+                        self.applyResponseDisplayMode()
+                    }
                     self.updateAnswerActions()
                 }
             } catch {
@@ -270,6 +375,51 @@ public final class AITutorViewController: UIViewController {
                 }
             }
         }
+    }
+
+    private func rebuildQuickPrompts() {
+        quickPromptStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let customs = SFAIPromptSettingsStore.loadQuickPrompts().map { ($0.title, $0.prompt) }
+        let presets = SFAIPromptSettingsStore.presetPrompts(for: selectedStage)
+        for (title, prompt) in customs + presets {
+            let b = UIButton(type: .system)
+            b.setTitle(title, for: .normal)
+            b.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+            b.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.11)
+            b.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
+            b.layer.cornerRadius = 10
+            b.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+            b.addAction(UIAction { [weak self] _ in
+                self?.promptField.text = prompt
+            }, for: .touchUpInside)
+            quickPromptStack.addArrangedSubview(b)
+        }
+    }
+
+    private func applyResponseDisplayMode() {
+        let idx = responseModeSeg.selectedSegmentIndex
+        responseView.isHidden = idx != 0
+        markdownView.isHidden = idx != 1
+        katexPreviewView.isHidden = idx != 2
+        if idx == 1 {
+            markdownView.render(markdown: answerText)
+        } else if idx == 2 {
+            if katexAvailable {
+                katexPreviewView.render(markdown: answerText)
+            } else {
+                responseModeSeg.selectedSegmentIndex = 1
+                responseView.isHidden = true
+                markdownView.isHidden = false
+                katexPreviewView.isHidden = true
+                markdownView.render(markdown: answerText)
+                responseStatusLabel.text = "未加载离线 KaTeX，已切换到原生分块排版。"
+            }
+        }
+    }
+
+    public override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        katexPreviewView.releaseWebContent()
     }
 
     private func updateAnswerActions() {
@@ -292,5 +442,6 @@ public final class AITutorViewController: UIViewController {
 
     deinit {
         streamTask?.cancel()
+        katexPreviewView.releaseWebContent()
     }
 }

@@ -1,0 +1,209 @@
+import UIKit
+import SFNetwork
+import SFUIKitDesign
+
+/// Multi-provider online multimodal OCR fallback aligned with Android `OnlineOcrClient.kt`
+/// (DeepSeek / Gemini / Doubao / Custom OpenAI-compatible HTTPS endpoint).
+public enum SFOnlineOCRProvider: String, CaseIterable, Codable {
+    case deepseek = "deepseek"
+    case gemini = "gemini"
+    case doubao = "doubao"
+    case custom = "custom"
+
+    public var displayName: String {
+        switch self {
+        case .deepseek: return "DeepSeek"
+        case .gemini: return "Gemini"
+        case .doubao: return "豆包 (Ark)"
+        case .custom: return "自定义 HTTPS"
+        }
+    }
+
+    public var defaultBaseURL: String {
+        switch self {
+        case .deepseek: return "https://api.deepseek.com"
+        case .gemini: return "https://generativelanguage.googleapis.com"
+        case .doubao: return "https://ark.cn-beijing.volces.com/api/v3"
+        case .custom: return "https://api.openai.com/v1"
+        }
+    }
+
+    public var defaultModel: String {
+        switch self {
+        case .deepseek: return "deepseek-chat"
+        case .gemini: return "gemini-2.5-flash"
+        case .doubao: return "doubao-1-5-vision-pro-32k"
+        case .custom: return "gpt-4o-mini"
+        }
+    }
+}
+
+public enum OnlineOcrClient {
+    private static let providerKey = "sf.ocr.online.provider"
+    private static let baseURLKey = "sf.ocr.online.baseURL"
+    private static let modelKey = "sf.ocr.online.model"
+    private static let defaultSystemPrompt = "Transcribe only mathematical formulas into clean standard LaTeX without markdown fences or explanations."
+
+    public static var currentProvider: SFOnlineOCRProvider {
+        get { SFOnlineOCRProvider(rawValue: UserDefaults.standard.string(forKey: providerKey) ?? "") ?? .gemini }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: providerKey) }
+    }
+
+    public static var baseURL: String {
+        get {
+            let v = UserDefaults.standard.string(forKey: baseURLKey) ?? ""
+            return v.isEmpty ? currentProvider.defaultBaseURL : v
+        }
+        set { UserDefaults.standard.set(newValue, forKey: baseURLKey) }
+    }
+
+    public static var model: String {
+        get {
+            let v = UserDefaults.standard.string(forKey: modelKey) ?? ""
+            return v.isEmpty ? currentProvider.defaultModel : v
+        }
+        set { UserDefaults.standard.set(newValue, forKey: modelKey) }
+    }
+
+    public static func keychainKey(for provider: SFOnlineOCRProvider) -> String {
+        "online-ocr-key." + provider.rawValue
+    }
+
+    public static func recognize(image: UIImage) async throws -> String {
+        let provider = currentProvider
+        guard let apiKey = KeychainStore.read(key: keychainKey(for: provider)), !apiKey.isEmpty else {
+            throw NSError(domain: "OnlineOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先在「在线 OCR 设置」中填写 \(provider.displayName) 的 API Key"])
+        }
+        let rawBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let base = URL(string: rawBase), base.scheme?.lowercased() == "https", base.host != nil else {
+            throw NSError(domain: "OnlineOCR", code: 2, userInfo: [NSLocalizedDescriptionKey: "在线 OCR 地址必须为有效 HTTPS URL"])
+        }
+        let endpointPath = provider == .gemini ? "v1beta/openai/chat/completions" : "chat/completions"
+        let endpoint = rawBase.hasSuffix("/chat/completions")
+            ? base
+            : base.appendingPathComponent(endpointPath)
+        guard let jpeg = image.jpegData(compressionQuality: 0.85) else {
+            throw NSError(domain: "OnlineOCR", code: 3, userInfo: [NSLocalizedDescriptionKey: "图片编码失败"])
+        }
+        let customPrompt = UserDefaults.standard.string(forKey: "sf.ai.customOcrPrompt")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sysPrompt = customPrompt.isEmpty ? defaultSystemPrompt : customPrompt
+        let body: [String: Any] = [
+            "model": model,
+            "temperature": 0,
+            "messages": [
+                ["role": "system", "content": sysPrompt],
+                ["role": "user", "content": [
+                    ["type": "text", "text": "Output only the LaTeX formula."],
+                    ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]]
+                ]]
+            ]
+        ]
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            throw NSError(domain: "OnlineOCR", code: 4, userInfo: [NSLocalizedDescriptionKey: "服务返回 HTTP \(code)"])
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let content = message["content"] as? String else {
+            throw NSError(domain: "OnlineOCR", code: 5, userInfo: [NSLocalizedDescriptionKey: "未能解析在线 OCR 返回结果"])
+        }
+        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Pure UIKit configuration sheet for multi-provider online OCR fallback.
+public final class OnlineOcrSettingsViewController: UIViewController {
+    private let providerSeg = UISegmentedControl(items: SFOnlineOCRProvider.allCases.map(\.displayName))
+    private let urlField = UITextField()
+    private let modelField = UITextField()
+    private let keyField = UITextField()
+    private let statusLabel = UILabel()
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "在线 OCR 回退设置"
+        view.backgroundColor = .systemGroupedBackground
+
+        let cur = OnlineOcrClient.currentProvider
+        providerSeg.selectedSegmentIndex = SFOnlineOCRProvider.allCases.firstIndex(of: cur) ?? 1
+        providerSeg.addAction(UIAction { [weak self] _ in self?.applyDefaultsForSelection() }, for: .valueChanged)
+
+        urlField.borderStyle = .roundedRect
+        urlField.autocapitalizationType = .none
+        urlField.keyboardType = .URL
+        urlField.text = OnlineOcrClient.baseURL
+
+        modelField.borderStyle = .roundedRect
+        modelField.autocapitalizationType = .none
+        modelField.text = OnlineOcrClient.model
+
+        keyField.borderStyle = .roundedRect
+        keyField.placeholder = "API Key（加密存入 Keychain）"
+        keyField.isSecureTextEntry = true
+        keyField.text = KeychainStore.read(key: OnlineOcrClient.keychainKey(for: cur))
+
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.numberOfLines = 0
+        statusLabel.text = "支持 DeepSeek / Gemini / 豆包 / 自定义 HTTPS OpenAI 兼容端点。仅在点击「在线识别」时上传当前裁切图。"
+
+        let saveBtn = UIButton(type: .system)
+        saveBtn.setTitle("保存设置", for: .normal)
+        SFDesignTokens.styleActionButton(saveBtn)
+        saveBtn.backgroundColor = SFDesignTokens.accentBlue
+        saveBtn.setTitleColor(.white, for: .normal)
+        saveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        saveBtn.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [
+            SFDesignTokens.sectionLabel("服务商"), providerSeg,
+            SFDesignTokens.sectionLabel("API Base URL（HTTPS）"), urlField,
+            SFDesignTokens.sectionLabel("视觉模型名称"), modelField,
+            SFDesignTokens.sectionLabel("API Key"), keyField,
+            saveBtn, statusLabel
+        ])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18)
+        ])
+    }
+
+    private func selectedProvider() -> SFOnlineOCRProvider {
+        SFOnlineOCRProvider.allCases[max(0, min(SFOnlineOCRProvider.allCases.count - 1, providerSeg.selectedSegmentIndex))]
+    }
+
+    private func applyDefaultsForSelection() {
+        let p = selectedProvider()
+        urlField.text = p.defaultBaseURL
+        modelField.text = p.defaultModel
+        keyField.text = KeychainStore.read(key: OnlineOcrClient.keychainKey(for: p))
+    }
+
+    private func save() {
+        let p = selectedProvider()
+        OnlineOcrClient.currentProvider = p
+        OnlineOcrClient.baseURL = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        OnlineOcrClient.model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = keyField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !key.isEmpty {
+            KeychainStore.save(key: OnlineOcrClient.keychainKey(for: p), value: key)
+        } else {
+            KeychainStore.delete(key: OnlineOcrClient.keychainKey(for: p))
+        }
+        dismiss(animated: true)
+    }
+}

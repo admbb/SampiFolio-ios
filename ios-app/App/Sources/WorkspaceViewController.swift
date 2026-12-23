@@ -55,6 +55,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private let overlayView = CanvasOverlayLayerView()
     private var canvasTrailingConstraint: NSLayoutConstraint?
     private var overlayTrailingConstraint: NSLayoutConstraint?
+    private var canvasLeadingConstraint: NSLayoutConstraint?
+    private var overlayLeadingConstraint: NSLayoutConstraint?
+    private var chromeLeadingConstraint: NSLayoutConstraint?
+    private var hudLeadingConstraint: NSLayoutConstraint?
+    private var brushLeadingConstraint: NSLayoutConstraint?
+    private var sidebarWidth: CGFloat = 0
 
     // Extracted thin coordinators (keep WorkspaceViewController focused on orchestration)
     private let overlayStore = WorkspaceOverlayStore()
@@ -105,6 +111,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var picking: Pick = .pdf
     private weak var geoFloatingWindow: FloatingWindowContainerView?
     private weak var geoWindowView: GeoGebraWindowView?
+    private weak var calcFloatingWindow: FloatingWindowContainerView?
+    private var autoBackupTimer: Timer?
+    private var isAutoBackupRunning = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -117,6 +126,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         Self.workspaces.add(self)
         setupEngineAndCanvas()
         setupFloatingChrome()
+        configureAutoBackupTimer()
         view.addInteraction(UIDropInteraction(delegate: self))
         switchPage(to: 0)
     }
@@ -124,6 +134,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     deinit {
         // C2 & H4 teardown order: stop CADisplayLink and async Metal bake callbacks
         // BEFORE flushing and destroying the Rust engine handles.
+        autoBackupTimer?.invalidate()
+        autoBackupTimer = nil
         splitCompare.tearDown()
         canvasView?.tearDown()
         if let engine = engine {
@@ -135,18 +147,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        let isCompact = safe.width < 600
+        bookshelfDrawer.updatePresentation(canDock: safe.width >= 1000 && !splitCompare.isOpen)
+        let isCompact = safe.width - sidebarWidth < 800
+        topLeftPill.updateCompact(isCompact: isCompact)
         topRightPill.updateCompact(isCompact: isCompact)
 
         // Reserve corner space so the draggable dock never collides with top pills, BrushWheel, or PagePill.
         let showBrush = !brushWheel.isHidden && !focusMode
-        let topLeftReserve: CGFloat = !focusMode ? max(160, topLeftPill.bounds.width + 12) : 0
-        let topRightReserve: CGFloat = !focusMode ? max(180, topRightPill.bounds.width + 12) : 0
+        let topLeftReserve: CGFloat = !focusMode ? topLeftPill.bounds.width + 12 : 0
+        let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
         let bottomLeftReserve: CGFloat = showBrush ? (brushWheel.isExpanded ? 210 : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
         let topClearance: CGFloat = 68
         dock.fit(
-            in: safe,
+            in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
             avoidTopLeft: topLeftReserve,
             avoidTopRight: topRightReserve,
             avoidBottomLeft: bottomLeftReserve,
@@ -226,7 +240,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         // Zero-thrash zoom label update (only updates when integer percentage changes)
         canvas.onFrameRendered = { [weak self] in self?.perfHUD.recordRenderedFrame() }
-        canvas.onCameraChanged = { [weak self] in self?.syncOverlayCards() }
+        canvas.onCameraChanged = { [weak self] in
+            guard let self = self else { return }
+            self.syncOverlayCards()
+            if let c = self.canvasView {
+                let center = c.physics.screenToWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
+                self.roomSync.broadcastViewport(RoomSync.ViewportSync(
+                    pageIndex: c.currentPageIndex,
+                    centerX: Double(center.x),
+                    centerY: Double(center.y),
+                    scale: Double(c.physics.scale)
+                ))
+            }
+        }
         canvas.onZoomChanged = { [weak self] scale in
             guard let self = self else { return }
             let pct = Int((scale * 100.0).rounded())
@@ -263,6 +289,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onTextTapRequested = { [weak self] worldPt in
             self?.promptTextCard(at: worldPt)
+        }
+        canvas.onSmartShapeSnapped = { [weak self] shapeKind in
+            let name: String
+            switch shapeKind {
+            case 1: name = "直线"
+            case 2: name = "矩形"
+            case 3: name = "椭圆"
+            case 4: name = "三角形"
+            case 5: name = "圆形"
+            case 6: name = "正方形"
+            default: return
+            }
+            self?.showToast("一笔成型：已规整为\(name)")
         }
 
         view.addSubview(canvas)
@@ -334,16 +373,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         let cTrail = canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         let oTrail = overlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        let cLead = canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let oLead = overlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        canvasLeadingConstraint = cLead
+        overlayLeadingConstraint = oLead
         canvasTrailingConstraint = cTrail
         overlayTrailingConstraint = oTrail
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            cLead,
             cTrail,
             overlayView.topAnchor.constraint(equalTo: view.topAnchor),
             overlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            overlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            oLead,
             oTrail
         ])
 
@@ -454,6 +497,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         // Top-left pill: [Bookshelf | Title (rename) | A4/无限▾]
         topLeftPill.onOpenBookshelf = { [weak self] in
             guard let self = self else { return }
+            if self.bookshelfDrawer.isOpen { self.bookshelfDrawer.dismissDrawer(); return }
             self.bookshelfDrawer.activeNotebookId = self.activeNotebookId
             self.bookshelfDrawer.isOpenInWorkspace = Self.isOpen
             self.bookshelfDrawer.presentDrawer()
@@ -677,14 +721,31 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         bookshelfDrawer.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         bookshelfDrawer.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         bookshelfDrawer.onRequestAlert = { [weak self] alert in self?.present(alert, animated: true) }
+        bookshelfDrawer.onDockedWidthChanged = { [weak self] width in
+            guard let self = self, self.sidebarWidth != width else { return }
+            self.sidebarWidth = width
+            self.canvasLeadingConstraint?.constant = width
+            self.overlayLeadingConstraint?.constant = width
+            self.chromeLeadingConstraint?.constant = width + 12
+            self.hudLeadingConstraint?.constant = width + 12
+            self.brushLeadingConstraint?.constant = width
+            self.view.setNeedsLayout()
+        }
         view.addSubview(bookshelfDrawer)
+
+        let chromeLeading = topLeftPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let hudLeading = perfHUD.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let brushLeading = brushWheel.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        chromeLeadingConstraint = chromeLeading
+        hudLeadingConstraint = hudLeading
+        brushLeadingConstraint = brushLeading
 
         NSLayoutConstraint.activate([
             topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            topLeftPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            chromeLeading,
 
             perfHUD.topAnchor.constraint(equalTo: topLeftPill.bottomAnchor, constant: 8),
-            perfHUD.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            hudLeading,
 
             topRightPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             topRightPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
@@ -696,7 +757,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             pagePill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             pagePill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
 
-            brushWheel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            brushLeading,
             brushWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             quickWheel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -729,6 +790,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func syncTopChrome() {
+        if bookshelfDrawer.isOpen && bookshelfDrawer.activeNotebookId != activeNotebookId {
+            bookshelfDrawer.activeNotebookId = activeNotebookId
+            bookshelfDrawer.reloadList()
+        }
         let title = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? "数学讲义"
         topLeftPill.update(title: title, mode: canvasMode)
         topRightPill.updateBookmark(pageOverlay.bookmarked)
@@ -892,8 +957,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             openFilePicker(types: [.image])
         case .formula:
             presentFormulaEditor()
-        case .graph, .calculator:
+        case .graph:
             presentCalculator()
+        case .calculator:
+            openFloatingScientificCalculator()
         case .geogebra:
             openOfflineGeoGebraWindow(initialCommands: nil)
         case .video:
@@ -934,6 +1001,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.presentExcalidrawLibrary()
             case .formula:
                 self.presentFormulaEditor()
+            case .formulaLibrary:
+                self.presentFormulaLibrary()
+            case .scientificCalc:
+                self.openFloatingScientificCalculator()
             case .calculator:
                 self.presentCalculator()
             case .geogebra:
@@ -1004,6 +1075,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.presentWebDav()
             case .openProblemBank:
                 self.presentProblemBank()
+            case .openResourceCenter:
+                self.presentResourceCenter()
+            case .openFormulaLibrary:
+                self.presentFormulaLibrary()
+            case .toggleProjectionFitMode:
+                let cur = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+                let next = cur == 0 ? 1 : 0
+                UserDefaults.standard.set(next, forKey: "sf.projection.fitMode")
+                self.showToast(next == 0 ? "外接投影：完整适配画面" : "外接投影：铺满裁切")
             case .openPaperSettings:
                 self.presentNotebookShelf()
             case .openAppSettings:
@@ -1015,6 +1095,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .openScratchpad:
                 self.scratchpad.isHidden.toggle()
                 self.syncTopChrome()
+            case .openScientificCalc:
+                self.openFloatingScientificCalculator()
             case .openTimer:
                 self.timerPill.isHidden.toggle()
                 if self.timerPill.isHidden { self.timerPill.pause() }
@@ -1040,6 +1122,35 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         router.presentDockedOrSheet(vc, title: "更多")
+    }
+
+    private func presentFormulaLibrary() {
+        let vc = FormulaLibraryViewController()
+        let useSideDock = router.usesSideDock
+        vc.isEmbedded = useSideDock
+        vc.onInsertFormula = { [weak self] item in
+            guard let self = self else { return }
+            self.insert(.formula(item))
+            if useSideDock { self.sidePanel.hideIfUnpinned() }
+            self.showToast("已插入公式")
+        }
+        router.presentDockedOrSheet(vc, title: "公式速查库")
+    }
+
+    private func presentResourceCenter() {
+        let vc = ResourceCenterViewController()
+        vc.library = library
+        vc.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
+        vc.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
+        vc.onOpenSlidev = { [weak self] in self?.presentSlidevLauncher() }
+        vc.onImportPDF = { [weak self] in
+            self?.picking = .pdf
+            self?.openFilePicker(types: [.pdf])
+        }
+        vc.onOpenGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: nil) }
+        vc.onOpenLibrary = { [weak self] in self?.presentExcalidrawLibrary() }
+        vc.onOpenVideo = { [weak self] in self?.presentVideoLauncher() }
+        presentSheet(vc)
     }
 
     private func presentFormulaEditor() {
@@ -1097,6 +1208,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         captureCleanForOCR(preferSelection: preferSelection) { [weak self] img in
             guard let self = self, let img = img else { return }
             let vc = OCRResultViewController(sourceImage: img, mode: mode)
+            let useSideDock = self.view.safeAreaLayoutGuide.layoutFrame.width >= 900
+            vc.isEmbedded = useSideDock
+            vc.onClosePanel = { [weak self] in self?.sidePanel.hideIfUnpinned() }
             vc.onInsertFormula = { [weak self] item in
                 self?.insert(.formula(item))
                 self?.showToast("已插入公式")
@@ -1111,7 +1225,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.onSendToCalculator = { [weak self] expr in
                 self?.presentCalculator(initialExpression: expr)
             }
-            self.presentSheet(vc)
+            if useSideDock {
+                self.sidePanel.show(vc, title: mode == .formula ? "公式识别" : "文字识别", in: self)
+            } else {
+                self.presentSheet(vc)
+            }
         }
     }
 
@@ -1127,6 +1245,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.insert(.text(card))
             if useSideDock { self.sidePanel.hideIfUnpinned() }
             self.showToast("已插入解答卡片")
+        }
+        vc.onInsertFormula = { [weak self] latex in
+            guard let self = self else { return }
+            let cleaned = SFLatexSanitizer.sanitize(latex)
+            self.insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 84), latex: cleaned)))
+            self.showToast("已插入 AI 公式")
         }
         if useSideDock {
             sidePanel.show(vc, title: "AI 数学助教", in: self)
@@ -1188,6 +1312,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func presentWebDav() {
         let wv = WebDavSettingsViewController()
+        wv.currentDeviceID = deviceID.uuidString
         wv.onBackupRequested = { [weak self] client, user, pass in
             guard let self = self,
                   let url = self.walStore.walURL(for: self.activeNotebookId) else {
@@ -1195,11 +1320,32 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             guard let engine = self.engine, sf_wal_flush(engine) else { return "笔记保存失败，已停止上传" }
             do {
+                let res = try await client.uploadContentAddressedBackup(
+                    localURL: url,
+                    notebookId: self.activeNotebookId,
+                    deviceId: self.deviceID.uuidString,
+                    username: user,
+                    password: pass
+                )
                 try await client.uploadFile(localURL: url, remotePath: "notebooks/\(self.activeNotebookId)/wal/\(self.deviceID.uuidString).sfwal", username: user, password: pass)
-                return "✅ 已上传设备 \(self.deviceID.uuidString) 的备份"
+                return res.deduplicated
+                    ? "✅ 内容未变化（SHA-256 去重命中，已刷新 manifest）"
+                    : "✅ 已增量上传 blob (\(res.manifest.byteCount) B) 与设备日志"
             } catch {
                 return "❌ 上传失败：\(error.localizedDescription)"
             }
+        }
+        wv.onListDevicesRequested = { [weak self] client, user, pass in
+            guard let self = self else { return .success([]) }
+            do {
+                let ids = try await client.listRemoteDeviceIDs(notebookId: self.activeNotebookId, username: user, password: pass)
+                return .success(ids)
+            } catch {
+                return .failure(error)
+            }
+        }
+        wv.onAutoBackupPolicyChanged = { [weak self] in
+            self?.configureAutoBackupTimer()
         }
         wv.onMergeRequested = { [weak self] client, user, pass, device in
             guard let self else { return "笔记已关闭" }
@@ -1500,6 +1646,21 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if !self.view.isUserInteractionEnabled { self.overlayStore.deferRemote(data) }
             else { _ = self.merge(data) }
         }
+        roomSync.onReceiveViewport = { [weak self] vp in
+            guard let self = self, let canvas = self.canvasView else { return }
+            if Int(canvas.currentPageIndex) != Int(vp.pageIndex) {
+                self.switchPage(to: Int(vp.pageIndex))
+            }
+            let targetScale = CGFloat(vp.scale)
+            let desiredOffset = CGPoint(
+                x: canvas.bounds.midX - CGFloat(vp.centerX) * targetScale,
+                y: canvas.bounds.midY - CGFloat(vp.centerY) * targetScale
+            )
+            canvas.physics.scale = targetScale
+            canvas.physics.offset = desiredOffset
+            self.syncOverlayCards()
+            canvas.wakeDisplayLink()
+        }
         presentSheet(collaboration)
     }
 
@@ -1550,6 +1711,112 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         present(sheet, animated: true)
     }
 
+    private func configureAutoBackupTimer() {
+        autoBackupTimer?.invalidate()
+        autoBackupTimer = nil
+        let enabled = UserDefaults.standard.bool(forKey: "sf.webdav.autoBackup")
+        let intervalMode = UserDefaults.standard.integer(forKey: "sf.webdav.autoInterval")
+        guard enabled && intervalMode == 1 else { return }
+        autoBackupTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            self?.triggerAutoBackupIfEnabled(reason: "定时自动备份")
+        }
+    }
+
+    func triggerAutoBackupIfEnabled(reason: String) {
+        guard UserDefaults.standard.bool(forKey: "sf.webdav.autoBackup"),
+              !isAutoBackupRunning,
+              let engine = engine,
+              let rawURL = UserDefaults.standard.string(forKey: "sf.webdav.url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let endpoint = URL(string: rawURL),
+              endpoint.scheme?.lowercased() == "https",
+              endpoint.host != nil,
+              let localURL = walStore.walURL(for: activeNotebookId) else { return }
+        let user = UserDefaults.standard.string(forKey: "sf.webdav.user") ?? ""
+        let pass = KeychainStore.read(key: "webdav-password." + rawURL) ?? ""
+        guard !pass.isEmpty || user.isEmpty else { return }
+        guard sf_wal_flush(engine) else { return }
+
+        let bookId = activeNotebookId
+        let devId = deviceID.uuidString
+        isAutoBackupRunning = true
+        let client = WebDavSyncClient(endpoint: endpoint)
+        Task { @MainActor [weak self] in
+            var bgTask: UIBackgroundTaskIdentifier = .invalid
+            let endTask = {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "SampiFolioWebDavAutoBackup") {
+                endTask()
+            }
+            defer {
+                self?.isAutoBackupRunning = false
+                endTask()
+            }
+            do {
+                let res = try await client.uploadContentAddressedBackup(
+                    localURL: localURL,
+                    notebookId: bookId,
+                    deviceId: devId,
+                    username: user,
+                    password: pass
+                )
+                try await client.uploadFile(
+                    localURL: localURL,
+                    remotePath: "notebooks/\(bookId)/wal/\(devId).sfwal",
+                    username: user,
+                    password: pass
+                )
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
+                UserDefaults.standard.set(res.deduplicated ? "✅ \(reason)（无变化去重）" : "✅ \(reason)成功", forKey: "sf.webdav.lastBackupStatus")
+            } catch {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
+                UserDefaults.standard.set("❌ \(reason)失败：\(error.localizedDescription)", forKey: "sf.webdav.lastBackupStatus")
+            }
+        }
+    }
+
+    private func openFloatingScientificCalculator() {
+        if let existing = calcFloatingWindow, existing.superview != nil {
+            existing.isHidden.toggle()
+            if !existing.isHidden { view.bringSubviewToFront(existing) }
+            return
+        }
+        let w = min(390, max(320, view.bounds.width - 36))
+        let h = min(500, max(420, view.bounds.height - 130))
+        let defaultFrame = CGRect(x: max(20, view.bounds.midX - w * 0.5), y: 100, width: w, height: h)
+        let savedFrame = WindowLayoutStore.load(key: "scientificCalc", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
+        let win = FloatingWindowContainerView(
+            title: "科学计算器",
+            frame: savedFrame
+        )
+        win.onFrameCommitted = { WindowLayoutStore.save($0, key: "scientificCalc") }
+        let calcView = ScientificCalculatorView(frame: .zero)
+        calcView.translatesAutoresizingMaskIntoConstraints = false
+        calcView.onInsertFormula = { [weak self] item in
+            self?.insert(.formula(item))
+            self?.showToast("已插入公式")
+        }
+        calcView.onOpenWorkbench = { [weak self] expr in
+            self?.presentCalculator(initialExpression: expr)
+        }
+        win.contentContainer.addSubview(calcView)
+        NSLayoutConstraint.activate([
+            calcView.topAnchor.constraint(equalTo: win.contentContainer.topAnchor),
+            calcView.bottomAnchor.constraint(equalTo: win.contentContainer.bottomAnchor),
+            calcView.leadingAnchor.constraint(equalTo: win.contentContainer.leadingAnchor),
+            calcView.trailingAnchor.constraint(equalTo: win.contentContainer.trailingAnchor)
+        ])
+        win.onClose = { [weak self] in
+            self?.calcFloatingWindow = nil
+        }
+        view.addSubview(win)
+        win.fitInsideParent()
+        calcFloatingWindow = win
+    }
+
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
         if let existing = geoFloatingWindow, existing.superview != nil {
             if let cmds = initialCommands, !cmds.isEmpty {
@@ -1565,9 +1832,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         let w = min(680, view.bounds.width - 48)
         let h = min(520, view.bounds.height - 140)
-        let win = FloatingWindowContainerView(title: "GeoGebra（100% 离线）", frame: CGRect(x: 40, y: 90, width: w, height: h))
+        let defaultFrame = CGRect(x: 40, y: 90, width: w, height: h)
+        let savedFrame = WindowLayoutStore.load(key: "geogebra", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
+        let win = FloatingWindowContainerView(title: "GeoGebra（100% 离线）", frame: savedFrame)
+        win.onFrameCommitted = { WindowLayoutStore.save($0, key: "geogebra") }
         let gv = GeoGebraWindowView(frame: .zero)
         gv.translatesAutoresizingMaskIntoConstraints = false
+        gv.onRequestPresenter = { [weak self] in self }
         gv.onSnapshotExported = { [weak self] img in
             let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot.png", caption: "GeoGebra")
             guard let self else { return }
@@ -1670,6 +1941,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.paperTheme = theme
             self.paperOpacity = opacity
             self.canvasView?.applyPaper(style: style, theme: theme, opacity: opacity, densityScale: self.density)
+        }
+        vc.onApplyWholeBook = { [weak self] style, theme, opacity in
+            guard let self = self, let eng = self.engine else { return }
+            self.paperStyle = style
+            self.paperTheme = theme
+            self.paperOpacity = opacity
+            let total = Int(sf_engine_page_count(eng))
+            for i in 0..<max(1, total) {
+                _ = sf_engine_set_paper(eng, UInt32(i), style.rawValue, opacity)
+            }
+            self.canvasView?.applyPaper(style: style, theme: theme, opacity: opacity, densityScale: self.density)
+            self.showToast("已应用到整本共 \(max(1, total)) 页")
         }
         vc.onDensityChanged = { [weak self] value in
             self?.canvasView?.compositor.paperDensityScale = value
@@ -1805,24 +2088,48 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentVideoLauncher() {
-        let sheet = UIAlertController(title: "视频与参考浮窗", message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "选择本地视频文件", style: .default) { [weak self] _ in
+        let vc = VideoLauncherViewController()
+        vc.onPickLocalVideo = { [weak self] in
             self?.picking = .video
             self?.openFilePicker(types: [.movie])
-        })
-        sheet.addAction(UIAlertAction(title: "输入在线视频 / 网页链接 (HTTPS)", style: .default) { [weak self] _ in
-            self?.promptOnlineVideoURL()
-        })
-        sheet.addAction(UIAlertAction(title: "打开 Slidev 课件（逐页批注层）", style: .default) { [weak self] _ in
-            self?.presentSlidevLauncher()
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            pop.permittedArrowDirections = []
         }
-        present(sheet, animated: true)
+        vc.onLaunchURL = { [weak self] url, mode in
+            self?.launchOnlineMediaURL(url, mode: mode)
+        }
+        presentSheet(vc)
+    }
+
+    private func launchOnlineMediaURL(_ url: URL, mode: VideoLauncherViewController.LaunchMode) {
+        if mode == .slidev {
+            let vc = SlidevCoursewareViewController(url: url)
+            vc.onCaptureToCanvas = { [weak self] img in
+                guard let self = self, let data = img.jpegData(compressionQuality: 0.85) else { return }
+                let card = SFImageCard(worldRect: CGRect(x: 0, y: 0, width: 520, height: 320), fileName: "slidev-capture.jpg", caption: "Slidev 截图")
+                self.insert(.image(card, data))
+                self.showToast("已将 Slidev 画面插入画布")
+            }
+            vc.modalPresentationStyle = .fullScreen
+            present(vc, animated: true)
+            return
+        }
+        let ext = url.pathExtension.lowercased()
+        let isDirectMedia = (mode == .auto) && ["mp4", "m3u8", "mov", "m4v"].contains(ext)
+        let defaultFrame = CGRect(x: 36, y: 90, width: min(640, view.bounds.width - 48), height: 400)
+        let savedFrame = WindowLayoutStore.load(key: "video", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
+        let win = FloatingWindowContainerView(title: url.host ?? "视频浮窗", frame: savedFrame)
+        win.onFrameCommitted = { WindowLayoutStore.save($0, key: "video") }
+        if isDirectMedia {
+            let player = VideoPlayerWindowView(url: url, frame: win.contentContainer.bounds)
+            player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            win.contentContainer.addSubview(player)
+        } else {
+            let web = WKWebView(frame: win.contentContainer.bounds)
+            web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            web.load(URLRequest(url: url))
+            win.contentContainer.addSubview(web)
+        }
+        view.addSubview(win)
+        win.fitInsideParent()
     }
 
     private func presentSlidevLauncher() {
@@ -1848,45 +2155,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 return
             }
             let vc = SlidevCoursewareViewController(url: url)
+            vc.onCaptureToCanvas = { [weak self] img in
+                guard let self = self, let data = img.jpegData(compressionQuality: 0.85) else { return }
+                let card = SFImageCard(worldRect: CGRect(x: 0, y: 0, width: 520, height: 320), fileName: "slidev-capture.jpg", caption: "Slidev 截图")
+                self.insert(.image(card, data))
+                self.showToast("已将 Slidev 画面插入画布")
+            }
             vc.modalPresentationStyle = .fullScreen
             self.present(vc, animated: true)
-        })
-        present(alert, animated: true)
-    }
-
-    private func promptOnlineVideoURL() {
-        let alert = UIAlertController(title: "打开在线视频 / 课件链接", message: "支持 HTTPS 直链（MP4 / M3U8）或 Bilibili / YouTube / Slidev 网页", preferredStyle: .alert)
-        alert.addTextField {
-            $0.placeholder = "https://..."
-            $0.keyboardType = .URL
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "打开", style: .default) { [weak self, weak alert] _ in
-            guard let self = self,
-                  let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let url = URL(string: raw),
-                  url.scheme?.lowercased() == "https",
-                  url.host != nil else {
-                self?.report("请输入有效的 HTTPS 链接。")
-                return
-            }
-            let ext = url.pathExtension.lowercased()
-            let isDirectMedia = ["mp4", "m3u8", "mov", "m4v"].contains(ext)
-            let win = FloatingWindowContainerView(title: url.host ?? "视频浮窗", frame: CGRect(x: 36, y: 90, width: min(640, self.view.bounds.width - 48), height: 400))
-            if isDirectMedia {
-                let player = VideoPlayerWindowView(url: url, frame: win.contentContainer.bounds)
-                player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                win.contentContainer.addSubview(player)
-            } else {
-                let web = WKWebView(frame: win.contentContainer.bounds)
-                web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                web.load(URLRequest(url: url))
-                win.contentContainer.addSubview(web)
-            }
-            self.view.addSubview(win)
-            win.fitInsideParent()
         })
         present(alert, animated: true)
     }
@@ -1951,7 +2227,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             importDocument(url)
             return
         case .video:
-            let window = FloatingWindowContainerView(title: url.lastPathComponent, frame: CGRect(x: 32, y: 90, width: 580, height: 380))
+            let defaultFrame = CGRect(x: 32, y: 90, width: 580, height: 380)
+            let savedFrame = WindowLayoutStore.load(key: "video", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
+            let window = FloatingWindowContainerView(title: url.lastPathComponent, frame: savedFrame)
+            window.onFrameCommitted = { WindowLayoutStore.save($0, key: "video") }
             let player = VideoPlayerWindowView(url: url, frame: window.contentContainer.bounds)
             player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             window.contentContainer.addSubview(player)
@@ -2006,7 +2285,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         case .refPDF:
             let w = min(560, view.bounds.width - 48)
             let h = min(640, view.bounds.height - 140)
-            let window = FloatingWindowContainerView(title: "参考 PDF · \(url.lastPathComponent)", frame: CGRect(x: 32, y: 84, width: w, height: h))
+            let defaultFrame = CGRect(x: 32, y: 84, width: w, height: h)
+            let savedFrame = WindowLayoutStore.load(key: "refPDF", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
+            let window = FloatingWindowContainerView(title: "参考 PDF · \(url.lastPathComponent)", frame: savedFrame)
+            window.onFrameCommitted = { WindowLayoutStore.save($0, key: "refPDF") }
             let pdfView = ReferencePDFWindowView(url: url, frame: window.contentContainer.bounds)
             pdfView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             window.contentContainer.addSubview(pdfView)

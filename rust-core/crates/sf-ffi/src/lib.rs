@@ -1591,6 +1591,101 @@ fn apply_scale_history(
     true
 }
 
+/// Attempts Hold-to-Snap geometric recognition on the currently active freehand stroke.
+/// Returns `0` if not recognized (active stroke preserved), `1` = line, `2` = rect, `3` = oval.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_snap_active_stroke(
+    engine: *mut SFEngine,
+    timestamp_ns: u64,
+) -> u8 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if !eng.active_in_flight {
+        return 0;
+    }
+    if !matches!(
+        eng.brush.tool,
+        ToolType::Pen | ToolType::Pencil | ToolType::Highlighter
+    ) {
+        return 0;
+    }
+    let raw_pts: Vec<StrokePoint> = eng
+        .active_stroke
+        .real_points
+        .iter()
+        .map(|p| p.to_stroke_point())
+        .collect();
+    let Some(shape) = sf_ink::smart_shape::recognize_shape(&raw_pts) else {
+        return 0;
+    };
+    let hw = (eng.brush.base_width * 0.5).max(0.6);
+    let (mut snapped, code): (Vec<StrokePoint>, u8) = match shape {
+        sf_ink::smart_shape::RecognizedShape::Line(a, b) => (
+            sf_ink::geometry::synthesize_geometry(ToolType::Line, a.x, a.y, b.x, b.y, false),
+            1,
+        ),
+        sf_ink::smart_shape::RecognizedShape::Rect(bounds) => (
+            sf_ink::geometry::synthesize_geometry(
+                ToolType::Rect,
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+                false,
+            ),
+            2,
+        ),
+        sf_ink::smart_shape::RecognizedShape::Oval(bounds) => (
+            sf_ink::geometry::synthesize_geometry(
+                ToolType::Oval,
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+                false,
+            ),
+            3,
+        ),
+        sf_ink::smart_shape::RecognizedShape::Triangle(verts) => {
+            (vec![verts[0], verts[1], verts[2], verts[0]], 4)
+        }
+        sf_ink::smart_shape::RecognizedShape::Circle(bounds) => (
+            sf_ink::geometry::synthesize_geometry(
+                ToolType::Oval,
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+                false,
+            ),
+            5,
+        ),
+        sf_ink::smart_shape::RecognizedShape::Square(bounds) => (
+            sf_ink::geometry::synthesize_geometry(
+                ToolType::Rect,
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+                false,
+            ),
+            6,
+        ),
+    };
+    for p in &mut snapped {
+        p.half_width = hw;
+    }
+    if snapped.len() < 2 {
+        return 0;
+    }
+    eng.active_stroke.clear();
+    eng.active_in_flight = false;
+    eng.filter.reset();
+    eng.persist_new_stroke(snapped, timestamp_ns, true);
+    code
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_can_undo(engine: *const SFEngine) -> bool {
     engine.as_ref().is_some_and(|eng| eng.undo_stack.can_undo())

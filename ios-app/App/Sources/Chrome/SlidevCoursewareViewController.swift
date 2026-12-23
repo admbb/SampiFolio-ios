@@ -17,7 +17,7 @@ final class SlidevCoursewareViewController: UIViewController {
     }
 
     private let courseURL: URL
-    private let webView = WKWebView(frame: .zero)
+    private let webView: WKWebView
     private let inkLayer = SlidevInkOverlayView()
     private let slideLabel = UILabel()
     private let drawToggleBtn = UIButton(type: .system)
@@ -26,12 +26,30 @@ final class SlidevCoursewareViewController: UIViewController {
     private var pencilRecognizer: SlidevPencilDrawingGestureRecognizer?
     private var currentSlide: Int = 1
     private var strokesBySlide: [Int: [SlideStroke]] = [:]
+    var onCaptureToCanvas: ((UIImage) -> Void)?
     /// Default `false`: Apple Pencil draws automatically via `pencilRecognizer`, while finger touches
     /// pass straight through to the underlying `WKWebView` for scrolling/tapping/slide clicks.
     private var fingerDrawingEnabled = false
 
     init(url: URL) {
         self.courseURL = url
+        let config = WKWebViewConfiguration()
+        // Block floating Netlify badge/deploy widgets cleanly inside Slidev presentations.
+        let hideNetlifyJS = """
+        (function() {
+          var css = document.createElement('style');
+          css.textContent = 'a[href*="netlify.com"], .netlify-badge, [class*="netlify-badge"], #netlify-identity-widget, iframe[src*="netlify"] { display: none !important; visibility: hidden !important; pointer-events: none !important; }';
+          (document.head || document.documentElement).appendChild(css);
+          function purge() {
+            document.querySelectorAll('a[href*="netlify.com"], .netlify-badge, [class*="netlify-badge"], #netlify-identity-widget').forEach(function(el){ el.remove(); });
+          }
+          purge();
+          var obs = new MutationObserver(purge);
+          obs.observe(document.documentElement, { childList: true, subtree: true });
+        })();
+        """
+        config.userContentController.addUserScript(WKUserScript(source: hideNetlifyJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -112,12 +130,15 @@ final class SlidevCoursewareViewController: UIViewController {
         let amberDot = makeColorBtn("#D97706") { [weak self] in self?.inkLayer.strokeColorHex = "#D97706" }
         let whiteDot = makeColorBtn("#FFFFFF") { [weak self] in self?.inkLayer.strokeColorHex = "#FFFFFF" }
 
+        let captureBtn = makeIconBtn("photo", label: "截图插入画布", tint: SFDesignTokens.accentTeal) { [weak self] in
+            self?.captureSlideToCanvas()
+        }
         let sep2 = makeDivider()
         let closeBtn = makeIconBtn("xmark", label: "关闭课件") { [weak self] in
             self?.dismiss(animated: true)
         }
 
-        [prevBtn, slideLabel, nextBtn, sep, drawToggleBtn, undoBtn, clearBtn, redDot, blueDot, amberDot, whiteDot, sep2, closeBtn].forEach {
+        [prevBtn, slideLabel, nextBtn, sep, drawToggleBtn, undoBtn, clearBtn, redDot, blueDot, amberDot, whiteDot, captureBtn, sep2, closeBtn].forEach {
             bar.contentStack.addArrangedSubview($0)
         }
         barScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -161,6 +182,23 @@ final class SlidevCoursewareViewController: UIViewController {
 
     deinit {
         urlObserver?.invalidate()
+    }
+
+    private func captureSlideToCanvas() {
+        barScroll.isHidden = true
+        let config = WKSnapshotConfiguration()
+        config.rect = webView.bounds
+        webView.takeSnapshot(with: config) { [weak self] snapshot, _ in
+            guard let self = self else { return }
+            defer { self.barScroll.isHidden = false }
+            guard let bg = snapshot else { return }
+            let merged = UIGraphicsImageRenderer(size: self.view.bounds.size).image { ctx in
+                bg.draw(in: self.webView.frame)
+                self.inkLayer.layer.render(in: ctx.cgContext)
+            }
+            let cb = self.onCaptureToCanvas
+            self.dismiss(animated: true) { cb?(merged) }
+        }
     }
 
     private func stepSlide(_ delta: Int) {

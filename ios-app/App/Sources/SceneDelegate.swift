@@ -35,5 +35,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let workspace = window?.rootViewController as? WorkspaceViewController
         if WorkspaceViewController.presentationSource === workspace { WorkspaceViewController.presentationSource = nil }
         workspace?.flushWAL()
+        workspace?.triggerAutoBackupIfEnabled(reason: "后台自动备份")
     }
 }

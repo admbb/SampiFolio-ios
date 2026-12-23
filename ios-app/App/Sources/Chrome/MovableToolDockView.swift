@@ -22,13 +22,15 @@ public final class MovableToolDockView: UIView {
 
     private var brush = SFBrushState()
     private var toolButtons: [SFToolType: UIButton] = [:]
+    private var colorButtons: [UInt32: UIButton] = [:]
     private var undoBtn: UIButton?
     private var redoBtn: UIButton?
     private var dividers: [UIView] = []
     private var geoButton: UIButton?
     private let scroll = UIScrollView()
-    private let glassView = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
+    private let glassView = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect(interactive: true))
     private weak var optionsBubble: ToolOptionsBubbleView?
+    private weak var optionsController: UIViewController?
     private var optionsAnchorTool: SFToolType?
 
     public override init(frame: CGRect) {
@@ -45,12 +47,10 @@ public final class MovableToolDockView: UIView {
         layer.cornerCurve = .continuous
         SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.08, radius: 14, offsetY: 4)
 
-        glassView.clipsToBounds = true
-        glassView.layer.cornerRadius = SFDesignTokens.cornerPill
-        glassView.layer.cornerCurve = .continuous
+        SFDesignTokens.configureGlassShape(glassView, shape: .capsule)
         glassView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
         glassView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        glassView.contentView.backgroundColor = SFDesignTokens.usesNativeGlass ? .clear : SFDesignTokens.surfaceLight.withAlphaComponent(0.12)
+        glassView.contentView.backgroundColor = .clear
         addSubview(glassView)
 
         scroll.showsHorizontalScrollIndicator = false
@@ -99,14 +99,8 @@ public final class MovableToolDockView: UIView {
             let betweenStart = zone.minX + avoidTopLeft
             let betweenEnd = zone.maxX - avoidTopRight
             let betweenWidth = betweenEnd - betweenStart
-            if betweenWidth >= desiredW {
-                // Wide landscape: sit on the exact same horizontal row between left & right pills (matches Android screenshot).
-                frame = CGRect(x: betweenStart + (betweenWidth - desiredW) * 0.5, y: zone.minY, width: desiredW, height: 50)
-            } else {
-                // Compact / portrait: drop cleanly below top pills.
-                let w = min(zone.width, desiredW)
-                frame = CGRect(x: zone.midX - w * 0.5, y: zone.minY + topOffset, width: w, height: 52)
-            }
+            let w = max(0, min(desiredW, betweenWidth))
+            frame = CGRect(x: betweenStart + (betweenWidth - w) * 0.5, y: zone.minY, width: w, height: 50)
         } else {
             let minX = zone.minX + avoidBottomLeft
             let maxX = zone.maxX - avoidBottomRight
@@ -119,16 +113,15 @@ public final class MovableToolDockView: UIView {
         glassView.frame = bounds
         let r = min(bounds.width, bounds.height) * 0.5
         layer.cornerRadius = r
-        glassView.layer.cornerRadius = r
+        if !SFDesignTokens.usesNativeGlass {
+            SFDesignTokens.configureGlassShape(glassView, shape: .capsule)
+        }
         grip.frame = vertical ? CGRect(x: 6, y: 6, width: 44, height: 34) : CGRect(x: 6, y: (dockH - 40) * 0.5, width: 32, height: 40)
         scroll.frame = vertical
             ? CGRect(x: 6, y: 42, width: 44, height: max(0, bounds.height - 48))
             : CGRect(x: 40, y: (dockH - 44) * 0.5, width: max(0, bounds.width - 46), height: 44)
         stack.frame = CGRect(origin: .zero, size: extent)
         scroll.contentSize = extent
-        if let bubble = optionsBubble, let tool = optionsAnchorTool, let host = superview {
-            positionOptionsBubble(bubble, for: tool, in: host)
-        }
     }
 
     @objc private func drag(_ gesture: UIPanGestureRecognizer) {
@@ -190,7 +183,7 @@ public final class MovableToolDockView: UIView {
         stack.addArrangedSubview(makeDivider())
 
         // 2. Writing & ink tools
-        let inkTools: [SFToolType] = [.pen, .pencil, .highlighter, .eraser, .laser]
+        let inkTools: [SFToolType] = [.pen, .pencil, .highlighter, .eraser, .lasso]
         for tool in inkTools {
             let btn = makeIconBtn(symbol: tool.sfSymbolName, tint: .label, label: tool.displayName) { [weak self] in
                 self?.selectTool(tool)
@@ -203,10 +196,6 @@ public final class MovableToolDockView: UIView {
                 btn.menu = makeEraserMenu()
             }
             if btn.menu != nil {
-                let hint = UIImageView(image: UIImage(systemName: "chevron.down"))
-                hint.tintColor = .secondaryLabel
-                hint.frame = CGRect(x: 29, y: 29, width: 9, height: 7)
-                btn.addSubview(hint)
                 btn.accessibilityHint = "长按选择选项"
             }
             toolButtons[tool] = btn
@@ -214,39 +203,60 @@ public final class MovableToolDockView: UIView {
         }
         stack.addArrangedSubview(makeDivider())
 
-        // Geometry button: tap to switch / re-tap for options; long-press menu still available
-        let geoBtn = makeIconBtn(symbol: "square.on.circle", tint: .label, label: "几何图形") { [weak self] in
-            guard let self = self else { return }
-            let target: SFToolType = self.brush.tool.isGeometry ? self.brush.tool : .line
-            self.selectTool(target)
+        for (name, argb) in [("黑色", UInt32(0xFF0F172A)), ("蓝色", UInt32(0xFF1D4ED8)), ("红色", UInt32(0xFFDC2626))] {
+            let button = UIButton(type: .system)
+            button.accessibilityLabel = "画笔颜色，\(name)"
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            let rgb = SFColorUtil.rgbaTuple(argb: argb)
+            let ring = UIView()
+            ring.tag = 2028
+            ring.layer.cornerRadius = 15
+            ring.isUserInteractionEnabled = false
+            ring.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(ring)
+            let dot = UIView()
+            dot.backgroundColor = UIColor(red: CGFloat(rgb.0), green: CGFloat(rgb.1), blue: CGFloat(rgb.2), alpha: 1)
+            dot.layer.cornerRadius = 9
+            dot.isUserInteractionEnabled = false
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(dot)
+            NSLayoutConstraint.activate([
+                ring.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                ring.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                ring.widthAnchor.constraint(equalToConstant: 30),
+                ring.heightAnchor.constraint(equalToConstant: 30),
+                dot.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                dot.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                dot.widthAnchor.constraint(equalToConstant: 18),
+                dot.heightAnchor.constraint(equalToConstant: 18)
+            ])
+            button.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                self.brush.colorARGB = argb
+                self.updateActiveHighlight()
+                self.onBrushChanged?(self.brush)
+            }, for: .touchUpInside)
+            colorButtons[argb] = button
+            stack.addArrangedSubview(button)
         }
-        geoBtn.menu = makeGeometryMenu()
-        let geoHint = UIImageView(image: UIImage(systemName: "chevron.down"))
-        geoHint.tintColor = .secondaryLabel
-        geoHint.frame = CGRect(x: 29, y: 29, width: 9, height: 7)
-        geoBtn.addSubview(geoHint)
-        self.geoButton = geoBtn
-        stack.addArrangedSubview(geoBtn)
 
-        for tool in [SFToolType.lasso, .pointer, .hand] {
-            let btn = makeIconBtn(symbol: tool.sfSymbolName, tint: .label, label: tool.displayName) { [weak self] in
+        let more = UIButton(type: .system)
+        more.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        more.tintColor = .label
+        more.accessibilityLabel = "更多书写工具"
+        more.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        more.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        more.showsMenuAsPrimaryAction = true
+        more.menu = UIMenu(children: [SFToolType.laser, .line, .pointer, .hand, .text].map { tool in
+            UIAction(title: tool.isGeometry ? "几何图形" : tool.displayName, image: UIImage(systemName: tool.sfSymbolName)) { [weak self] _ in
                 self?.selectTool(tool)
             }
-            toolButtons[tool] = btn
-            stack.addArrangedSubview(btn)
-        }
-        stack.addArrangedSubview(makeDivider())
-
-        // 4. Text / Paper & Colors / Insert (+)
-        let textBtn = makeIconBtn(symbol: SFToolType.text.sfSymbolName, tint: .label, label: "文本") { [weak self] in
-            self?.selectTool(.text)
-        }
-        toolButtons[.text] = textBtn
-        stack.addArrangedSubview(textBtn)
-
-        stack.addArrangedSubview(makeIconBtn(symbol: "slider.horizontal.3", tint: .label, label: "纸张与常用色") { [weak self] in
+        } + [UIAction(title: "纸张与常用色", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
             self?.onAction?(.paperSettings)
-        })
+        }])
+        geoButton = more
+        stack.addArrangedSubview(more)
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
@@ -280,13 +290,17 @@ public final class MovableToolDockView: UIView {
     }
 
     public func dismissOptionsBubble() {
-        optionsBubble?.removeFromSuperview()
+        optionsController?.dismiss(animated: true)
+        optionsController = nil
         optionsBubble = nil
         optionsAnchorTool = nil
     }
 
     private func toggleOptionsBubble(for tool: SFToolType) {
-        guard let host = superview else { return }
+        var responder: UIResponder? = self
+        while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+        guard let presenter = responder as? UIViewController,
+              let anchor = tool.isGeometry ? geoButton : toolButtons[tool] else { return }
         if optionsAnchorTool == tool, optionsBubble != nil {
             dismissOptionsBubble()
             return
@@ -304,56 +318,47 @@ public final class MovableToolDockView: UIView {
         bubble.onClose = { [weak self] in
             self?.dismissOptionsBubble()
         }
-        host.addSubview(bubble)
+        let controller = UIViewController()
+        controller.modalPresentationStyle = .popover
+        controller.view.backgroundColor = .clear
+        bubble.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(bubble)
+        NSLayoutConstraint.activate([
+            bubble.topAnchor.constraint(equalTo: controller.view.topAnchor),
+            bubble.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
+            bubble.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
+            bubble.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor)
+        ])
+        let width: CGFloat = 320
+        let fitting = bubble.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        controller.preferredContentSize = CGSize(width: width, height: max(180, fitting.height))
+        controller.popoverPresentationController?.sourceView = anchor
+        controller.popoverPresentationController?.sourceRect = anchor.bounds
+        controller.popoverPresentationController?.permittedArrowDirections = [.up, .down, .left, .right]
         optionsBubble = bubble
+        optionsController = controller
         optionsAnchorTool = tool
-        positionOptionsBubble(bubble, for: tool, in: host)
-    }
-
-    private func positionOptionsBubble(_ bubble: ToolOptionsBubbleView, for tool: SFToolType, in host: UIView) {
-        let anchorView = tool.isGeometry ? geoButton : toolButtons[tool]
-        let anchorFrame = anchorView.map { $0.convert($0.bounds, to: host) } ?? frame
-        let fitted = bubble.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let w = min(host.bounds.width - 24, max(236, fitted.width))
-        let h = max(120, fitted.height)
-        let safe = host.safeAreaLayoutGuide.layoutFrame
-        var x: CGFloat
-        var y: CGFloat
-        switch edge {
-        case .bottom:
-            x = anchorFrame.midX - w * 0.5
-            y = frame.minY - h - 10
-        case .top:
-            x = anchorFrame.midX - w * 0.5
-            y = frame.maxY + 10
-        case .left:
-            x = frame.maxX + 10
-            y = anchorFrame.midY - h * 0.5
-        case .right:
-            x = frame.minX - w - 10
-            y = anchorFrame.midY - h * 0.5
-        }
-        x = max(safe.minX + 12, min(safe.maxX - w - 12, x))
-        y = max(safe.minY + 12, min(safe.maxY - h - 12, y))
-        bubble.frame = CGRect(x: x, y: y, width: w, height: h)
+        presenter.present(controller, animated: true)
     }
 
     private func updateActiveHighlight() {
         toolButtons[.pen]?.menu = makeNibMenu()
         toolButtons[.pencil]?.menu = makePencilGradeMenu()
         toolButtons[.eraser]?.menu = makeEraserMenu()
-        geoButton?.menu = makeGeometryMenu()
         for (tool, btn) in toolButtons {
             let active = (tool == brush.tool)
-            btn.backgroundColor = active ? SFDesignTokens.accentSoft : .clear
+            btn.viewWithTag(2027)?.backgroundColor = active ? SFDesignTokens.accentSoft : .clear
             btn.tintColor = active ? SFDesignTokens.accentBlue : .label.withAlphaComponent(0.84)
             btn.layer.borderWidth = 0
+        }
+        for (color, button) in colorButtons {
+            button.viewWithTag(2028)?.layer.borderWidth = color == brush.colorARGB ? 1.5 : 0
+            button.viewWithTag(2028)?.layer.borderColor = UIColor.systemBlue.cgColor
+            button.accessibilityTraits = color == brush.colorARGB ? [.button, .selected] : .button
         }
 
         if let geoBtn = geoButton {
             let geoActive = brush.tool.isGeometry
-            let symbol = geoActive ? brush.tool.sfSymbolName : "square.on.circle"
-            geoBtn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
             geoBtn.backgroundColor = geoActive ? SFDesignTokens.accentSoft : .clear
             geoBtn.tintColor = geoActive ? SFDesignTokens.accentBlue : .label.withAlphaComponent(0.84)
             geoBtn.layer.borderWidth = 0
@@ -451,6 +456,18 @@ public final class MovableToolDockView: UIView {
         b.tintColor = tint.withAlphaComponent(0.86)
         b.accessibilityLabel = label
         b.layer.cornerRadius = 17
+        let selection = UIView()
+        selection.tag = 2027
+        selection.layer.cornerRadius = 17
+        selection.isUserInteractionEnabled = false
+        selection.translatesAutoresizingMaskIntoConstraints = false
+        b.insertSubview(selection, at: 0)
+        NSLayoutConstraint.activate([
+            selection.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+            selection.centerYAnchor.constraint(equalTo: b.centerYAnchor),
+            selection.widthAnchor.constraint(equalToConstant: 34),
+            selection.heightAnchor.constraint(equalToConstant: 34)
+        ])
         b.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             b.widthAnchor.constraint(equalToConstant: 44),
@@ -477,12 +494,7 @@ final class ToolOptionsBubbleView: UIView {
         self.brush = brush
         super.init(frame: .zero)
 
-        backgroundColor = SFDesignTokens.surfaceElevated
-        layer.cornerRadius = SFDesignTokens.cornerPanel
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 22, offsetY: 8)
+        backgroundColor = .clear
 
         let stack = UIStackView()
         stack.axis = .vertical

@@ -33,10 +33,16 @@ public final class CanvasMetalView: UIView {
     public let gestureRouter = CanvasGestureRouter()
 
     public var currentTheme: SFPaperTheme = .warmIvory {
-        didSet { wakeDisplayLink() }
+        didSet {
+            equalsGuide.isDarkTheme = currentTheme.isDark
+            wakeDisplayLink()
+        }
     }
     public var currentPageIndex: UInt32 = 0 {
-        didSet { wakeDisplayLink() }
+        didSet {
+            equalsGuide.reset()
+            wakeDisplayLink()
+        }
     }
     public var onZoomChanged: ((CGFloat) -> Void)?
     public var onCameraChanged: (() -> Void)?
@@ -53,6 +59,17 @@ public final class CanvasMetalView: UIView {
     private var activePencilTouch: UITouch?
     private var activeHandTouch: UITouch?
     private var handLastPoint: CGPoint = .zero
+    private var holdSnapWork: DispatchWorkItem?
+    private var holdSnapAnchor: CGPoint = .zero
+    private var holdSnapFired = false
+    private let snapFeedback = UIImpactFeedbackGenerator(style: .light)
+    public var holdToSnapEnabled: Bool = true
+    public var onSmartShapeSnapped: ((UInt8) -> Void)?
+    public let equalsGuide = EqualsAlignGuideView(frame: .zero)
+    private var strokeStartWorld: CGPoint = .zero
+    private var strokeEndWorld: CGPoint = .zero
+    private var strokeMinY: CGFloat = 0
+    private var strokeMaxY: CGFloat = 0
     private var needsRedraw = true
     private var lastViewport = CGSize.zero
     private var selectionPending = false
@@ -84,6 +101,10 @@ public final class CanvasMetalView: UIView {
         metalLayer.allowsNextDrawableTimeout = false
         metalLayer.isOpaque = true
 
+        equalsGuide.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        equalsGuide.frame = bounds
+        equalsGuide.isDarkTheme = currentTheme.isDark
+        addSubview(equalsGuide)
         setupInteractions()
         setupDisplayLink()
     }
@@ -97,6 +118,7 @@ public final class CanvasMetalView: UIView {
 
     /// Deterministically invalidates CADisplayLink and async bake callbacks before engine destruction.
     public func tearDown() {
+        cancelHoldSnap()
         displayLink?.invalidate()
         displayLink = nil
         compositor.bakeScheduler.invalidate()
@@ -252,22 +274,28 @@ public final class CanvasMetalView: UIView {
                     _pad: 0
                 )
                 _ = sf_input_push_sample(self.engine, sample)
+                self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+                self.equalsGuide.updateHover(worldPoint: w, visible: true)
                 self.wakeDisplayLink()
             } else {
                 sf_engine_hide_hover(self.engine)
+                self.equalsGuide.updateHover(worldPoint: .zero, visible: false)
                 self.wakeDisplayLink()
             }
         }
         pencilBridge.attach(to: self)
 
         gestureRouter.onPan = { [weak self] delta in
-            self?.physics.pan(delta: delta)
-            self?.onCameraChanged?()
-            self?.wakeDisplayLink()
+            guard let self = self else { return }
+            self.physics.pan(delta: delta)
+            self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+            self.onCameraChanged?()
+            self.wakeDisplayLink()
         }
         gestureRouter.onPinch = { [weak self] factor, anchor in
             guard let self = self else { return }
             self.physics.zoom(factor: factor, anchorScreen: anchor)
+            self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
             self.onZoomChanged?(self.physics.scale)
             self.onCameraChanged?()
             self.wakeDisplayLink()
@@ -379,6 +407,14 @@ public final class CanvasMetalView: UIView {
             return
         }
         activePencilTouch = touch
+        holdSnapFired = false
+        holdSnapAnchor = touch.preciseLocation(in: self)
+        let startW = physics.screenToWorld(holdSnapAnchor)
+        strokeStartWorld = startW
+        strokeEndWorld = startW
+        strokeMinY = startW.y
+        strokeMaxY = startW.y
+        cancelHoldSnap()
         strokeSeq &+= 1
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_BEGAN), extraFlags: 0)
         wakeDisplayLink()
@@ -394,6 +430,16 @@ public final class CanvasMetalView: UIView {
             return
         }
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
+        if holdSnapFired { return }
+        let curPt = touch.preciseLocation(in: self)
+        let curW = physics.screenToWorld(curPt)
+        strokeEndWorld = curW
+        strokeMinY = min(strokeMinY, curW.y)
+        strokeMaxY = max(strokeMaxY, curW.y)
+        if hypot(curPt.x - holdSnapAnchor.x, curPt.y - holdSnapAnchor.y) > 7.0 {
+            holdSnapAnchor = curPt
+            scheduleHoldSnap()
+        }
         if let coalesced = event?.coalescedTouches(for: touch) {
             for c in coalesced {
                 pushTouchSample(c, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_COALESCED))
@@ -412,8 +458,21 @@ public final class CanvasMetalView: UIView {
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let hand = activeHandTouch, touches.contains(hand) { activeHandTouch = nil; return }
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
+        cancelHoldSnap()
+        if holdSnapFired {
+            holdSnapFired = false
+            activePencilTouch = nil
+            wakeDisplayLink()
+            return
+        }
+        let endW = physics.screenToWorld(touch.preciseLocation(in: self))
+        strokeEndWorld = endW
+        strokeMinY = min(strokeMinY, endW.y)
+        strokeMaxY = max(strokeMaxY, endW.y)
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
         if touch === activePencilTouch { activePencilTouch = nil }
+        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        equalsGuide.observeCommittedStroke(tool: activeTool, start: strokeStartWorld, end: strokeEndWorld, minY: strokeMinY, maxY: strokeMaxY)
         wakeDisplayLink()
         selectionPending = activeTool == .lasso || activeTool == .pointer
         onStrokeCommitted?()
@@ -422,9 +481,38 @@ public final class CanvasMetalView: UIView {
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let hand = activeHandTouch, touches.contains(hand) { activeHandTouch = nil; return }
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
-        pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+        cancelHoldSnap()
+        let wasSnapped = holdSnapFired
+        holdSnapFired = false
+        if !wasSnapped {
+            pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+        }
         if touch === activePencilTouch { activePencilTouch = nil }
         wakeDisplayLink()
+    }
+
+    private func cancelHoldSnap() {
+        holdSnapWork?.cancel()
+        holdSnapWork = nil
+    }
+
+    private func scheduleHoldSnap() {
+        cancelHoldSnap()
+        guard holdToSnapEnabled, [.pen, .pencil, .highlighter].contains(activeTool) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.activePencilTouch != nil, !self.holdSnapFired else { return }
+            let ts = UInt64(CACurrentMediaTime() * 1e9)
+            let code = sf_engine_snap_active_stroke(self.engine, ts)
+            if code > 0 {
+                self.holdSnapFired = true
+                self.snapFeedback.impactOccurred()
+                self.wakeDisplayLink()
+                self.onStrokeCommitted?()
+                self.onSmartShapeSnapped?(code)
+            }
+        }
+        holdSnapWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48, execute: work)
     }
 
     public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import CSampiFolioCore
 
 /// Manages `.sfwal` append-only local persistence and Android `.mathnote` v2 import/export.
@@ -161,5 +162,114 @@ public final class WebDavSyncClient {
         let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...64 * 1024 * 1024).contains(size) else { throw URLError(.dataLengthExceedsMaximum) }
         return try Data(contentsOf: temporary, options: .mappedIfSafe)
+    }
+
+    /// Lists direct child entry names inside a WebDAV directory using `PROPFIND` `Depth: 1`.
+    public func listDirectory(remotePath: String, username: String?, password: String?) async throws -> [String] {
+        let normalized = remotePath.hasSuffix("/") ? remotePath : remotePath + "/"
+        guard let target = remoteURL(normalized) else {
+            throw URLError(.badURL)
+        }
+        var req = URLRequest(url: target)
+        req.httpMethod = "PROPFIND"
+        req.setValue("1", forHTTPHeaderField: "Depth")
+        req.timeoutInterval = 20
+        applyAuth(&req, username: username, password: password)
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        if http.statusCode == 404 { return [] }
+        guard (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        guard let xml = String(data: data, encoding: .utf8) else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: "<(?:[A-Za-z0-9_-]+:)?href>([^<]+)</(?:[A-Za-z0-9_-]+:)?href>", options: [.caseInsensitive]) else {
+            return []
+        }
+        let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
+        let dirComponent = normalized.split(separator: "/").last.map(String.init) ?? ""
+        var seen = Set<String>()
+        var names: [String] = []
+        for match in regex.matches(in: xml, options: [], range: range) {
+            guard let hrefRange = Range(match.range(at: 1), in: xml) else { continue }
+            let rawHref = String(xml[hrefRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let decoded = rawHref.removingPercentEncoding ?? rawHref
+            let trimmed = decoded.hasSuffix("/") ? String(decoded.dropLast()) : decoded
+            guard let last = trimmed.split(separator: "/").last.map(String.init),
+                  !last.isEmpty,
+                  last != dirComponent,
+                  seen.insert(last).inserted else { continue }
+            names.append(last)
+        }
+        return names.sorted()
+    }
+
+    /// Returns sorted valid device UUIDs that have uploaded `.sfwal` backups for `notebookId`.
+    public func listRemoteDeviceIDs(notebookId: String, username: String?, password: String?) async throws -> [String] {
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else { throw URLError(.badURL) }
+        let entries = try await listDirectory(remotePath: "notebooks/\(notebookId)/wal/", username: username, password: password)
+        return entries.compactMap { name in
+            guard name.lowercased().hasSuffix(".sfwal") else { return nil }
+            let stem = String(name.dropLast(6))
+            return UUID(uuidString: stem) != nil ? stem : nil
+        }
+    }
+
+    public struct BackupManifest: Codable, Equatable {
+        public let notebookId: String
+        public let deviceId: String
+        public let sha256: String
+        public let byteCount: Int
+        public let updatedAt: Double
+    }
+
+    /// Content-addressed incremental backup aligned with Android `WebDavBackupManager.kt`:
+    /// uploads `blobs/<sha256>` only if missing or changed, then writes `notebooks/<id>/manifest.json`.
+    @discardableResult
+    public func uploadContentAddressedBackup(
+        localURL: URL,
+        notebookId: String,
+        deviceId: String,
+        username: String?,
+        password: String?
+    ) async throws -> (manifest: BackupManifest, deduplicated: Bool) {
+        guard WALNotebookStore.isSafeIdentifier(notebookId), WALNotebookStore.isSafeIdentifier(deviceId) else {
+            throw URLError(.badURL)
+        }
+        let data = try Data(contentsOf: localURL)
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let blobPath = "blobs/\(hash)"
+        let lastHashKey = "sf.webdav.lastBlobHash.\(notebookId)"
+        let previouslyUploaded = UserDefaults.standard.string(forKey: lastHashKey) == hash
+        if !previouslyUploaded {
+            try await uploadFile(localURL: localURL, remotePath: blobPath, username: username, password: password)
+            UserDefaults.standard.set(hash, forKey: lastHashKey)
+        }
+        let manifest = BackupManifest(
+            notebookId: notebookId,
+            deviceId: deviceId,
+            sha256: hash,
+            byteCount: data.count,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try JSONEncoder().encode(manifest).write(to: tmp, options: .atomic)
+        try await uploadFile(localURL: tmp, remotePath: "notebooks/\(notebookId)/manifest.json", username: username, password: password)
+        return (manifest, previouslyUploaded)
+    }
+
+    /// Downloads and verifies SHA-256 integrity of a content-addressed backup referenced by `manifest.json`.
+    public func downloadVerifiedBlob(sha256: String, username: String?, password: String?) async throws -> Data {
+        guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }) else {
+            throw URLError(.badURL)
+        }
+        let data = try await downloadFile(remotePath: "blobs/\(sha256.lowercased())", username: username, password: password)
+        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard actual == sha256.lowercased() else {
+            throw URLError(.cannotDecodeRawData)
+        }
+        return data
     }
 }

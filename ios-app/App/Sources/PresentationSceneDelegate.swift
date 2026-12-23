@@ -76,7 +76,14 @@ private final class ProjectionController: UIViewController {
         }
         projection.isHidden = false
         cards.isHidden = false
-        let ratio = min(view.bounds.width / canvas.bounds.width, view.bounds.height / canvas.bounds.height)
+        let ratio: CGFloat
+        let projMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        switch projMode {
+        case 1:
+            ratio = max(view.bounds.width / canvas.bounds.width, view.bounds.height / canvas.bounds.height)
+        default:
+            ratio = min(view.bounds.width / canvas.bounds.width, view.bounds.height / canvas.bounds.height)
+        }
         let size = CGSize(width: canvas.bounds.width * ratio, height: canvas.bounds.height * ratio)
         projection.bounds = CGRect(origin: .zero, size: size)
         projection.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)

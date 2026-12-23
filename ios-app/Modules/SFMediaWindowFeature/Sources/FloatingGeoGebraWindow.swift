@@ -19,6 +19,7 @@ public final class FloatingWindowContainerView: UIView {
     public let contentContainer = UIView()
     public let headerBar = UIView()
     public var onClose: (() -> Void)?
+    public var onFrameCommitted: ((CGRect) -> Void)?
 
     private var dragStartCenter: CGPoint = .zero
     private var resizeStartSize: CGSize = .zero
@@ -33,15 +34,25 @@ public final class FloatingWindowContainerView: UIView {
         layer.borderWidth = 0.75
         layer.borderColor = UIColor.separator.cgColor
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.22
-        layer.shadowRadius = 20
-        layer.shadowOffset = CGSize(width: 0, height: 10)
+        layer.shadowOpacity = 0.12
+        layer.shadowRadius = 18
+        layer.shadowOffset = CGSize(width: 0, height: 6)
         clipsToBounds = false
 
-        headerBar.backgroundColor = UIColor.tertiarySystemBackground.withAlphaComponent(0.95)
+        headerBar.backgroundColor = .clear
         headerBar.layer.cornerRadius = 16
         headerBar.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         headerBar.translatesAutoresizingMaskIntoConstraints = false
+        let headerGlass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
+        headerGlass.translatesAutoresizingMaskIntoConstraints = false
+        SFDesignTokens.configureGlassShape(headerGlass, shape: .topCorners(16))
+        headerBar.addSubview(headerGlass)
+        NSLayoutConstraint.activate([
+            headerGlass.topAnchor.constraint(equalTo: headerBar.topAnchor),
+            headerGlass.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            headerGlass.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+            headerGlass.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor)
+        ])
 
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -81,9 +92,9 @@ public final class FloatingWindowContainerView: UIView {
         resizeHandle.isUserInteractionEnabled = true
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
 
-        headerBar.addSubview(titleLabel)
-        headerBar.addSubview(expandBtn)
-        headerBar.addSubview(closeBtn)
+        headerGlass.contentView.addSubview(titleLabel)
+        headerGlass.contentView.addSubview(expandBtn)
+        headerGlass.contentView.addSubview(closeBtn)
         addSubview(headerBar)
         addSubview(contentContainer)
         addSubview(resizeHandle)
@@ -162,6 +173,8 @@ public final class FloatingWindowContainerView: UIView {
             let t = gr.translation(in: parent)
             center = CGPoint(x: dragStartCenter.x + t.x, y: dragStartCenter.y + t.y)
             fitInsideParent()
+        } else if gr.state == .ended || gr.state == .cancelled {
+            onFrameCommitted?(frame)
         }
     }
 
@@ -176,6 +189,8 @@ public final class FloatingWindowContainerView: UIView {
             guard let area = superview?.safeAreaLayoutGuide.layoutFrame else { return }
             frame = CGRect(origin: frame.origin, size: CGSize(width: min(w, max(1, area.maxX - frame.minX)),
                                                              height: min(h, max(1, area.maxY - frame.minY))))
+        } else if gr.state == .ended || gr.state == .cancelled {
+            onFrameCommitted?(frame)
         }
     }
 }
@@ -185,7 +200,10 @@ public final class FloatingWindowContainerView: UIView {
 public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigationDelegate {
     private let webView: WKWebView
     private let statusLabel = UILabel()
+    private let tplBtn = UIButton(type: .system)
     public var onSnapshotExported: ((UIImage) -> Void)?
+    public var onRequestPresenter: (() -> UIViewController?)?
+    private var pendingTemplateName: String?
 
     public override init(frame: CGRect) {
         let config = WKWebViewConfiguration()
@@ -228,20 +246,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             self?.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
         }, for: .touchUpInside)
 
-        let tplBtn = UIButton(type: .system)
         tplBtn.setTitle("模板", for: .normal)
         tplBtn.titleLabel?.font = .systemFont(ofSize: 13)
         tplBtn.showsMenuAsPrimaryAction = true
-        tplBtn.menu = UIMenu(title: "内置数学模板", children: [
-            UIAction(title: "抛物线参数") { [weak self] _ in self?.loadTemplate("parabola", mode: "graphing") },
-            UIAction(title: "三角函数振幅/频率") { [weak self] _ in self?.loadTemplate("trig", mode: "graphing") },
-            UIAction(title: "动态切线") { [weak self] _ in self?.loadTemplate("tangent", mode: "graphing") },
-            UIAction(title: "定积分面积") { [weak self] _ in self?.loadTemplate("area", mode: "graphing") },
-            UIAction(title: "单位圆与动点") { [weak self] _ in self?.loadTemplate("circle", mode: "geometry") },
-            UIAction(title: "椭圆定义") { [weak self] _ in self?.loadTemplate("ellipse", mode: "geometry") },
-            UIAction(title: "3D 正方体") { [weak self] _ in self?.loadTemplate("solid", mode: "3d") },
-            UIAction(title: "3D 圆锥") { [weak self] _ in self?.loadTemplate("cone", mode: "3d") }
-        ])
+        refreshTemplateMenu()
 
         let toolbar = UIStackView(arrangedSubviews: [modeBar, tplBtn, snapBtn, resetBtn])
         toolbar.spacing = 8
@@ -321,6 +329,117 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportPngToCanvas();", completionHandler: nil)
     }
 
+    // MARK: - Custom Template Persistence (Application Support)
+
+    private struct CustomTemplate: Codable {
+        let id: String
+        var name: String
+        let createdAt: Date
+        let fileName: String
+    }
+
+    private static var templatesDirURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = base.appendingPathComponent("SampiFolioGeoTemplates", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static var templatesIndexURL: URL {
+        templatesDirURL.appendingPathComponent("index.json")
+    }
+
+    private func loadCustomTemplates() -> [CustomTemplate] {
+        guard let data = try? Data(contentsOf: Self.templatesIndexURL),
+              let list = try? JSONDecoder().decode([CustomTemplate].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private func saveCustomTemplates(_ list: [CustomTemplate]) {
+        if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: Self.templatesIndexURL, options: .atomic)
+        }
+    }
+
+    private func refreshTemplateMenu() {
+        let builtins: [UIMenuElement] = [
+            UIAction(title: "抛物线参数") { [weak self] _ in self?.loadTemplate("parabola", mode: "graphing") },
+            UIAction(title: "三角函数振幅/频率") { [weak self] _ in self?.loadTemplate("trig", mode: "graphing") },
+            UIAction(title: "动态切线") { [weak self] _ in self?.loadTemplate("tangent", mode: "graphing") },
+            UIAction(title: "定积分面积") { [weak self] _ in self?.loadTemplate("area", mode: "graphing") },
+            UIAction(title: "单位圆与动点") { [weak self] _ in self?.loadTemplate("circle", mode: "geometry") },
+            UIAction(title: "椭圆定义") { [weak self] _ in self?.loadTemplate("ellipse", mode: "geometry") },
+            UIAction(title: "3D 正方体") { [weak self] _ in self?.loadTemplate("solid", mode: "3d") },
+            UIAction(title: "3D 圆锥") { [weak self] _ in self?.loadTemplate("cone", mode: "3d") }
+        ]
+        var children: [UIMenuElement] = [
+            UIMenu(title: "保存", options: .displayInline, children: [
+                UIAction(title: "保存当前构造为模板…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                    self?.promptSaveCustomTemplate()
+                }
+            ]),
+            UIMenu(title: "内置数学模板", children: builtins)
+        ]
+        let customs = loadCustomTemplates()
+        if !customs.isEmpty {
+            let loadActions = customs.map { tpl in
+                UIAction(title: tpl.name) { [weak self] _ in
+                    let url = Self.templatesDirURL.appendingPathComponent(tpl.fileName)
+                    if let b64 = try? String(contentsOf: url, encoding: .utf8), !b64.isEmpty {
+                        self?.loadGgbBase64(b64)
+                        self?.statusLabel.text = "已加载模板：\(tpl.name)"
+                    } else {
+                        self?.statusLabel.text = "模板文件丢失：\(tpl.name)"
+                    }
+                }
+            }
+            let deleteActions = customs.map { tpl in
+                UIAction(title: "删除「\(tpl.name)」", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                    guard let self = self else { return }
+                    let url = Self.templatesDirURL.appendingPathComponent(tpl.fileName)
+                    try? FileManager.default.removeItem(at: url)
+                    self.saveCustomTemplates(self.loadCustomTemplates().filter { $0.id != tpl.id })
+                    self.refreshTemplateMenu()
+                    self.statusLabel.text = "已删除模板：\(tpl.name)"
+                }
+            }
+            children.append(UIMenu(title: "我的模板（\(customs.count)）", children: loadActions))
+            children.append(UIMenu(title: "管理 / 删除模板", children: deleteActions))
+        }
+        tplBtn.menu = UIMenu(title: "GeoGebra 模板", children: children)
+    }
+
+    private func promptSaveCustomTemplate() {
+        guard let presenter = onRequestPresenter?() ?? findViewController() else {
+            statusLabel.text = "无法弹出命名对话框"
+            return
+        }
+        let alert = UIAlertController(title: "保存为自定义模板", message: "将当前 GeoGebra 构造保存在本机离线模板库", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "模板名称（如：极值与切线）" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let rawName = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = rawName.isEmpty ? "未命名构造" : rawName
+            self.pendingTemplateName = name
+            self.statusLabel.text = "正在导出模板…"
+            self.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('save_template');", completionHandler: nil)
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    private func findViewController() -> UIViewController? {
+        var responder: UIResponder? = self
+        while let next = responder?.next {
+            if let vc = next as? UIViewController { return vc }
+            responder = next
+        }
+        return nil
+    }
+
     public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let dict = message.body as? [String: Any],
               let type = dict["type"] as? String else { return }
@@ -332,6 +451,26 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             statusLabel.text = payload
         case "error":
             statusLabel.text = "错误: \(payload)"
+        case "save_template":
+            let name = pendingTemplateName ?? "未命名构造"
+            pendingTemplateName = nil
+            guard !payload.isEmpty else {
+                statusLabel.text = "未获取到构造数据，请先在画布中创建图形"
+                return
+            }
+            let id = UUID().uuidString
+            let fileName = "\(id).ggb.b64"
+            let url = Self.templatesDirURL.appendingPathComponent(fileName)
+            do {
+                try payload.write(to: url, atomically: true, encoding: .utf8)
+                var list = loadCustomTemplates()
+                list.insert(CustomTemplate(id: id, name: name, createdAt: Date(), fileName: fileName), at: 0)
+                saveCustomTemplates(list)
+                refreshTemplateMenu()
+                statusLabel.text = "✅ 已保存自定义模板：\(name)"
+            } catch {
+                statusLabel.text = "保存模板失败：\(error.localizedDescription)"
+            }
         case "png":
             if let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
                let img = UIImage(data: data) {

@@ -7,11 +7,14 @@ import SFUIKitDesign
 final class BookshelfDrawerView: UIView {
     private let scrim = UIView()
     private let panel = UIView()
+    private let panelGlass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
     private let listStack = UIStackView()
     private let library = NotebookLibraryStore()
     private let searchField = UISearchTextField()
     private var notebooks: [SFNotebookMeta] = []
     private var panelLeading: NSLayoutConstraint?
+    private(set) var isDocked = false
+    static let dockedWidth: CGFloat = 300
 
     var activeNotebookId: String = "default-ipad-notebook"
     var isOpenInWorkspace: ((String) -> Bool)?
@@ -25,6 +28,7 @@ final class BookshelfDrawerView: UIView {
     var onOpenPaperSettings: (() -> Void)?
     var onOpenAppSettings: (() -> Void)?
     var onRequestAlert: ((UIAlertController) -> Void)?
+    var onDockedWidthChanged: ((CGFloat) -> Void)?
 
     private(set) var isOpen = false
 
@@ -40,7 +44,7 @@ final class BookshelfDrawerView: UIView {
         addSubview(scrim)
 
         panel.translatesAutoresizingMaskIntoConstraints = false
-        panel.backgroundColor = .secondarySystemBackground
+        panel.backgroundColor = .clear
         panel.layer.cornerRadius = 24
         panel.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         panel.layer.cornerCurve = .continuous
@@ -50,10 +54,13 @@ final class BookshelfDrawerView: UIView {
         panel.layer.shadowOffset = CGSize(width: 6, height: 0)
         panel.accessibilityViewIsModal = true
         addSubview(panel)
+        panelGlass.translatesAutoresizingMaskIntoConstraints = false
+        SFDesignTokens.configureGlassShape(panelGlass, shape: .rightCorners(24))
+        panel.addSubview(panelGlass)
 
         let titleLabel = UILabel()
-        titleLabel.text = "我的书架"
-        titleLabel.font = .preferredFont(forTextStyle: .largeTitle)
+        titleLabel.text = "SampiFolio"
+        titleLabel.font = .preferredFont(forTextStyle: .title2)
         titleLabel.adjustsFontForContentSizeCategory = true
 
         let closeBtn = UIButton(type: .system)
@@ -115,13 +122,17 @@ final class BookshelfDrawerView: UIView {
         root.axis = .vertical
         root.spacing = 12
         root.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(root)
+        panelGlass.contentView.addSubview(root)
 
         let leading = panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -360)
         panelLeading = leading
-        let preferredWidth = panel.widthAnchor.constraint(equalToConstant: 340)
+        let preferredWidth = panel.widthAnchor.constraint(equalToConstant: Self.dockedWidth)
         preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            panelGlass.topAnchor.constraint(equalTo: panel.topAnchor),
+            panelGlass.bottomAnchor.constraint(equalTo: panel.bottomAnchor),
+            panelGlass.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+            panelGlass.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
             scrim.topAnchor.constraint(equalTo: topAnchor),
             scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
             scrim.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -153,24 +164,42 @@ final class BookshelfDrawerView: UIView {
         reloadList()
         isOpen = true
         isHidden = false
+        onDockedWidthChanged?(isDocked ? Self.dockedWidth : 0)
         layoutIfNeeded()
         panelLeading?.constant = 0
-        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
-            self.scrim.alpha = 1
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.scrim.alpha = self.isDocked ? 0 : 1
             self.layoutIfNeeded()
         }
     }
 
     @objc func dismissDrawer() {
         isOpen = false
+        onDockedWidthChanged?(0)
         searchField.resignFirstResponder()
         panelLeading?.constant = -360
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn]) {
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.2, delay: 0, options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
             self.scrim.alpha = 0
             self.layoutIfNeeded()
         } completion: { _ in
             if !self.isOpen { self.isHidden = true }
         }
+    }
+
+    func updatePresentation(canDock: Bool) {
+        guard isDocked != canDock else { return }
+        isDocked = canDock
+        panel.accessibilityViewIsModal = !canDock
+        panel.layer.cornerRadius = canDock ? 0 : 24
+        SFDesignTokens.configureGlassShape(panelGlass, shape: .rightCorners(canDock ? 0 : 24))
+        panel.layer.shadowOpacity = canDock ? 0 : 0.18
+        scrim.alpha = isOpen && !canDock ? 1 : 0
+        onDockedWidthChanged?(isOpen && canDock ? Self.dockedWidth : 0)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if isOpen && isDocked && !panel.frame.contains(point) { return nil }
+        return super.hitTest(point, with: event)
     }
 
     func reloadList() {
@@ -185,7 +214,7 @@ final class BookshelfDrawerView: UIView {
             $0.title.localizedCaseInsensitiveContains(query) || $0.subject.localizedCaseInsensitiveContains(query)
         }
         let heading = UILabel()
-        heading.text = query.isEmpty ? "笔记本 · \(books.count)" : "搜索结果 · \(books.count)"
+        heading.text = query.isEmpty ? "我的笔记本  ·  \(books.count)" : "搜索结果  ·  \(books.count)"
         heading.font = .preferredFont(forTextStyle: .subheadline)
         heading.adjustsFontForContentSizeCategory = true
         heading.textColor = .secondaryLabel
@@ -244,8 +273,9 @@ final class BookshelfDrawerView: UIView {
                 content.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -10)
             ])
             row.addAction(UIAction { [weak self] _ in
-                self?.dismissDrawer()
-                self?.onSelectNotebook?(meta)
+                guard let self = self else { return }
+                if !self.isDocked { self.dismissDrawer() }
+                self.onSelectNotebook?(meta)
             }, for: .touchUpInside)
             let notebookMenu = UIMenu(children: [
                 UIAction(title: "重命名 / 修改学科", image: UIImage(systemName: "pencil")) { [weak self] _ in
@@ -287,7 +317,7 @@ final class BookshelfDrawerView: UIView {
             let rowContainer = UIStackView(arrangedSubviews: [row, menuButton])
             rowContainer.alignment = .center
             rowContainer.spacing = 4
-            rowContainer.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.10) : .tertiarySystemGroupedBackground
+            rowContainer.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.14) : .clear
             rowContainer.layer.cornerRadius = 16
             rowContainer.layer.cornerCurve = .continuous
             listStack.addArrangedSubview(rowContainer)
@@ -337,7 +367,7 @@ final class BookshelfDrawerView: UIView {
 /// Right-edge Insert Hub matching Android `InsertHubSheet` layout & sections.
 final class InsertHubViewController: UIViewController {
     enum Item {
-        case tape, paste, image, text, excalidraw, formula, calculator, geogebra, ggbFile, pdf, refPDF, video, slidev, ocrFormula, ocrText
+        case tape, paste, image, text, excalidraw, formula, formulaLibrary, scientificCalc, calculator, geogebra, ggbFile, pdf, refPDF, video, slidev, ocrFormula, ocrText
     }
 
     var isEmbedded = false
@@ -366,7 +396,9 @@ final class InsertHubViewController: UIViewController {
         addSection("数学与科学", to: stack)
         addRow(icon: "square.on.circle", tint: .systemTeal, title: "Excalidraw 元件库", subtitle: "坐标系 / 数轴 / 单位圆 / 立体几何", item: .excalidraw, to: stack)
         addRow(icon: "sum", tint: SFDesignTokens.accentBlue, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
-        addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentBlue, title: "Rust 计算绘图", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
+        addRow(icon: "books.vertical", tint: SFDesignTokens.accentIndigo, title: "公式速查库 (20 表)", subtitle: "小初高大学公式 + 拼音检索 + JSON 导入", item: .formulaLibrary, to: stack)
+        addRow(icon: "plus.slash.minus", tint: SFDesignTokens.accentBlue, title: "科学计算器", subtitle: "0–9 按键 / 三角对数 / 浮动窗口", item: .scientificCalc, to: stack)
+        addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, title: "计算器与绘图工作台", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
         addRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra, to: stack)
         addRow(icon: "doc.badge.arrow.up", tint: .systemPurple, title: "导入 .ggb 构造文件", subtitle: "直接加载至离线 GeoGebra 浮窗", item: .ggbFile, to: stack)
 
@@ -484,12 +516,16 @@ final class MoreHubViewController: UIViewController {
         case openCollab
         case openWebDav
         case openProblemBank
+        case openResourceCenter
+        case openFormulaLibrary
         case openPaperSettings
         case openAppSettings
         case renameNotebook
         case openScratchpad
+        case openScientificCalc
         case openTimer
         case openSpotlight
+        case toggleProjectionFitMode
         case tapeHideAll
         case tapeRevealAll
         case tapeClearAll
@@ -532,7 +568,11 @@ final class MoreHubViewController: UIViewController {
 
         stack.addArrangedSubview(makeSectionHeader("当前笔记"))
         stack.addArrangedSubview(makeCardRow([
-            ("checklist", "题库与错题本", .systemOrange, .openProblemBank),
+            ("books.vertical", "资源中心", SFDesignTokens.accentTeal, .openResourceCenter),
+            ("sum", "公式速查库", SFDesignTokens.accentBlue, .openFormulaLibrary),
+            ("checklist", "题库与错题本", .systemOrange, .openProblemBank)
+        ]))
+        stack.addArrangedSubview(makeCardRow([
             ("square.and.pencil", "重命名笔记", .label, .renameNotebook),
             ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings),
             ("gearshape.fill", "应用设置", SFDesignTokens.accentIndigo, .openAppSettings)
@@ -542,12 +582,14 @@ final class MoreHubViewController: UIViewController {
         stack.addArrangedSubview(makeCardRow([
             ("rectangle.split.2x1", "左右分屏对照", SFDesignTokens.accentBlue, .toggleCompare),
             ("arrow.up.left.and.arrow.down.right", "专注全屏书写", .systemIndigo, .toggleFocusMode),
-            ("person.2", "局域网协作", .systemTeal, .openCollab)
+            ("person.2", "局域网协作", .systemTeal, .openCollab),
+            ("airplayvideo", "切换投影比例", .label, .toggleProjectionFitMode)
         ]))
 
         // Classroom helpers
         stack.addArrangedSubview(makeSectionHeader("课堂辅助"))
         stack.addArrangedSubview(makeCardRow([
+            ("plus.slash.minus", "科学计算器", SFDesignTokens.accentBlue, .openScientificCalc),
             ("note.text", "随堂草稿纸", .label, .openScratchpad),
             ("timer", "课堂计时器", .label, .openTimer),
             ("flashlight.on.fill", "聚光灯演示", .label, .openSpotlight)
@@ -724,6 +766,7 @@ final class MoreHubViewController: UIViewController {
 /// Non-modal right-edge docked panel host aligned with Android `sideSheet` on wide landscape iPads.
 /// Keeps the Metal canvas interactive beside it and supports pinning while inserting multiple items.
 final class SideDockedPanelHostView: UIView {
+    private let glass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
     private let titleLabel = UILabel()
     private let pinBtn = UIButton(type: .system)
     private let contentContainer = UIView()
@@ -742,12 +785,15 @@ final class SideDockedPanelHostView: UIView {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
-        backgroundColor = SFDesignTokens.surfaceElevated
+        backgroundColor = .clear
         layer.cornerRadius = SFDesignTokens.cornerPanel
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.6
         layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 24, offsetY: 8)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        SFDesignTokens.configureGlassShape(glass, shape: .rounded(SFDesignTokens.cornerPanel))
+        addSubview(glass)
 
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -784,11 +830,15 @@ final class SideDockedPanelHostView: UIView {
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
-        addSubview(header)
-        addSubview(sep)
-        addSubview(contentContainer)
+        glass.contentView.addSubview(header)
+        glass.contentView.addSubview(sep)
+        glass.contentView.addSubview(contentContainer)
 
         NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
             header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
@@ -818,6 +868,8 @@ final class SideDockedPanelHostView: UIView {
         clearEmbedded()
         titleLabel.text = title
         parent.addChild(vc)
+        vc.loadViewIfNeeded()
+        vc.view.backgroundColor = .clear
         vc.view.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(vc.view)
         NSLayoutConstraint.activate([

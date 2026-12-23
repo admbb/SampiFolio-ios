@@ -217,7 +217,40 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         pin(opsStack, to: opsCard, inset: 14)
         stack.addArrangedSubview(opsCard)
 
-        // 5. Verified Model Specs Footer
+        // 5. Optional Third Model Spec (PaddleOCR-VL-0.9B) & Online Fallback Note
+        let vlCard = makeCard()
+        let vlHeading = makeSectionLabel("可选第三模型：\(PaddleVlModelSpec.displayName)")
+        let vlDesc = UILabel()
+        vlDesc.numberOfLines = 0
+        vlDesc.font = .preferredFont(forTextStyle: .caption1)
+        vlDesc.textColor = .secondaryLabel
+        vlDesc.text = PaddleVlModelSpec.statusNote
+        let q8Label = UILabel()
+        q8Label.text = "启用 Q8 高精度量化档"
+        q8Label.font = .systemFont(ofSize: 13.5, weight: .medium)
+        let q8Switch = UISwitch()
+        q8Switch.isOn = PaddleVlModelSpec.useQ8
+        q8Switch.addAction(UIAction { [weak vlDesc] _ in
+            PaddleVlModelSpec.useQ8 = q8Switch.isOn
+            vlDesc?.text = PaddleVlModelSpec.statusNote
+        }, for: .valueChanged)
+        let q8Row = UIStackView(arrangedSubviews: [q8Label, UIView(), q8Switch])
+        q8Row.alignment = .center
+        let copyVlURLBtn = UIButton(type: .system)
+        copyVlURLBtn.setTitle("复制 Hugging Face 模型页地址", for: .normal)
+        copyVlURLBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        copyVlURLBtn.addAction(UIAction { _ in
+            UIPasteboard.general.string = PaddleVlModelSpec.defaultHuggingFaceURL
+        }, for: .touchUpInside)
+        let vlStack = UIStackView(arrangedSubviews: [vlHeading, vlDesc, q8Row, copyVlURLBtn])
+        vlStack.axis = .vertical
+        vlStack.spacing = 8
+        vlStack.translatesAutoresizingMaskIntoConstraints = false
+        vlCard.addSubview(vlStack)
+        pin(vlStack, to: vlCard, inset: 14)
+        stack.addArrangedSubview(vlCard)
+
+        // 6. Verified Model Specs Footer
         let specCard = makeCard()
         specLabel.numberOfLines = 0
         specLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)

@@ -128,14 +128,27 @@ public final class CollabRoomViewController: UIViewController {
             tokenField.text = saved
         }
 
+        let scanBtn = UIButton(type: .system)
+        scanBtn.setTitle("扫码加入", for: .normal)
+        SFDesignTokens.styleActionButton(scanBtn)
+        scanBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.14)
+        scanBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
+        scanBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        scanBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        scanBtn.addAction(UIAction { [weak self] _ in self?.presentQRScanner() }, for: .touchUpInside)
+
         let pasteBtn = UIButton(type: .system)
-        pasteBtn.setTitle("粘贴二维码信息", for: .normal)
+        pasteBtn.setTitle("粘贴配对信息", for: .normal)
         SFDesignTokens.styleActionButton(pasteBtn)
         pasteBtn.backgroundColor = SFDesignTokens.subtleFill
         pasteBtn.setTitleColor(.label, for: .normal)
         pasteBtn.layer.cornerRadius = SFDesignTokens.cornerControl
         pasteBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         pasteBtn.addAction(UIAction { [weak self] _ in self?.pasteJoinPayload() }, for: .touchUpInside)
+
+        let pairRow = UIStackView(arrangedSubviews: [scanBtn, pasteBtn])
+        pairRow.spacing = 8
+        pairRow.distribution = .fillEqually
 
         let joinBtn = UIButton(type: .system)
         joinBtn.setTitle("加入协作房间", for: .normal)
@@ -180,7 +193,7 @@ public final class CollabRoomViewController: UIViewController {
         let editRow = UIStackView(arrangedSubviews: [editLabel, allowEdits])
         editRow.alignment = .center
 
-        [endpointField, roomCodeField, tokenField, pasteBtn, editRow, btnRow, statusLabel, listStack].forEach {
+        [endpointField, roomCodeField, tokenField, pairRow, editRow, btnRow, statusLabel, listStack].forEach {
             joinContainer.addArrangedSubview($0)
         }
     }
@@ -396,12 +409,26 @@ public final class CollabRoomViewController: UIViewController {
         }
     }
 
+    private func presentQRScanner() {
+        let scanner = CollabQRScannerViewController()
+        scanner.onCodeScanned = { [weak self] payload in
+            self?.applyJoinPayload(payload, autoConnect: true)
+        }
+        let nav = UINavigationController(rootViewController: scanner)
+        nav.modalPresentationStyle = .pageSheet
+        present(nav, animated: true)
+    }
+
     private func pasteJoinPayload() {
         let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        applyJoinPayload(raw, autoConnect: false)
+    }
+
+    private func applyJoinPayload(_ raw: String, autoConnect: Bool) {
         guard let data = raw.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let url = dict["url"] as? String else {
-            statusLabel.text = "剪贴板中未检测到有效的房间配对信息"
+            statusLabel.text = "未检测到有效的房间配对二维码信息"
             return
         }
         endpointField.text = url
@@ -409,7 +436,12 @@ public final class CollabRoomViewController: UIViewController {
             roomCodeField.text = code
         }
         tokenField.text = nil
-        statusLabel.text = "已填入配对信息，点击「加入协作房间」连接"
+        if autoConnect {
+            statusLabel.text = "已扫码识别，正在连接…"
+            connectManual()
+        } else {
+            statusLabel.text = "已填入配对信息，点击「加入协作房间」连接"
+        }
     }
 
     private func connectManual() {

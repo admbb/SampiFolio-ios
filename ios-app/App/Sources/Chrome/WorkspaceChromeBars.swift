@@ -62,6 +62,11 @@ final class WorkspaceTopLeftPill: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    func updateCompact(isCompact: Bool) {
+        titleBtn.isHidden = isCompact
+        modeBtn.isHidden = isCompact
+    }
+
     func update(title: String, mode: SFCanvasMode) {
         currentMode = mode
         titleBtn.setTitle(title, for: .normal)

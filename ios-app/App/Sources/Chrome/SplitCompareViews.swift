@@ -7,11 +7,11 @@ final class CompareDividerView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.separator.withAlphaComponent(0.28)
+        backgroundColor = UIColor.separator.withAlphaComponent(0.12)
         isUserInteractionEnabled = true
 
         let grip = UIView()
-        grip.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.65)
+        grip.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.5)
         grip.layer.cornerRadius = 2.5
         grip.translatesAutoresizingMaskIntoConstraints = false
         addSubview(grip)

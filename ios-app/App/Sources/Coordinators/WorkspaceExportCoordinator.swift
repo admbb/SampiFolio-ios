@@ -170,8 +170,9 @@ final class WorkspaceExportCoordinator {
             var styleRaw: UInt8 = fallbackStyle.rawValue
             var opacityRaw: UInt8 = fallbackOpacity
             _ = sf_engine_page_paper_info(eng, pIdx, &styleRaw, &opacityRaw)
-            let pStyle = SFPaperStyle(rawValue: styleRaw) ?? fallbackStyle
-            let pOpacity = Float(opacityRaw) / 100.0
+            let hideGrid = UserDefaults.standard.bool(forKey: "sf.paper.hideGridInPdf.\(notebookId)")
+            let pStyle: SFPaperStyle = hideGrid ? .blank : (SFPaperStyle(rawValue: styleRaw) ?? fallbackStyle)
+            let pOpacity: Float = hideGrid ? 0.0 : (Float(opacityRaw) / 100.0)
 
             let res = sf_engine_page_overlay(eng, pIdx)
             defer { sf_string_free(res.ptr) }

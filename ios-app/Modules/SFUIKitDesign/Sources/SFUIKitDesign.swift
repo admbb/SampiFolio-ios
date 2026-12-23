@@ -4,13 +4,15 @@ import UIKit
 /// continuous Apple curves, and soft ambient elevation (zero SwiftUI).
 public enum SFDesignTokens {
     /// Native glass on recent SDKs and systems, with a material fallback for older builds.
-    public static func floatingControlEffect() -> UIVisualEffect {
+    public static func floatingControlEffect(interactive: Bool = false) -> UIVisualEffect {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            return UIGlassEffect(style: .regular)
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = interactive
+            return glass
         }
         #endif
-        return UIBlurEffect(style: .systemMaterial)
+        return UIBlurEffect(style: .systemThinMaterial)
     }
 
     public static var usesNativeGlass: Bool {
@@ -18,6 +20,49 @@ public enum SFDesignTokens {
         if #available(iOS 26.0, *) { return true }
         #endif
         return false
+    }
+
+    public enum GlassShape {
+        case capsule
+        case rounded(CGFloat)
+        case rightCorners(CGFloat)
+        case topCorners(CGFloat)
+    }
+
+    /// UIKit 26 shapes native glass with cornerConfiguration; older materials use layer clipping.
+    public static func configureGlassShape(_ view: UIVisualEffectView, shape: GlassShape) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            switch shape {
+            case .capsule:
+                view.cornerConfiguration = .capsule()
+            case .rounded(let radius):
+                view.cornerConfiguration = .corners(radius: .fixed(Double(radius)))
+            case .rightCorners(let radius):
+                view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(0), rightRadius: .fixed(Double(radius)))
+            case .topCorners(let radius):
+                view.cornerConfiguration = .uniformEdges(topRadius: .fixed(Double(radius)), bottomRadius: .fixed(0))
+            }
+            view.clipsToBounds = false
+            return
+        }
+        #endif
+        view.clipsToBounds = true
+        view.layer.cornerCurve = .continuous
+        switch shape {
+        case .capsule:
+            view.layer.cornerRadius = min(view.bounds.width, view.bounds.height) * 0.5
+            view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        case .rounded(let radius):
+            view.layer.cornerRadius = radius
+            view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        case .rightCorners(let radius):
+            view.layer.cornerRadius = radius
+            view.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        case .topCorners(let radius):
+            view.layer.cornerRadius = radius
+            view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        }
     }
     /// Shared symbol weight and scale for action controls, using the user's text size.
     public static var actionSymbolConfiguration: UIImage.SymbolConfiguration {
@@ -146,18 +191,10 @@ public final class SFFloatingPillView: UIView {
         SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.06, radius: 14, offsetY: 4)
 
         blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.clipsToBounds = true
-        blurView.layer.cornerRadius = SFDesignTokens.cornerPill
-        blurView.layer.cornerCurve = .continuous
+        SFDesignTokens.configureGlassShape(blurView, shape: .capsule)
         blurView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
         blurView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         addSubview(blurView)
-
-        let tintOverlay = UIView()
-        tintOverlay.translatesAutoresizingMaskIntoConstraints = false
-        tintOverlay.backgroundColor = SFDesignTokens.usesNativeGlass ? .clear : SFDesignTokens.surfaceLight.withAlphaComponent(0.12)
-        tintOverlay.isUserInteractionEnabled = false
-        blurView.contentView.addSubview(tintOverlay)
 
         contentStack.axis = axis
         contentStack.alignment = .center
@@ -171,11 +208,6 @@ public final class SFFloatingPillView: UIView {
             blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
             blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            tintOverlay.topAnchor.constraint(equalTo: blurView.contentView.topAnchor),
-            tintOverlay.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor),
-            tintOverlay.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor),
-            tintOverlay.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor),
-
             contentStack.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 5),
             contentStack.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -5),
             contentStack.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 7),
@@ -187,7 +219,9 @@ public final class SFFloatingPillView: UIView {
         super.layoutSubviews()
         let r = min(bounds.height * 0.5, SFDesignTokens.cornerPill)
         layer.cornerRadius = r
-        blurView.layer.cornerRadius = r
+        if !SFDesignTokens.usesNativeGlass {
+            SFDesignTokens.configureGlassShape(blurView, shape: .capsule)
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {

@@ -21,6 +21,8 @@ public final class OCRResultViewController: UIViewController {
     public var onInsertText: ((SFTextCard) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
     public var onSendToCalculator: ((String) -> Void)?
+    public var isEmbedded = false
+    public var onClosePanel: (() -> Void)?
 
     public init(sourceImage: UIImage, mode: SFOCRMode = .formula) {
         self.sourceImage = sourceImage
@@ -134,7 +136,7 @@ public final class OCRResultViewController: UIViewController {
                     return
                 }
                 self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 200, width: 420, height: 84), latex: t))
-                self.dismiss(animated: true)
+                self.finish()
             },
             makeBtn("插入文本卡", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
                 guard let self = self else { return }
@@ -144,7 +146,7 @@ public final class OCRResultViewController: UIViewController {
                     return
                 }
                 self.onInsertText?(SFTextCard(worldRect: CGRect(x: 120, y: 240, width: 380, height: 120), text: t))
-                self.dismiss(animated: true)
+                self.finish()
             },
             makeBtn("复制结果", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in
                 guard let self = self else { return }
@@ -158,28 +160,39 @@ public final class OCRResultViewController: UIViewController {
         btnRow1.distribution = .fillEqually
 
         let btnRow2 = SFAdaptiveActionStack(arrangedSubviews: [
-            makeBtn("发 GeoGebra", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
-                guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else { return }
-                let callback = self.onSendToGeoGebra
-                self.dismiss(animated: true) { callback?(t) }
+            makeBtn("在线识别", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+                self?.runOnlineOCR()
             },
-            makeBtn("送入计算器", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
-                guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else { return }
-                let callback = self.onSendToCalculator
-                self.dismiss(animated: true) { callback?(t) }
+            makeBtn("在线设置", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in
+                self?.openOnlineOCRSettings()
             },
-            makeBtn("模型设置", color: .secondarySystemGroupedBackground, textColor: SFDesignTokens.accentBlue) { [weak self] in
+            makeBtn("本地模型", color: .secondarySystemGroupedBackground, textColor: SFDesignTokens.accentBlue) { [weak self] in
                 self?.openModelManager()
             }
         ])
         btnRow2.spacing = 8
         btnRow2.distribution = .fillEqually
 
-        let stack = UIStackView(arrangedSubviews: [modeControl, SFDesignTokens.sectionLabel("原图"), preview, fallbackBanner, SFDesignTokens.sectionLabel("识别结果"), statusLabel, textView, btnRow1, btnRow2])
+        let btnRow3 = SFAdaptiveActionStack(arrangedSubviews: [
+            makeBtn("发 GeoGebra", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
+                guard let self = self else { return }
+                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { return }
+                let callback = self.onSendToGeoGebra
+                self.finish { callback?(t) }
+            },
+            makeBtn("送入计算器", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
+                guard let self = self else { return }
+                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { return }
+                let callback = self.onSendToCalculator
+                self.finish { callback?(t) }
+            }
+        ])
+        btnRow3.spacing = 8
+        btnRow3.distribution = .fillEqually
+
+        let stack = UIStackView(arrangedSubviews: [modeControl, SFDesignTokens.sectionLabel("原图"), preview, fallbackBanner, SFDesignTokens.sectionLabel("识别结果"), statusLabel, textView, btnRow1, btnRow2, btnRow3])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -212,6 +225,32 @@ public final class OCRResultViewController: UIViewController {
 
     private func updateTitle() {
         title = mode == .formula ? "手写转公式" : "手写转文字"
+    }
+
+    private func runOnlineOCR() {
+        recognitionGeneration &+= 1
+        let gen = recognitionGeneration
+        statusLabel.text = "正在调用 \(OnlineOcrClient.currentProvider.displayName) 在线识别…"
+        let img = sourceImage
+        Task { @MainActor [weak self] in
+            do {
+                let text = try await OnlineOcrClient.recognize(image: img)
+                guard let self = self, self.recognitionGeneration == gen else { return }
+                self.fallbackBanner.isHidden = true
+                self.textView.text = text
+                self.statusLabel.text = "\(OnlineOcrClient.currentProvider.displayName) 在线识别完成（可编辑后再插入）"
+            } catch {
+                guard let self = self, self.recognitionGeneration == gen else { return }
+                self.statusLabel.text = "在线识别失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func openOnlineOCRSettings() {
+        let vc = OnlineOcrSettingsViewController()
+        let nav = UINavigationController(rootViewController: vc)
+        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) })
+        present(nav, animated: true)
     }
 
     private func runRecognition() {
@@ -274,6 +313,15 @@ public final class OCRResultViewController: UIViewController {
     }
 
     @objc private func dismissKeyboard() { view.endEditing(true) }
+
+    private func finish(completion: (() -> Void)? = nil) {
+        if isEmbedded {
+            onClosePanel?()
+            completion?()
+        } else {
+            dismiss(animated: true, completion: completion)
+        }
+    }
 
     private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)

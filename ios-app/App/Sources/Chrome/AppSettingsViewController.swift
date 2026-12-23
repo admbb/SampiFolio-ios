@@ -32,6 +32,7 @@ final class AppSettingsViewController: UIViewController {
     var onReleaseModelMemory: (() -> Void)?
 
     private let memoryLabel = UILabel()
+    private let columns = UIStackView()
 
     init(state: State) {
         self.state = state
@@ -48,16 +49,22 @@ final class AppSettingsViewController: UIViewController {
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
+        let left = UIStackView()
+        let right = UIStackView()
+        [left, right].forEach { $0.axis = .vertical; $0.spacing = 12 }
+        columns.axis = .vertical
+        columns.alignment = .fill
+        columns.spacing = 20
+        columns.distribution = .fillEqually
+        columns.translatesAutoresizingMaskIntoConstraints = false
+        columns.addArrangedSubview(left)
+        columns.addArrangedSubview(right)
+        scroll.addSubview(columns)
         view.addSubview(scroll)
 
         // 1. Workspace & Wheels
-        stack.addArrangedSubview(makeSectionHeader("界面与转盘"))
-        stack.addArrangedSubview(makeCardGroup([
+        left.addArrangedSubview(makeSectionHeader("界面与转盘"))
+        left.addArrangedSubview(makeCardGroup([
             makeToggleRow(
                 title: "左下角画笔圆盘常驻展开",
                 subtitle: "固定四分之一圆盘，随时调节颜色与笔粗",
@@ -85,8 +92,8 @@ final class AppSettingsViewController: UIViewController {
         ]))
 
         // 2. Writing & Input
-        stack.addArrangedSubview(makeSectionHeader("书写与输入"))
-        stack.addArrangedSubview(makeCardGroup([
+        left.addArrangedSubview(makeSectionHeader("书写与输入"))
+        left.addArrangedSubview(makeCardGroup([
             makeToggleRow(
                 title: "仅 Apple Pencil 书写",
                 subtitle: "开启后手指仅用于平移与双指缩放（重启保留）",
@@ -98,8 +105,8 @@ final class AppSettingsViewController: UIViewController {
         ]))
 
         // 3. Notebook & Paper
-        stack.addArrangedSubview(makeSectionHeader("纸张与当前笔记"))
-        stack.addArrangedSubview(makeCardGroup([
+        right.addArrangedSubview(makeSectionHeader("纸张与当前笔记"))
+        right.addArrangedSubview(makeCardGroup([
             makeNavRow(icon: "doc.richtext", tint: SFDesignTokens.accentBlue, title: "纸张与底纸设置", subtitle: "底纸样式、主题色、密度与画布模式") { [weak self] in
                 self?.navigateAndRun { self?.onOpenPaperSettings?() }
             },
@@ -109,10 +116,10 @@ final class AppSettingsViewController: UIViewController {
         ]))
 
         // 4. Formula OCR & AI
-        stack.addArrangedSubview(makeSectionHeader("公式识别与 AI"))
+        right.addArrangedSubview(makeSectionHeader("公式识别与 AI"))
         let activeModel = FormulaRecognitionService.shared.resolvedInstalledModel()?.displayName
             ?? "未安装（当前降级 Apple Vision）"
-        stack.addArrangedSubview(makeCardGroup([
+        right.addArrangedSubview(makeCardGroup([
             makeNavRow(icon: "cpu", tint: SFDesignTokens.accentIndigo, title: "公式识别模型管理", subtitle: "当前：\(activeModel)") { [weak self] in
                 self?.navigateAndRun { self?.onOpenFormulaModels?() }
             },
@@ -122,8 +129,8 @@ final class AppSettingsViewController: UIViewController {
         ]))
 
         // 5. Sync & Collaboration
-        stack.addArrangedSubview(makeSectionHeader("同步与协作"))
-        stack.addArrangedSubview(makeCardGroup([
+        right.addArrangedSubview(makeSectionHeader("同步与协作"))
+        right.addArrangedSubview(makeCardGroup([
             makeNavRow(icon: "icloud", tint: .systemCyan, title: "WebDAV 云同步设置", subtitle: "配置远端地址、账号与备份策略") { [weak self] in
                 self?.navigateAndRun { self?.onOpenWebDav?() }
             },
@@ -133,7 +140,7 @@ final class AppSettingsViewController: UIViewController {
         ]))
 
         // 6. Developer & Memory Diagnostics
-        stack.addArrangedSubview(makeSectionHeader("性能、内存与开发者调试"))
+        left.addArrangedSubview(makeSectionHeader("性能、内存与开发者调试"))
         let hudRow = makeToggleRow(
             title: "性能与内存 HUD",
             subtitle: "悬浮显示 FPS、Metal 瓦片数、物理内存、ONNX 与 WAL",
@@ -163,7 +170,7 @@ final class AppSettingsViewController: UIViewController {
             memoryLabel.leadingAnchor.constraint(equalTo: memContainer.leadingAnchor, constant: 14),
             memoryLabel.trailingAnchor.constraint(equalTo: memContainer.trailingAnchor, constant: -14)
         ])
-        stack.addArrangedSubview(makeCardGroup([hudRow, releaseRow, memContainer]))
+        left.addArrangedSubview(makeCardGroup([hudRow, releaseRow, memContainer]))
 
         // Footer version info
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -175,7 +182,7 @@ final class AppSettingsViewController: UIViewController {
         footer.textColor = .tertiaryLabel
         footer.textAlignment = .center
         footer.numberOfLines = 0
-        stack.addArrangedSubview(footer)
+        right.addArrangedSubview(footer)
 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -183,14 +190,23 @@ final class AppSettingsViewController: UIViewController {
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -28),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -28),
+            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
 
         refreshMemoryStatus()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let wide = view.bounds.width >= 700 && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let axis: NSLayoutConstraint.Axis = wide ? .horizontal : .vertical
+        if columns.axis != axis { columns.axis = axis }
+        columns.distribution = wide ? .fillEqually : .fill
+        columns.alignment = wide ? .top : .fill
     }
 
     override func viewWillAppear(_ animated: Bool) {

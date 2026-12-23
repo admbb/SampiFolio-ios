@@ -27,6 +27,16 @@ final class RoomSync {
     private struct Packet: Codable {
         let sfWalV1: String
         var data: Data?
+        var viewport: ViewportSync?
+        var assetHash: String?
+        var assetName: String?
+    }
+
+    struct ViewportSync: Codable, Equatable {
+        let pageIndex: UInt32
+        let centerX: Double
+        let centerY: Double
+        let scale: Double
     }
 
     private let panel: CollabRoomViewController
@@ -42,6 +52,14 @@ final class RoomSync {
     var snapshot: (() -> (UInt64, Data)?)?
     var revision: (() -> UInt64?)?
     var receive: ((Data) -> Void)?
+    var isFollowingViewport = true
+    var onReceiveViewport: ((ViewportSync) -> Void)?
+    var onReceiveAsset: ((String, String, Data) -> Void)?
+
+    private var isHost = false
+    private var lastViewportSentAt: CFTimeInterval = 0
+    private var sentAssetHashes = Set<String>()
+    private var receivedAssetHashes = Set<String>()
 
     init(_ panel: CollabRoomViewController) {
         self.panel = panel
@@ -107,7 +125,8 @@ final class RoomSync {
         if frame.type == "joined", room == nil, let code = frame.room, code.count == 6,
            panel.roomCode.isEmpty || code == panel.roomCode {
             room = code
-            if frame.host == true && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
+            isHost = (frame.host == true)
+            if isHost && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.publish() }
             return
         }
@@ -124,6 +143,32 @@ final class RoomSync {
             if peers.insert(peer).inserted { sent = nil }
         } else if frame.type == "delta_batch", writers.contains(peer), let data = packet.data {
             receive?(data)
+        } else if frame.type == "viewport_sync", !isHost, isFollowingViewport, let vp = packet.viewport,
+                  vp.scale.isFinite, vp.scale >= 0.1, vp.scale <= 8.0, vp.centerX.isFinite, vp.centerY.isFinite {
+            onReceiveViewport?(vp)
+        } else if frame.type == "room_asset", writers.contains(peer),
+                  let hash = packet.assetHash, let name = packet.assetName, let data = packet.data,
+                  data.count <= 1_200_000, !receivedAssetHashes.contains(hash) {
+            receivedAssetHashes.insert(hash)
+            onReceiveAsset?(hash, name, data)
+        }
+    }
+
+    /// 60 ms throttled host camera relay aligned with Android `ViewportRelay.kt`.
+    func broadcastViewport(_ vp: ViewportSync) {
+        guard isHost, room != nil, !peers.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastViewportSentAt >= 0.06 else { return }
+        lastViewportSentAt = now
+        send(Frame(type: "viewport_sync"), packet: Packet(sfWalV1: book, viewport: vp))
+    }
+
+    /// Deduplicated room asset transfer aligned with Android `RoomAssets.kt`.
+    func broadcastAsset(hash: String, name: String, data: Data) {
+        guard writers.contains(clientID), room != nil, !peers.isEmpty,
+              data.count <= 1_200_000, sentAssetHashes.insert(hash).inserted else { return }
+        for peer in peers {
+            send(Frame(type: "room_asset", to: peer), packet: Packet(sfWalV1: book, data: data, assetHash: hash, assetName: name))
         }
     }
 
