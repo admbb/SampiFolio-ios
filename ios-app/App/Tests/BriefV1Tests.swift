@@ -448,7 +448,7 @@ final class BriefV1Tests: XCTestCase {
 
         // Zero-span fallback centers safely without NaN.
         let tiny = CGRect(x: 0, y: 0, width: 400, height: 50)
-        let zNorm = SFBrushBarGeometry.normalizeCenter(CGPoint(x: .nan, y: .infinity), barSize: size, within: tiny)
+        let zNorm = SFBrushBarGeometry.normalizeCenter(CGPoint(x: CGFloat.nan, y: CGFloat.infinity), barSize: size, within: tiny)
         XCTAssertEqual(zNorm, CGPoint(x: 0.5, y: 0.5))
     }
 
