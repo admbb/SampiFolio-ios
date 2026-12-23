@@ -26,6 +26,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private let progressDetailLabel = UILabel()
     private let pauseResumeBtn = UIButton(type: .system)
     private let cancelBtn = UIButton(type: .system)
+    public var opensDownloadSources = false
+    private let scroll = UIScrollView()
     private let mirrorField = UITextField()
     private let modelScopeBtn = UIButton(type: .system)
     private let huggingFaceBtn = UIButton(type: .system)
@@ -50,12 +52,22 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard opensDownloadSources else { return }
+        opensDownloadSources = false
+        let target = modelScopeBtn.convert(modelScopeBtn.bounds, to: scroll)
+        let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+        let y = max(-scroll.adjustedContentInset.top, min(target.minY - 48, bottom))
+        scroll.setContentOffset(CGPoint(x: 0, y: y), animated: !UIAccessibility.isReduceMotionEnabled)
+        UIAccessibility.post(notification: .layoutChanged, argument: modelScopeBtn)
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "公式模型管理"
         view.backgroundColor = .systemGroupedBackground
 
-        let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         let stack = UIStackView()
         stack.axis = .vertical

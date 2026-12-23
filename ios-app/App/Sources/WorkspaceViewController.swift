@@ -1884,8 +1884,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 showPerfHUD: showPerfHUD
             )
         )
-        let useSideDock = router.usesSideDock
-        vc.isEmbedded = useSideDock
         vc.onBrushWheelPinnedChanged = { [weak self] pinned in
             guard let self = self else { return }
             self.brushWheel.setPinned(pinned)
@@ -1914,8 +1912,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                   let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) else { return }
             self.promptRenameNotebook(meta)
         }
-        vc.onOpenFormulaModels = { [weak self] in
+        vc.onOpenFormulaModels = { [weak self] mirrors in
             let mgr = FormulaModelManagerViewController()
+            mgr.opensDownloadSources = mirrors
             self?.presentSheet(mgr)
         }
         vc.onOpenAITutor = { [weak self] in self?.presentAITutor(attachCanvas: false) }
@@ -1925,7 +1924,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             FormulaRecognitionService.shared.releaseMemory()
             self?.showToast("已释放 ONNX 推理会话内存")
         }
-        router.presentDockedOrSheet(vc, title: "应用设置")
+        vc.modalPresentationStyle = .overFullScreen
+        vc.modalTransitionStyle = .crossDissolve
+        present(vc, animated: true)
     }
 
     private func presentNotebookShelf() {

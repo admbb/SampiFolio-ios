@@ -188,7 +188,9 @@ public final class SFFloatingPillView: UIView {
         backgroundColor = .clear
         layer.cornerRadius = SFDesignTokens.cornerPill
         layer.cornerCurve = .continuous
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.06, radius: 14, offsetY: 4)
+        if !SFDesignTokens.usesNativeGlass {
+            SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.06, radius: 14, offsetY: 4)
+        }
 
         blurView.translatesAutoresizingMaskIntoConstraints = false
         SFDesignTokens.configureGlassShape(blurView, shape: .capsule)
@@ -208,10 +210,10 @@ public final class SFFloatingPillView: UIView {
             blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
             blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 5),
-            contentStack.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -5),
-            contentStack.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 7),
-            contentStack.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -7)
+            contentStack.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 3),
+            contentStack.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -3),
+            contentStack.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 4),
+            contentStack.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -4)
         ])
     }
 

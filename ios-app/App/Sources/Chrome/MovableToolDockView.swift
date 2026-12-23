@@ -57,7 +57,7 @@ public final class MovableToolDockView: UIView {
         scroll.showsVerticalScrollIndicator = false
         glassView.contentView.addSubview(scroll)
         stack.alignment = .center
-        stack.spacing = 4
+        stack.spacing = 2
         scroll.addSubview(stack)
         grip.image = UIImage(systemName: "line.3.horizontal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         grip.tintColor = .tertiaryLabel
@@ -84,7 +84,11 @@ public final class MovableToolDockView: UIView {
         guard !dragging else { return }
         let zone = area.insetBy(dx: 10, dy: 10)
         let vertical = edge == .left || edge == .right
-        stack.axis = vertical ? .vertical : .horizontal
+        let newAxis: NSLayoutConstraint.Axis = vertical ? .vertical : .horizontal
+        if stack.axis != newAxis {
+            scroll.contentOffset = .zero
+            stack.axis = newAxis
+        }
         grip.image = UIImage(systemName: vertical ? "ellipsis" : "line.3.horizontal")
         updateDividerOrientation(vertical: vertical)
 
@@ -95,19 +99,20 @@ public final class MovableToolDockView: UIView {
             let h = min(availH, extent.height + 52)
             let centerY = zone.minY + topOffset + availH * 0.5
             frame = CGRect(x: edge == .left ? zone.minX : zone.maxX - 56, y: centerY - h * 0.5, width: 56, height: h)
-        } else if edge == .top {
-            let betweenStart = zone.minX + avoidTopLeft
-            let betweenEnd = zone.maxX - avoidTopRight
-            let betweenWidth = betweenEnd - betweenStart
-            let w = max(0, min(desiredW, betweenWidth))
-            frame = CGRect(x: betweenStart + (betweenWidth - w) * 0.5, y: zone.minY, width: w, height: 50)
         } else {
-            let minX = zone.minX + avoidBottomLeft
-            let maxX = zone.maxX - avoidBottomRight
-            let availW = max(160, maxX - minX)
-            let w = min(availW, desiredW)
-            let centerX = minX + availW * 0.5
-            frame = CGRect(x: centerX - w * 0.5, y: zone.maxY - 52, width: w, height: 52)
+            // Prefer the canvas center, shifting only as far as the corner controls require.
+            let top = edge == .top
+            let start = zone.minX + (top ? avoidTopLeft : avoidBottomLeft)
+            let end = zone.maxX - (top ? avoidTopRight : avoidBottomRight)
+            let secondRow = end - start < 236
+            let left = secondRow ? zone.minX : start
+            let right = secondRow ? zone.maxX : end
+            let width = max(0, min(desiredW, right - left))
+            let x = max(left, min(zone.midX - width / 2, right - width))
+            let bottomInset = max(avoidBottomLeft, 66)
+            let y = top ? zone.minY + (secondRow ? topOffset : 0)
+                        : zone.maxY - 50 - (secondRow ? bottomInset : 0)
+            frame = CGRect(x: x, y: max(zone.minY, y), width: width, height: 50)
         }
         let dockH = bounds.height
         glassView.frame = bounds
@@ -122,6 +127,12 @@ public final class MovableToolDockView: UIView {
             : CGRect(x: 40, y: (dockH - 44) * 0.5, width: max(0, bounds.width - 46), height: 44)
         stack.frame = CGRect(origin: .zero, size: extent)
         scroll.contentSize = extent
+        if !scroll.isDragging && !scroll.isDecelerating {
+            scroll.contentOffset = CGPoint(
+                x: min(max(0, scroll.contentOffset.x), max(0, extent.width - scroll.bounds.width)),
+                y: min(max(0, scroll.contentOffset.y), max(0, extent.height - scroll.bounds.height))
+            )
+        }
     }
 
     @objc private func drag(_ gesture: UIPanGestureRecognizer) {
@@ -349,6 +360,7 @@ public final class MovableToolDockView: UIView {
             let active = (tool == brush.tool)
             btn.viewWithTag(2027)?.backgroundColor = active ? SFDesignTokens.accentSoft : .clear
             btn.tintColor = active ? SFDesignTokens.accentBlue : .label.withAlphaComponent(0.84)
+            btn.accessibilityTraits = active ? [.button, .selected] : .button
             btn.layer.borderWidth = 0
         }
         for (color, button) in colorButtons {
@@ -361,6 +373,7 @@ public final class MovableToolDockView: UIView {
             let geoActive = brush.tool.isGeometry
             geoBtn.backgroundColor = geoActive ? SFDesignTokens.accentSoft : .clear
             geoBtn.tintColor = geoActive ? SFDesignTokens.accentBlue : .label.withAlphaComponent(0.84)
+            geoBtn.accessibilityTraits = geoActive ? [.button, .selected] : .button
             geoBtn.layer.borderWidth = 0
         }
     }

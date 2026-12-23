@@ -32,7 +32,9 @@ final class WorkspaceTopLeftPill: UIView {
 
         titleBtn.setTitle("数学讲义", for: .normal)
         titleBtn.setTitleColor(.label, for: .normal)
-        titleBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        titleBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+        titleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         titleBtn.titleLabel?.lineBreakMode = .byTruncatingTail
         titleBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         titleBtn.widthAnchor.constraint(lessThanOrEqualToConstant: 168).isActive = true
@@ -150,7 +152,10 @@ final class WorkspaceTopRightPill: UIView {
         button.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         button.tintColor = .label
         button.accessibilityLabel = label
-        button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        // Hidden arranged buttons must be able to collapse in narrow windows.
+        let width = button.widthAnchor.constraint(equalToConstant: 44)
+        width.priority = UILayoutPriority(999)
+        width.isActive = true
         button.heightAnchor.constraint(equalToConstant: 44).isActive = true
     }
 
