@@ -1040,9 +1040,10 @@ private final class BrushQuarterArcCanvasView: UIView {
         let r = SFBrushWheelGeometry.discRadius
 
         // Subtle 0.5pt hairline along the curved outer edge ONLY (no straight edges, no fills, no dividers).
+        // NOTE: In CGContext under UIKit y-down coords, clockwise: false sweeps increasing angles (-90° -> 0°).
         ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.28).cgColor)
         ctx.setLineWidth(0.5)
-        ctx.addArc(center: origin, radius: r - 0.25, startAngle: -CGFloat.pi * 0.5, endAngle: 0, clockwise: true)
+        ctx.addArc(center: origin, radius: r - 0.25, startAngle: -CGFloat.pi * 0.5, endAngle: 0, clockwise: false)
         ctx.strokePath()
 
         // 5 tapered round-cap arc segments along r₂ = 160pt
@@ -1057,7 +1058,7 @@ private final class BrushQuarterArcCanvasView: UIView {
             let filled = !isDisabled && seg.index <= activeStep
             ctx.setStrokeColor((filled ? activeTint : inactiveColor).cgColor)
             ctx.setLineWidth(seg.strokeWidth)
-            ctx.addArc(center: origin, radius: arcR, startAngle: start, endAngle: end, clockwise: true)
+            ctx.addArc(center: origin, radius: arcR, startAngle: start, endAngle: end, clockwise: false)
             ctx.strokePath()
         }
         ctx.restoreGState()

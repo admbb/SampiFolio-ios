@@ -368,13 +368,13 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         holder.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupGap).isActive = true
         holder.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight).isActive = true
         let line = UIView()
-        line.backgroundColor = UIColor.separator
+        line.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection)
         line.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(line)
         NSLayoutConstraint.activate([
             line.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
             line.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
-            line.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.separatorWidth),
+            line.widthAnchor.constraint(equalToConstant: max(0.75, 1.0 / max(1, traitCollection.displayScale))),
             line.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.separatorHeight)
         ])
         return holder
