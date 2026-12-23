@@ -110,7 +110,7 @@ public final class CalculatorPanelViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Rust 数学工作台"
+        title = "数学工作台"
         view.backgroundColor = .systemGroupedBackground
 
         inputField.placeholder = "例如: x^3 - 3*x 或 sin(x); cos(x)"
@@ -131,7 +131,7 @@ public final class CalculatorPanelViewController: UIViewController {
         paramBField.keyboardType = .numbersAndPunctuation
 
         angleSeg.selectedSegmentIndex = 0
-        let paramRow = UIStackView(arrangedSubviews: [paramAField, paramBField, angleSeg])
+        let paramRow = SFAdaptiveActionStack(arrangedSubviews: [paramAField, paramBField, angleSeg])
         paramRow.spacing = 8
         paramRow.distribution = .fillEqually
 
@@ -149,7 +149,7 @@ public final class CalculatorPanelViewController: UIViewController {
         opsStack.axis = .vertical
         opsStack.spacing = 8
         for row in opRows {
-            let h = UIStackView()
+            let h = SFAdaptiveActionStack()
             h.spacing = 8
             h.distribution = .fillEqually
             for (label, op) in row {
@@ -160,7 +160,7 @@ public final class CalculatorPanelViewController: UIViewController {
                 btn.setTitleColor(op == -1 ? .white : SFDesignTokens.accentBlue, for: .normal)
                 btn.layer.cornerRadius = SFDesignTokens.cornerControl
                 btn.layer.cornerCurve = .continuous
-                btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+                btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 btn.addAction(UIAction { [weak self] _ in
                     if op == -1 {
                         guard let self else { return }
@@ -212,7 +212,7 @@ public final class CalculatorPanelViewController: UIViewController {
                 self.dismiss(animated: true) { callback?(cmd) }
             }
         }
-        let exportRow = UIStackView(arrangedSubviews: [copyBtn, insertFormulaBtn, insertGraphBtn, ggbBtn])
+        let exportRow = SFAdaptiveActionStack(arrangedSubviews: [copyBtn, insertFormulaBtn, insertGraphBtn, ggbBtn])
         exportRow.spacing = 6
         exportRow.distribution = .fillEqually
 
@@ -242,12 +242,15 @@ public final class CalculatorPanelViewController: UIViewController {
     private func makeActionButton(_ title: String, color: UIColor, textColor: UIColor = .white, handler: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        b.titleLabel?.numberOfLines = 0
+        b.titleLabel?.textAlignment = .center
         b.backgroundColor = color
         b.setTitleColor(textColor, for: .normal)
         b.layer.cornerRadius = SFDesignTokens.cornerCard
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in handler() }, for: .touchUpInside)
         return b
     }

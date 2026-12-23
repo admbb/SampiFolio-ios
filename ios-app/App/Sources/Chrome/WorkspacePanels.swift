@@ -349,8 +349,9 @@ final class InsertHubViewController: UIViewController {
     private func addSection(_ text: String, to stack: UIStackView) {
         let l = UILabel()
         l.text = text
-        l.font = .systemFont(ofSize: 13, weight: .semibold)
-        l.textColor = SFDesignTokens.accentBlue
+        l.font = .preferredFont(forTextStyle: .subheadline)
+        l.adjustsFontForContentSizeCategory = true
+        l.textColor = .secondaryLabel
         if let last = stack.arrangedSubviews.last {
             stack.setCustomSpacing(16, after: last)
         }
@@ -364,7 +365,9 @@ final class InsertHubViewController: UIViewController {
         btn.layer.cornerCurve = .continuous
         btn.layer.borderWidth = 0.6
         btn.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        btn.heightAnchor.constraint(equalToConstant: 58).isActive = true
+        btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
+        btn.accessibilityLabel = title
+        btn.accessibilityHint = subtitle
 
         let badge = SFDesignTokens.makeIconBadge(symbol: icon, tint: tint, size: 34)
         badge.isUserInteractionEnabled = false
@@ -375,11 +378,15 @@ final class InsertHubViewController: UIViewController {
         textStack.isUserInteractionEnabled = false
         let tLabel = UILabel()
         tLabel.text = title
-        tLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
+        tLabel.font = .preferredFont(forTextStyle: .headline)
+        tLabel.adjustsFontForContentSizeCategory = true
+        tLabel.numberOfLines = 0
         tLabel.textColor = .label
         let sLabel = UILabel()
         sLabel.text = subtitle
-        sLabel.font = .systemFont(ofSize: 11.5)
+        sLabel.font = .preferredFont(forTextStyle: .footnote)
+        sLabel.adjustsFontForContentSizeCategory = true
+        sLabel.numberOfLines = 0
         sLabel.textColor = .secondaryLabel
         textStack.addArrangedSubview(tLabel)
         textStack.addArrangedSubview(sLabel)
@@ -397,7 +404,8 @@ final class InsertHubViewController: UIViewController {
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 12),
             row.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -14),
-            row.centerYAnchor.constraint(equalTo: btn.centerYAnchor)
+            row.topAnchor.constraint(equalTo: btn.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -10)
         ])
 
         btn.addAction(UIAction { [weak self] _ in
@@ -527,6 +535,7 @@ final class MoreHubViewController: UIViewController {
 
         let sw = UISwitch()
         sw.isOn = pencilOnlyMode
+        sw.accessibilityLabel = "仅 Apple Pencil 书写"
         sw.addAction(UIAction { [weak self] _ in
             self?.onAction?(.togglePencilOnly(sw.isOn))
         }, for: .valueChanged)
@@ -561,13 +570,14 @@ final class MoreHubViewController: UIViewController {
     private func makeSectionHeader(_ text: String) -> UILabel {
         let l = UILabel()
         l.text = text
-        l.font = .systemFont(ofSize: 13, weight: .semibold)
+        l.font = .preferredFont(forTextStyle: .subheadline)
+        l.adjustsFontForContentSizeCategory = true
         l.textColor = .secondaryLabel
         return l
     }
 
     private func makeCardRow(_ items: [(String, String, UIColor, Action)]) -> UIStackView {
-        let row = UIStackView()
+        let row = SFAdaptiveActionStack()
         row.spacing = 10
         row.distribution = .fillEqually
         for (symbol, title, tint, action) in items {
@@ -577,16 +587,18 @@ final class MoreHubViewController: UIViewController {
             b.layer.cornerCurve = .continuous
             b.layer.borderWidth = 0.6
             b.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-            b.heightAnchor.constraint(equalToConstant: 82).isActive = true
+            b.heightAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
+            b.accessibilityLabel = title
 
             let badge = SFDesignTokens.makeIconBadge(symbol: symbol, tint: tint, size: 32)
             badge.isUserInteractionEnabled = false
             let lbl = UILabel()
             lbl.text = title
-            lbl.font = .systemFont(ofSize: 11.5, weight: .medium)
+            lbl.font = .preferredFont(forTextStyle: .footnote)
+            lbl.adjustsFontForContentSizeCategory = true
             lbl.textColor = .label
             lbl.textAlignment = .center
-            lbl.numberOfLines = 1
+            lbl.numberOfLines = 0
             lbl.isUserInteractionEnabled = false
 
             let vStack = UIStackView(arrangedSubviews: [badge, lbl])
@@ -598,7 +610,8 @@ final class MoreHubViewController: UIViewController {
             b.addSubview(vStack)
             NSLayoutConstraint.activate([
                 vStack.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                vStack.centerYAnchor.constraint(equalTo: b.centerYAnchor),
+                vStack.topAnchor.constraint(equalTo: b.topAnchor, constant: 10),
+                vStack.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -10),
                 vStack.leadingAnchor.constraint(greaterThanOrEqualTo: b.leadingAnchor, constant: 4),
                 vStack.trailingAnchor.constraint(lessThanOrEqualTo: b.trailingAnchor, constant: -4)
             ])
@@ -624,7 +637,7 @@ final class MoreHubViewController: UIViewController {
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         b.backgroundColor = .secondarySystemGroupedBackground
         b.layer.cornerRadius = 10
-        b.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let callback = self.onAction

@@ -110,7 +110,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             self?.progressCard.isHidden = true
             self?.refreshUI()
         }
-        let progBtnRow = UIStackView(arrangedSubviews: [pauseResumeBtn, cancelBtn])
+        let progBtnRow = SFAdaptiveActionStack(arrangedSubviews: [pauseResumeBtn, cancelBtn])
         progBtnRow.spacing = 8
         progBtnRow.distribution = .fillEqually
         let progStack = UIStackView(arrangedSubviews: [progressPhaseLabel, progressView, progressDetailLabel, progBtnRow])
@@ -123,7 +123,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
         // 3. Download Sources Card
         let dlCard = makeCard()
-        let dlHeading = makeSectionLabel("在线按需下载（断点续传 + SHA-256 流式校验）")
+        let dlHeading = makeSectionLabel("下载模型")
         configureButton(modelScopeBtn, title: "从 ModelScope 主源下载（约 566 MB）", bg: SFDesignTokens.accentBlue, fg: .white, height: 44) { [weak self] in
             self?.startDownload(.modelScopeWithFallback)
         }
@@ -438,8 +438,10 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private func makeSectionLabel(_ text: String) -> UILabel {
         let l = UILabel()
         l.text = text
-        l.font = .systemFont(ofSize: 13, weight: .semibold)
-        l.textColor = SFDesignTokens.accentBlue
+        l.font = .preferredFont(forTextStyle: .subheadline)
+        l.adjustsFontForContentSizeCategory = true
+        l.numberOfLines = 0
+        l.textColor = .secondaryLabel
         return l
     }
 
@@ -453,11 +455,14 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     ) {
         b.setTitle(title, for: .normal)
         b.setTitleColor(fg, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        b.titleLabel?.numberOfLines = 0
+        b.titleLabel?.textAlignment = .center
         b.backgroundColor = bg
         b.layer.cornerRadius = SFDesignTokens.cornerControl
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: height).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: max(44, height)).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 

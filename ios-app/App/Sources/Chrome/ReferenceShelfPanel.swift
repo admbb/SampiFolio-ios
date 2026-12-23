@@ -34,7 +34,7 @@ final class ReferenceShelfViewController: UIViewController {
         view.addSubview(scroll)
 
         // Quick import row
-        let importRow = UIStackView(arrangedSubviews: [
+        let importRow = SFAdaptiveActionStack(arrangedSubviews: [
             makeActionBtn("导入 PDF", symbol: "doc.richtext") { [weak self] in self?.runAction(self?.onImportPDF) },
             makeActionBtn("导入图片", symbol: "photo") { [weak self] in self?.runAction(self?.onImportImage) },
             makeActionBtn("导入 .ggb", symbol: "cube") { [weak self] in self?.runAction(self?.onImportGgb) }
@@ -64,7 +64,7 @@ final class ReferenceShelfViewController: UIViewController {
         }
 
         // Current page cards quick list
-        stack.addArrangedSubview(makeHeader("当前页卡片资产（\(currentCards.count)）"))
+        stack.addArrangedSubview(makeHeader("当前页卡片（\(currentCards.count)）"))
         if currentCards.isEmpty {
             let empty = UILabel()
             empty.text = "当前页暂无文本 / 公式 / 图片 / 函数图 / 胶带卡片。"
@@ -95,7 +95,9 @@ final class ReferenceShelfViewController: UIViewController {
     private func makeHeader(_ text: String) -> UILabel {
         let l = UILabel()
         l.text = text
-        l.font = .systemFont(ofSize: 12, weight: .semibold)
+        l.font = .preferredFont(forTextStyle: .subheadline)
+        l.adjustsFontForContentSizeCategory = true
+        l.numberOfLines = 0
         l.textColor = .secondaryLabel
         return l
     }
@@ -107,13 +109,17 @@ final class ReferenceShelfViewController: UIViewController {
         b.layer.cornerCurve = .continuous
         b.layer.borderWidth = 0.6
         b.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        b.heightAnchor.constraint(equalToConstant: 70).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
+        b.accessibilityLabel = title
 
         let badge = SFDesignTokens.makeIconBadge(symbol: symbol, tint: SFDesignTokens.accentBlue, size: 30)
         badge.isUserInteractionEnabled = false
         let lbl = UILabel()
         lbl.text = title
-        lbl.font = .systemFont(ofSize: 11, weight: .semibold)
+        lbl.font = .preferredFont(forTextStyle: .footnote)
+        lbl.adjustsFontForContentSizeCategory = true
+        lbl.numberOfLines = 0
+        lbl.textAlignment = .center
         lbl.textColor = .label
         lbl.isUserInteractionEnabled = false
         let v = UIStackView(arrangedSubviews: [badge, lbl])
@@ -125,7 +131,10 @@ final class ReferenceShelfViewController: UIViewController {
         b.addSubview(v)
         NSLayoutConstraint.activate([
             v.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-            v.centerYAnchor.constraint(equalTo: b.centerYAnchor)
+            v.topAnchor.constraint(equalTo: b.topAnchor, constant: 8),
+            v.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -8),
+            v.leadingAnchor.constraint(greaterThanOrEqualTo: b.leadingAnchor, constant: 8),
+            v.trailingAnchor.constraint(lessThanOrEqualTo: b.trailingAnchor, constant: -8)
         ])
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
@@ -136,6 +145,7 @@ final class ReferenceShelfViewController: UIViewController {
         let isStarred = bookmarkedPages.contains(idx)
 
         let btn = UIButton(type: .system)
+        btn.accessibilityLabel = "第 \(idx + 1) 页" + (isCurrent ? "，当前页" : "") + (isStarred ? "，已添加书签" : "")
         btn.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.12) : .secondarySystemGroupedBackground
         btn.layer.cornerRadius = 12
         btn.layer.borderWidth = isCurrent ? 1.8 : 0.5

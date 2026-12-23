@@ -16,7 +16,7 @@ public final class FormulaEditorViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "公式编辑器（LaTeX）"
+        title = "公式编辑器"
         view.backgroundColor = .systemGroupedBackground
 
         latexView.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
@@ -66,7 +66,7 @@ public final class FormulaEditorViewController: UIViewController {
             }, for: .touchUpInside)
             symStack.addArrangedSubview(b)
         }
-        symScroll.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        symScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         let presetScroll = UIScrollView()
         let presetStack = UIStackView()
@@ -74,6 +74,7 @@ public final class FormulaEditorViewController: UIViewController {
         presetStack.spacing = 6
         presetStack.translatesAutoresizingMaskIntoConstraints = false
         presetScroll.addSubview(presetStack)
+        presetScroll.heightAnchor.constraint(equalToConstant: 200).isActive = true
 
         for p in SFFormulaPresets.all {
             let btn = UIButton(type: .system)
@@ -112,7 +113,6 @@ public final class FormulaEditorViewController: UIViewController {
         clearBtn.setTitleColor(.label, for: .normal)
         clearBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         clearBtn.layer.cornerCurve = .continuous
-        clearBtn.widthAnchor.constraint(equalToConstant: 64).isActive = true
         clearBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         clearBtn.addAction(UIAction { [weak self] _ in
             self?.latexView.text = ""
@@ -126,7 +126,6 @@ public final class FormulaEditorViewController: UIViewController {
         ggbBtn.setTitleColor(SFDesignTokens.accentViolet, for: .normal)
         ggbBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         ggbBtn.layer.cornerCurve = .continuous
-        ggbBtn.widthAnchor.constraint(equalToConstant: 78).isActive = true
         ggbBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         ggbBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -169,20 +168,30 @@ public final class FormulaEditorViewController: UIViewController {
             }
         }, for: .touchUpInside)
 
-        let btnRow = UIStackView(arrangedSubviews: [clearBtn, ggbBtn, insertBtn])
+        let btnRow = SFAdaptiveActionStack(arrangedSubviews: [clearBtn, ggbBtn, insertBtn])
         btnRow.spacing = 8
+        btnRow.distribution = .fillEqually
 
         let stack = UIStackView(arrangedSubviews: [previewLabel, latexView, symScroll, sizeRow, presetScroll, btnRow])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -14),
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -14),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
             symStack.topAnchor.constraint(equalTo: symScroll.contentLayoutGuide.topAnchor),
             symStack.bottomAnchor.constraint(equalTo: symScroll.contentLayoutGuide.bottomAnchor),
             symStack.leadingAnchor.constraint(equalTo: symScroll.contentLayoutGuide.leadingAnchor),

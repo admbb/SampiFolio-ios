@@ -71,6 +71,17 @@ public enum SFDesignTokens {
     }
 }
 
+/// Keeps related actions readable in narrow panels and accessibility text sizes.
+public final class SFAdaptiveActionStack: UIStackView {
+    public var minimumHorizontalWidth: CGFloat = 460
+
+    public override func layoutSubviews() {
+        let nextAxis: NSLayoutConstraint.Axis = bounds.width < minimumHorizontalWidth || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        if axis != nextAxis { axis = nextAxis }
+        super.layoutSubviews()
+    }
+}
+
 /// Pure UIKit frosted glass floating pill container with continuous corner curve,
 /// delicate hairline border, and soft ambient drop shadow.
 public final class SFFloatingPillView: UIView {

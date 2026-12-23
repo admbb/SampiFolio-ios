@@ -10,7 +10,7 @@ public final class OCRResultViewController: UIViewController {
     private let sourceImage: UIImage
     private var mode: SFOCRMode
 
-    private let modeControl = UISegmentedControl(items: ["公式 (PP-FormulaNet)", "文字 (Vision)"])
+    private let modeControl = UISegmentedControl(items: ["公式", "文字"])
     private let fallbackBanner = UIView()
     private let fallbackLabel = UILabel()
     private let textView = UITextView()
@@ -125,7 +125,7 @@ public final class OCRResultViewController: UIViewController {
         ]
         textView.inputAccessoryView = keyboardBar
 
-        let btnRow1 = UIStackView(arrangedSubviews: [
+        let btnRow1 = SFAdaptiveActionStack(arrangedSubviews: [
             makeBtn("插入公式", color: SFDesignTokens.accentBlue) { [weak self] in
                 guard let self = self else { return }
                 let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,7 +151,7 @@ public final class OCRResultViewController: UIViewController {
         btnRow1.spacing = 8
         btnRow1.distribution = .fillEqually
 
-        let btnRow2 = UIStackView(arrangedSubviews: [
+        let btnRow2 = SFAdaptiveActionStack(arrangedSubviews: [
             makeBtn("发 GeoGebra", color: SFDesignTokens.accentViolet.withAlphaComponent(0.14), textColor: SFDesignTokens.accentViolet) { [weak self] in
                 guard let self = self else { return }
                 let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -177,13 +177,23 @@ public final class OCRResultViewController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -14)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -14),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+            textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 140)
         ])
 
         runRecognition()
@@ -195,7 +205,7 @@ public final class OCRResultViewController: UIViewController {
     }
 
     private func updateTitle() {
-        title = mode == .formula ? "手写转公式" : "手写转文字（Vision）"
+        title = mode == .formula ? "手写转公式" : "手写转文字"
     }
 
     private func runRecognition() {
@@ -256,12 +266,15 @@ public final class OCRResultViewController: UIViewController {
     private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        b.titleLabel?.numberOfLines = 0
+        b.titleLabel?.textAlignment = .center
         b.backgroundColor = color
         b.setTitleColor(textColor, for: .normal)
         b.layer.cornerRadius = SFDesignTokens.cornerCard
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }

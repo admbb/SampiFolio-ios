@@ -150,7 +150,7 @@ public enum UniMERNetPreprocessor {
                 bitsPerComponent: 8,
                 bytesPerRow: target,
                 space: graySpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue)
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
             ) else { return false }
             ctx.setFillColor(gray: 0, alpha: 1)
             ctx.fill(CGRect(x: 0, y: 0, width: target, height: target))

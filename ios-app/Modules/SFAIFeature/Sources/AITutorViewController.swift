@@ -23,22 +23,25 @@ public final class AITutorViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "AI 数学助教（SSE 流式）"
+        title = "AI 数学助教"
         view.backgroundColor = .systemGroupedBackground
 
         providerSeg.selectedSegmentIndex = 0
         providerSeg.addAction(UIAction { [weak self] _ in self?.applyProviderDefaults() }, for: .valueChanged)
 
         endpointField.borderStyle = .roundedRect
+        endpointField.accessibilityLabel = "服务地址"
         endpointField.autocapitalizationType = .none
         endpointField.keyboardType = .URL
         endpointField.text = UserDefaults.standard.string(forKey: "sf.ai.endpoint") ?? "https://api.openai.com/v1/chat/completions"
 
         apiKeyField.placeholder = "API Key（加密存入 Keychain）"
+        apiKeyField.accessibilityLabel = "API 密钥"
         apiKeyField.isSecureTextEntry = true
         apiKeyField.borderStyle = .roundedRect
         modelField.borderStyle = .roundedRect
         modelField.placeholder = "模型名称（需支持图片输入）"
+        modelField.accessibilityLabel = "模型名称"
         modelField.text = "gpt-4o-mini"
         modelField.autocapitalizationType = .none
         endpointField.addAction(UIAction { [weak self] _ in
@@ -51,7 +54,9 @@ public final class AITutorViewController: UIViewController {
             apiKeyField.text = saved
         }
 
-        promptField.font = .systemFont(ofSize: 14.5)
+        promptField.font = .preferredFont(forTextStyle: .body)
+        promptField.adjustsFontForContentSizeCategory = true
+        promptField.accessibilityLabel = "提问内容"
         promptField.text = "请分步讲解这道题的思路与易错点。"
         promptField.layer.cornerRadius = SFDesignTokens.cornerCard
         promptField.layer.cornerCurve = .continuous
@@ -62,7 +67,9 @@ public final class AITutorViewController: UIViewController {
         promptField.heightAnchor.constraint(equalToConstant: 72).isActive = true
 
         responseView.isEditable = false
-        responseView.font = .systemFont(ofSize: 14.5)
+        responseView.font = .preferredFont(forTextStyle: .body)
+        responseView.adjustsFontForContentSizeCategory = true
+        responseView.accessibilityLabel = "助教回答"
         responseView.layer.cornerRadius = SFDesignTokens.cornerCard
         responseView.layer.cornerCurve = .continuous
         responseView.layer.borderWidth = 0.6
@@ -73,6 +80,8 @@ public final class AITutorViewController: UIViewController {
         let snapshotLabel = UILabel()
         snapshotLabel.text = attachedSnapshot == nil ? "未提供画布截图" : "发送画布截图（需多模态模型）"
         snapshotLabel.font = .preferredFont(forTextStyle: .footnote)
+        snapshotLabel.adjustsFontForContentSizeCategory = true
+        snapshotSwitch.accessibilityLabel = "发送画布截图"
         snapshotLabel.numberOfLines = 0
         snapshotSwitch.isEnabled = attachedSnapshot != nil
         snapshotSwitch.isOn = false
@@ -110,11 +119,26 @@ public final class AITutorViewController: UIViewController {
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
         insertBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
-        let btnRow = UIStackView(arrangedSubviews: [sendBtn, stopBtn, copyBtn, insertBtn])
+        let btnRow = SFAdaptiveActionStack(arrangedSubviews: [sendBtn, stopBtn, copyBtn, insertBtn])
         btnRow.spacing = 6
         btnRow.distribution = .fillEqually
 
-        let stack = UIStackView(arrangedSubviews: [providerSeg, stageSeg, endpointField, modelField, apiKeyField, promptField, snapshotRow, btnRow, responseView])
+        let settings = UIStackView(arrangedSubviews: [providerSeg, endpointField, modelField, apiKeyField])
+        settings.axis = .vertical
+        settings.spacing = 10
+        settings.isHidden = true
+        let settingsButton = UIButton(type: .system)
+        settingsButton.setTitle("服务设置", for: .normal)
+        settingsButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        settingsButton.tintColor = .systemBlue
+        settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        settingsButton.accessibilityValue = "已收起"
+        settingsButton.addAction(UIAction { [weak settings, weak settingsButton] _ in
+            guard let settings = settings else { return }
+            settings.isHidden.toggle()
+            settingsButton?.accessibilityValue = settings.isHidden ? "已收起" : "已展开"
+        }, for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [stageSeg, promptField, snapshotRow, btnRow, responseView, settingsButton, settings])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -218,12 +242,15 @@ public final class AITutorViewController: UIViewController {
     private func makeBtn(_ title: String, color: UIColor, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        b.titleLabel?.numberOfLines = 0
+        b.titleLabel?.textAlignment = .center
         b.backgroundColor = color
         b.setTitleColor(.white, for: .normal)
         b.layer.cornerRadius = SFDesignTokens.cornerCard
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }

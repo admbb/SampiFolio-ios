@@ -71,12 +71,14 @@ final class SlidevCoursewareViewController: UIViewController {
         drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle.fill"), for: .normal)
         drawToggleBtn.tintColor = SFDesignTokens.accentBlue
         drawToggleBtn.accessibilityLabel = "切换批注 / 交互模式"
-        drawToggleBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        drawToggleBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        drawToggleBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        drawToggleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        drawToggleBtn.accessibilityValue = "批注模式"
         drawToggleBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.drawingEnabled.toggle()
             self.inkLayer.isUserInteractionEnabled = self.drawingEnabled
+            self.drawToggleBtn.accessibilityValue = self.drawingEnabled ? "批注模式" : "交互模式"
             self.drawToggleBtn.tintColor = self.drawingEnabled ? SFDesignTokens.accentBlue : .secondaryLabel
             self.drawToggleBtn.setImage(
                 UIImage(systemName: self.drawingEnabled ? "pencil.tip.crop.circle.fill" : "hand.tap"),
@@ -104,7 +106,11 @@ final class SlidevCoursewareViewController: UIViewController {
         [prevBtn, slideLabel, nextBtn, sep, drawToggleBtn, undoBtn, clearBtn, redDot, blueDot, amberDot, whiteDot, sep2, closeBtn].forEach {
             bar.contentStack.addArrangedSubview($0)
         }
-        view.addSubview(bar)
+        let barScroll = UIScrollView()
+        barScroll.translatesAutoresizingMaskIntoConstraints = false
+        barScroll.showsHorizontalScrollIndicator = false
+        view.addSubview(barScroll)
+        barScroll.addSubview(bar)
 
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -117,8 +123,14 @@ final class SlidevCoursewareViewController: UIViewController {
             inkLayer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             inkLayer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14)
+            barScroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            barScroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            barScroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            bar.topAnchor.constraint(equalTo: barScroll.contentLayoutGuide.topAnchor),
+            bar.bottomAnchor.constraint(equalTo: barScroll.contentLayoutGuide.bottomAnchor),
+            bar.leadingAnchor.constraint(equalTo: barScroll.contentLayoutGuide.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: barScroll.contentLayoutGuide.trailingAnchor),
+            bar.heightAnchor.constraint(equalTo: barScroll.frameLayoutGuide.heightAnchor)
         ])
 
         // Observe Slidev URL changes (e.g. /1, /2, /3) to keep per-slide annotations isolated automatically.
@@ -192,20 +204,31 @@ final class SlidevCoursewareViewController: UIViewController {
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
         b.tintColor = tint
         b.accessibilityLabel = label
-        b.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }
 
     private func makeColorBtn(_ hex: String, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.backgroundColor = SlidevInkOverlayView.color(hex: hex)
-        b.layer.cornerRadius = 11
-        b.layer.borderWidth = 1.5
-        b.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
-        b.widthAnchor.constraint(equalToConstant: 22).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        b.accessibilityLabel = ["#DC2626": "红色", "#2563EB": "蓝色", "#D97706": "橙色", "#FFFFFF": "白色"][hex] ?? "画笔颜色"
+        b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let swatch = UIView()
+        swatch.isUserInteractionEnabled = false
+        swatch.backgroundColor = SlidevInkOverlayView.color(hex: hex)
+        swatch.layer.cornerRadius = 11
+        swatch.layer.borderWidth = 1
+        swatch.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
+        swatch.translatesAutoresizingMaskIntoConstraints = false
+        b.addSubview(swatch)
+        NSLayoutConstraint.activate([
+            swatch.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+            swatch.centerYAnchor.constraint(equalTo: b.centerYAnchor),
+            swatch.widthAnchor.constraint(equalToConstant: 22),
+            swatch.heightAnchor.constraint(equalToConstant: 22)
+        ])
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }

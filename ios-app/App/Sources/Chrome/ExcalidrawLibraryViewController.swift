@@ -55,7 +55,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
             stack.addArrangedSubview(empty)
         } else {
             let hint = UILabel()
-            hint.text = "轻点任意数学图形元件即可作为透明矢量图插入当前画布（可拖动、捏合缩放）。"
+            hint.text = "轻点数学图形元件，即可插入画布并调整位置和大小。"
             hint.font = .preferredFont(forTextStyle: .footnote)
             hint.textColor = .secondaryLabel
             hint.numberOfLines = 0
@@ -106,6 +106,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     private func makeCard(for item: LibraryItem) -> UIView {
         let card = UIButton(type: .system)
+        card.accessibilityLabel = item.name
+        card.accessibilityHint = "插入图形到画布"
         card.backgroundColor = .secondarySystemGroupedBackground
         card.layer.cornerRadius = 14
         card.layer.cornerCurve = .continuous

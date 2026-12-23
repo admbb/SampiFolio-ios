@@ -10,7 +10,7 @@ public final class CollabRoomViewController: UIViewController {
     private let client = CollabWebSocketClient()
     private let hostServer = EmbeddedCollabHostServer()
 
-    private let modeSeg = UISegmentedControl(items: ["加入房间", "本机开房 (8787)"])
+    private let modeSeg = UISegmentedControl(items: ["加入房间", "创建房间"])
     private let joinContainer = UIStackView()
     private let hostContainer = UIStackView()
 
@@ -134,7 +134,7 @@ public final class CollabRoomViewController: UIViewController {
         pasteBtn.backgroundColor = SFDesignTokens.subtleFill
         pasteBtn.setTitleColor(.label, for: .normal)
         pasteBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        pasteBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        pasteBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         pasteBtn.addAction(UIAction { [weak self] _ in self?.pasteJoinPayload() }, for: .touchUpInside)
 
         let joinBtn = UIButton(type: .system)
@@ -287,7 +287,7 @@ public final class CollabRoomViewController: UIViewController {
         hostCopyBtn.setTitleColor(.label, for: .normal)
         hostCopyBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         hostCopyBtn.layer.cornerCurve = .continuous
-        hostCopyBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        hostCopyBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         hostCopyBtn.isEnabled = false
         hostCopyBtn.addAction(UIAction { [weak self] _ in
             guard let info = self?.hostServer.info else { return }

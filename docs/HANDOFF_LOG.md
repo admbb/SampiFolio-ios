@@ -75,6 +75,11 @@
   - **Slidev 课件逐页独立批注层**：新增 `SlidevCoursewareViewController.swift`（`WKWebView` + 透明矢量批注层，按 Slidev 页码隔离并持久化至 `Application Support/SampiFolioSlidev/<sha256>.json`，支持翻页/批注与交互切换/撤销/清空/4 色笔迹），接入 `InsertHubViewController` 与视频浮窗入口。
 - **仍待后续迭代项**：摄像头扫码入房权限、真机 10 万笔 Instruments 压测。
 
+## 2026-12-23 — UIKit 界面统一与自适应布局
+- 覆盖插入/更多、资料预览、课件、题库、AI、数学工作台、公式编辑、协作和 OCR 页面；统一系统语义色、动态字体、触控尺寸及窄窗口操作布局。
+- AI 服务设置默认折叠；公式编辑及 OCR 页面支持键盘出现时滚动；课件工具栏可横向滚动。业务回调与现有数据路径保留。
+- Windows 本地执行架构和文档检查，修改的 Swift 源码使用独立语法解析器检查；未进行 Xcode 编译、模拟器或 iPad 真机验收。验收项目见 `agent/testing/ipad-device-acceptance.md`。
+
 ## 2026-12-23 — `SFOCRFeature` 接入 `PP-FormulaNet_plus-M`（ONNX）本地数学公式识别
 - **核实官方仓库与张量契约**（`OpenDataLab/MinerU-4_models_onnx/manifest.json`）：
   - 模型：`MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx`（`591,263,297` 字节，SHA-256 `20a32595c2b30282dcd069e6295e9fad96115697beb66acb9b681b814006d193`，`ir_version: 8`, `opset: 17`, `minimum_onnxruntime: 1.20.1`）。

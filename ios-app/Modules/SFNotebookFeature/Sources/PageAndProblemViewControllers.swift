@@ -141,7 +141,9 @@ public final class PageManagerSheetViewController: UIViewController {
             let starBtn = UIButton(type: .system)
             starBtn.setImage(UIImage(systemName: bookmarkedPages.contains(idx) ? "star.fill" : "star"), for: .normal)
             starBtn.tintColor = .systemOrange
-            starBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            starBtn.accessibilityLabel = bookmarkedPages.contains(idx) ? "移除第 \(idx + 1) 页书签" : "为第 \(idx + 1) 页添加书签"
+            starBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            starBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
             starBtn.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 if self.bookmarkedPages.contains(idx) {
@@ -155,7 +157,9 @@ public final class PageManagerSheetViewController: UIViewController {
 
             let dupBtn = UIButton(type: .system)
             dupBtn.setImage(UIImage(systemName: "plus.square.on.square"), for: .normal)
-            dupBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            dupBtn.accessibilityLabel = "复制第 \(idx + 1) 页"
+            dupBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            dupBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
             dupBtn.addAction(UIAction { [weak self] _ in
                 self?.onDuplicatePage?(idx)
                 self?.dismiss(animated: true)
@@ -169,7 +173,9 @@ public final class PageManagerSheetViewController: UIViewController {
                 let delBtn = UIButton(type: .system)
                 delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
                 delBtn.tintColor = .systemRed
-                delBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+                delBtn.accessibilityLabel = "删除第 \(idx + 1) 页"
+                delBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+                delBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
                 delBtn.addAction(UIAction { [weak self] _ in
                     self?.onDeletePage?(idx)
                     self?.dismiss(animated: true)
@@ -226,7 +232,7 @@ public final class ProblemBankViewController: UIViewController {
         stageStack.spacing = 6
         stageStack.translatesAutoresizingMaskIntoConstraints = false
         stageScroll.addSubview(stageStack)
-        stageScroll.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        stageScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         let allBtn = makeStageChip("全部阶段", active: true) { [weak self] in
             self?.filterStage = nil
@@ -287,7 +293,8 @@ public final class ProblemBankViewController: UIViewController {
     private func makeStageChip(_ title: String, active: Bool, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
         b.layer.cornerRadius = 15
         b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         b.backgroundColor = active ? SFDesignTokens.accentBlue : .secondarySystemGroupedBackground
@@ -324,7 +331,9 @@ public final class ProblemBankViewController: UIViewController {
             let flag = item.isMistake ? " [错题]" : ""
             let hintSuffix = item.answerHint.isEmpty ? "" : "\n提示：\(item.answerHint)"
             card.setTitle("\(item.title)\(flag)\n\(item.stage.rawValue) · \(item.knowledgeTag) · \(stars) · 第\(item.pageIndex + 1)页\(hintSuffix)", for: .normal)
-            card.titleLabel?.numberOfLines = 3
+            card.titleLabel?.numberOfLines = 0
+            card.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            card.titleLabel?.adjustsFontForContentSizeCategory = true
             card.contentHorizontalAlignment = .leading
             card.backgroundColor = SFDesignTokens.surfaceElevated
             card.layer.cornerRadius = SFDesignTokens.cornerCard
@@ -557,12 +566,14 @@ public final class WebDavSettingsViewController: UIViewController {
     private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        b.titleLabel?.numberOfLines = 0
         b.backgroundColor = color
         b.setTitleColor(textColor, for: .normal)
         b.layer.cornerRadius = SFDesignTokens.cornerCard
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }

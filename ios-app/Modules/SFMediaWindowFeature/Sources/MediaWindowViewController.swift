@@ -35,7 +35,7 @@ public final class MediaWindowViewController: UIViewController {
             wv.load(URLRequest(url: url))
             self.webView = wv
         } else {
-            title = "GeoGebra（100% 离线）"
+            title = "GeoGebra"
             let gv = GeoGebraWindowView(frame: .zero)
             gv.translatesAutoresizingMaskIntoConstraints = false
             gv.onSnapshotExported = { [weak self] img in
