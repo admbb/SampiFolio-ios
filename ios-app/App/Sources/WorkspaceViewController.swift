@@ -724,63 +724,74 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            self.brushWheel.reloadQuickSlots()
-            self.brushBar.reloadPreferences()
-            self.syncBrushControls()
-            self.view.setNeedsLayout()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.brushWheel.reloadQuickSlots()
+                self.brushBar.reloadPreferences()
+                self.syncBrushControls()
+                self.view.setNeedsLayout()
+            }
         }
         inkPaletteObserver = NotificationCenter.default.addObserver(
             forName: .sfInkPaletteDidChange,
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let self else { return }
-            self.brushWheel.reloadPalette()
-            self.brushBar.reloadPalette()
-            if let commit = note.object as? SFInkPaletteCommitResult {
-                let resolved = SFInkPaletteStore.resolveActiveColorAfterCommit(
-                    previousColor: self.brush.colorARGB,
-                    previousSlotID: self.activeBrushSlotID,
-                    oldSlots: commit.oldSlots,
-                    newSlots: commit.newSlots,
-                    didResetDefaults: commit.didResetDefaults
-                )
-                self.activeBrushSlotID = resolved.slotID
-                if self.brush.colorARGB != resolved.color {
-                    self.brush.colorARGB = resolved.color
-                    self.dock.syncBrush(self.brush)
-                    self.canvasView?.applyBrush(self.brush)
-                    self.splitCompare.applyBrush(self.brush)
+            let commit = note.object as? SFInkPaletteCommitResult
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.brushWheel.reloadPalette()
+                self.brushBar.reloadPalette()
+                if let commit {
+                    let resolved = SFInkPaletteStore.resolveActiveColorAfterCommit(
+                        previousColor: self.brush.colorARGB,
+                        previousSlotID: self.activeBrushSlotID,
+                        oldSlots: commit.oldSlots,
+                        newSlots: commit.newSlots,
+                        didResetDefaults: commit.didResetDefaults
+                    )
+                    self.activeBrushSlotID = resolved.slotID
+                    if self.brush.colorARGB != resolved.color {
+                        self.brush.colorARGB = resolved.color
+                        self.dock.syncBrush(self.brush)
+                        self.canvasView?.applyBrush(self.brush)
+                        self.splitCompare.applyBrush(self.brush)
+                    }
                 }
+                self.syncBrushControls()
             }
-            self.syncBrushControls()
         }
         quickToolsObserver = NotificationCenter.default.addObserver(
             forName: .sfQuickToolsConfigDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            self.quickWheel.reloadPreferences()
-            self.quickBar.reloadPreferences()
-            self.quickToolsManuallyCollapsed = !SFQuickToolsPreferences.isPinned() && SFQuickToolsPreferences.layout() == .wheel ? self.quickToolsManuallyCollapsed : false
-            self.updateRightQuickTools()
-            self.view.setNeedsLayout()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.quickWheel.reloadPreferences()
+                self.quickBar.reloadPreferences()
+                self.quickToolsManuallyCollapsed = !SFQuickToolsPreferences.isPinned() && SFQuickToolsPreferences.layout() == .wheel ? self.quickToolsManuallyCollapsed : false
+                self.updateRightQuickTools()
+                self.view.setNeedsLayout()
+            }
         }
         statusBarObserver = NotificationCenter.default.addObserver(
             forName: .sfStatusBarPreferenceDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.applyStatusBarPreference()
+            Task { @MainActor [weak self] in
+                self?.applyStatusBarPreference()
+            }
         }
         bgObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.quickWheel.cancelMidRingSlide()
+            Task { @MainActor [weak self] in
+                self?.quickWheel.cancelMidRingSlide()
+            }
         }
         syncBrushControls()
 

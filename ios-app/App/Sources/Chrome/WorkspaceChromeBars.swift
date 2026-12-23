@@ -1745,14 +1745,15 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         topBtn.alpha = 1.0
         topBtn.accessibilityLabel = "笔尖与橡皮"
         topBtn.accessibilityValue = nameForCurrentTool()
-        topBtn.accessibilityCustomActions = [
-            ("钢笔", .pen, SFPenNibStyle.fountain),
-            ("圆珠笔", .pen, SFPenNibStyle.ballpoint),
-            ("平头书法", .pen, SFPenNibStyle.calligraphy),
+        let toolSpecs: [(String, SFToolType, SFPenNibStyle?)] = [
+            ("钢笔", .pen, .fountain),
+            ("圆珠笔", .pen, .ballpoint),
+            ("平头书法", .pen, .calligraphy),
             ("铅笔", .pencil, nil),
             ("荧光笔", .highlighter, nil),
             ("橡皮", .eraser, nil)
-        ].map { item in
+        ]
+        topBtn.accessibilityCustomActions = toolSpecs.map { item in
             UIAccessibilityCustomAction(name: item.0) { [weak self] _ in
                 self?.onBrushIntent?(.selectTool(item.1, nibStyle: item.2))
                 return true
