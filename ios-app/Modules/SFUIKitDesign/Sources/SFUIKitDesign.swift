@@ -55,6 +55,27 @@ public enum SFDesignTokens {
         case rightCorners(CGFloat)
         case topCorners(CGFloat)
         case topRightCorner(CGFloat)
+        case corners(topLeft: CGFloat, topRight: CGFloat, bottomLeft: CGFloat, bottomRight: CGFloat)
+    }
+
+    private static func perCornerPath(rect: CGRect, tl: CGFloat, tr: CGFloat, bl: CGFloat, br: CGFloat) -> CGPath {
+        let path = UIBezierPath()
+        let maxR = min(rect.width, rect.height) * 0.5
+        let ctl = max(0, min(tl, maxR))
+        let ctr = max(0, min(tr, maxR))
+        let cbl = max(0, min(bl, maxR))
+        let cbr = max(0, min(br, maxR))
+        path.move(to: CGPoint(x: rect.minX + ctl, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - ctr, y: rect.minY))
+        if ctr > 0 { path.addArc(withCenter: CGPoint(x: rect.maxX - ctr, y: rect.minY + ctr), radius: ctr, startAngle: -.pi * 0.5, endAngle: 0, clockwise: true) }
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cbr))
+        if cbr > 0 { path.addArc(withCenter: CGPoint(x: rect.maxX - cbr, y: rect.maxY - cbr), radius: cbr, startAngle: 0, endAngle: .pi * 0.5, clockwise: true) }
+        path.addLine(to: CGPoint(x: rect.minX + cbl, y: rect.maxY))
+        if cbl > 0 { path.addArc(withCenter: CGPoint(x: rect.minX + cbl, y: rect.maxY - cbl), radius: cbl, startAngle: .pi * 0.5, endAngle: .pi, clockwise: true) }
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + ctl))
+        if ctl > 0 { path.addArc(withCenter: CGPoint(x: rect.minX + ctl, y: rect.minY + ctl), radius: ctl, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true) }
+        path.close()
+        return path.cgPath
     }
 
     /// UIKit 26 shapes native glass with cornerConfiguration; older materials use layer clipping.
@@ -79,6 +100,13 @@ public enum SFDesignTokens {
                         topRightRadius: .fixed(Double(radius)),
                         bottomLeftRadius: .fixed(0),
                         bottomRightRadius: .fixed(0)
+                    )
+                case .corners(let tl, let tr, let bl, let br):
+                    view.cornerConfiguration = .corners(
+                        topLeftRadius: .fixed(Double(tl)),
+                        topRightRadius: .fixed(Double(tr)),
+                        bottomLeftRadius: .fixed(Double(bl)),
+                        bottomRightRadius: .fixed(Double(br))
                     )
                 }
                 view.layer.mask = nil
@@ -109,8 +137,20 @@ public enum SFDesignTokens {
             view.layer.cornerRadius = radius
             view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         case .topRightCorner(let radius):
+            view.layer.mask = nil
             view.layer.cornerRadius = radius
             view.layer.maskedCorners = [.layerMaxXMinYCorner]
+        case .corners(let tl, let tr, let bl, let br):
+            if abs(tl - tr) < 0.01 && abs(tl - bl) < 0.01 && abs(tl - br) < 0.01 {
+                view.layer.mask = nil
+                view.layer.cornerRadius = tl
+                view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else {
+                let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+                mask.path = perCornerPath(rect: view.bounds, tl: tl, tr: tr, bl: bl, br: br)
+                view.layer.cornerRadius = 0
+                view.layer.mask = mask
+            }
         }
     }
     /// Shared symbol weight and scale for action controls, using the user's text size.

@@ -767,6 +767,9 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
     private var lockedAxis: SFTabPanAxis = .undecided
     private var startCenter = CGPoint.zero
     private var grabOffsetY: CGFloat = 0
+    private var pullProgress: CGFloat = 0
+    private var didTriggerPop = false
+    private let popHaptic = UIImpactFeedbackGenerator(style: .light)
     private var idleTimer: Timer?
     public private(set) var isInteracting = false
 
@@ -919,6 +922,9 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
             isInteracting = true
             lockedAxis = .undecided
             startCenter = center
+            pullProgress = 0
+            didTriggerPop = false
+            popHaptic.prepare()
             grabOffsetY = gr.location(in: host).y - center.y
             wakeIcon()
             idleTimer?.invalidate()
@@ -934,24 +940,116 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
                 center = CGPoint(x: startCenter.x, y: clampedY)
                 onVerticalDragChanged?(windowID, clampedY)
             } else if lockedAxis == .horizontalPullOut {
-                let shift = side == .left ? max(0, inwardDelta) : -max(0, inwardDelta)
-                center = CGPoint(x: startCenter.x + shift, y: startCenter.y)
+                let threshold = SFFloatingThresholds.tabPullOutDistance
+                let p = min(1, max(0, inwardDelta / threshold))
+                pullProgress = p
+                applyPullOutMorph(progress: p, inwardDelta: inwardDelta, verticalDelta: t.y, safe: safe)
             }
         case .ended:
             isInteracting = false
             let axis = lockedAxis
-            let finalY = axis == .verticalReorder
-                ? max(range.minY, min(range.maxY, gr.location(in: host).y - grabOffsetY))
-                : startCenter.y
+            let releasedProgress = pullProgress
+            let finalY: CGFloat
+            if axis == .verticalReorder {
+                finalY = max(range.minY, min(range.maxY, gr.location(in: host).y - grabOffsetY))
+            } else if axis == .horizontalPullOut && releasedProgress >= 0.45 {
+                finalY = center.y
+            } else {
+                finalY = startCenter.y
+            }
             lockedAxis = .undecided
+            let willPullOut = axis == .horizontalPullOut
+                && (inwardDelta > SFFloatingThresholds.tabPullOutDistance || inwardVelocity >= SFFloatingThresholds.tabFlickVelocity)
+            if axis == .horizontalPullOut && !willPullOut {
+                springResetToRest()
+            } else {
+                pullProgress = 0
+                didTriggerPop = false
+            }
             onPanEnded?(windowID, axis, inwardDelta, inwardVelocity, v.y, finalY)
             scheduleIdleFade()
         default:
             isInteracting = false
             lockedAxis = .undecided
-            center = startCenter
+            springResetToRest()
             onVerticalDragCancelled?(windowID)
             scheduleIdleFade()
+        }
+    }
+
+    /// Smoothly morphs the `36×56` D-shaped edge tab into a `44×44` circular floating bubble
+    /// as `progress` interpolates from `0` to `1`.
+    private func applyPullOutMorph(progress p: CGFloat, inwardDelta: CGFloat, verticalDelta: CGFloat, safe: CGRect) {
+        let baseW = SFFloatingThresholds.tabProtrusion
+        let baseH = SFFloatingThresholds.tabHeight
+        let bubble = SFFloatingThresholds.bubbleSize
+        let w = baseW + (bubble - baseW) * p
+        let h = baseH + (bubble - baseH) * p
+        let canvasR = baseW * 0.5 + (bubble * 0.5 - baseW * 0.5) * p
+        let edgeR = bubble * 0.5 * p
+        let shape: SFDesignTokens.GlassShape = side == .left
+            ? .corners(topLeft: edgeR, topRight: canvasR, bottomLeft: edgeR, bottomRight: canvasR)
+            : .corners(topLeft: canvasR, topRight: edgeR, bottomLeft: canvasR, bottomRight: edgeR)
+
+        let shiftX = side == .left ? max(0, inwardDelta) : -max(0, inwardDelta)
+        let followY: CGFloat
+        if p >= 0.45 {
+            // Smoothly ramp vertical tracking from 0 at p=0.45 to 1.0 at p=0.70 so release feels continuous.
+            let yWeight = min(1, (p - 0.45) / 0.25)
+            followY = verticalDelta * yWeight
+        } else {
+            followY = 0
+        }
+        let minY = safe.minY + bubble * 0.5
+        let maxY = max(minY, safe.maxY - bubble * 0.5)
+        let targetY = max(minY, min(maxY, startCenter.y + followY))
+        center = CGPoint(x: startCenter.x + shiftX, y: targetY)
+
+        let restCX = side == .left ? baseW * 0.5 : bounds.width - baseW * 0.5
+        let glassCX = restCX + (bounds.midX - restCX) * p
+        glass.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        glass.center = CGPoint(x: glassCX, y: bounds.midY)
+        glass.updateShape(shape)
+        iconView.center = CGPoint(x: w * 0.5, y: h * 0.5)
+
+        if p >= 1.0 && !didTriggerPop {
+            didTriggerPop = true
+            popHaptic.impactOccurred()
+            if !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.10, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: {
+                    self.glass.transform = CGAffineTransform(scaleX: 1.06, y: 1.06)
+                }, completion: { _ in
+                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.62, initialSpringVelocity: 0.6, options: [.beginFromCurrentState]) {
+                        self.glass.transform = .identity
+                    }
+                })
+            }
+        } else if p < 0.85 {
+            didTriggerPop = false
+        }
+    }
+
+    private func springResetToRest() {
+        pullProgress = 0
+        didTriggerPop = false
+        let baseW = SFFloatingThresholds.tabProtrusion
+        let baseH = SFFloatingThresholds.tabHeight
+        let restShape: SFDesignTokens.GlassShape = side == .left
+            ? .rightCorners(baseW * 0.5)
+            : .leftCorners(baseW * 0.5)
+        let restCX = side == .left ? baseW * 0.5 : bounds.width - baseW * 0.5
+        let apply = {
+            self.center = self.startCenter
+            self.glass.transform = .identity
+            self.glass.bounds = CGRect(x: 0, y: 0, width: baseW, height: baseH)
+            self.glass.center = CGPoint(x: restCX, y: self.bounds.midY)
+            self.glass.updateShape(restShape)
+            self.iconView.center = CGPoint(x: baseW * 0.5, y: baseH * 0.5)
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            apply()
+        } else {
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0, options: [.beginFromCurrentState], animations: apply)
         }
     }
 

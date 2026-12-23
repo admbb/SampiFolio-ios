@@ -75,27 +75,35 @@ public final class SFGlassMaterialView: UIVisualEffectView {
             if opaque {
                 clipsToBounds = true
                 layer.cornerCurve = .continuous
-                layer.mask = nil
                 layer.shadowPath = nil
                 switch shape {
                 case .capsule:
+                    layer.mask = nil
                     layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
                     layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
                 case .rounded(let radius):
+                    layer.mask = nil
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
                 case .leftCorners(let radius):
+                    layer.mask = nil
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
                 case .rightCorners(let radius):
+                    layer.mask = nil
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
                 case .topCorners(let radius):
+                    layer.mask = nil
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
                 case .topRightCorner(let radius):
+                    layer.mask = nil
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMaxXMinYCorner]
+                case .corners:
+                    // Handled by `SFDesignTokens.configureGlassShape` with reused CAShapeLayer mask.
+                    break
                 }
             }
         }
