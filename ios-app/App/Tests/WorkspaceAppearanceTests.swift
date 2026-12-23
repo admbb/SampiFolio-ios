@@ -276,6 +276,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                     if insert.isEnabled { break }
                     try await Task.sleep(nanoseconds: 100_000_000)
                 }
+                XCTAssertTrue(insert.isEnabled, "GeoGebra did not signal offline readiness")
                 try await Task.sleep(nanoseconds: 700_000_000)
             }
             XCTAssertTrue(controller.view.window === window)
