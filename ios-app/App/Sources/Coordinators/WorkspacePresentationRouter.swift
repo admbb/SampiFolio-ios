@@ -2,6 +2,7 @@ import UIKit
 import SFUIKitDesign
 
 /// Routes alerts, toasts, modal sheets, and wide-screen non-modal right-edge docked panels.
+@MainActor
 final class WorkspacePresentationRouter {
     private unowned let host: UIViewController
     private let sidePanel: SideDockedPanelHostView
