@@ -16,6 +16,9 @@ public final class PDFTileRasterizer {
     private var cacheOrder: [TileCoord] = []
     private var generation: UInt64 = 0
     private var inFlight: Set<TileCoord> = []
+    private var pageSizeCache: [Int: CGSize] = [:]
+    // Reused exclusively on `queue` to avoid allocating 1 MiB per tile bake.
+    private var scratchPixels: [UInt8] = []
 
     public struct TileCoord: Hashable {
         public let pageIndex: Int
@@ -36,6 +39,7 @@ public final class PDFTileRasterizer {
         cachedTextures.removeAll()
         cacheOrder.removeAll()
         inFlight.removeAll()
+        pageSizeCache.removeAll()
         return document?.numberOfPages ?? 0
     }
 
@@ -46,6 +50,7 @@ public final class PDFTileRasterizer {
         cachedTextures.removeAll()
         cacheOrder.removeAll()
         inFlight.removeAll()
+        pageSizeCache.removeAll()
         lock.unlock()
     }
 
@@ -82,13 +87,23 @@ public final class PDFTileRasterizer {
 
     public func pageSize(at index: Int) -> CGSize {
         lock.lock()
+        if let cached = pageSizeCache[index] {
+            lock.unlock()
+            return cached
+        }
         let doc = document
+        let reqGen = generation
         lock.unlock()
         guard let page = doc?.page(at: index + 1) else {
             return CGSize(width: 1190, height: 1684)
         }
-        let box = page.getBoxRect(.mediaBox)
-        return box.size
+        let size = page.getBoxRect(.mediaBox).size
+        lock.lock()
+        if generation == reqGen {
+            pageSizeCache[index] = size
+        }
+        lock.unlock()
+        return size
     }
 
     /// Renders a lightweight page thumbnail on the serial CGPDF queue (thread-safe, UIKit-free).
@@ -169,10 +184,13 @@ public final class PDFTileRasterizer {
             guard let self = self else { return }
             let size = Int(SF_SHADER_TILE_SIZE_PX)
             let bytesPerRow = size * 4
-            var pixels = [UInt8](repeating: 255, count: bytesPerRow * size)
+            let totalBytes = bytesPerRow * size
+            if self.scratchPixels.count != totalBytes {
+                self.scratchPixels = [UInt8](repeating: 255, count: totalBytes)
+            }
             let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-            pixels.withUnsafeMutableBytes { rawBuf in
+            self.scratchPixels.withUnsafeMutableBytes { rawBuf in
                 guard let base = rawBuf.baseAddress,
                       let ctx = CGContext(
                         data: base,
@@ -209,7 +227,7 @@ public final class PDFTileRasterizer {
             desc.storageMode = .shared
             desc.usage = [.shaderRead]
             if let tex = self.tilePool.makePDFTexture(descriptor: desc) {
-                pixels.withUnsafeBytes { rawBuf in
+                self.scratchPixels.withUnsafeBytes { rawBuf in
                     if let base = rawBuf.baseAddress {
                         tex.replace(
                             region: MTLRegionMake2D(0, 0, size, size),

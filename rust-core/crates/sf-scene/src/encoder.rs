@@ -17,6 +17,166 @@ pub struct EncodedScene {
     pub truncated_cubics: usize,
 }
 
+#[inline]
+fn stroke_point_radius(stroke: &InkStroke, p: sf_protocol::model::StrokePoint) -> f32 {
+    if p.half_width > 0.0 && p.half_width.is_finite() {
+        return p.half_width;
+    }
+    if stroke.tool == ToolType::Highlighter {
+        (stroke.width * 1.9).max(0.35)
+    } else {
+        let pressure = if p.pressure.is_finite() {
+            p.pressure.clamp(0.05, 1.0)
+        } else {
+            0.5
+        };
+        (stroke.width * 0.5 * (0.35 + 1.05 * pressure)).max(0.35)
+    }
+}
+
+#[inline]
+fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+#[inline]
+fn eval_cubic(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
+    let p01 = lerp2(p0, p1, t);
+    let p12 = lerp2(p1, p2, t);
+    let p23 = lerp2(p2, p3, t);
+    let p012 = lerp2(p01, p12, t);
+    let p123 = lerp2(p12, p23, t);
+    lerp2(p012, p123, t)
+}
+
+#[inline]
+fn split_cubic_at(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    t: f32,
+) -> ([[f32; 2]; 4], [[f32; 2]; 4]) {
+    let p01 = lerp2(p0, p1, t);
+    let p12 = lerp2(p1, p2, t);
+    let p23 = lerp2(p2, p3, t);
+    let p012 = lerp2(p01, p12, t);
+    let p123 = lerp2(p12, p23, t);
+    let p0123 = lerp2(p012, p123, t);
+    ([p0, p01, p012, p0123], [p0123, p123, p23, p3])
+}
+
+#[inline]
+fn sub_cubic(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    t0: f32,
+    t1: f32,
+) -> [[f32; 2]; 4] {
+    let t1_c = t1.clamp(1e-5, 1.0);
+    let (left, _) = split_cubic_at(p0, p1, p2, p3, t1_c);
+    let u0 = (t0 / t1_c).clamp(0.0, 1.0 - 1e-5);
+    let (_, mid) = split_cubic_at(left[0], left[1], left[2], left[3], u0);
+    mid
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_dashed_cubic(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+    r0: f32,
+    r1: f32,
+    dash: f32,
+    gap: f32,
+    distance: &mut f32,
+    style_index: u32,
+    flags: u32,
+    max_cubics: usize,
+    cubics: &mut Vec<GpuCubicSegment>,
+    truncated_cubics: &mut usize,
+) {
+    const SAMPLES: usize = 8;
+    let mut arc = [0.0_f32; SAMPLES + 1];
+    let mut prev = p0;
+    let mut running = 0.0_f32;
+    for (k, slot) in arc.iter_mut().enumerate().skip(1) {
+        let t = (k as f32) / (SAMPLES as f32);
+        let curr = eval_cubic(p0, p1, p2, p3, t);
+        running += (curr[0] - prev[0]).hypot(curr[1] - prev[1]);
+        *slot = running;
+        prev = curr;
+    }
+    let total_len = arc[SAMPLES];
+    if !total_len.is_finite() || total_len <= 1e-6 {
+        return;
+    }
+    let t_for_dist = |s: f32| -> f32 {
+        let target = s.clamp(0.0, total_len);
+        for k in 1..=SAMPLES {
+            if target <= arc[k] {
+                let seg = arc[k] - arc[k - 1];
+                let frac = if seg > 1e-6 {
+                    (target - arc[k - 1]) / seg
+                } else {
+                    0.0
+                };
+                return ((k - 1) as f32 + frac) / (SAMPLES as f32);
+            }
+        }
+        1.0
+    };
+
+    let mut x = 0.0_f32;
+    let mut iterations = 0usize;
+    while x < total_len {
+        iterations += 1;
+        if iterations > max_cubics.saturating_mul(2).saturating_add(4) {
+            *truncated_cubics += 1;
+            break;
+        }
+        let phase = distance.rem_euclid(dash + gap);
+        let draw = phase < dash;
+        let remaining = if draw {
+            dash - phase
+        } else {
+            dash + gap - phase
+        };
+        let step = remaining.max(1e-4).min(total_len - x);
+        if draw {
+            if cubics.len() >= max_cubics {
+                *truncated_cubics += 1;
+                break;
+            }
+            let t0 = t_for_dist(x);
+            let t1 = t_for_dist(x + step);
+            if t1 > t0 + 1e-5 {
+                let sub = sub_cubic(p0, p1, p2, p3, t0, t1);
+                cubics.push(GpuCubicSegment {
+                    p0: sub[0],
+                    p1: sub[1],
+                    p2: sub[2],
+                    p3: sub[3],
+                    r0: r0 + (r1 - r0) * t0,
+                    r1: r0 + (r1 - r0) * t1,
+                    style_index,
+                    flags,
+                });
+            }
+        }
+        let next = x + step;
+        if next <= x {
+            *truncated_cubics += 1;
+            break;
+        }
+        x = next;
+        *distance += step;
+    }
+}
+
 /// Encodes intersecting strokes for a single 512×512 static-ink tile bake pass.
 /// Paper rules are rendered analytically at 0ms in `Compositor.metal` (`paper_backdrop_fs`).
 pub fn encode_tile_scene(
@@ -233,6 +393,46 @@ pub fn encode_tile_scene(
             continue;
         }
 
+        if stroke.dashed && !geometry {
+            // Split freehand dashed strokes into explicit world-space cubic subpaths
+            // because `FineRasterAA.metal` renders baked cubics directly without a dash flag.
+            let dash = (stroke.width * 3.0).max(0.1);
+            let gap = (stroke.width * 2.0).max(0.1);
+            let mut distance = 0.0f32;
+            for i in 0..(pts.len() - 1) {
+                if cubics.len() >= max_cubics {
+                    truncated_cubics += (pts.len() - 1) - i;
+                    break;
+                }
+                let p0 = if i > 0 { pts[i - 1] } else { pts[i] };
+                let p1 = pts[i];
+                let p2 = pts[i + 1];
+                let p3 = if i + 2 < pts.len() { pts[i + 2] } else { p2 };
+
+                let c1 = [p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0];
+                let c2 = [p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0];
+                let seg_r0 = stroke_point_radius(stroke, p1);
+                let seg_r1 = stroke_point_radius(stroke, p2);
+                emit_dashed_cubic(
+                    [p1.x, p1.y],
+                    c1,
+                    c2,
+                    [p2.x, p2.y],
+                    seg_r0,
+                    seg_r1,
+                    dash,
+                    gap,
+                    &mut distance,
+                    style_index,
+                    flags & !STYLE_FLAG_DASHED,
+                    max_cubics,
+                    &mut cubics,
+                    &mut truncated_cubics,
+                );
+            }
+            continue;
+        }
+
         // Catmull-Rom -> Cubic Bézier conversion for smooth analytical GPU tessellation.
         for i in 0..(pts.len() - 1) {
             if cubics.len() >= max_cubics {
@@ -249,23 +449,8 @@ pub fn encode_tile_scene(
             let c2x = p2.x - (p3.x - p1.x) / 6.0;
             let c2y = p2.y - (p3.y - p1.y) / 6.0;
 
-            let radius = |pressure: f32| {
-                if stroke.tool == ToolType::Highlighter {
-                    (stroke.width * 1.9).max(0.35)
-                } else {
-                    (stroke.width * 0.5 * (0.35 + 1.05 * pressure.clamp(0.05, 1.0))).max(0.35)
-                }
-            };
-            let r0 = if p1.half_width > 0.0 {
-                p1.half_width
-            } else {
-                radius(p1.pressure)
-            };
-            let r1 = if p2.half_width > 0.0 {
-                p2.half_width
-            } else {
-                radius(p2.pressure)
-            };
+            let r0 = stroke_point_radius(stroke, p1);
+            let r1 = stroke_point_radius(stroke, p2);
 
             cubics.push(GpuCubicSegment {
                 p0: [p1.x, p1.y],
@@ -397,5 +582,34 @@ mod fill_tests {
             .cubics
             .iter()
             .all(|c| (c.r0 - 7.6).abs() < 1e-5 && (c.r1 - 7.6).abs() < 1e-5));
+    }
+
+    #[test]
+    fn dashed_freehand_stroke_splits_into_world_space_dashes() {
+        let mut item = stroke(ToolType::Pen, false);
+        item.dashed = true;
+        item.width = 4.0;
+        item.points = (0..=10)
+            .map(|i| StrokePoint::new(i as f32 * 20.0, (i as f32 * 0.4).sin() * 8.0, 0.6, 1.0))
+            .collect();
+        let scene = encode_tile_scene(
+            PaperStyle::Blank,
+            PaperOptions::default(),
+            PaperTheme::WarmIvory,
+            [0.0; 4],
+            &[&item],
+            500,
+        );
+        assert!(scene.cubics.len() >= 5, "expected multiple dash subpaths");
+        assert!(scene
+            .cubics
+            .iter()
+            .all(|c| c.flags & STYLE_FLAG_DASHED == 0));
+        // Verify gaps exist between consecutive dash subpaths.
+        let has_gap = scene
+            .cubics
+            .windows(2)
+            .any(|w| (w[1].p0[0] - w[0].p3[0]).hypot(w[1].p0[1] - w[0].p3[1]) > 2.0);
+        assert!(has_gap, "expected gaps between dashed freehand segments");
     }
 }

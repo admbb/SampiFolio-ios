@@ -98,6 +98,8 @@ public final class EqualsAlignGuideView: UIView {
         if anchorWorldX.isFinite && (abs(cx - anchorWorldX) > 190 || cy < anchorWorldY - 40) {
             anchorWorldX = .nan
             hoverWorldY = .nan
+            fadeTimer?.invalidate()
+            fadeTimer = nil
             setNeedsDisplay()
         }
     }

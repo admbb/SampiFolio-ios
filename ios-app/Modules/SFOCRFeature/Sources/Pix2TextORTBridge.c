@@ -218,12 +218,24 @@ SFPix2TextSession* sf_p2t_create(
     s->enc_input_name = dup_cstr(tmp_name);
     (void)ort->AllocatorFree(s->allocator, tmp_name);
     tmp_name = NULL;
+    if (!s->enc_input_name) {
+        set_err(err_buf, err_buf_len, "out of memory duplicating encoder input name");
+        sf_p2t_destroy(s);
+        return NULL;
+    }
     for (size_t i = 0; i < enc_in_count; ++i) {
         char* candidate = NULL;
         if (ort->SessionGetInputName(s->encoder, i, s->allocator, &candidate) == NULL && candidate) {
             if (strcmp(candidate, "pixel_values") == 0) {
+                char* dup = dup_cstr(candidate);
+                if (!dup) {
+                    (void)ort->AllocatorFree(s->allocator, candidate);
+                    set_err(err_buf, err_buf_len, "out of memory duplicating encoder input name");
+                    sf_p2t_destroy(s);
+                    return NULL;
+                }
                 free(s->enc_input_name);
-                s->enc_input_name = dup_cstr(candidate);
+                s->enc_input_name = dup;
             }
             (void)ort->AllocatorFree(s->allocator, candidate);
         }
@@ -236,12 +248,24 @@ SFPix2TextSession* sf_p2t_create(
     s->enc_output_name = dup_cstr(tmp_name);
     (void)ort->AllocatorFree(s->allocator, tmp_name);
     tmp_name = NULL;
+    if (!s->enc_output_name) {
+        set_err(err_buf, err_buf_len, "out of memory duplicating encoder output name");
+        sf_p2t_destroy(s);
+        return NULL;
+    }
     for (size_t i = 0; i < enc_out_count; ++i) {
         char* candidate = NULL;
         if (ort->SessionGetOutputName(s->encoder, i, s->allocator, &candidate) == NULL && candidate) {
             if (strcmp(candidate, "last_hidden_state") == 0) {
+                char* dup = dup_cstr(candidate);
+                if (!dup) {
+                    (void)ort->AllocatorFree(s->allocator, candidate);
+                    set_err(err_buf, err_buf_len, "out of memory duplicating encoder output name");
+                    sf_p2t_destroy(s);
+                    return NULL;
+                }
                 free(s->enc_output_name);
-                s->enc_output_name = dup_cstr(candidate);
+                s->enc_output_name = dup;
             }
             (void)ort->AllocatorFree(s->allocator, candidate);
         }
@@ -269,6 +293,11 @@ SFPix2TextSession* sf_p2t_create(
         }
         s->dec_input_names[i] = dup_cstr(name);
         (void)ort->AllocatorFree(s->allocator, name);
+        if (!s->dec_input_names[i]) {
+            set_err(err_buf, err_buf_len, "out of memory duplicating decoder input name");
+            sf_p2t_destroy(s);
+            return NULL;
+        }
     }
     for (size_t i = 0; i < s->dec_output_count; ++i) {
         char* name = NULL;
@@ -278,6 +307,11 @@ SFPix2TextSession* sf_p2t_create(
         }
         s->dec_output_names[i] = dup_cstr(name);
         (void)ort->AllocatorFree(s->allocator, name);
+        if (!s->dec_output_names[i]) {
+            set_err(err_buf, err_buf_len, "out of memory duplicating decoder output name");
+            sf_p2t_destroy(s);
+            return NULL;
+        }
     }
     s->has_use_cache_branch = find_name_index(s->dec_input_names, s->dec_input_count, "use_cache_branch") >= 0 ? 1 : 0;
 
@@ -351,17 +385,21 @@ int32_t sf_p2t_run(
         goto cleanup;
     }
 
-    // 2. Prepare reusable empty KV tensor + BOOL branch tensors.
+    // 2. Prepare reusable empty KV tensor (+ BOOL branch tensors when decoder exposes `use_cache_branch`).
     static uint8_t empty_dummy = 0;
     int64_t empty_shape[4] = {1, s->num_heads, 0, s->head_dim};
     bool flag_false = false;
     bool flag_true = true;
     int64_t bool_shape[1] = {1};
 
-    if (!check_status(ort, ort->CreateTensorWithDataAsOrtValue(s->mem_info, &empty_dummy, 0, empty_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &empty_kv), err_buf, err_buf_len)
-        || !check_status(ort, ort->CreateTensorWithDataAsOrtValue(s->mem_info, &flag_false, sizeof(bool), bool_shape, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL, &bool_false_val), err_buf, err_buf_len)
-        || !check_status(ort, ort->CreateTensorWithDataAsOrtValue(s->mem_info, &flag_true, sizeof(bool), bool_shape, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL, &bool_true_val), err_buf, err_buf_len)) {
+    if (!check_status(ort, ort->CreateTensorWithDataAsOrtValue(s->mem_info, &empty_dummy, 0, empty_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &empty_kv), err_buf, err_buf_len)) {
         goto cleanup;
+    }
+    if (s->has_use_cache_branch) {
+        if (!check_status(ort, ort->CreateTensorWithDataAsOrtValue(s->mem_info, &flag_false, sizeof(bool), bool_shape, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL, &bool_false_val), err_buf, err_buf_len)
+            || !check_status(ort, ort->CreateTensorWithDataAsOrtValue(s->mem_info, &flag_true, sizeof(bool), bool_shape, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL, &bool_true_val), err_buf, err_buf_len)) {
+            goto cleanup;
+        }
     }
 
     dec_inputs = (const OrtValue**)calloc(s->dec_input_count, sizeof(OrtValue*));
@@ -384,7 +422,7 @@ int32_t sf_p2t_run(
     int32_t limit = max_new_tokens < out_tokens_capacity ? max_new_tokens : out_tokens_capacity;
 
     for (int32_t step = 0; step < limit; ++step) {
-        int use_cache = (step > 0) ? 1 : 0;
+        int use_cache = (s->has_use_cache_branch && step > 0) ? 1 : 0;
         int64_t tok_buf[1] = {current_token};
         int64_t tok_shape[2] = {1, 1};
         OrtValue* input_ids_val = NULL;
@@ -405,7 +443,7 @@ int32_t sf_p2t_run(
                 dec_inputs[i] = input_ids_val;
             } else if (strcmp(name, "encoder_hidden_states") == 0) {
                 dec_inputs[i] = enc_hidden;
-            } else if (strcmp(name, "use_cache_branch") == 0) {
+            } else if (s->has_use_cache_branch && strcmp(name, "use_cache_branch") == 0) {
                 dec_inputs[i] = use_cache ? bool_true_val : bool_false_val;
             } else {
                 int layer = 0;
@@ -463,7 +501,7 @@ int32_t sf_p2t_run(
                     if (*slot) ort->ReleaseValue(*slot);
                     *slot = out_val;
                     kept = 1;
-                } else if (!use_cache && strcmp(kind, "encoder") == 0) {
+                } else if ((!s->has_use_cache_branch || !use_cache) && strcmp(kind, "encoder") == 0) {
                     OrtValue** slot = (strcmp(kv, "key") == 0) ? &enc_kv_k[layer] : &enc_kv_v[layer];
                     if (*slot) ort->ReleaseValue(*slot);
                     *slot = out_val;

@@ -19,6 +19,8 @@ public final class FrameCompositor {
     private let frameSemaphore = DispatchSemaphore(value: UnifiedBufferPool.inFlightFrames)
     private var frameIndex = 0
     private var visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: 512)
+    private let renderPassDescriptor = MTLRenderPassDescriptor()
+    private let offscreenRenderPassDescriptor = MTLRenderPassDescriptor()
     public var formulas: [SFFormulaItem] = []
     public var hasPDF = false
     public var paperStyle: SFPaperStyle = .grid
@@ -124,7 +126,7 @@ public final class FrameCompositor {
             _pad: sf_float2_t(x: 0.0, y: 0.0)
         )
 
-        let pass = MTLRenderPassDescriptor()
+        let pass = renderPassDescriptor
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
@@ -185,25 +187,15 @@ public final class FrameCompositor {
             }
         }
 
-        var tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
-            sf_engine_collect_visible_tiles(
-                engine, pageIndex, SF_LAYER_STATIC_INK,
-                minX, minY, maxX, maxY, output.target_lod,
-                buf.baseAddress, UInt32(buf.count)
-            )
-        }
-        // M8 fix: dynamically grow scratch buffer if a huge low-LOD viewport fills it.
-        if Int(tileCount) >= visibleTileScratch.count && visibleTileScratch.count < 2048 {
-            let newCap = min(2048, visibleTileScratch.count * 2)
-            visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: newCap)
-            tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
-                sf_engine_collect_visible_tiles(
-                    engine, pageIndex, SF_LAYER_STATIC_INK,
-                    minX, minY, maxX, maxY, output.target_lod,
-                    buf.baseAddress, UInt32(buf.count)
-                )
-            }
-        }
+        let tileCount = collectVisibleTiles(
+            engine: engine,
+            pageIndex: pageIndex,
+            minX: minX,
+            minY: minY,
+            maxX: maxX,
+            maxY: maxY,
+            targetLod: output.target_lod
+        )
         for i in 0..<Int(tileCount) {
             let td = visibleTileScratch[i]
             guard let tex = tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
@@ -411,11 +403,11 @@ public final class FrameCompositor {
             let cameraScale = Float(renderScale)
             let invScale = Float(1.0 / max(renderScale, 0.001))
             var cam = SFGpuCameraUniform(
-                viewport_size: sf_float2_t(x: Float(pageSize.width), y: Float(pageSize.height)),
+                viewport_size: sf_float2_t(x: Float(pxW), y: Float(pxH)),
                 offset: sf_float2_t(x: 0, y: 0),
-                scale: 1.0,
+                scale: cameraScale,
                 inv_scale: invScale,
-                content_scale: cameraScale,
+                content_scale: 1.0,
                 time_sec: Float(Double(CACurrentMediaTime())),
                 page_size: sf_float2_t(x: Float(pageSize.width), y: Float(pageSize.height)),
                 desk_color: sf_float4_t(x: desk.0, y: desk.1, z: desk.2, w: desk.3),
@@ -428,7 +420,7 @@ public final class FrameCompositor {
                 _pad: sf_float2_t(x: 0, y: 0)
             )
 
-            let pass = MTLRenderPassDescriptor()
+            let pass = self.offscreenRenderPassDescriptor
             pass.colorAttachments[0].texture = targetTex
             pass.colorAttachments[0].loadAction = .clear
             pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(page.0), green: Double(page.1), blue: Double(page.2), alpha: 1.0)
@@ -477,13 +469,15 @@ public final class FrameCompositor {
                 }
             }
 
-            let tileCount = self.visibleTileScratch.withUnsafeMutableBufferPointer { buf in
-                sf_engine_collect_visible_tiles(
-                    engine, pageIndex, SF_LAYER_STATIC_INK,
-                    0, 0, Float(pageSize.width), Float(pageSize.height), targetLod,
-                    buf.baseAddress, UInt32(buf.count)
-                )
-            }
+            let tileCount = self.collectVisibleTiles(
+                engine: engine,
+                pageIndex: pageIndex,
+                minX: 0,
+                minY: 0,
+                maxX: Float(pageSize.width),
+                maxY: Float(pageSize.height),
+                targetLod: targetLod
+            )
             for i in 0..<Int(tileCount) {
                 let td = self.visibleTileScratch[i]
                 guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
@@ -502,8 +496,11 @@ public final class FrameCompositor {
             }
 
             // 3. Formulas (aspect-fit to preserve exact KaTeX proportions)
+            let onFormulaReady: () -> Void = {
+                // Keep request active if a formula missed the wait deadline so later exports hit cache.
+            }
             for item in pageFormulas {
-                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: renderScale, onReady: nil) else { continue }
+                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: renderScale, onReady: onFormulaReady) else { continue }
                 let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
                 var q = SFGpuDrawQuad(
                     world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
@@ -715,7 +712,7 @@ public final class FrameCompositor {
                 _pad: sf_float2_t(x: 0, y: 0)
             )
 
-            let pass = MTLRenderPassDescriptor()
+            let pass = self.offscreenRenderPassDescriptor
             pass.colorAttachments[0].texture = targetTex
             pass.colorAttachments[0].loadAction = .clear
             pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(bgVal), green: Double(bgVal), blue: Double(bgVal), alpha: 1.0)
@@ -765,15 +762,15 @@ public final class FrameCompositor {
             }
 
             // 3. Baked static ink tiles intersecting safeRect
-            let tileCount = self.visibleTileScratch.withUnsafeMutableBufferPointer { buf in
-                sf_engine_collect_visible_tiles(
-                    engine, pageIndex, SF_LAYER_STATIC_INK,
-                    Float(safeRect.minX), Float(safeRect.minY),
-                    Float(safeRect.maxX), Float(safeRect.maxY),
-                    targetLod,
-                    buf.baseAddress, UInt32(buf.count)
-                )
-            }
+            let tileCount = self.collectVisibleTiles(
+                engine: engine,
+                pageIndex: pageIndex,
+                minX: Float(safeRect.minX),
+                minY: Float(safeRect.minY),
+                maxX: Float(safeRect.maxX),
+                maxY: Float(safeRect.maxY),
+                targetLod: targetLod
+            )
             for i in 0..<Int(tileCount) {
                 let td = self.visibleTileScratch[i]
                 guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
@@ -792,8 +789,11 @@ public final class FrameCompositor {
             }
 
             // 4. Formula textures overlapping safeRect (aspect-fit)
+            let onFormulaReady: () -> Void = {
+                // Ensure uncached formulas begin rendering even on offscreen OCR captures.
+            }
             for item in pageFormulas where item.worldRect.intersects(safeRect) {
-                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: nil) else { continue }
+                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: onFormulaReady) else { continue }
                 let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
                 var q = SFGpuDrawQuad(
                     world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
@@ -872,6 +872,37 @@ public final class FrameCompositor {
         }
 
         waitForBake()
+    }
+
+    private func collectVisibleTiles(
+        engine: OpaquePointer,
+        pageIndex: UInt32,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        targetLod: Int32
+    ) -> Int {
+        var tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
+            sf_engine_collect_visible_tiles(
+                engine, pageIndex, SF_LAYER_STATIC_INK,
+                minX, minY, maxX, maxY, targetLod,
+                buf.baseAddress, UInt32(buf.count)
+            )
+        }
+        // M8 fix: dynamically grow scratch buffer if a huge low-LOD viewport fills it.
+        if Int(tileCount) >= visibleTileScratch.count && visibleTileScratch.count < 2048 {
+            let newCap = min(2048, visibleTileScratch.count * 2)
+            visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: newCap)
+            tileCount = visibleTileScratch.withUnsafeMutableBufferPointer { buf in
+                sf_engine_collect_visible_tiles(
+                    engine, pageIndex, SF_LAYER_STATIC_INK,
+                    minX, minY, maxX, maxY, targetLod,
+                    buf.baseAddress, UInt32(buf.count)
+                )
+            }
+        }
+        return Int(tileCount)
     }
 
     private static func aspectFitRect(naturalSize: CGSize, inside box: CGRect) -> CGRect {

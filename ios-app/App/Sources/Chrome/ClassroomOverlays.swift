@@ -35,6 +35,7 @@ final class CanvasOverlayLayerView: UIView {
 
     private let lassoBox = UIView()
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
+    private let lassoScroll = UIScrollView()
     private let lassoResizeHandle = UIView()
     private var lassoResizeStartFrame = CGRect.zero
     private let cardBar = SFFloatingPillView(axis: .horizontal)
@@ -59,14 +60,24 @@ final class CanvasOverlayLayerView: UIView {
         lassoBar.translatesAutoresizingMaskIntoConstraints = true
         addSubview(lassoBox)
 
-        lassoResizeHandle.backgroundColor = .white
-        lassoResizeHandle.layer.cornerRadius = 11
-        lassoResizeHandle.layer.borderWidth = 3
-        lassoResizeHandle.layer.borderColor = SFDesignTokens.accent.cgColor
-        SFDesignTokens.applyFloatingShadow(to: lassoResizeHandle, opacity: 0.18, radius: 6, offsetY: 2)
+        lassoResizeHandle.backgroundColor = .clear
         lassoResizeHandle.isHidden = true
         lassoResizeHandle.accessibilityLabel = "拖动缩放选区"
         lassoResizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(resizeLasso(_:))))
+        let handleDot = UIView()
+        handleDot.backgroundColor = SFDesignTokens.surfaceElevated
+        handleDot.layer.cornerRadius = 11
+        handleDot.layer.borderWidth = 2.5
+        handleDot.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
+        handleDot.isUserInteractionEnabled = false
+        handleDot.translatesAutoresizingMaskIntoConstraints = false
+        lassoResizeHandle.addSubview(handleDot)
+        NSLayoutConstraint.activate([
+            handleDot.centerXAnchor.constraint(equalTo: lassoResizeHandle.centerXAnchor),
+            handleDot.centerYAnchor.constraint(equalTo: lassoResizeHandle.centerYAnchor),
+            handleDot.widthAnchor.constraint(equalToConstant: 22),
+            handleDot.heightAnchor.constraint(equalToConstant: 22)
+        ])
         addSubview(lassoResizeHandle)
 
         let toText = UIButton(type: .system)
@@ -127,8 +138,22 @@ final class CanvasOverlayLayerView: UIView {
         closeBtn.accessibilityLabel = "取消选择"
         closeBtn.addAction(UIAction { [weak self] _ in self?.onClearSelection?() }, for: .touchUpInside)
 
-        lassoBar.contentStack.spacing = 8
-        [toText, toFormula, askAI, maskBtn, dupBtn, scaleUpBtn, scaleDownBtn, moveRight, moveDown, delBtn, closeBtn].forEach { lassoBar.contentStack.addArrangedSubview($0) }
+        let actionRow = UIStackView(arrangedSubviews: [toText, toFormula, askAI, maskBtn, dupBtn, scaleUpBtn, scaleDownBtn, moveRight, moveDown, delBtn, closeBtn])
+        actionRow.alignment = .center
+        actionRow.spacing = 8
+        actionRow.translatesAutoresizingMaskIntoConstraints = false
+        lassoScroll.showsHorizontalScrollIndicator = false
+        lassoScroll.translatesAutoresizingMaskIntoConstraints = false
+        lassoScroll.addSubview(actionRow)
+        lassoBar.contentStack.addArrangedSubview(lassoScroll)
+        NSLayoutConstraint.activate([
+            actionRow.topAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.topAnchor),
+            actionRow.bottomAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.bottomAnchor),
+            actionRow.leadingAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.leadingAnchor, constant: 4),
+            actionRow.trailingAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.trailingAnchor, constant: -4),
+            actionRow.heightAnchor.constraint(equalTo: lassoScroll.frameLayoutGuide.heightAnchor),
+            lassoScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+        ])
         lassoBar.isHidden = true
         addSubview(lassoBar)
 
@@ -426,12 +451,12 @@ final class CanvasOverlayLayerView: UIView {
         lassoBox.isHidden = false
         lassoBox.frame = rect
         lassoResizeHandle.isHidden = false
-        lassoResizeHandle.bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
+        lassoResizeHandle.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
         lassoResizeHandle.center = CGPoint(x: rect.maxX, y: rect.maxY)
         lassoBar.isHidden = false
-        let fitted = lassoBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let width = max(240, min(bounds.width - 24, fitted.width + 8))
-        let height = max(38, fitted.height)
+        let actionRowWidth = (lassoScroll.subviews.first?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 420) + 16
+        let width = max(240, min(bounds.width - 24, actionRowWidth))
+        let height: CGFloat = 46
         let maxX = max(12, bounds.width - width - 12)
         let x = max(12, min(maxX, rect.midX - width * 0.5))
         let safeTop = safeAreaInsets.top + 60
@@ -468,9 +493,13 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
         let title = UILabel()
         title.text = "随堂草稿纸"
         title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        title.accessibilityTraits = .header
 
         let clear = UIButton(type: .system)
         clear.setTitle("清空", for: .normal)
+        clear.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        clear.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         clear.addAction(UIAction { [weak self] _ in self?.textView.text = "" }, for: .touchUpInside)
 
         let close = UIButton(type: .close)
@@ -509,7 +538,7 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
 
 /// Classroom countdown/stopwatch timer pill.
 final class ClassroomTimerPillView: UIView {
-    private let glass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
+    private let glass = SFGlassMaterialView(shape: .capsule)
     private let label = UILabel()
     private var timer: Timer?
     private var elapsed = 0
@@ -524,7 +553,6 @@ final class ClassroomTimerPillView: UIView {
         backgroundColor = .clear
         layer.cornerRadius = 24
         glass.translatesAutoresizingMaskIntoConstraints = false
-        SFDesignTokens.configureGlassShape(glass, shape: .capsule)
         addSubview(glass)
 
         label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)

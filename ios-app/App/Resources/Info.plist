@@ -95,6 +95,8 @@
     <string>SampiFolio 需要本地网络权限以发现并连接局域网协作白板（_sampifolio._tcp）。</string>
     <key>NSCameraUsageDescription</key>
     <string>SampiFolio 需要使用相机扫描局域网协作房间的二维码。</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>SampiFolio 需要相册写入权限，以便将导出的笔记图片保存到系统相册。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_sampifolio._tcp</string>

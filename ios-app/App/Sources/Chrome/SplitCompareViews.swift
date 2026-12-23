@@ -54,7 +54,8 @@ final class CompareHeaderBar: UIView {
         addSubview(pill)
         pill.contentStack.spacing = 4
 
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.font = .preferredFont(forTextStyle: .footnote)
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 120).isActive = true
@@ -65,12 +66,15 @@ final class CompareHeaderBar: UIView {
         let nextBtn = makeIconBtn("chevron.right", label: "对照下一页") { [weak self] in self?.onNextPage?() }
 
         let copyBtn = UIButton(type: .system)
-        copyBtn.setTitle("← 复制卡片", for: .normal)
-        copyBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        copyBtn.setTitle("复制卡片", for: .normal)
+        copyBtn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
+        copyBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         copyBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         copyBtn.backgroundColor = SFDesignTokens.accentSoft
-        copyBtn.layer.cornerRadius = 11
-        SFDesignTokens.padButton(copyBtn, vertical: 4, horizontal: 8)
+        copyBtn.layer.cornerRadius = 15
+        copyBtn.layer.cornerCurve = .continuous
+        copyBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+        SFDesignTokens.padButton(copyBtn, vertical: 6, horizontal: 10)
         copyBtn.addAction(UIAction { [weak self] _ in self?.onCopyCardsToMain?() }, for: .touchUpInside)
 
         let closeBtn = makeIconBtn("xmark.circle.fill", label: "退出对照", tint: .secondaryLabel) { [weak self] in self?.onClose?() }
@@ -100,7 +104,7 @@ final class CompareHeaderBar: UIView {
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
         b.tintColor = tint
         b.accessibilityLabel = label
-        b.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        b.widthAnchor.constraint(equalToConstant: 38).isActive = true
         b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

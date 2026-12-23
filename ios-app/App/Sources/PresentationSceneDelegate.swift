@@ -15,6 +15,12 @@ final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
         win.isHidden = false
         self.window = win
     }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        (window?.rootViewController as? ProjectionController)?.stop()
+        window?.isHidden = true
+        window = nil
+    }
 }
 
 private final class ProjectionView: UIView {
@@ -28,16 +34,27 @@ private final class ProjectionController: UIViewController {
     private var timer: Timer?
     private weak var source: WorkspaceViewController?
     private var revision: UUID?
+    private var cachedFitMode: Int = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+    private var defaultsObserver: NSObjectProtocol?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
         view.addSubview(projection)
         view.addSubview(cards)
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard,
+            queue: .main
+        ) { [weak self] _ in
+            self?.cachedFitMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        cachedFitMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             self?.render()
         }
@@ -46,9 +63,21 @@ private final class ProjectionController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         timer?.invalidate()
+        timer = nil
     }
 
-    deinit { timer?.invalidate() }
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if let observer = defaultsObserver {
+            NotificationCenter.default.removeObserver(observer)
+            defaultsObserver = nil
+        }
+        source = nil
+        revision = nil
+    }
+
+    deinit { stop() }
 
     private func render() {
         guard let workspace = WorkspaceViewController.presentationSource else {
@@ -67,18 +96,20 @@ private final class ProjectionController: UIViewController {
             break
         }
         guard let canvas = workspace.presentationCanvas,
+              !canvas.isSuspendedForExport,
               let layer = projection.layer as? CAMetalLayer,
               canvas.bounds.width > 0, canvas.bounds.height > 0,
               view.bounds.width > 0, view.bounds.height > 0 else {
-            projection.isHidden = true
-            cards.isHidden = true
+            if workspace.presentationCanvas?.isSuspendedForExport != true {
+                projection.isHidden = true
+                cards.isHidden = true
+            }
             return
         }
         projection.isHidden = false
         cards.isHidden = false
         let ratio: CGFloat
-        let projMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
-        switch projMode {
+        switch cachedFitMode {
         case 1:
             ratio = max(view.bounds.width / canvas.bounds.width, view.bounds.height / canvas.bounds.height)
         default:

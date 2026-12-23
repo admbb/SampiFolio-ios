@@ -132,6 +132,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
                 title.font = .systemFont(ofSize: 15, weight: .semibold)
                 let openBtn = UIButton(type: .system)
                 openBtn.setTitle("浏览", for: .normal)
+                openBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 openBtn.addAction(UIAction { [weak self] _ in
                     guard let self = self,
                           let data = ExcalidrawMarketStore.data(for: lib),
@@ -146,6 +147,9 @@ final class ExcalidrawLibraryViewController: UIViewController {
                 let delBtn = UIButton(type: .system)
                 delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
                 delBtn.tintColor = .systemRed
+                delBtn.accessibilityLabel = "卸载元件库 \(lib.name)"
+                delBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+                delBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
                 delBtn.addAction(UIAction { [weak self] _ in
                     ExcalidrawMarketStore.uninstall(id: lib.id)
                     self?.reloadTab()
@@ -174,6 +178,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
             let refreshBtn = UIButton(type: .system)
             refreshBtn.setTitle("刷新目录", for: .normal)
             refreshBtn.setImage(UIImage(systemName: "arrow.counterclockwise"), for: .normal)
+            refreshBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             refreshBtn.addAction(UIAction { [weak self] _ in self?.fetchOfficialCatalog() }, for: .touchUpInside)
             bar.addArrangedSubview(mLabel)
             bar.addArrangedSubview(mirrorSwitch)
@@ -304,7 +309,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
             }
             let vc = UIViewController()
             vc.title = lib.name
-            vc.view.backgroundColor = .systemBackground
+            vc.view.backgroundColor = .clear
             let iv = UIImageView(image: img)
             iv.contentMode = .scaleAspectFit
             iv.translatesAutoresizingMaskIntoConstraints = false

@@ -83,6 +83,10 @@ public final class FormulaAtlasBridge {
             if shouldStart {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
+                    self.lock.lock()
+                    let stillCurrent = (self.generation == requestGeneration)
+                    self.lock.unlock()
+                    guard stillCurrent else { return }
                     let task = KaTeXRenderTask(item: item, bucket: bucket) { [weak self] output in
                         guard let self = self else { return }
                         self.renderTasks.removeValue(forKey: taskKey)
@@ -132,6 +136,16 @@ public final class FormulaAtlasBridge {
         textureEntry(for: item, effectiveScale: effectiveScale, onReady: onReady)?.texture
     }
 
+    /// Kicks off async KaTeX rasterization for an item if it isn't cached at the requested scale bucket.
+    /// Safe to call from offscreen export/OCR paths that need rendering to start even when no draw callback is attached.
+    public func ensureFormulaRequested(
+        for item: SFFormulaItem,
+        effectiveScale: CGFloat,
+        onReady: @escaping () -> Void = {}
+    ) {
+        _ = textureEntry(for: item, effectiveScale: effectiveScale, onReady: onReady)
+    }
+
     public func clear() {
         lock.lock()
         generation &+= 1
@@ -141,6 +155,20 @@ public final class FormulaAtlasBridge {
         attemptCounts.removeAll()
         totalBytes = 0
         lock.unlock()
+
+        let teardown = { [weak self] in
+            guard let self = self else { return }
+            let tasks = Array(self.renderTasks.values)
+            self.renderTasks.removeAll()
+            for task in tasks {
+                task.cancel()
+            }
+        }
+        if Thread.isMainThread {
+            teardown()
+        } else {
+            DispatchQueue.main.async(execute: teardown)
+        }
     }
 
     private func storeLocked(id: String, texture: MTLTexture, naturalSize: CGSize, bucket: Int, byteSize: Int) {

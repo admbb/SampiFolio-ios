@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os.proc
 import SFInkCanvas
 import SFOCRFeature
 
@@ -8,6 +9,8 @@ import SFOCRFeature
 enum MemoryBudgetCoordinator {
     /// Threshold above which formula atlas caches are proactively cleared before heavy operations.
     private static let highWaterMarkMB: Double = 1800.0
+    /// Minimum remaining Jetsam headroom before clearing caches (protects 4 GB iPads).
+    private static let lowAvailableMemoryMB: Double = 512.0
 
     /// Reads the current process's physical memory footprint (`phys_footprint`) in MiB via Mach.
     static func currentFootprintMB() -> Double {
@@ -22,6 +25,21 @@ enum MemoryBudgetCoordinator {
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
+    /// Reads remaining memory headroom in MiB via `os_proc_available_memory()`.
+    /// Returns `nil` when the platform returns `0` (e.g. simulator or unsupported environment).
+    static func availableMemoryMB() -> Double? {
+        let bytes = os_proc_available_memory()
+        guard bytes > 0 else { return nil }
+        return Double(bytes) / (1024.0 * 1024.0)
+    }
+
+    /// True when either footprint exceeds `highWaterMarkMB` or remaining Jetsam headroom is low.
+    static var isUnderMemoryPressure: Bool {
+        if currentFootprintMB() >= highWaterMarkMB { return true }
+        if let available = availableMemoryMB(), available < lowAvailableMemoryMB { return true }
+        return false
+    }
+
     /// Proactively trims reclaimable caches (idle ONNX session, non-current PDF tiles, and
     /// optionally formula textures under high pressure) before heavy operations such as opening
     /// Split Compare or running multi-page offscreen PDF export.
@@ -32,8 +50,8 @@ enum MemoryBudgetCoordinator {
         // 2. Trim cached PDF tiles belonging to non-active pages.
         canvas?.compositor.pdfRasterizer.trimCache(keepingPage: keepPageIndex, maxRetained: 24)
 
-        // 3. Under elevated footprint, also drop formula textures (they re-render on demand).
-        if currentFootprintMB() >= highWaterMarkMB {
+        // 3. Under elevated footprint or low remaining headroom, also drop formula textures.
+        if isUnderMemoryPressure {
             canvas?.compositor.formulaBridge.clear()
         }
     }

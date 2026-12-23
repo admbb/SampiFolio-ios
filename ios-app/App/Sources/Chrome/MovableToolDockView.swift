@@ -28,7 +28,7 @@ public final class MovableToolDockView: UIView {
     private var dividers: [UIView] = []
     private var geoButton: UIButton?
     private let scroll = UIScrollView()
-    private let glassView = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect(interactive: true))
+    private let glassView = SFGlassMaterialView(interactive: true, shape: .capsule)
     private weak var optionsBubble: ToolOptionsBubbleView?
     private weak var optionsController: UIViewController?
     private var optionsAnchorTool: SFToolType?
@@ -49,9 +49,6 @@ public final class MovableToolDockView: UIView {
             SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.08, radius: 14, offsetY: 4)
         }
 
-        SFDesignTokens.configureGlassShape(glassView, shape: .capsule)
-        glassView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
-        glassView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         glassView.contentView.backgroundColor = .clear
         addSubview(glassView)
 
@@ -175,7 +172,7 @@ public final class MovableToolDockView: UIView {
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        glassView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        glassView.refreshMaterial()
     }
 
     public func syncBrush(_ newBrush: SFBrushState) {
@@ -270,8 +267,10 @@ public final class MovableToolDockView: UIView {
         more.widthAnchor.constraint(equalToConstant: 44).isActive = true
         more.heightAnchor.constraint(equalToConstant: 44).isActive = true
         more.showsMenuAsPrimaryAction = true
-        more.menu = UIMenu(children: [SFToolType.laser, .line, .pointer, .hand, .text].map { tool in
-            UIAction(title: tool.isGeometry ? "几何图形" : tool.displayName, image: UIImage(systemName: tool.sfSymbolName)) { [weak self] _ in
+        more.menu = UIMenu(children: [
+            makeGeometryMenu()
+        ] + [SFToolType.laser, .pointer, .hand, .text].map { tool in
+            UIAction(title: tool.displayName, image: UIImage(systemName: tool.sfSymbolName)) { [weak self] _ in
                 self?.selectTool(tool)
             }
         } + [UIAction(title: "纸张与常用色", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
@@ -311,11 +310,16 @@ public final class MovableToolDockView: UIView {
         onBrushChanged?(brush)
     }
 
-    public func dismissOptionsBubble() {
-        optionsController?.dismiss(animated: true)
+    public func dismissOptionsBubble(completion: (() -> Void)? = nil) {
+        let controller = optionsController
         optionsController = nil
         optionsBubble = nil
         optionsAnchorTool = nil
+        if let controller, controller.presentingViewController != nil {
+            controller.dismiss(animated: true, completion: completion)
+        } else {
+            completion?()
+        }
     }
 
     private func toggleOptionsBubble(for tool: SFToolType) {
@@ -587,7 +591,8 @@ final class ToolOptionsBubbleView: UIView {
         }
 
         // Width slider
-        widthLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+        widthLabel.font = .preferredFont(forTextStyle: .footnote)
+        widthLabel.adjustsFontForContentSizeCategory = true
         widthLabel.textColor = .secondaryLabel
         let widthSlider = UISlider()
         widthSlider.accessibilityLabel = "粗细"
@@ -611,7 +616,8 @@ final class ToolOptionsBubbleView: UIView {
 
         // Opacity slider for ink tools
         if tool != .eraser {
-            alphaLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+            alphaLabel.font = .preferredFont(forTextStyle: .footnote)
+            alphaLabel.adjustsFontForContentSizeCategory = true
             alphaLabel.textColor = .secondaryLabel
             let alphaSlider = UISlider()
             alphaSlider.accessibilityLabel = "不透明度"

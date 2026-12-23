@@ -204,6 +204,14 @@ final class AppSettingsViewController: UIViewController {
         return true
     }
 
+    override var keyCommands: [UIKeyCommand]? {
+        [SFGlassComponents.escapeKeyCommand(action: #selector(handleEscapeKey))]
+    }
+
+    @objc private func handleEscapeKey() {
+        dismiss(animated: true)
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshMemory()

@@ -26,6 +26,7 @@ public final class LanDiscoveryService {
     public init() {}
 
     public func start() {
+        stop()
         let desc = NWBrowser.Descriptor.bonjour(type: "_sampifolio._tcp", domain: nil)
         let params = NWParameters.tcp
         let browser = NWBrowser(for: desc, using: params)
@@ -48,6 +49,8 @@ public final class LanDiscoveryService {
         browser?.cancel()
         browser = nil
     }
+
+    deinit { stop() }
 }
 
 /// Keychain helper using explicit `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
@@ -158,10 +161,18 @@ public enum CollabSecurityPolicy {
     }
 
     public static func isValidJsonEnvelope(_ text: String) -> Bool {
-        let bytes = text.utf8.count
-        guard bytes > 0, bytes <= maxMessageBytes,
-              let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        let utf8 = text.utf8
+        guard !utf8.isEmpty, utf8.count <= maxMessageBytes else {
+            return false
+        }
+        // Fast structural check before allocating/parsing JSON.
+        let isWhitespace: (UInt8) -> Bool = { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
+        guard let first = utf8.first(where: { !isWhitespace($0) }), first == 0x7B,
+              let last = utf8.reversed().first(where: { !isWhitespace($0) }), last == 0x7D else {
+            return false
+        }
+        let data = Data(utf8)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
         }
         if let type = obj["type"] as? String, type.isEmpty || type.count > 64 {
@@ -261,16 +272,30 @@ public final class CollabWebSocketClient: NSObject {
     private func receiveLoop() {
         guard let currentTask = task else { return }
         currentTask.receive { [weak self, weak currentTask] result in
+            // Validate large JSON envelopes off the main thread before hopping to main.
+            let prevalidatedMessage: String?
+            let droppedMalformed: Bool
+            if case .success(.string(let msg)) = result {
+                if CollabSecurityPolicy.isValidJsonEnvelope(msg) {
+                    prevalidatedMessage = msg
+                    droppedMalformed = false
+                } else {
+                    prevalidatedMessage = nil
+                    droppedMalformed = true
+                }
+            } else {
+                prevalidatedMessage = nil
+                droppedMalformed = false
+            }
             DispatchQueue.main.async {
                 guard let self = self, let currentTask = currentTask, self.task === currentTask else { return }
                 switch result {
-                case .success(.string(let msg)):
-                    guard CollabSecurityPolicy.isValidJsonEnvelope(msg) else {
+                case .success(.string):
+                    if droppedMalformed {
                         self.onError?("Dropped malformed collaboration frame")
-                        self.receiveLoop()
-                        return
+                    } else if let msg = prevalidatedMessage {
+                        self.onMessage?(msg)
                     }
-                    self.onMessage?(msg)
                     self.receiveLoop()
                 case .success(.data):
                     self.receiveLoop()
@@ -311,13 +336,31 @@ private final class CollabTrustDelegate: NSObject, URLSessionWebSocketDelegate {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        guard SecTrustEvaluateWithError(trust, nil) else {
+        // Verify explicit leaf SHA-256 pin first so pinned self-signed LAN certs are not rejected
+        // prematurely by default system CA evaluation.
+        let certData = SecCertificateCopyData(leaf) as Data
+        let digestHex = SHA256.hash(data: certData).map { String(format: "%02x", $0) }.joined()
+        guard digestHex == expectedPin.lowercased() else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        let certData = SecCertificateCopyData(leaf) as Data
-        let digestHex = SHA256.hash(data: certData).map { String(format: "%02x", $0) }.joined()
-        if digestHex == expectedPin {
+        // Accept if system trust passes (valid CA-signed cert within validity period).
+        if SecTrustEvaluateWithError(trust, nil) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        // Otherwise verify leaf certificate validity dates and signature against the pinned leaf
+        // (or presented chain root) using a basic X.509 policy for self-signed LAN classroom certs.
+        var pinnedTrust: SecTrust?
+        let status = SecTrustCreateWithCertificates(chain as CFArray, SecPolicyCreateBasicX509(), &pinnedTrust)
+        guard status == errSecSuccess, let evalTrust = pinnedTrust else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        let anchor = chain.count > 1 ? chain.last! : leaf
+        SecTrustSetAnchorCertificates(evalTrust, [anchor] as CFArray)
+        SecTrustSetAnchorCertificatesOnly(evalTrust, true)
+        if SecTrustEvaluateWithError(evalTrust, nil) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)

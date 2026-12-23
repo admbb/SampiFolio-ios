@@ -25,7 +25,11 @@ public struct SFFormulaSheetTable: Identifiable, Equatable {
     public let rows: [(label: String, latex: String)]
 
     public static func == (lhs: SFFormulaSheetTable, rhs: SFFormulaSheetTable) -> Bool {
-        lhs.id == rhs.id && lhs.title == rhs.title && lhs.rows.count == rhs.rows.count
+        lhs.id == rhs.id &&
+        lhs.stage == rhs.stage &&
+        lhs.title == rhs.title &&
+        lhs.rows.count == rhs.rows.count &&
+        lhs.rows.elementsEqual(rhs.rows) { $0.label == $1.label && $0.latex == $1.latex }
     }
 
     /// Converts all rows into a KaTeX-compatible `\begin{array}{ll}...\end{array}` formula.

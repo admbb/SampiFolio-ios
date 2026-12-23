@@ -9,6 +9,7 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
 
     private let captureSession = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private let hintContainer = UIView()
     private let hintLabel = UILabel()
     private var didEmit = false
 
@@ -17,24 +18,33 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
         title = "扫码加入协作房间"
         view.backgroundColor = .black
 
+        hintContainer.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        hintContainer.layer.cornerRadius = SFDesignTokens.cornerCard
+        hintContainer.layer.cornerCurve = .continuous
+        hintContainer.clipsToBounds = true
+        hintContainer.translatesAutoresizingMaskIntoConstraints = false
+
         hintLabel.text = "将相机对准房主 iPad 上的协作二维码"
         hintLabel.textColor = .white
         hintLabel.font = .preferredFont(forTextStyle: .headline)
         hintLabel.adjustsFontForContentSizeCategory = true
         hintLabel.textAlignment = .center
         hintLabel.numberOfLines = 0
-        hintLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        hintLabel.layer.cornerRadius = SFDesignTokens.cornerCard
-        hintLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-        hintLabel.clipsToBounds = true
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(hintLabel)
+        hintContainer.addSubview(hintLabel)
+        view.addSubview(hintContainer)
 
         NSLayoutConstraint.activate([
-            hintLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hintLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -28),
-            hintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            hintLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24)
+            hintLabel.topAnchor.constraint(equalTo: hintContainer.topAnchor, constant: 10),
+            hintLabel.bottomAnchor.constraint(equalTo: hintContainer.bottomAnchor, constant: -10),
+            hintLabel.leadingAnchor.constraint(equalTo: hintContainer.leadingAnchor, constant: 16),
+            hintLabel.trailingAnchor.constraint(equalTo: hintContainer.trailingAnchor, constant: -16),
+
+            hintContainer.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            hintContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -20),
+            hintContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            hintContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            hintContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
 
         requestCameraAndStart()
@@ -43,6 +53,22 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        updatePreviewOrientation()
+    }
+
+    private func updatePreviewOrientation() {
+        guard let connection = previewLayer?.connection else { return }
+        let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let videoOrientation: AVCaptureVideoOrientation
+        switch orientation {
+        case .landscapeLeft: videoOrientation = .landscapeLeft
+        case .landscapeRight: videoOrientation = .landscapeRight
+        case .portraitUpsideDown: videoOrientation = .portraitUpsideDown
+        default: videoOrientation = .portrait
+        }
+        if connection.isVideoOrientationSupported {
+            connection.videoOrientation = videoOrientation
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -51,7 +77,12 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
     }
 
     deinit {
-        stopSession()
+        let session = captureSession
+        if session.isRunning {
+            DispatchQueue.global(qos: .utility).async {
+                session.stopRunning()
+            }
+        }
     }
 
     private func requestCameraAndStart() {
@@ -98,8 +129,9 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
             let preview = AVCaptureVideoPreviewLayer(session: captureSession)
             preview.videoGravity = .resizeAspectFill
             preview.frame = view.bounds
-            view.layer.insertSublayer(preview, below: hintLabel.layer)
+            view.layer.insertSublayer(preview, below: hintContainer.layer)
             previewLayer = preview
+            updatePreviewOrientation()
 
             let guide = UIView()
             guide.layer.borderColor = SFDesignTokens.accent.cgColor
@@ -108,11 +140,18 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
             guide.isUserInteractionEnabled = false
             guide.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(guide)
+            let guideCenterY = guide.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -16)
+            guideCenterY.priority = .defaultLow
+            let preferredSize = guide.heightAnchor.constraint(equalToConstant: 240)
+            preferredSize.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                guide.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                guide.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -20),
-                guide.widthAnchor.constraint(equalToConstant: 240),
-                guide.heightAnchor.constraint(equalToConstant: 240)
+                guide.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+                guideCenterY,
+                guide.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+                guide.bottomAnchor.constraint(lessThanOrEqualTo: hintContainer.topAnchor, constant: -16),
+                guide.widthAnchor.constraint(equalTo: guide.heightAnchor),
+                guide.heightAnchor.constraint(lessThanOrEqualToConstant: 240),
+                preferredSize
             ])
 
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in

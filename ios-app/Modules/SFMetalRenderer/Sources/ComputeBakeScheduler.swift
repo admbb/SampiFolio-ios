@@ -77,8 +77,16 @@ public final class ComputeBakeScheduler {
                 buffers.makeRustBinding(frameIndex: liveFrameIndex, computeStageIndex: stageIdx)
             )
             let batch = sf_engine_prepare_next_bake(engine)
-            guard batch.has_work != 0,
-                  let targetTexture = tilePool.texture(forSlot: Int(batch.slot_index)) else {
+            guard batch.has_work != 0 else {
+                break
+            }
+            // Note: no Rust re-enqueue FFI exists yet (`sampifolio_core.h` only exposes
+            // prepare/has_pending/mark_ready/invalidate/trim). If texture allocation fails under
+            // extreme memory pressure, break cleanly and warn rather than silently encoding nil.
+            guard let targetTexture = tilePool.texture(forSlot: Int(batch.slot_index)) else {
+                #if DEBUG
+                print("[ComputeBakeScheduler] WARNING: tilePool.texture(forSlot: \(batch.slot_index)) returned nil; stopping batch (no re-enqueue FFI available).")
+                #endif
                 break
             }
 
@@ -159,10 +167,13 @@ public final class ComputeBakeScheduler {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.lock.lock()
-                let cancelled = self.isInvalidated || self.generation != batchGeneration
+                let invalidated = self.isInvalidated
+                let generationChanged = self.generation != batchGeneration
                 self.inFlight = false
                 self.lock.unlock()
-                guard !cancelled else { onTileReady(); return }
+                // Never touch engine or invoke callbacks after teardown invalidation.
+                guard !invalidated else { return }
+                guard !generationChanged else { onTileReady(); return }
                 for t in encodedTiles {
                     sf_engine_mark_tile_ready(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty)
                 }

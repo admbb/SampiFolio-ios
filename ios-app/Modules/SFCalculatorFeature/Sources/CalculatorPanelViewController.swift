@@ -5,13 +5,41 @@ import SFUIKitDesign
 
 /// Lightweight pure UIKit 2D function graph plotter rendered via Core Graphics.
 public final class GraphViewportView: UIView {
-    public var expressions: [String] = ["x^3 - 3*x"] {
-        didSet { setNeedsDisplay() }
+    private struct SampleCacheKey: Equatable {
+        let expressions: [String]
+        let xMin: Double
+        let xMax: Double
+        let steps: Int
     }
-    public var xMin: Double = -5
-    public var xMax: Double = 5
-    public var yMin: Double = -5
-    public var yMax: Double = 5
+
+    public var expressions: [String] = ["x^3 - 3*x"] {
+        didSet {
+            if expressions != oldValue {
+                invalidateCache()
+                setNeedsDisplay()
+            }
+        }
+    }
+    public var xMin: Double = -5 {
+        didSet { if xMin != oldValue { invalidateCache(); setNeedsDisplay() } }
+    }
+    public var xMax: Double = 5 {
+        didSet { if xMax != oldValue { invalidateCache(); setNeedsDisplay() } }
+    }
+    public var yMin: Double = -5 {
+        didSet { if yMin != oldValue { setNeedsDisplay() } }
+    }
+    public var yMax: Double = 5 {
+        didSet { if yMax != oldValue { setNeedsDisplay() } }
+    }
+
+    private var cacheKey: SampleCacheKey?
+    private var cachedCurves: [[CGPoint?]] = []
+
+    private func invalidateCache() {
+        cacheKey = nil
+        cachedCurves.removeAll()
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -19,36 +47,55 @@ public final class GraphViewportView: UIView {
         layer.cornerRadius = SFDesignTokens.cornerCard
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
+        isAccessibilityElement = true
+        accessibilityLabel = "函数图像预览"
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            setNeedsDisplay()
+        }
+    }
+
     public override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext(), rect.width > 10, rect.height > 10 else { return }
-        ctx.setFillColor((backgroundColor ?? .white).cgColor)
+        guard let ctx = UIGraphicsGetCurrentContext(),
+              rect.width > 10, rect.height > 10,
+              xMax > xMin, yMax > yMin else { return }
+        ctx.setFillColor((backgroundColor ?? .white).resolvedColor(with: traitCollection).cgColor)
         ctx.fill(rect)
 
         let toX: (Double) -> CGFloat = { x in CGFloat((x - self.xMin) / (self.xMax - self.xMin)) * rect.width }
         let toY: (Double) -> CGFloat = { y in rect.height - CGFloat((y - self.yMin) / (self.yMax - self.yMin)) * rect.height }
 
         // Grid lines
-        ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.35).cgColor)
+        ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor)
         ctx.setLineWidth(0.75)
-        for ix in Int(ceil(xMin))...Int(floor(xMax)) {
-            let px = toX(Double(ix))
-            ctx.move(to: CGPoint(x: px, y: 0))
-            ctx.addLine(to: CGPoint(x: px, y: rect.height))
+        let xStart = Int(ceil(xMin))
+        let xEnd = Int(floor(xMax))
+        if xStart <= xEnd {
+            for ix in xStart...xEnd {
+                let px = toX(Double(ix))
+                ctx.move(to: CGPoint(x: px, y: 0))
+                ctx.addLine(to: CGPoint(x: px, y: rect.height))
+            }
         }
-        for iy in Int(ceil(yMin))...Int(floor(yMax)) {
-            let py = toY(Double(iy))
-            ctx.move(to: CGPoint(x: 0, y: py))
-            ctx.addLine(to: CGPoint(x: rect.width, y: py))
+        let yStart = Int(ceil(yMin))
+        let yEnd = Int(floor(yMax))
+        if yStart <= yEnd {
+            for iy in yStart...yEnd {
+                let py = toY(Double(iy))
+                ctx.move(to: CGPoint(x: 0, y: py))
+                ctx.addLine(to: CGPoint(x: rect.width, y: py))
+            }
         }
         ctx.strokePath()
 
         // Axes
-        ctx.setStrokeColor(UIColor.label.withAlphaComponent(0.6).cgColor)
+        ctx.setStrokeColor(UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.6).cgColor)
         ctx.setLineWidth(1.5)
         if xMin <= 0 && xMax >= 0 {
             let x0 = toX(0)
@@ -62,25 +109,46 @@ public final class GraphViewportView: UIView {
         }
         ctx.strokePath()
 
-        // Plot sampled curve(s) via Rust evaluator (`op = 1`, substitute x)
+        // Plot sampled curve(s) via Rust evaluator (`op = 1`, substitute x) with caching
         let colors: [UIColor] = [.systemBlue, .systemRed, .systemGreen, .systemOrange]
         let steps = min(140, max(40, Int(rect.width / 3)))
-        for (ci, rawExpr) in expressions.prefix(4).enumerated() {
-            let expr = rawExpr.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !expr.isEmpty else { continue }
-            ctx.setStrokeColor(colors[ci % colors.count].cgColor)
+        let key = SampleCacheKey(expressions: Array(expressions.prefix(4)), xMin: xMin, xMax: xMax, steps: steps)
+        if cacheKey != key {
+            var sampled: [[CGPoint?]] = []
+            for rawExpr in key.expressions {
+                let expr = rawExpr.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !expr.isEmpty else {
+                    sampled.append([])
+                    continue
+                }
+                var pts: [CGPoint?] = []
+                pts.reserveCapacity(steps + 1)
+                for i in 0...steps {
+                    let x = xMin + (xMax - xMin) * Double(i) / Double(steps)
+                    guard case .success(let valStr) = RustMathBridge.calculate(expr, op: 1, a: x),
+                          let y = Double(valStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+                          y.isFinite, abs(y) < 1e4 else {
+                        pts.append(nil)
+                        continue
+                    }
+                    pts.append(CGPoint(x: CGFloat(x), y: CGFloat(y)))
+                }
+                sampled.append(pts)
+            }
+            cacheKey = key
+            cachedCurves = sampled
+        }
+
+        for (ci, pts) in cachedCurves.enumerated() where !pts.isEmpty {
+            ctx.setStrokeColor(colors[ci % colors.count].resolvedColor(with: traitCollection).cgColor)
             ctx.setLineWidth(2.2)
             var started = false
-            for i in 0...steps {
-                let x = xMin + (xMax - xMin) * Double(i) / Double(steps)
-
-                guard case .success(let valStr) = RustMathBridge.calculate(expr, op: 1, a: x),
-                      let y = Double(valStr.trimmingCharacters(in: .whitespacesAndNewlines)),
-                      y.isFinite, abs(y) < 1e4 else {
+            for worldPt in pts {
+                guard let worldPt else {
                     started = false
                     continue
                 }
-                let pt = CGPoint(x: toX(x), y: toY(y))
+                let pt = CGPoint(x: toX(Double(worldPt.x)), y: toY(Double(worldPt.y)))
                 if !started {
                     ctx.move(to: pt)
                     started = true
@@ -114,31 +182,47 @@ public final class CalculatorPanelViewController: UIViewController {
         title = "数学工作台"
         SFDesignTokens.styleForm(view)
 
+        let keyboardBar = UIToolbar()
+        keyboardBar.sizeToFit()
+        keyboardBar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+
         inputField.placeholder = "例如: x^3 - 3*x 或 sin(x); cos(x)"
         inputField.text = initialExpression?.isEmpty == false ? initialExpression : "x^3 - 3*x"
         SFDesignTokens.styleInput(inputField)
         inputField.autocapitalizationType = .none
         inputField.autocorrectionType = .no
-        inputField.font = .monospacedSystemFont(ofSize: 16, weight: .medium)
+        inputField.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 16, weight: .medium))
+        inputField.adjustsFontForContentSizeCategory = true
         inputField.accessibilityLabel = "数学表达式"
+        inputField.inputAccessoryView = keyboardBar
 
         paramAField.placeholder = "a (如 0)"
         paramAField.text = "0"
+        paramAField.accessibilityLabel = "参数 a"
         SFDesignTokens.styleInput(paramAField)
         paramAField.keyboardType = .numbersAndPunctuation
+        paramAField.inputAccessoryView = keyboardBar
 
         paramBField.placeholder = "b (如 2)"
         paramBField.text = "2"
+        paramBField.accessibilityLabel = "参数 b"
         SFDesignTokens.styleInput(paramBField)
         paramBField.keyboardType = .numbersAndPunctuation
+        paramBField.inputAccessoryView = keyboardBar
 
         angleSeg.selectedSegmentIndex = 0
+        angleSeg.accessibilityLabel = "角度单位"
         let paramRow = SFAdaptiveActionStack(arrangedSubviews: [paramAField, paramBField, angleSeg])
         paramRow.spacing = 8
         paramRow.distribution = .fillEqually
 
         outputLabel.numberOfLines = 0
-        outputLabel.font = .monospacedSystemFont(ofSize: 17, weight: .medium)
+        outputLabel.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .medium))
+        outputLabel.adjustsFontForContentSizeCategory = true
+        outputLabel.accessibilityLabel = "计算结果"
         outputLabel.text = "选择计算操作（化简 / 求导 / 积分 / 零点 / 切线 / 极值 / 转 GeoGebra）"
 
         // All symbolic ops mapped to Rust sf-math
@@ -231,15 +315,17 @@ public final class CalculatorPanelViewController: UIViewController {
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -16),
-            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor, constant: -32)
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
     }
+
+    @objc private func dismissKeyboard() { view.endEditing(true) }
 
     private func makeActionButton(_ title: String, color: UIColor, textColor: UIColor = .white, handler: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)

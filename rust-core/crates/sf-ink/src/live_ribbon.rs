@@ -12,6 +12,120 @@ use sf_scene::gpu_types::{
 use crate::curve_fit::ActiveStrokeBuffer;
 use crate::nib::{compute_half_width, BrushParams};
 
+#[inline]
+fn clamp_pressure(p: f32) -> f32 {
+    if p.is_finite() {
+        p.clamp(0.05, 1.0)
+    } else {
+        0.5
+    }
+}
+
+#[inline]
+fn polyline_point_hw(p: StrokePoint, base_width: f32, flags: u32, min_hw: f32) -> f32 {
+    if p.half_width > 0.0 && p.half_width.is_finite() {
+        p.half_width
+    } else if flags & STYLE_FLAG_HIGHLIGHTER != 0 {
+        base_width * 1.9
+    } else {
+        (base_width * 0.5 * (0.35 + 1.05 * clamp_pressure(p.pressure))).max(min_hw)
+    }
+}
+
+/// Computes the exact first outer vertex `(pos, edge_dist)` of a polyline ribbon.
+fn first_polyline_vertex(ribbon: PolylineRibbon<'_>) -> ([f32; 2], f32) {
+    let points = ribbon.points;
+    let p0 = points[0];
+    if points.len() == 1 {
+        let hw = if p0.half_width > 0.0 && p0.half_width.is_finite() {
+            p0.half_width
+        } else if ribbon.flags & STYLE_FLAG_HIGHLIGHTER != 0 {
+            ribbon.width * 1.9
+        } else {
+            (ribbon.width * 0.5 * (0.4 + 0.9 * clamp_pressure(p0.pressure))).max(0.5)
+        };
+        let r = hw + 1.0;
+        let edge_outer = (r / hw.max(0.25)).min(8.0);
+        return ([p0.x - r, p0.y - r], -edge_outer);
+    }
+    let p1 = points[1];
+    let mut tx = p1.x - p0.x;
+    let mut ty = p1.y - p0.y;
+    let tlen = tx.hypot(ty);
+    if tlen > 1e-4 {
+        tx /= tlen;
+        ty /= tlen;
+    } else {
+        tx = 1.0;
+        ty = 0.0;
+    }
+    let nx = -ty;
+    let ny = tx;
+    let hw = polyline_point_hw(p0, ribbon.width, ribbon.flags, 0.35);
+    let outer = hw + 1.0;
+    (
+        [p0.x + nx * outer, p0.y + ny * outer],
+        (-outer / hw.max(0.25)).max(-8.0),
+    )
+}
+
+/// Computes the exact first outer vertex `(pos, edge_dist)` of an active stroke ribbon.
+fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<([f32; 2], f32)> {
+    let total_pts = active.real_points.len() + active.predicted_points.len();
+    if total_pts == 0 {
+        return None;
+    }
+    let get_pt = |idx: usize| {
+        if idx < active.real_points.len() {
+            active.real_points[idx]
+        } else {
+            active.predicted_points[idx - active.real_points.len()]
+        }
+    };
+    let p0 = get_pt(0);
+    if total_pts == 1 {
+        let hw = compute_half_width(
+            brush,
+            p0.force,
+            p0.altitude,
+            1.0,
+            0.0,
+            p0.azimuth_x,
+            p0.azimuth_y,
+        );
+        let r = hw + 1.0;
+        let edge_outer = (r / hw.max(0.25)).min(8.0);
+        return Some(([p0.x - r, p0.y - r], -edge_outer));
+    }
+    let p1 = get_pt(1);
+    let mut tx = p1.x - p0.x;
+    let mut ty = p1.y - p0.y;
+    let tlen = tx.hypot(ty);
+    if tlen > 1e-4 {
+        tx /= tlen;
+        ty /= tlen;
+    } else {
+        tx = 1.0;
+        ty = 0.0;
+    }
+    let nx = -ty;
+    let ny = tx;
+    let hw = compute_half_width(
+        brush,
+        p0.force,
+        p0.altitude,
+        tx,
+        ty,
+        p0.azimuth_x,
+        p0.azimuth_y,
+    );
+    let outer = hw + 1.0;
+    Some((
+        [p0.x + nx * outer, p0.y + ny * outer],
+        (-outer / hw.max(0.25)).max(-8.0),
+    ))
+}
+
 /// Appends a degenerate connector pair so multiple disconnected ribbons can share one
 /// `triangleStrip` draw call in Layer A without visual bridging.
 #[inline]
@@ -20,6 +134,7 @@ unsafe fn append_degenerate_break(
     written: &mut usize,
     cap: usize,
     next_pos: [f32; 2],
+    next_edge_dist: f32,
 ) {
     if *written == 0 || *written + 2 > cap {
         return;
@@ -32,6 +147,7 @@ unsafe fn append_degenerate_break(
     *written += 1;
     *dst.add(*written) = LiveStrokeVertex {
         pos: next_pos,
+        edge_dist: next_edge_dist,
         color: [0.0; 4],
         ..last
     };
@@ -68,22 +184,28 @@ pub unsafe fn append_polyline_ribbon(
         return;
     }
     if *written > 0 {
-        append_degenerate_break(dst, written, cap, [points[0].x, points[0].y]);
+        if *written + 6 > cap {
+            return;
+        }
+        let (next_pos, next_edge) = first_polyline_vertex(ribbon);
+        append_degenerate_break(dst, written, cap, next_pos, next_edge);
     }
     if points.len() == 1 {
         let p = points[0];
-        let r = if p.half_width > 0.0 {
-            p.half_width + 1.0
+        let hw = if p.half_width > 0.0 && p.half_width.is_finite() {
+            p.half_width
         } else if flags & STYLE_FLAG_HIGHLIGHTER != 0 {
-            base_width * 1.9 + 1.0
+            base_width * 1.9
         } else {
-            (base_width * 0.5 * (0.4 + 0.9 * p.pressure.clamp(0.05, 1.0))).max(0.5) + 1.0
+            (base_width * 0.5 * (0.4 + 0.9 * clamp_pressure(p.pressure))).max(0.5)
         };
+        let r = hw + 1.0;
+        let edge_outer = (r / hw.max(0.25)).min(8.0);
         let corners = [
-            ([p.x - r, p.y - r], [0.0, -1.0], -1.0),
-            ([p.x - r, p.y + r], [0.0, 1.0], 1.0),
-            ([p.x + r, p.y - r], [1.0, -1.0], -1.0),
-            ([p.x + r, p.y + r], [1.0, 1.0], 1.0),
+            ([p.x - r, p.y - r], [0.0, -1.0], -edge_outer),
+            ([p.x - r, p.y + r], [0.0, 1.0], edge_outer),
+            ([p.x + r, p.y - r], [1.0, -1.0], -edge_outer),
+            ([p.x + r, p.y + r], [1.0, 1.0], edge_outer),
         ];
         for (pos, uv, edge) in corners {
             if *written >= cap {
@@ -93,7 +215,7 @@ pub unsafe fn append_polyline_ribbon(
                 pos,
                 uv,
                 color,
-                half_width: r,
+                half_width: hw,
                 edge_dist: edge,
                 hardness,
                 flags,
@@ -130,13 +252,7 @@ pub unsafe fn append_polyline_ribbon(
         }
         let nx = -ty;
         let ny = tx;
-        let hw = if curr.half_width > 0.0 {
-            curr.half_width
-        } else if flags & STYLE_FLAG_HIGHLIGHTER != 0 {
-            base_width * 1.9
-        } else {
-            (base_width * 0.5 * (0.35 + 1.05 * curr.pressure.clamp(0.05, 1.0))).max(0.35)
-        };
+        let hw = polyline_point_hw(curr, base_width, flags, 0.35);
         let outer = hw + 1.0;
 
         *dst.add(*written) = LiveStrokeVertex {
@@ -221,12 +337,8 @@ pub unsafe fn write_multi_stroke_ribbon(
     if let Some((buf, brush)) = active {
         if buf.total_render_points() > 0 && written + 6 < cap {
             if written > 0 {
-                let first = buf
-                    .real_points
-                    .first()
-                    .or_else(|| buf.predicted_points.first());
-                if let Some(p) = first {
-                    append_degenerate_break(dst, &mut written, cap, [p.x, p.y]);
+                if let Some((next_pos, next_edge)) = first_live_vertex(buf, brush) {
+                    append_degenerate_break(dst, &mut written, cap, next_pos, next_edge);
                 }
             }
             let remaining = cap - written;
@@ -287,7 +399,7 @@ pub unsafe fn write_live_stroke_ribbon(
 
     if total_pts == 1 {
         let p = get_pt(0);
-        let r = compute_half_width(
+        let hw = compute_half_width(
             brush,
             p.force,
             p.altitude,
@@ -295,19 +407,21 @@ pub unsafe fn write_live_stroke_ribbon(
             0.0,
             p.azimuth_x,
             p.azimuth_y,
-        ) + 1.0;
+        );
+        let r = hw + 1.0;
+        let edge_outer = (r / hw.max(0.25)).min(8.0);
         let corners = [
-            ([p.x - r, p.y - r], [0.0, -1.0], -1.0),
-            ([p.x - r, p.y + r], [0.0, 1.0], 1.0),
-            ([p.x + r, p.y - r], [1.0, -1.0], -1.0),
-            ([p.x + r, p.y + r], [1.0, 1.0], 1.0),
+            ([p.x - r, p.y - r], [0.0, -1.0], -edge_outer),
+            ([p.x - r, p.y + r], [0.0, 1.0], edge_outer),
+            ([p.x + r, p.y - r], [1.0, -1.0], -edge_outer),
+            ([p.x + r, p.y + r], [1.0, 1.0], edge_outer),
         ];
         for (pos, uv, edge) in corners {
             *dst.add(written) = LiveStrokeVertex {
                 pos,
                 uv,
                 color,
-                half_width: r,
+                half_width: hw,
                 edge_dist: edge,
                 hardness,
                 flags,
@@ -421,5 +535,56 @@ mod tests {
         };
         assert_eq!(count, 6);
         assert!(backing[0].pos[1] != backing[1].pos[1]);
+    }
+
+    #[test]
+    fn single_point_dot_and_degenerate_break_match_outer_edges() {
+        let mut backing = vec![LiveStrokeVertex::default(); 32];
+        let p0 = [StrokePoint::new(10.0, 10.0, 0.5, 1.0)];
+        let p1 = [
+            StrokePoint::new(100.0, 100.0, 0.5, 1.0),
+            StrokePoint::new(140.0, 100.0, 0.5, 1.0),
+        ];
+        let mut written = 0usize;
+        unsafe {
+            append_polyline_ribbon(
+                PolylineRibbon {
+                    points: &p0,
+                    color: [0.0, 0.0, 0.0, 1.0],
+                    width: 4.0,
+                    hardness: 1.0,
+                    flags: STYLE_FLAG_ROUND_CAP,
+                },
+                backing.as_mut_ptr(),
+                backing.len(),
+                &mut written,
+            );
+            assert_eq!(written, 4);
+            let hw = backing[0].half_width;
+            let expected_edge = ((hw + 1.0) / hw).min(8.0);
+            assert!((backing[0].edge_dist.abs() - expected_edge).abs() < 1e-4);
+
+            append_polyline_ribbon(
+                PolylineRibbon {
+                    points: &p1,
+                    color: [0.0, 0.0, 0.0, 1.0],
+                    width: 4.0,
+                    hardness: 1.0,
+                    flags: STYLE_FLAG_ROUND_CAP,
+                },
+                backing.as_mut_ptr(),
+                backing.len(),
+                &mut written,
+            );
+        }
+        // 4 dot verts + 2 degenerate connectors + 4 segment verts = 10
+        assert_eq!(written, 10);
+        // First connector matches last dot vertex pos with alpha 0.
+        assert_eq!(backing[4].pos, backing[3].pos);
+        assert_eq!(backing[4].color[3], 0.0);
+        // Second connector matches first outer vertex of next ribbon (pos & edge_dist) with alpha 0.
+        assert_eq!(backing[5].pos, backing[6].pos);
+        assert_eq!(backing[5].edge_dist, backing[6].edge_dist);
+        assert_eq!(backing[5].color[3], 0.0);
     }
 }

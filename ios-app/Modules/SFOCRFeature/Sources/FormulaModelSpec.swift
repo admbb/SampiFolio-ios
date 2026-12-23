@@ -450,7 +450,7 @@ public enum FormulaFallbackReason: LocalizedError, Equatable, Sendable {
     public var userHint: String {
         switch self {
         case .notInstalled:
-            return "未安装 PP-FormulaNet_plus-M 本地模型，已自动降级为 Apple Vision。"
+            return "未安装本地公式模型，已临时使用 Apple Vision 识别…"
         case .corrupted(let detail):
             return "本地公式模型损坏或校验未通过（\(detail)），已降级为 Apple Vision。"
         case .inferenceFailed(let detail):

@@ -25,6 +25,7 @@ final class CalcEquationSolverPanelView: UIView {
 
     private func setupUI() {
         modeSeg.selectedSegmentIndex = 0
+        modeSeg.accessibilityLabel = "方程类型"
         modeSeg.addAction(UIAction { [weak self] _ in self?.rebuildFields() }, for: .valueChanged)
 
         fieldsStack.axis = .vertical
@@ -32,50 +33,73 @@ final class CalcEquationSolverPanelView: UIView {
 
         let solveBtn = UIButton(type: .system)
         solveBtn.setTitle("求解并展示步骤", for: .normal)
-        solveBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(solveBtn)
         solveBtn.backgroundColor = SFDesignTokens.primaryFill
         solveBtn.setTitleColor(.white, for: .normal)
-        solveBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        solveBtn.layer.cornerCurve = .continuous
-        solveBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        solveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         solveBtn.addAction(UIAction { [weak self] _ in self?.solve() }, for: .touchUpInside)
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setTitle("插公式", for: .normal)
-        insertBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(insertBtn)
         insertBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
         insertBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
-        insertBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        insertBtn.layer.cornerCurve = .continuous
-        insertBtn.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        insertBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        insertBtn.accessibilityLabel = "插入方程解公式"
+        insertBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
+        insertBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let latex = self?.lastLatex, !latex.isEmpty else { return }
             self?.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 220, width: 380, height: 76), latex: latex, fontSize: 30))
         }, for: .touchUpInside)
 
-        let btnRow = UIStackView(arrangedSubviews: [solveBtn, insertBtn])
+        let btnRow = SFAdaptiveActionStack(arrangedSubviews: [solveBtn, insertBtn])
+        btnRow.minimumHorizontalWidth = 260
         btnRow.spacing = 8
 
         resultView.isEditable = false
-        resultView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        resultView.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        resultView.adjustsFontForContentSizeCategory = true
+        resultView.accessibilityLabel = "方程求解步骤与结果"
         SFDesignTokens.styleContentSurface(resultView)
         resultView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         resultView.text = "输入系数后点「求解并展示步骤」"
+        resultView.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
 
         let root = UIStackView(arrangedSubviews: [modeSeg, fieldsStack, btnRow, resultView])
         root.axis = .vertical
         root.spacing = 8
         root.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(root)
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(root)
+        addSubview(scroll)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: topAnchor),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor),
-            root.leadingAnchor.constraint(equalTo: leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor)
+            scroll.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            root.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            root.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            root.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            root.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
 
         rebuildFields()
+    }
+
+    @objc private func dismissKeyboard() { endEditing(true) }
+
+    private func makeDismissToolbar() -> UIToolbar {
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+        return bar
     }
 
     private func rebuildFields() {
@@ -112,9 +136,11 @@ final class CalcEquationSolverPanelView: UIView {
             f.text = def
             SFDesignTokens.styleInput(f)
             f.keyboardType = .numbersAndPunctuation
-            f.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
+            f.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .medium))
+            f.adjustsFontForContentSizeCategory = true
             f.textAlignment = .center
             f.accessibilityLabel = label
+            f.inputAccessoryView = makeDismissToolbar()
             fields.append(f)
             row.addArrangedSubview(f)
         }
@@ -251,6 +277,7 @@ final class CalcEquationSolverPanelView: UIView {
 final class CalcTablePanelView: UIView {
     var onPlotRequested: ((String) -> Void)?
     var onInsertText: ((String) -> Void)?
+    var onInsertFormula: ((SFFormulaItem) -> Void)?
 
     private let exprField = UITextField()
     private let startField = UITextField()
@@ -258,6 +285,7 @@ final class CalcTablePanelView: UIView {
     private let stepField = UITextField()
     private let tableView = UITextView()
     private var lastSummary = ""
+    private var lastRows: [(String, String)] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -268,69 +296,117 @@ final class CalcTablePanelView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    @objc private func dismissKeyboard() { endEditing(true) }
+
+    private func makeDismissToolbar() -> UIToolbar {
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+        return bar
+    }
+
     private func setupUI() {
+        let toolbar = makeDismissToolbar()
         exprField.placeholder = "f(x) 或 a(n)，如 x^2 - 1"
         exprField.text = "x^2"
+        exprField.accessibilityLabel = "函数表达式"
         SFDesignTokens.styleInput(exprField)
         exprField.autocapitalizationType = .none
         exprField.autocorrectionType = .no
-        exprField.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+        exprField.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .medium))
+        exprField.adjustsFontForContentSizeCategory = true
+        exprField.inputAccessoryView = toolbar
 
         [startField, endField, stepField].forEach {
             SFDesignTokens.styleInput($0)
             $0.keyboardType = .numbersAndPunctuation
-            $0.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
+            $0.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .medium))
+            $0.adjustsFontForContentSizeCategory = true
             $0.textAlignment = .center
+            $0.inputAccessoryView = toolbar
         }
-        startField.placeholder = "起点"; startField.text = "-3"
-        endField.placeholder = "终点"; endField.text = "3"
-        stepField.placeholder = "步长"; stepField.text = "1"
+        startField.placeholder = "起点"; startField.text = "-3"; startField.accessibilityLabel = "区间起点"
+        endField.placeholder = "终点"; endField.text = "3"; endField.accessibilityLabel = "区间终点"
+        stepField.placeholder = "步长"; stepField.text = "1"; stepField.accessibilityLabel = "步长"
         let rangeRow = UIStackView(arrangedSubviews: [startField, endField, stepField])
         rangeRow.spacing = 6
         rangeRow.distribution = .fillEqually
 
         let genBtn = UIButton(type: .system)
         genBtn.setTitle("生成取值表", for: .normal)
-        genBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(genBtn)
         genBtn.backgroundColor = SFDesignTokens.primaryFill
         genBtn.setTitleColor(.white, for: .normal)
-        genBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        genBtn.layer.cornerCurve = .continuous
-        genBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        genBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         genBtn.addAction(UIAction { [weak self] _ in self?.generate() }, for: .touchUpInside)
 
         let plotBtn = UIButton(type: .system)
         plotBtn.setTitle("绘函数", for: .normal)
-        plotBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(plotBtn)
         plotBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
         plotBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
-        plotBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        plotBtn.layer.cornerCurve = .continuous
-        plotBtn.widthAnchor.constraint(equalToConstant: 78).isActive = true
-        plotBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        plotBtn.accessibilityLabel = "绘制函数图像"
+        plotBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         plotBtn.addAction(UIAction { [weak self] _ in
             guard let expr = self?.exprField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !expr.isEmpty else { return }
             self?.onPlotRequested?(expr)
         }, for: .touchUpInside)
 
-        let btnRow = UIStackView(arrangedSubviews: [genBtn, plotBtn])
-        btnRow.spacing = 8
+        let insertTableBtn = UIButton(type: .system)
+        insertTableBtn.setTitle("插入表格", for: .normal)
+        SFDesignTokens.styleActionButton(insertTableBtn)
+        insertTableBtn.backgroundColor = SFDesignTokens.subtleFill
+        insertTableBtn.setTitleColor(.label, for: .normal)
+        insertTableBtn.accessibilityLabel = "插入取值表到画布"
+        insertTableBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        insertTableBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self, !self.lastRows.isEmpty else { return }
+            if let onInsertFormula = self.onInsertFormula {
+                let body = self.lastRows.prefix(20).map { "\($0.0) & \($0.1)" }.joined(separator: " \\\\ \\hline ")
+                let latex = "\\begin{array}{|c|c|} \\hline x & f(x) \\\\ \\hline \(body) \\\\ \\hline \\end{array}"
+                let h = max(120, CGFloat(min(20, self.lastRows.count) + 1) * 32 + 24)
+                onInsertFormula(SFFormulaItem(worldRect: CGRect(x: 120, y: 220, width: 320, height: h), latex: latex, fontSize: 24))
+            } else {
+                self.onInsertText?(self.lastSummary)
+            }
+        }, for: .touchUpInside)
+
+        let btnRow = SFAdaptiveActionStack(arrangedSubviews: [genBtn, plotBtn, insertTableBtn])
+        btnRow.minimumHorizontalWidth = 300
+        btnRow.spacing = 6
+        btnRow.distribution = .fillEqually
 
         tableView.isEditable = false
-        tableView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        tableView.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        tableView.adjustsFontForContentSizeCategory = true
+        tableView.accessibilityLabel = "取值表结果"
         SFDesignTokens.styleContentSurface(tableView)
         tableView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        tableView.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
 
         let root = UIStackView(arrangedSubviews: [exprField, rangeRow, btnRow, tableView])
         root.axis = .vertical
         root.spacing = 8
         root.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(root)
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(root)
+        addSubview(scroll)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: topAnchor),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor),
-            root.leadingAnchor.constraint(equalTo: leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor)
+            scroll.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            root.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            root.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            root.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            root.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
         generate()
     }
@@ -342,10 +418,13 @@ final class CalcTablePanelView: UIView {
               let end = Double(endField.text ?? ""),
               let step = Double(stepField.text ?? ""),
               step > 0, end >= start else {
+            lastRows.removeAll()
+            lastSummary = ""
             tableView.text = "请输入有效表达式与区间（终点 ≥ 起点，步长 > 0）"
             return
         }
         var lines = ["  x / n        |  f(x)", "---------------+----------------"]
+        var rows: [(String, String)] = []
         var x = start
         var count = 0
         while x <= end + step * 1e-6 && count < 100 {
@@ -357,11 +436,13 @@ final class CalcTablePanelView: UIView {
             case .success(let y): yStr = ScientificExpressionEvaluator.formatNumber(y)
             case .failure(let err): yStr = err.message
             }
+            rows.append((xStr, yStr))
             let paddedX = xStr.padding(toLength: 12, withPad: " ", startingAt: 0)
             lines.append("  \(paddedX) |  \(yStr)")
             x += step
             count += 1
         }
+        lastRows = rows
         lastSummary = lines.joined(separator: "\n")
         tableView.text = lastSummary
     }
@@ -383,8 +464,10 @@ final class CalcMatrixPanelView: UIView {
     private let gridAStack = UIStackView()
     private let gridBStack = UIStackView()
     private let resultView = UITextView()
+    private let insertBtn = UIButton(type: .system)
     private var fieldsA: [UITextField] = []
     private var fieldsB: [UITextField] = []
+    private var lastLatex: String?
     private var dim: Int { dimSeg.selectedSegmentIndex + 2 }
 
     override init(frame: CGRect) {
@@ -396,17 +479,33 @@ final class CalcMatrixPanelView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    @objc private func dismissKeyboard() { endEditing(true) }
+
+    private func makeDismissToolbar() -> UIToolbar {
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+        return bar
+    }
+
     private func setupUI() {
         dimSeg.selectedSegmentIndex = 0
+        dimSeg.accessibilityLabel = "矩阵维度"
         dimSeg.addAction(UIAction { [weak self] _ in self?.rebuildGrids() }, for: .valueChanged)
 
         scalarField.text = "2"
         scalarField.placeholder = "k"
+        scalarField.accessibilityLabel = "标量系数 k"
         SFDesignTokens.styleInput(scalarField)
         scalarField.keyboardType = .numbersAndPunctuation
         scalarField.textAlignment = .center
-        scalarField.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
-        scalarField.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        scalarField.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .medium))
+        scalarField.adjustsFontForContentSizeCategory = true
+        scalarField.inputAccessoryView = makeDismissToolbar()
+        scalarField.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
 
         let kRow = UIStackView(arrangedSubviews: [dimSeg, makeCaption("k="), scalarField])
         kRow.spacing = 6
@@ -414,29 +513,55 @@ final class CalcMatrixPanelView: UIView {
 
         let labelA = makeCaption("矩阵 A（支持分数如 1/2）")
         let labelB = makeCaption("矩阵 B（A+B / A−B / A×B）")
-        gridAStack.axis = .vertical; gridAStack.spacing = 3
-        gridBStack.axis = .vertical; gridBStack.spacing = 3
+        gridAStack.axis = .vertical; gridAStack.spacing = 4
+        gridBStack.axis = .vertical; gridBStack.spacing = 4
 
         let opRow1 = makeOpRow([("det", 0), ("rank", 1), ("RREF", 2), ("Aᵀ", 3)])
         let opRow2 = makeOpRow([("A⁻¹", 4), ("伴随", 5), ("kA", 6), ("A^k", 7)])
         let opRow3 = makeOpRow([("A+B", 8), ("A−B", 9), ("A×B", 10), ("tr", 11)])
 
         resultView.isEditable = false
-        resultView.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        resultView.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12.5, weight: .regular))
+        resultView.adjustsFontForContentSizeCategory = true
+        resultView.accessibilityLabel = "矩阵计算结果"
         SFDesignTokens.styleContentSurface(resultView)
         resultView.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         resultView.text = "支持 2×2 / 3×3 / 4×4 精确分数矩阵运算"
+        resultView.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
 
-        let root = UIStackView(arrangedSubviews: [kRow, labelA, gridAStack, labelB, gridBStack, opRow1, opRow2, opRow3, resultView])
+        insertBtn.setTitle("插入公式", for: .normal)
+        SFDesignTokens.styleActionButton(insertBtn)
+        insertBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
+        insertBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
+        insertBtn.accessibilityLabel = "将矩阵结果作为公式插入画布"
+        insertBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        insertBtn.isEnabled = false
+        insertBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self, let latex = self.lastLatex, !latex.isEmpty else { return }
+            let h = max(84, CGFloat(self.dim) * 34 + 28)
+            self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 220, width: 380, height: h), latex: latex, fontSize: 28))
+        }, for: .touchUpInside)
+
+        let root = UIStackView(arrangedSubviews: [kRow, labelA, gridAStack, labelB, gridBStack, opRow1, opRow2, opRow3, resultView, insertBtn])
         root.axis = .vertical
-        root.spacing = 5
+        root.spacing = 6
         root.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(root)
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(root)
+        addSubview(scroll)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: topAnchor),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor),
-            root.leadingAnchor.constraint(equalTo: leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor)
+            scroll.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            root.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            root.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            root.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            root.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
         rebuildGrids()
     }
@@ -444,7 +569,8 @@ final class CalcMatrixPanelView: UIView {
     private func makeCaption(_ text: String) -> UILabel {
         let l = UILabel()
         l.text = text
-        l.font = .systemFont(ofSize: 11, weight: .semibold)
+        l.font = .preferredFont(forTextStyle: .caption1)
+        l.adjustsFontForContentSizeCategory = true
         l.textColor = .secondaryLabel
         return l
     }
@@ -456,12 +582,10 @@ final class CalcMatrixPanelView: UIView {
         for (title, tag) in ops {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            SFDesignTokens.styleActionButton(b)
             b.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
             b.setTitleColor(SFDesignTokens.accent, for: .normal)
-            b.layer.cornerRadius = SFDesignTokens.cornerControl
-            b.layer.cornerCurve = .continuous
-            b.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             b.addAction(UIAction { [weak self] _ in self?.compute(op: tag) }, for: .touchUpInside)
             row.addArrangedSubview(b)
         }
@@ -475,11 +599,11 @@ final class CalcMatrixPanelView: UIView {
         fieldsB.removeAll()
         let n = dim
         for r in 0..<n {
-            let rowA = UIStackView(); rowA.spacing = 3; rowA.distribution = .fillEqually
-            let rowB = UIStackView(); rowB.spacing = 3; rowB.distribution = .fillEqually
+            let rowA = UIStackView(); rowA.spacing = 4; rowA.distribution = .fillEqually
+            let rowB = UIStackView(); rowB.spacing = 4; rowB.distribution = .fillEqually
             for c in 0..<n {
-                let fa = makeCell(defaultText: r == c ? "1" : "0")
-                let fb = makeCell(defaultText: r == c ? "2" : "0")
+                let fa = makeCell(defaultText: r == c ? "1" : "0", label: "矩阵 A 第\(r + 1)行第\(c + 1)列")
+                let fb = makeCell(defaultText: r == c ? "2" : "0", label: "矩阵 B 第\(r + 1)行第\(c + 1)列")
                 fieldsA.append(fa); rowA.addArrangedSubview(fa)
                 fieldsB.append(fb); rowB.addArrangedSubview(fb)
             }
@@ -488,15 +612,28 @@ final class CalcMatrixPanelView: UIView {
         }
     }
 
-    private func makeCell(defaultText: String) -> UITextField {
+    private func makeCell(defaultText: String, label: String) -> UITextField {
         let f = UITextField()
         f.text = defaultText
+        f.accessibilityLabel = label
         SFDesignTokens.styleInput(f)
         f.keyboardType = .numbersAndPunctuation
         f.textAlignment = .center
-        f.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
-        f.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        f.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12.5, weight: .medium))
+        f.adjustsFontForContentSizeCategory = true
+        f.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        f.inputAccessoryView = makeDismissToolbar()
         return f
+    }
+
+    private func matrixToLatex(_ m: SFExactMatrixEngine.Matrix) -> String {
+        let body = m.map { row in
+            row.map { q -> String in
+                if q.den == 1 { return "\(q.num)" }
+                return q.num < 0 ? "-\\frac{\(abs(q.num))}{\(q.den)}" : "\\frac{\(q.num)}{\(q.den)}"
+            }.joined(separator: " & ")
+        }.joined(separator: " \\\\ ")
+        return "\\begin{bmatrix} \(body) \\end{bmatrix}"
     }
 
     private func readMatrix(_ fields: [UITextField]) -> SFExactMatrixEngine.Matrix? {
@@ -516,6 +653,8 @@ final class CalcMatrixPanelView: UIView {
     private func compute(op: Int) {
         guard let a = readMatrix(fieldsA) else {
             resultView.text = "请输入完整的矩阵 A（支持整数/小数/分数如 1/2）"
+            lastLatex = nil
+            insertBtn.isEnabled = false
             return
         }
         let n = a.count
@@ -523,52 +662,92 @@ final class CalcMatrixPanelView: UIView {
         case 0:
             let d = SFExactMatrixEngine.determinant(a)
             resultView.text = "det(A) = \(d.description)\n≈ \(String(format: "%.6g", d.decimal))"
+            lastLatex = "\\det(A) = \(d.description)"
         case 1:
             let (_, rk) = SFExactMatrixEngine.rrefAndRank(a)
             resultView.text = "rank(A) = \(rk)"
+            lastLatex = "\\operatorname{rank}(A) = \(rk)"
         case 2:
             let (rref, rk) = SFExactMatrixEngine.rrefAndRank(a)
             resultView.text = "RREF(A) (rank=\(rk)):\n\(SFExactMatrixEngine.format(rref))"
+            lastLatex = "\\operatorname{RREF}(A) = \(matrixToLatex(rref))"
         case 3:
-            resultView.text = "Aᵀ =\n\(SFExactMatrixEngine.format(SFExactMatrixEngine.transpose(a)))"
+            let t = SFExactMatrixEngine.transpose(a)
+            resultView.text = "Aᵀ =\n\(SFExactMatrixEngine.format(t))"
+            lastLatex = "A^{\\mathsf{T}} = \(matrixToLatex(t))"
         case 4:
             guard let inv = SFExactMatrixEngine.inverse(a) else {
                 resultView.text = "det(A) = 0，矩阵不可逆"
+                lastLatex = nil
+                insertBtn.isEnabled = false
                 return
             }
             resultView.text = "A⁻¹ =\n\(SFExactMatrixEngine.format(inv))"
+            lastLatex = "A^{-1} = \(matrixToLatex(inv))"
         case 5:
             if let adj = SFExactMatrixEngine.adjugate(a) {
                 resultView.text = "adj(A) =\n\(SFExactMatrixEngine.format(adj))"
+                lastLatex = "\\operatorname{adj}(A) = \(matrixToLatex(adj))"
             } else {
                 resultView.text = "无法计算伴随矩阵"
+                lastLatex = nil
             }
         case 6:
             guard let k = SFRational.parse(scalarField.text ?? "") else {
                 resultView.text = "请输入有效的标量 k"
+                lastLatex = nil
+                insertBtn.isEnabled = false
                 return
             }
-            resultView.text = "\(k.description)·A =\n\(SFExactMatrixEngine.format(SFExactMatrixEngine.scalarMultiply(a, k: k)))"
+            let res = SFExactMatrixEngine.scalarMultiply(a, k: k)
+            resultView.text = "\(k.description)·A =\n\(SFExactMatrixEngine.format(res))"
+            lastLatex = "\(k.description)A = \(matrixToLatex(res))"
         case 7:
             guard let exp = Int((scalarField.text ?? "").trimmingCharacters(in: .whitespaces)),
                   let p = SFExactMatrixEngine.power(a, exp: exp) else {
                 resultView.text = "请输入 0–12 的整数幂 k"
+                lastLatex = nil
+                insertBtn.isEnabled = false
                 return
             }
             resultView.text = "A^\(exp) =\n\(SFExactMatrixEngine.format(p))"
+            lastLatex = "A^{\(exp)} = \(matrixToLatex(p))"
         case 8:
-            guard let b = readMatrix(fieldsB) else { resultView.text = "请输入完整的矩阵 B"; return }
-            resultView.text = "A + B =\n\(SFExactMatrixEngine.format(SFExactMatrixEngine.add(a, b)))"
+            guard let b = readMatrix(fieldsB) else {
+                resultView.text = "请输入完整的矩阵 B"
+                lastLatex = nil
+                insertBtn.isEnabled = false
+                return
+            }
+            let res = SFExactMatrixEngine.add(a, b)
+            resultView.text = "A + B =\n\(SFExactMatrixEngine.format(res))"
+            lastLatex = "A + B = \(matrixToLatex(res))"
         case 9:
-            guard let b = readMatrix(fieldsB) else { resultView.text = "请输入完整的矩阵 B"; return }
-            resultView.text = "A − B =\n\(SFExactMatrixEngine.format(SFExactMatrixEngine.subtract(a, b)))"
+            guard let b = readMatrix(fieldsB) else {
+                resultView.text = "请输入完整的矩阵 B"
+                lastLatex = nil
+                insertBtn.isEnabled = false
+                return
+            }
+            let res = SFExactMatrixEngine.subtract(a, b)
+            resultView.text = "A − B =\n\(SFExactMatrixEngine.format(res))"
+            lastLatex = "A - B = \(matrixToLatex(res))"
         case 10:
-            guard let b = readMatrix(fieldsB) else { resultView.text = "请输入完整的矩阵 B"; return }
-            resultView.text = "A × B =\n\(SFExactMatrixEngine.format(SFExactMatrixEngine.multiply(a, b)))"
+            guard let b = readMatrix(fieldsB) else {
+                resultView.text = "请输入完整的矩阵 B"
+                lastLatex = nil
+                insertBtn.isEnabled = false
+                return
+            }
+            let res = SFExactMatrixEngine.multiply(a, b)
+            resultView.text = "A × B =\n\(SFExactMatrixEngine.format(res))"
+            lastLatex = "A B = \(matrixToLatex(res))"
         default:
             let tr = (0..<n).reduce(SFRational.zero) { $0 + a[$1][$1] }
             resultView.text = "tr(A) = \(tr.description)"
+            lastLatex = "\\operatorname{tr}(A) = \(tr.description)"
         }
+        insertBtn.isEnabled = (lastLatex != nil)
     }
 }
 
@@ -594,9 +773,11 @@ final class CalcSpecialPanelView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    @objc private func dismissKeyboard() { endEditing(true) }
+
     private func setupUI() {
         opScroll.showsHorizontalScrollIndicator = false
-        opScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        opScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         opStack.spacing = 6
         opStack.translatesAutoresizingMaskIntoConstraints = false
         opScroll.addSubview(opStack)
@@ -612,66 +793,88 @@ final class CalcSpecialPanelView: UIView {
             let b = UIButton(type: .system)
             b.tag = i
             b.setTitle(op.name, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            b.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+            b.titleLabel?.adjustsFontForContentSizeCategory = true
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
-            SFDesignTokens.padButton(b, vertical: 4, horizontal: 10)
+            b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
             b.addAction(UIAction { [weak self] _ in self?.selectOp(at: i) }, for: .touchUpInside)
             opStack.addArrangedSubview(b)
         }
 
         SFDesignTokens.styleInput(inputField)
-        inputField.font = .monospacedSystemFont(ofSize: 13.5, weight: .medium)
+        inputField.accessibilityLabel = "专项计算参数"
+        inputField.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 13.5, weight: .medium))
+        inputField.adjustsFontForContentSizeCategory = true
         inputField.autocapitalizationType = .none
         inputField.autocorrectionType = .no
         inputField.clearButtonMode = .whileEditing
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+        inputField.inputAccessoryView = bar
 
-        hintLabel.font = .systemFont(ofSize: 11.5)
+        hintLabel.font = .preferredFont(forTextStyle: .caption1)
+        hintLabel.adjustsFontForContentSizeCategory = true
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 0
 
         let runBtn = UIButton(type: .system)
         runBtn.setTitle("计算", for: .normal)
-        runBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(runBtn)
         runBtn.backgroundColor = SFDesignTokens.primaryFill
         runBtn.setTitleColor(.white, for: .normal)
-        runBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        runBtn.layer.cornerCurve = .continuous
-        runBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        runBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         runBtn.addAction(UIAction { [weak self] _ in self?.execute() }, for: .touchUpInside)
 
         plotBtn.setTitle("绘回归直线", for: .normal)
-        plotBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(plotBtn)
         plotBtn.backgroundColor = SFDesignTokens.accentTeal.withAlphaComponent(0.16)
         plotBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
-        plotBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        plotBtn.layer.cornerCurve = .continuous
-        plotBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        plotBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         plotBtn.isHidden = true
         plotBtn.addAction(UIAction { [weak self] _ in
             guard let expr = self?.plottableExpr else { return }
             self?.onPlotRequested?(expr)
         }, for: .touchUpInside)
 
-        let btnRow = UIStackView(arrangedSubviews: [runBtn, plotBtn])
+        let btnRow = SFAdaptiveActionStack(arrangedSubviews: [runBtn, plotBtn])
+        btnRow.minimumHorizontalWidth = 260
         btnRow.spacing = 6
         btnRow.distribution = .fillEqually
 
         resultView.isEditable = false
-        resultView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        resultView.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        resultView.adjustsFontForContentSizeCategory = true
+        resultView.accessibilityLabel = "专项计算结果"
         SFDesignTokens.styleContentSurface(resultView)
         resultView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        resultView.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
 
         let root = UIStackView(arrangedSubviews: [opScroll, hintLabel, inputField, btnRow, resultView])
         root.axis = .vertical
         root.spacing = 7
         root.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(root)
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(root)
+        addSubview(scroll)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: topAnchor),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor),
-            root.leadingAnchor.constraint(equalTo: leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor)
+            scroll.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            root.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            root.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            root.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            root.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
 
         selectOp(at: 0)

@@ -49,20 +49,61 @@ public enum OnlineOcrClient {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: providerKey) }
     }
 
-    public static var baseURL: String {
-        get {
-            let v = UserDefaults.standard.string(forKey: baseURLKey) ?? ""
-            return v.isEmpty ? currentProvider.defaultBaseURL : v
+    public static func baseURL(for provider: SFOnlineOCRProvider) -> String {
+        let scopedKey = "\(baseURLKey).\(provider.rawValue)"
+        if let scoped = UserDefaults.standard.string(forKey: scopedKey), !scoped.isEmpty {
+            return scoped
         }
-        set { UserDefaults.standard.set(newValue, forKey: baseURLKey) }
+        // Migration fallback from legacy single-provider key
+        if provider == currentProvider, let legacy = UserDefaults.standard.string(forKey: baseURLKey), !legacy.isEmpty {
+            return legacy
+        }
+        return provider.defaultBaseURL
+    }
+
+    public static func setBaseURL(_ value: String, for provider: SFOnlineOCRProvider) {
+        let normalized = normalizeBaseURL(value)
+        UserDefaults.standard.set(normalized, forKey: "\(baseURLKey).\(provider.rawValue)")
+        if provider == currentProvider {
+            UserDefaults.standard.set(normalized, forKey: baseURLKey)
+        }
+    }
+
+    public static func model(for provider: SFOnlineOCRProvider) -> String {
+        let scopedKey = "\(modelKey).\(provider.rawValue)"
+        if let scoped = UserDefaults.standard.string(forKey: scopedKey), !scoped.isEmpty {
+            return scoped
+        }
+        if provider == currentProvider, let legacy = UserDefaults.standard.string(forKey: modelKey), !legacy.isEmpty {
+            return legacy
+        }
+        return provider.defaultModel
+    }
+
+    public static func setModel(_ value: String, for provider: SFOnlineOCRProvider) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(trimmed, forKey: "\(modelKey).\(provider.rawValue)")
+        if provider == currentProvider {
+            UserDefaults.standard.set(trimmed, forKey: modelKey)
+        }
+    }
+
+    public static var baseURL: String {
+        get { baseURL(for: currentProvider) }
+        set { setBaseURL(newValue, for: currentProvider) }
     }
 
     public static var model: String {
-        get {
-            let v = UserDefaults.standard.string(forKey: modelKey) ?? ""
-            return v.isEmpty ? currentProvider.defaultModel : v
+        get { model(for: currentProvider) }
+        set { setModel(newValue, for: currentProvider) }
+    }
+
+    static func normalizeBaseURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") {
+            s.removeLast()
         }
-        set { UserDefaults.standard.set(newValue, forKey: modelKey) }
+        return s
     }
 
     public static func keychainKey(for provider: SFOnlineOCRProvider) -> String {
@@ -74,14 +115,20 @@ public enum OnlineOcrClient {
         guard let apiKey = KeychainStore.read(key: keychainKey(for: provider)), !apiKey.isEmpty else {
             throw NSError(domain: "OnlineOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先在「在线 OCR 设置」中填写 \(provider.displayName) 的 API Key"])
         }
-        let rawBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBase = normalizeBaseURL(baseURL(for: provider))
         guard let base = URL(string: rawBase), base.scheme?.lowercased() == "https", base.host != nil else {
             throw NSError(domain: "OnlineOCR", code: 2, userInfo: [NSLocalizedDescriptionKey: "在线 OCR 地址必须为有效 HTTPS URL"])
         }
         let endpointPath = provider == .gemini ? "v1beta/openai/chat/completions" : "chat/completions"
-        let endpoint = rawBase.hasSuffix("/chat/completions")
-            ? base
-            : base.appendingPathComponent(endpointPath)
+        let lowerPath = base.path.lowercased()
+        let endpoint: URL
+        if lowerPath.hasSuffix("/chat/completions") {
+            endpoint = base
+        } else if provider == .gemini && lowerPath.hasSuffix("/v1beta/openai") {
+            endpoint = base.appendingPathComponent("chat/completions")
+        } else {
+            endpoint = base.appendingPathComponent(endpointPath)
+        }
         guard let jpeg = image.jpegData(compressionQuality: 0.85) else {
             throw NSError(domain: "OnlineOCR", code: 3, userInfo: [NSLocalizedDescriptionKey: "图片编码失败"])
         }
@@ -133,25 +180,40 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         title = "在线 OCR 回退设置"
         SFDesignTokens.styleForm(view)
 
+        let toolbar = UIToolbar()
+        toolbar.sizeToFit()
+        toolbar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+
         let cur = OnlineOcrClient.currentProvider
         providerSeg.selectedSegmentIndex = SFOnlineOCRProvider.allCases.firstIndex(of: cur) ?? 1
+        providerSeg.accessibilityLabel = "在线 OCR 服务商"
         providerSeg.addAction(UIAction { [weak self] _ in self?.applyDefaultsForSelection() }, for: .valueChanged)
 
         SFDesignTokens.styleInput(urlField)
         urlField.autocapitalizationType = .none
         urlField.keyboardType = .URL
-        urlField.text = OnlineOcrClient.baseURL
+        urlField.accessibilityLabel = "API Base URL"
+        urlField.inputAccessoryView = toolbar
+        urlField.text = OnlineOcrClient.baseURL(for: cur)
 
         SFDesignTokens.styleInput(modelField)
         modelField.autocapitalizationType = .none
-        modelField.text = OnlineOcrClient.model
+        modelField.accessibilityLabel = "视觉模型名称"
+        modelField.inputAccessoryView = toolbar
+        modelField.text = OnlineOcrClient.model(for: cur)
 
         SFDesignTokens.styleInput(keyField)
         keyField.placeholder = "API Key（加密存入 Keychain）"
+        keyField.accessibilityLabel = "API Key"
         keyField.isSecureTextEntry = true
+        keyField.inputAccessoryView = toolbar
         keyField.text = KeychainStore.read(key: OnlineOcrClient.keychainKey(for: cur))
 
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         statusLabel.text = "支持 DeepSeek / Gemini / 豆包 / 自定义 HTTPS OpenAI 兼容端点。仅在点击「在线识别」时上传当前裁切图。"
@@ -174,13 +236,26 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        view.addSubview(scroll)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -18),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -36)
         ])
     }
+
+    @objc private func dismissKeyboard() { view.endEditing(true) }
 
     private func selectedProvider() -> SFOnlineOCRProvider {
         SFOnlineOCRProvider.allCases[max(0, min(SFOnlineOCRProvider.allCases.count - 1, providerSeg.selectedSegmentIndex))]
@@ -188,16 +263,26 @@ public final class OnlineOcrSettingsViewController: UIViewController {
 
     private func applyDefaultsForSelection() {
         let p = selectedProvider()
-        urlField.text = p.defaultBaseURL
-        modelField.text = p.defaultModel
+        urlField.text = OnlineOcrClient.baseURL(for: p)
+        modelField.text = OnlineOcrClient.model(for: p)
         keyField.text = KeychainStore.read(key: OnlineOcrClient.keychainKey(for: p))
     }
 
     private func save() {
         let p = selectedProvider()
+        let normalizedURL = OnlineOcrClient.normalizeBaseURL(urlField.text ?? "")
+        guard let url = URL(string: normalizedURL),
+              url.scheme?.lowercased() == "https",
+              url.host != nil,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+            statusLabel.textColor = .systemRed
+            statusLabel.text = "请输入有效的 HTTPS Base URL（不含用户名/密码/查询参数）。"
+            return
+        }
+        statusLabel.textColor = .secondaryLabel
         OnlineOcrClient.currentProvider = p
-        OnlineOcrClient.baseURL = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        OnlineOcrClient.model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        OnlineOcrClient.setBaseURL(normalizedURL, for: p)
+        OnlineOcrClient.setModel(modelField.text ?? "", for: p)
         let key = keyField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !key.isEmpty {
             KeychainStore.save(key: OnlineOcrClient.keychainKey(for: p), value: key)

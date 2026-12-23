@@ -302,6 +302,8 @@ public final class MarkdownBlockStackView: UIView {
     public var onInsertFormula: ((String) -> Void)?
 
     private let stack = UIStackView()
+    private var separatorBorderViews: [UIView] = []
+    private var accentBorderViews: [UIView] = []
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -321,7 +323,17 @@ public final class MarkdownBlockStackView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        let sep = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        let acc = SFDesignTokens.accent.resolvedColor(with: traitCollection).withAlphaComponent(0.25).cgColor
+        for v in separatorBorderViews { v.layer.borderColor = sep }
+        for v in accentBorderViews { v.layer.borderColor = acc }
+    }
+
     public func render(markdown: String) {
+        separatorBorderViews.removeAll()
+        accentBorderViews.removeAll()
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let blocks = SFMarkdownParser.parseBlocks(markdown)
         if blocks.isEmpty {
@@ -401,7 +413,8 @@ public final class MarkdownBlockStackView: UIView {
             box.backgroundColor = .tertiarySystemBackground
             box.layer.cornerRadius = 10
             box.layer.borderWidth = 0.5
-            box.layer.borderColor = UIColor.separator.cgColor
+            box.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+            separatorBorderViews.append(box)
             let header = UILabel()
             header.text = language.isEmpty ? "代码" : language
             header.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -429,18 +442,22 @@ public final class MarkdownBlockStackView: UIView {
             box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.07)
             box.layer.cornerRadius = 10
             box.layer.borderWidth = 0.5
-            box.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.25).cgColor
+            box.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).withAlphaComponent(0.25).cgColor
+            accentBorderViews.append(box)
 
             let formula = UILabel()
             formula.text = latex
             formula.numberOfLines = 0
             formula.textAlignment = .center
-            formula.font = .monospacedSystemFont(ofSize: 13.5, weight: .medium)
+            formula.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13.5, weight: .medium))
+            formula.adjustsFontForContentSizeCategory = true
             formula.textColor = .label
 
             let copyBtn = UIButton(type: .system)
             copyBtn.setTitle("复制 LaTeX", for: .normal)
-            copyBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            SFDesignTokens.styleActionButton(copyBtn)
+            copyBtn.accessibilityLabel = "复制公式 LaTeX"
+            copyBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             copyBtn.addAction(UIAction { [weak self] _ in
                 UIPasteboard.general.string = latex
                 self?.onCopyLatex?(latex)
@@ -450,7 +467,9 @@ public final class MarkdownBlockStackView: UIView {
             if onInsertFormula != nil {
                 let insertBtn = UIButton(type: .system)
                 insertBtn.setTitle("插入公式", for: .normal)
-                insertBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+                SFDesignTokens.styleActionButton(insertBtn)
+                insertBtn.accessibilityLabel = "插入公式到画布"
+                insertBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 insertBtn.addAction(UIAction { [weak self] _ in
                     self?.onInsertFormula?(latex)
                 }, for: .touchUpInside)
@@ -555,9 +574,31 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
         onFallbackNeeded?()
     }
 
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        onFallbackNeeded?()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle,
+           ready, let md = pendingMarkdown {
+            pushBlocks(md)
+        }
+    }
+
+    private func resolvedHex(_ color: UIColor) -> String {
+        let resolved = color.resolvedColor(with: traitCollection)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard resolved.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            return traitCollection.userInterfaceStyle == .dark ? "#61dbda" : "#046e78"
+        }
+        return String(format: "#%02x%02x%02x", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+    }
+
     private func pushBlocks(_ markdown: String) {
         let blocks = SFMarkdownParser.parseBlocks(markdown)
         let isDark = traitCollection.userInterfaceStyle == .dark
+        let accentHex = resolvedHex(SFDesignTokens.accent)
         let payloadBlocks: [[String: Any]] = blocks.map { block in
             switch block {
             case .heading(let level, let text):
@@ -576,7 +617,7 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
                 return ["t": "hr"]
             }
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: ["dark": isDark, "blocks": payloadBlocks]),
+        guard let data = try? JSONSerialization.data(withJSONObject: ["dark": isDark, "accent": accentHex, "blocks": payloadBlocks]),
               let json = String(data: data, encoding: .utf8) else {
             onFallbackNeeded?()
             return
@@ -589,7 +630,7 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
           var sub = dark ? '#cbd5e1' : '#475569';
           var card = dark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.045)';
           var border = dark ? 'rgba(148,163,184,0.28)' : 'rgba(15,23,42,0.10)';
-          var accent = dark ? '#60a5fa' : '#2563eb';
+          var accent = payload.accent || (dark ? '#61dbda' : '#046e78');
           document.documentElement.style.cssText = 'margin:0;padding:0;background:transparent;';
           document.body.style.cssText = 'margin:0;padding:12px;background:transparent;color:' + fg + ';font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:15px;line-height:1.58;overflow:auto;';
           document.body.innerHTML = '';

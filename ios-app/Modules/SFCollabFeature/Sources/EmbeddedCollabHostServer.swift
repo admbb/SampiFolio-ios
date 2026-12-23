@@ -34,8 +34,9 @@ public final class EmbeddedCollabHostServer {
 
     public private(set) var isRunning = false
     public private(set) var info: HostInfo?
+    public private(set) var hostSecret: String = ""
     public var allowEdits: Bool {
-        get { allowEditsState }
+        get { queue.sync { allowEditsState } }
         set {
             queue.async { [weak self] in
                 guard let self = self else { return }
@@ -64,6 +65,7 @@ public final class EmbeddedCollabHostServer {
             guard let self = self, !self.isRunning else { return }
             let code = Self.generateSixDigitCode()
             self.roomCode = code
+            self.hostSecret = Self.generateHostSecret()
             self.hostMemberAssigned = false
 
             let wsOptions = NWProtocolWebSocket.Options()
@@ -132,6 +134,7 @@ public final class EmbeddedCollabHostServer {
         isRunning = false
         info = nil
         roomCode = ""
+        hostSecret = ""
         hostMemberAssigned = false
         listener?.cancel()
         listener = nil
@@ -207,16 +210,25 @@ public final class EmbeddedCollabHostServer {
         switch type {
         case "join":
             let requestedRoom = (obj["room"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard requestedRoom.isEmpty || requestedRoom == roomCode else {
-                sendJSON(["type": "error", "message": "房间码不匹配"], to: sender)
-                return
+            let isLoopback = Self.isLoopbackEndpoint(sender.connection.endpoint)
+            let providedSecret = (obj["hostSecret"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isLoopback {
+                guard requestedRoom.isEmpty || requestedRoom == roomCode || (!hostSecret.isEmpty && providedSecret == hostSecret) else {
+                    sendJSON(["type": "error", "message": "房间码不匹配"], to: sender)
+                    return
+                }
+            } else {
+                guard !roomCode.isEmpty, !requestedRoom.isEmpty, requestedRoom == roomCode else {
+                    sendJSON(["type": "error", "message": "房间码不匹配或不能为空"], to: sender)
+                    return
+                }
             }
             let rawID = (obj["id"] as? String) ?? UUID().uuidString
             let safeID = Self.sanitizeIdentifier(rawID) ?? UUID().uuidString
             let safeName = String(((obj["name"] as? String) ?? "Guest").prefix(48))
             sender.memberID = safeID
             sender.name = safeName
-            if !hostMemberAssigned {
+            if isLoopback && !hostMemberAssigned && (providedSecret == nil || (!hostSecret.isEmpty && providedSecret == hostSecret)) {
                 sender.isHost = true
                 hostMemberAssigned = true
             }
@@ -312,6 +324,18 @@ public final class EmbeddedCollabHostServer {
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         let value = bytes.reduce(0 as UInt32) { ($0 << 8) | UInt32($1) }
         return String(format: "%06d", value % 1_000_000)
+    }
+
+    private static func generateHostSecret() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func isLoopbackEndpoint(_ endpoint: NWEndpoint) -> Bool {
+        guard case let .hostPort(host, _) = endpoint else { return false }
+        let raw = "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
+        return raw == "127.0.0.1" || raw == "::1" || raw == "::ffff:127.0.0.1" || raw == "localhost"
     }
 
     private static func sanitizeIdentifier(_ raw: String) -> String? {

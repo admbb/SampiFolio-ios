@@ -148,6 +148,19 @@
   10. **资源中心 + 协作视口跟随/资产同步 + WebDAV 内容寻址归档**：新增 `ResourceCenterViewController.swift`（9 分类 + 笔记收藏夹 + 最近视频）；`RoomSync.swift` 新增 `viewport_sync`（60ms 节流广播/接收）与 `room_asset`（哈希去重）；`WALNotebookStore.swift` 新增 `uploadContentAddressedBackup`（`blobs/<sha256>` + `manifest.json`）与 `downloadVerifiedBlob`（`project.yml` 为 `SFStorage` 补充 `CryptoKit.framework`）。
 - 本地校验：Rust `fmt`/`clippy`/`test`（**57/57** 通过）、SF Symbols（63/63 命中清单与 XCTest）、零 SwiftUI（0 命中）、28 个改动 Swift 文件括号配平全通过、`check-agent-docs.ps1` 通过（`AGENTS.md=17` 行、45 文件、96 链接）。未执行 `xcodebuild` / Metal / 真机验收，待用户指令「提交 / 推送」后交由 GitHub Actions `macos-15` 构建验收。
 
+## 2026-12-23 — 全项目多 Agent 深度审计、Liquid Glass 统一与 P0/P1/P2 全量修复
+- **基线**：`63d779e`（`51363985657` `macos-26` 全绿，已下载并逐张检查真实 iPad Pro 13-inch M5 模拟器合成截图与 18 张预览）。
+- **设计系统与 UI 统一（以 `AppSettingsViewController` 为基准）**：
+  - 新增 `SFGlassComponents.swift`（`SFGlassMaterialView` 全链路响应「降低透明度」、`SFGlassComponents.{card,row,toggle,navigation,section,separator,action,escapeKeyCommand}`）及 `SFDesignTokens.makeGlassContainer(spacing:)`；修复 `SFGlassPanelView` 在 `Reduce Transparency` 下改设 `contentView.backgroundColor`。
+  - `SFGlassDialog` 动作列表升级为分组分割卡片，优化取消/默认/破坏性按钮对比度。
+  - `InsertHubViewController` 升级为分组卡片与图标化标题（`文本注释` 改用 `doc.text` 替代中文块 `textformat`）；`MoreHubViewController` 补齐分组标题图标、收敛柔和配色并合并卡片以改善右侧底部裁切。
+  - 修复 `BookshelfDrawerView` 深色模式白字浅青按钮对比度、`MovableToolDockView` 工具气泡关闭回调与直达几何子菜单、`ClassroomOverlays` 可滚动套索操作条与 44pt 缩放手柄、`WorkspaceChromeBars` 原生玻璃触发钮与 44pt 热区、`WorkspaceViewController` `timerPill`/`sidePanel` 避让与键盘避让、分屏笔刷与仅 Pencil 同步、快捷菜单持久化、矮窗口自动收起轮盘、Escape 关闭叠加层、`beginBackgroundTask` 同步注册与 Keychain 回退。
+  - 扩充 `ci.yml` 与 `WorkspaceAppearanceTests.testVisibleGlassPanels()` 同步采集 `Delete-light`、`Insert-light`、`More-dark`、`Settings-dark` 4 张合成截图。
+- **Rust 内核（67/67 单测 + `clippy -D warnings`）**：重复截断 WAL 恢复唯一备份、启动/刷盘清理残留 `.compact-tmp`、`sf_wal_merge_bytes` 原子提交、`sf_engine_prepare_next_bake` 接入 `spatial_index`、Hold-to-Snap 保留荧光笔宽度与三角形尖角、Layer A 断开处消除幽灵三角、NaN/Inf 压感防护、迭代 RDP、`undo_stack` 512 上限、虚线手绘按世界弧长切分、pending bake TTL 放宽至 10s。
+- **Metal 3 / InkCanvas / OCR**：修复 `FineRasterAA.metal` 密集溢出 O(N²) 卡死、`renderOffscreenPageImageAsync` 底纸缩放错位、离屏公式渲染 `onReady: nil` 空白、`FormulaAtlasBridge.clear()` 取消在途 `WKWebView`、`ComputeBakeScheduler` 失效后不再回调、`PDFTileRasterizer` 复用 1 MiB 缓冲；Apple Pencil 抢占手指笔画、切工具取消在途笔画、真实悬停方位角；修复 `Pix2TextMFR15Engine.deinit` C 会话泄漏、`Pix2TextORTBridge.c` 空指针与 `use_cache_branch` 分支、`FormulaModelStore` 下载/删除竞态与 `.part` 校验保留、`UniMERNetProcessor` BOM/JSON/`.part`/YAML 解析与 LaTeX 清洗边界、`OnlineOcrSettingsViewController` 滚动/键盘/HTTPS 校验。
+- **业务模块与存储/网络/生命周期**：修复科学计算器 `1e-08` 词法、计算器全页签滚动与矩阵/取值表插入、协作 Bonjour 主机解析与开房房号/防劫持/`allowEdits` 竞态、扫码 `deinit` 与旋转、AI 多阶段草稿保护/模型持久化/KaTeX 失败与深浅色重绘、GeoGebra `ready` 命令队列、视频浮窗玻璃与播放结束/错误态、网页导航限制、WebDAV 按 endpoint+notebook 去重与流式 SHA-256/`fromFile:` 上传与 `XMLParser`、`NotebookLibraryStore` 损坏 `catalog.json` 保护、`Info.plist` `NSPhotoLibraryAddUsageDescription`、`PresentationSceneDelegate` 尊重导出挂起与定时器清理、`MemoryBudgetCoordinator` 结合 `os_proc_available_memory()`、`RoomSync` 状态清理与资产 SHA-256 校验、`CollabTrustDelegate` 自签名钉扎、`SFLatexSanitizer` 静态正则与外层定界符保护、`KaTeXFontLoader` 线程安全。
+- **本地门禁**：零 SwiftUI、`check-agent-docs.ps1` 通过、SF Symbols 68/68 对齐清单与测试、Rust `fmt`/`clippy`/`test`（67/67）通过；待推送双仓库并在 GitHub Actions `macos-26` 上完成编译、XCTest、合成截图复审与 `.ipa` 下载（真机 M1 iPad 验收项另行标注）。
+
 
 
 

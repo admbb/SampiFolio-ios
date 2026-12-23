@@ -222,10 +222,26 @@ pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
 
     let (mut px, mut py, mut pp, mut pt) = (0i64, 0i64, 0i64, 0i64);
     for p in &stroke.points {
-        let qx = (p.x * 100.0).round() as i64;
-        let qy = (p.y * 100.0).round() as i64;
-        let qp = (p.pressure * 1000.0).round() as i64;
-        let qt = (p.tilt * 1000.0).round() as i64;
+        let qx = if p.x.is_finite() {
+            (p.x * 100.0).round() as i64
+        } else {
+            0
+        };
+        let qy = if p.y.is_finite() {
+            (p.y * 100.0).round() as i64
+        } else {
+            0
+        };
+        let qp = if p.pressure.is_finite() {
+            (p.pressure * 1000.0).round().clamp(0.0, 1000.0) as i64
+        } else {
+            500
+        };
+        let qt = if p.tilt.is_finite() {
+            (p.tilt * 1000.0).round().clamp(-6284.0, 6284.0) as i64
+        } else {
+            0
+        };
         write_varint_u64(zigzag_encode(qx - px), &mut out);
         write_varint_u64(zigzag_encode(qy - py), &mut out);
         write_varint_u64(zigzag_encode(qp - pp), &mut out);
@@ -482,5 +498,34 @@ mod radius_tests {
         assert!(decode_stroke_payload(&raw).is_err());
         raw.extend_from_slice(&f32::NAN.to_le_bytes());
         assert!(decode_stroke_payload(&raw).is_err());
+    }
+
+    #[test]
+    fn pressure_quantization_clamps_nan_and_out_of_range() {
+        let stroke = InkStroke {
+            id: "nan".into(),
+            tool: ToolType::Pen,
+            color_argb: 0xff000000,
+            width: 3.0,
+            alpha: 255,
+            points: vec![
+                StrokePoint::new(1.0, 2.0, f32::NAN, f32::NAN),
+                StrokePoint::new(3.0, 4.0, -2.0, 99.0),
+                StrokePoint::new(5.0, 6.0, 4.0, -99.0),
+            ],
+            nib_style: PenNibStyle::Fountain,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 0,
+            version_nonce: 0,
+            is_deleted: false,
+            layer_id: 0,
+        };
+        let encoded = encode_stroke_payload(&stroke, 0);
+        let (_, decoded) = decode_stroke_payload(&encoded).unwrap();
+        assert!((decoded.points[0].pressure - 0.5).abs() < 1e-3);
+        assert!((decoded.points[1].pressure - 0.0).abs() < 1e-3);
+        assert!((decoded.points[2].pressure - 1.0).abs() < 1e-3);
     }
 }

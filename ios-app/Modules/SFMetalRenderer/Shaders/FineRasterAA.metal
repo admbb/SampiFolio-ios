@@ -8,6 +8,8 @@
 using namespace metal;
 
 constant uint MAX_SEGS_PER_SUBTILE = 64u;
+constant uint MAX_OVERFLOW_SCAN = 4096u;
+constant uint MAX_OVERFLOW_STYLES = 8u;
 
 static inline float hash_grain(float2 p) {
     p = fract(p * float2(127.1, 311.7));
@@ -49,6 +51,36 @@ static inline float segment_or_shape_distance(float2 p, SFShaderFlatSegment seg)
     return (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) ? -distance : distance;
 }
 
+static inline bool segment_aabb_reject(float2 p, SFShaderFlatSegment seg) {
+    float pad = max(max(seg.r0, seg.r1), 0.0) + 0.5;
+    float2 lo = min(float2(seg.a), float2(seg.b)) - pad;
+    float2 hi = max(float2(seg.a), float2(seg.b)) + pad;
+    return p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y;
+}
+
+static inline float4 composite_coverage(
+    float4 accum,
+    SFShaderStyleRecord st,
+    uint flags,
+    float aa_cov,
+    float2 px,
+    constant SFGpuComputeConfig &cfg
+) {
+    float4 st_color = float4(st.color);
+    float src_a = st_color.a * aa_cov;
+    if ((flags & SF_SHADER_FLAG_PENCIL_GRAIN) != 0u) {
+        float2 world_px = float2(cfg.tile_world_origin) + px / cfg.lod_scale;
+        float g = hash_grain(floor(world_px * 0.75));
+        src_a *= mix(0.6, 1.05, g);
+    }
+    if ((flags & SF_SHADER_FLAG_HIGHLIGHTER) != 0u) {
+        src_a *= 0.45;
+    }
+    float3 src_rgb = st_color.rgb * src_a;
+    // Porter-Duff SrcOver in premultiplied space.
+    return float4(src_rgb + accum.rgb * (1.0 - src_a), src_a + accum.a * (1.0 - src_a));
+}
+
 kernel void fine_raster_aa_cs(
     const device SFShaderFlatSegment *flat_segments [[buffer(0)]],
     const device SFShaderStyleRecord *styles [[buffer(1)]],
@@ -65,8 +97,9 @@ kernel void fine_raster_aa_cs(
     }
 
     uint bin = tgid.y * SF_SHADER_SUBTILES_AXIS + tgid.x;
-    bool overflow = subtile_counts[bin] > MAX_SEGS_PER_SUBTILE;
-    uint count = overflow ? min(*flat_count_ptr, cfg.max_flat_segments) : subtile_counts[bin];
+    uint bin_count = subtile_counts[bin];
+    bool overflow = bin_count > MAX_SEGS_PER_SUBTILE;
+    uint count = overflow ? min(min(*flat_count_ptr, cfg.max_flat_segments), MAX_OVERFLOW_SCAN) : bin_count;
     uint base_offset = bin * MAX_SEGS_PER_SUBTILE;
 
     float2 px = float2(gid) + float2(0.5);
@@ -75,54 +108,100 @@ kernel void fine_raster_aa_cs(
 
     // Two-pass blend: paper rules underneath (pass 0), strokes/ink above (pass 1).
     for (uint pass = 0u; pass < 2u; ++pass) {
-        for (uint i = 0u; i < count; ++i) {
-            uint seg_idx = overflow ? i : subtile_indices[base_offset + i];
-            SFShaderFlatSegment seg = flat_segments[seg_idx];
-            if (seg.r0 <= 0.0 && seg.r1 <= 0.0) { continue; }
-            bool is_paper = (seg.flags & SF_SHADER_FLAG_PAPER_RULE) != 0u;
-            if ((pass == 0u && !is_paper) || (pass == 1u && is_paper)) {
-                continue;
-            }
+        if (overflow) {
+            // Bounded O(N) path for dense overflowing subtiles (no nested O(N^2) scan)
+            // so Metal GPU watchdog cannot kill the command buffer.
+            uint seen_styles[MAX_OVERFLOW_STYLES];
+            uint seen_flags[MAX_OVERFLOW_STYLES];
+            float seen_cov[MAX_OVERFLOW_STYLES];
+            uint seen_count = 0u;
 
-            float d = segment_or_shape_distance(px, seg);
-            if (d >= 0.5) {
-                continue;
-            }
+            for (uint i = 0u; i < count; ++i) {
+                SFShaderFlatSegment seg = flat_segments[i];
+                if (seg.r0 <= 0.0 && seg.r1 <= 0.0) { continue; }
+                bool is_paper = (seg.flags & SF_SHADER_FLAG_PAPER_RULE) != 0u;
+                if ((pass == 0u && !is_paper) || (pass == 1u && is_paper)) {
+                    continue;
+                }
+                if (segment_aabb_reject(px, seg)) {
+                    continue;
+                }
+                float d = segment_or_shape_distance(px, seg);
+                if (d >= 0.5) {
+                    continue;
+                }
+                float aa_cov = clamp(0.5 - d, 0.0, 1.0);
 
-            // Segments of one stroke share a style index. Composite their union once,
-            // preventing alpha buildup at joins and self-intersections.
-            bool alreadyCovered = false;
-            for (uint j = 0u; j < i; ++j) {
-                uint other_idx = overflow ? j : subtile_indices[base_offset + j];
-                SFShaderFlatSegment other = flat_segments[other_idx];
-                if (other.style_index != seg.style_index || (other.r0 <= 0.0 && other.r1 <= 0.0)) continue;
-                float other_d = segment_or_shape_distance(px, other);
-                if (other_d < 0.5) { alreadyCovered = true; break; }
+                bool merged = false;
+                for (uint k = 0u; k < seen_count; ++k) {
+                    if (seen_styles[k] == seg.style_index) {
+                        seen_cov[k] = max(seen_cov[k], aa_cov);
+                        merged = true;
+                        break;
+                    }
+                }
+                if (!merged) {
+                    if (seen_count == MAX_OVERFLOW_STYLES) {
+                        for (uint k = 0u; k < seen_count; ++k) {
+                            accum = composite_coverage(accum, styles[seen_styles[k]], seen_flags[k], seen_cov[k], px, cfg);
+                        }
+                        seen_count = 0u;
+                    }
+                    seen_styles[seen_count] = seg.style_index;
+                    seen_flags[seen_count] = seg.flags;
+                    seen_cov[seen_count] = aa_cov;
+                    seen_count += 1u;
+                }
             }
-            if (alreadyCovered) continue;
-            float aa_cov = clamp(0.5 - d, 0.0, 1.0);
-            for (uint j = i + 1u; j < count; ++j) {
-                uint other_idx = overflow ? j : subtile_indices[base_offset + j];
-                SFShaderFlatSegment other = flat_segments[other_idx];
-                if (other.style_index != seg.style_index || (other.r0 <= 0.0 && other.r1 <= 0.0)) continue;
-                float other_d = segment_or_shape_distance(px, other);
-                aa_cov = max(aa_cov, clamp(0.5 - other_d, 0.0, 1.0));
+            for (uint k = 0u; k < seen_count; ++k) {
+                accum = composite_coverage(accum, styles[seen_styles[k]], seen_flags[k], seen_cov[k], px, cfg);
             }
-            SFShaderStyleRecord st = styles[seg.style_index];
-            float4 st_color = float4(st.color);
-            float src_a = st_color.a * aa_cov;
-            if ((seg.flags & SF_SHADER_FLAG_PENCIL_GRAIN) != 0u) {
-                float2 world_px = float2(cfg.tile_world_origin) + px / cfg.lod_scale;
-                float g = hash_grain(floor(world_px * 0.75));
-                src_a *= mix(0.6, 1.05, g);
-            }
-            if ((seg.flags & SF_SHADER_FLAG_HIGHLIGHTER) != 0u) {
-                src_a *= 0.45;
-            }
+        } else {
+            // Exact union anti-aliasing for normal (<= 64 segments) subtiles.
+            for (uint i = 0u; i < count; ++i) {
+                uint seg_idx = subtile_indices[base_offset + i];
+                SFShaderFlatSegment seg = flat_segments[seg_idx];
+                if (seg.r0 <= 0.0 && seg.r1 <= 0.0) { continue; }
+                bool is_paper = (seg.flags & SF_SHADER_FLAG_PAPER_RULE) != 0u;
+                if ((pass == 0u && !is_paper) || (pass == 1u && is_paper)) {
+                    continue;
+                }
+                if (segment_aabb_reject(px, seg)) {
+                    continue;
+                }
 
-            float3 src_rgb = st_color.rgb * src_a;
-            // Porter-Duff SrcOver in premultiplied space.
-            accum = float4(src_rgb + accum.rgb * (1.0 - src_a), src_a + accum.a * (1.0 - src_a));
+                float d = segment_or_shape_distance(px, seg);
+                if (d >= 0.5) {
+                    continue;
+                }
+
+                // Segments of one stroke share a style index. Composite their union once,
+                // preventing alpha buildup at joins and self-intersections.
+                bool alreadyCovered = false;
+                for (uint j = 0u; j < i; ++j) {
+                    uint other_idx = subtile_indices[base_offset + j];
+                    SFShaderFlatSegment other = flat_segments[other_idx];
+                    if (other.style_index != seg.style_index || (other.r0 <= 0.0 && other.r1 <= 0.0)) continue;
+                    bool other_is_paper = (other.flags & SF_SHADER_FLAG_PAPER_RULE) != 0u;
+                    if (other_is_paper != is_paper) continue;
+                    if (segment_aabb_reject(px, other)) continue;
+                    float other_d = segment_or_shape_distance(px, other);
+                    if (other_d < 0.5) { alreadyCovered = true; break; }
+                }
+                if (alreadyCovered) continue;
+                float aa_cov = clamp(0.5 - d, 0.0, 1.0);
+                for (uint j = i + 1u; j < count; ++j) {
+                    uint other_idx = subtile_indices[base_offset + j];
+                    SFShaderFlatSegment other = flat_segments[other_idx];
+                    if (other.style_index != seg.style_index || (other.r0 <= 0.0 && other.r1 <= 0.0)) continue;
+                    bool other_is_paper = (other.flags & SF_SHADER_FLAG_PAPER_RULE) != 0u;
+                    if (other_is_paper != is_paper) continue;
+                    if (segment_aabb_reject(px, other)) continue;
+                    float other_d = segment_or_shape_distance(px, other);
+                    aa_cov = max(aa_cov, clamp(0.5 - other_d, 0.0, 1.0));
+                }
+                accum = composite_coverage(accum, styles[seg.style_index], seg.flags, aa_cov, px, cfg);
+            }
         }
     }
 

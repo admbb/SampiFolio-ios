@@ -19,6 +19,10 @@ final class WorkspaceExportCoordinator {
         sourceView: UIView,
         onError: @escaping (String) -> Void
     ) {
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
+            onError("笔记标识无效，无法导出。")
+            return
+        }
         guard let image = image else {
             onError("无法导出当前页面 PDF。")
             return
@@ -36,9 +40,10 @@ final class WorkspaceExportCoordinator {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 try data.write(to: out, options: .atomic)
                 DispatchQueue.main.async {
-                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView)
+                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
                 }
             } catch {
+                try? FileManager.default.removeItem(at: directory)
                 DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
             }
         }
@@ -52,6 +57,10 @@ final class WorkspaceExportCoordinator {
         sourceView: UIView,
         onError: @escaping (String) -> Void
     ) {
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
+            onError("笔记标识无效，无法导出。")
+            return
+        }
         guard let image = image else {
             onError("无法导出当前页面截图。")
             return
@@ -67,9 +76,10 @@ final class WorkspaceExportCoordinator {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 try png.write(to: out, options: .atomic)
                 DispatchQueue.main.async {
-                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView)
+                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
                 }
             } catch {
+                try? FileManager.default.removeItem(at: directory)
                 DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
             }
         }
@@ -83,7 +93,18 @@ final class WorkspaceExportCoordinator {
         sourceView: UIView,
         onError: @escaping (String) -> Void
     ) {
-        guard let eng = engine, let json = walStore.exportMathnoteV2(engine: eng) else { return }
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
+            onError("笔记标识无效，无法导出。")
+            return
+        }
+        guard let eng = engine else {
+            onError("当前笔记引擎未就绪，无法导出 .mathnote。")
+            return
+        }
+        guard let json = walStore.exportMathnoteV2(engine: eng) else {
+            onError("导出 .mathnote 数据失败，请重试。")
+            return
+        }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let out = directory.appendingPathComponent("\(notebookId).mathnote")
         DispatchQueue.global(qos: .userInitiated).async {
@@ -91,9 +112,10 @@ final class WorkspaceExportCoordinator {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 try json.write(to: out, atomically: true, encoding: .utf8)
                 DispatchQueue.main.async {
-                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView)
+                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
                 }
             } catch {
+                try? FileManager.default.removeItem(at: directory)
                 DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
             }
         }
@@ -113,6 +135,10 @@ final class WorkspaceExportCoordinator {
         onToast: @escaping (String) -> Void,
         onError: @escaping (String) -> Void
     ) {
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
+            onError("笔记标识无效，无法导出。")
+            return
+        }
         guard !isExportingAllPDF, let canvas = canvas, let eng = engine else { return }
         // Proactively release ONNX session & non-active PDF tiles before multi-page offscreen rendering.
         MemoryBudgetCoordinator.prepareForHeavyOperation(
@@ -140,21 +166,34 @@ final class WorkspaceExportCoordinator {
 
         isExportingAllPDF = true
         canvas.isSuspendedForExport = true
-        presenter.view.isUserInteractionEnabled = false
+        let lockedView = presenter.view
+        if let lockedView = lockedView {
+            WorkspaceInteractionLock.acquire(lockedView)
+        }
+        var didFinish = false
+        var failedOverlayPages: [Int] = []
         onToast("正在导出整本 PDF（共 \(pageCount) 页）…")
 
         func finishExport(success: Bool) {
+            guard !didFinish else { return }
+            didFinish = true
             pdfCtx.closePDF()
             self.isExportingAllPDF = false
             canvas.isSuspendedForExport = false
-            presenter.view.isUserInteractionEnabled = true
+            if let lockedView = lockedView {
+                WorkspaceInteractionLock.release(lockedView)
+            }
             canvas.wakeDisplayLink()
             guard success else {
                 try? FileManager.default.removeItem(at: directory)
                 onError("整本 PDF 导出失败，请重试。")
                 return
             }
-            Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView)
+            if !failedOverlayPages.isEmpty {
+                let pagesText = failedOverlayPages.map(String.init).joined(separator: "、")
+                onToast("已导出 PDF，但第 \(pagesText) 页卡片读取失败，部分卡片可能缺失。")
+            }
+            Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
         }
 
         func exportPage(_ idx: Int) {
@@ -176,10 +215,21 @@ final class WorkspaceExportCoordinator {
 
             let res = sf_engine_page_overlay(eng, pIdx)
             defer { sf_string_free(res.ptr) }
-            let rawOverlay = (res.ok && res.ptr != nil) ? String(cString: res.ptr!) : "{}"
-            let decoded = (rawOverlay == "{}")
-                ? PageOverlay()
-                : ((try? JSONDecoder().decode(PageOverlay.self, from: Data(rawOverlay.utf8))) ?? PageOverlay())
+            var decoded = PageOverlay()
+            if !res.ok || res.ptr == nil {
+                failedOverlayPages.append(idx + 1)
+                NSLog("WorkspaceExportCoordinator: failed to read overlay on page %d for notebook %@", idx + 1, notebookId)
+            } else {
+                let rawOverlay = String(cString: res.ptr!)
+                if rawOverlay != "{}" {
+                    do {
+                        decoded = try JSONDecoder().decode(PageOverlay.self, from: Data(rawOverlay.utf8))
+                    } catch {
+                        failedOverlayPages.append(idx + 1)
+                        NSLog("WorkspaceExportCoordinator: failed to decode overlay on page %d for notebook %@: %@", idx + 1, notebookId, error.localizedDescription)
+                    }
+                }
+            }
             let pageFormulas = decoded.cards.compactMap { card -> SFFormulaItem? in
                 if case .formula(let item) = card { return item }
                 return nil
@@ -272,13 +322,48 @@ final class WorkspaceExportCoordinator {
         }
     }
 
-    private static func shareFile(_ fileURL: URL, cleanupDirectory: URL, from presenter: UIViewController, sourceView: UIView) {
-        let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        share.popoverPresentationController?.sourceView = sourceView
-        share.popoverPresentationController?.sourceRect = sourceView.bounds
-        share.completionWithItemsHandler = { _, _, _, _ in
-            DispatchQueue.global().async { try? FileManager.default.removeItem(at: cleanupDirectory) }
+    private static func shareFile(
+        _ fileURL: URL,
+        cleanupDirectory: URL,
+        from presenter: UIViewController,
+        sourceView: UIView,
+        onError: ((String) -> Void)? = nil
+    ) {
+        let cleanup = {
+            DispatchQueue.global(qos: .utility).async {
+                try? FileManager.default.removeItem(at: cleanupDirectory)
+            }
         }
-        presenter.present(share, animated: true)
+        guard presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed else {
+            cleanup()
+            onError?("当前界面无法弹出分享面板，请重试。")
+            return
+        }
+        var target: UIViewController = presenter
+        while let next = target.presentedViewController, !next.isBeingDismissed {
+            target = next
+        }
+        guard !target.isBeingDismissed, target.presentedViewController == nil else {
+            cleanup()
+            onError?("当前界面正在切换，无法弹出分享面板，请稍后重试。")
+            return
+        }
+        let share = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let popover = share.popoverPresentationController {
+            if sourceView.window != nil && sourceView.window === target.view.window {
+                popover.sourceView = sourceView
+                popover.sourceRect = sourceView.bounds
+            } else {
+                popover.sourceView = target.view
+                popover.sourceRect = CGRect(x: target.view.bounds.midX, y: target.view.bounds.midY, width: 1, height: 1)
+            }
+        }
+        share.completionWithItemsHandler = { _, _, _, _ in cleanup() }
+        target.present(share, animated: true) {
+            if share.presentingViewController == nil {
+                cleanup()
+                onError?("无法打开分享面板，请重试。")
+            }
+        }
     }
 }

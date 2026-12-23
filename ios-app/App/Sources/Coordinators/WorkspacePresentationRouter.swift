@@ -4,9 +4,10 @@ import SFUIKitDesign
 /// Routes alerts, toasts, modal sheets, and wide-screen non-modal right-edge docked panels.
 @MainActor
 final class WorkspacePresentationRouter {
-    private unowned let host: UIViewController
+    private weak var host: UIViewController?
     private let sidePanel: SideDockedPanelHostView
     var beforePresentSheet: (() -> Void)?
+    var beforePresentSheetAsync: ((@escaping () -> Void) -> Void)?
 
     init(host: UIViewController, sidePanel: SideDockedPanelHostView) {
         self.host = host
@@ -14,15 +15,26 @@ final class WorkspacePresentationRouter {
     }
 
     var usesSideDock: Bool {
-        host.view.safeAreaLayoutGuide.layoutFrame.width >= 900
+        guard let host = host else { return false }
+        return host.view.safeAreaLayoutGuide.layoutFrame.width >= 900
     }
 
     func presentSheet(_ vc: UIViewController) {
+        guard host != nil else { return }
         beforePresentSheet?()
-        host.present(SFGlassPanelController(root: vc), animated: true)
+        let doPresent = { [weak self] in
+            guard let host = self?.host, !host.isBeingDismissed else { return }
+            host.present(SFGlassPanelController(root: vc), animated: true)
+        }
+        if let beforeAsync = beforePresentSheetAsync {
+            beforeAsync(doPresent)
+        } else {
+            doPresent()
+        }
     }
 
     func presentDockedOrSheet(_ vc: UIViewController, title: String) {
+        guard let host = host else { return }
         if usesSideDock {
             sidePanel.show(vc, title: title, in: host)
         } else {
@@ -37,13 +49,30 @@ final class WorkspacePresentationRouter {
     }
 
     func report(_ message: String) {
+        presentReport(message, retriesRemaining: 2)
+    }
+
+    private func presentReport(_ message: String, retriesRemaining: Int) {
+        guard let host = host, !host.isBeingDismissed else { return }
+        var presenter: UIViewController = host
+        while let next = presenter.presentedViewController, !next.isBeingDismissed {
+            presenter = next
+        }
+        if let dismissing = presenter.presentedViewController, dismissing.isBeingDismissed {
+            guard retriesRemaining > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.presentReport(message, retriesRemaining: retriesRemaining - 1)
+            }
+            return
+        }
+        guard !presenter.isBeingDismissed else { return }
         let alert = SFGlassDialog(title: "SampiFolio", message: message, preferredStyle: .alert)
         alert.addAction(SFDialogAction(title: "好", style: .default))
-        (host.presentedViewController ?? host).present(alert, animated: true)
+        presenter.present(alert, animated: true)
     }
 
     func showToast(_ text: String) {
-        guard let view = host.view else { return }
+        guard let view = host?.view else { return }
         let pill = SFFloatingPillView(axis: .horizontal)
         pill.alpha = 0
         pill.isUserInteractionEnabled = false

@@ -18,10 +18,13 @@ public final class SFGlassPanelView: UIVisualEffectView {
     @objc private func refreshMaterial() {
         let opaque = UIAccessibility.isReduceTransparencyEnabled
         effect = opaque ? nil : SFDesignTokens.floatingControlEffect()
-        backgroundColor = opaque ? .systemGroupedBackground : .clear
+        contentView.backgroundColor = opaque ? .systemGroupedBackground : .clear
         layer.cornerCurve = .continuous
         SFDesignTokens.configureGlassShape(self, shape: .rounded(34))
-        if opaque { layer.cornerRadius = 34 }
+        if opaque {
+            clipsToBounds = true
+            layer.cornerRadius = 34
+        }
     }
 }
 
@@ -293,28 +296,64 @@ public final class SFGlassDialog: SFGlassPanelController {
         row.distribution = .fillEqually
         row.spacing = 10
         let paired = !isList && actions.count == 2 && actions.allSatisfy { $0.title.count <= 6 }
-        let order = paired ? Array(actions.indices) :
-            actions.indices.filter { actions[$0].style != .cancel } + actions.indices.filter { actions[$0].style == .cancel }
-        for index in order {
+        let optionIndices = actions.indices.filter { actions[$0].style != .cancel }
+        let cancelIndices = actions.indices.filter { actions[$0].style == .cancel }
+
+        func makeButton(for index: Int, inCard: Bool) -> UIButton {
             let item = actions[index]
             var config = UIButton.Configuration.plain()
             config.title = item.title
             config.titleLineBreakMode = .byWordWrapping
-            config.contentInsets = .init(top: 12, leading: 14, bottom: 12, trailing: 14)
+            config.contentInsets = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
             let primary = !isList && item.style == .default
             config.baseForegroundColor = primary ? .white : item.style == .destructive ? .systemRed : .label
             let button = UIButton(configuration: config)
-            button.backgroundColor = primary ? SFDesignTokens.primaryFill :
-                item.style == .cancel ? .tertiarySystemFill : SFDesignTokens.surfaceElevated
-            button.layer.cornerCurve = .continuous
-            button.layer.cornerRadius = 16
+            if inCard {
+                button.backgroundColor = .clear
+            } else if primary {
+                button.backgroundColor = SFDesignTokens.primaryFill
+            } else if item.style == .cancel {
+                button.backgroundColor = UIColor { traits in
+                    UIColor.secondarySystemFill.resolvedColor(with: traits)
+                }
+            } else {
+                button.backgroundColor = UIColor { traits in
+                    let color = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+                    return color.withAlphaComponent(traits.accessibilityContrast == .high ? 1 : 0.88)
+                }
+            }
+            if !inCard {
+                button.layer.cornerCurve = .continuous
+                button.layer.cornerRadius = 16
+            }
             button.accessibilityLabel = item.title
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             if isList && item.style != .cancel { button.contentHorizontalAlignment = .leading }
+            button.configurationUpdateHandler = { btn in btn.alpha = btn.isHighlighted ? 0.55 : 1 }
             button.addAction(UIAction { [weak self] _ in self?.finish(index) }, for: .touchUpInside)
-            (paired ? row : stack).addArrangedSubview(button)
+            return button
         }
-        if paired { stack.addArrangedSubview(row) }
+
+        if paired {
+            for index in actions.indices {
+                row.addArrangedSubview(makeButton(for: index, inCard: false))
+            }
+            stack.addArrangedSubview(row)
+        } else if isList && optionIndices.count >= 2 {
+            let grouped = SFGlassComponents.card(
+                optionIndices.map { makeButton(for: $0, inCard: true) },
+                separatorLeading: 16,
+                displayScale: view.traitCollection.displayScale
+            )
+            stack.addArrangedSubview(grouped)
+            for index in cancelIndices {
+                stack.addArrangedSubview(makeButton(for: index, inCard: false))
+            }
+        } else {
+            for index in (optionIndices + cancelIndices) {
+                stack.addArrangedSubview(makeButton(for: index, inCard: false))
+            }
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {

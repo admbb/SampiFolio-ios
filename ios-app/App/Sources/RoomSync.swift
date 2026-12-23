@@ -1,4 +1,5 @@
 import UIKit
+import CryptoKit
 import SFCollabFeature
 import CSampiFolioCore
 
@@ -47,6 +48,7 @@ final class RoomSync {
     private var peers = Set<String>()
     private var writers = Set<String>()
     private var sent: UInt64?
+    private var sendingVersion: UInt64?
     private let codec = DispatchQueue(label: "org.sampifolio.room")
     private var session = UUID()
     var snapshot: (() -> (UInt64, Data)?)?
@@ -75,9 +77,14 @@ final class RoomSync {
         timer?.invalidate()
         timer = nil
         room = nil
+        isHost = false
+        lastViewportSentAt = 0
         sent = nil
+        sendingVersion = nil
         peers.removeAll()
         writers.removeAll()
+        sentAssetHashes.removeAll()
+        receivedAssetHashes.removeAll()
     }
 
     deinit { timer?.invalidate() }
@@ -90,21 +97,29 @@ final class RoomSync {
                    name: "SampiFolio iPad", encrypted: false))
     }
 
-    private func send(_ frame: Frame, packet: Packet? = nil) {
+    private func send(_ frame: Frame, packet: Packet? = nil, completion: ((Bool) -> Void)? = nil) {
         let key = session
         codec.async {
             var value = frame
             if let packet, let payload = try? JSONEncoder().encode(packet) {
                 value.body = String(decoding: payload, as: UTF8.self)
             }
-            guard let raw = try? JSONEncoder().encode(value) else { return }
+            guard let raw = try? JSONEncoder().encode(value) else {
+                DispatchQueue.main.async { completion?(false) }
+                return
+            }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.session == key else { return }
+                guard let self, self.session == key else {
+                    completion?(false)
+                    return
+                }
                 guard raw.count < 2 * 1024 * 1024 else {
                     self.panel.showStatus("当前笔记超出中继单条消息 2 MiB 上限，未发送。")
+                    completion?(false)
                     return
                 }
                 self.panel.send(raw)
+                completion?(true)
             }
         }
     }
@@ -113,12 +128,43 @@ final class RoomSync {
         let key = session
         codec.async {
             guard let frame = try? JSONDecoder().decode(Frame.self, from: raw) else { return }
-            let packet = frame.body.flatMap { try? JSONDecoder().decode(Packet.self, from: Data($0.utf8)) }
+            var packet = frame.body.flatMap { try? JSONDecoder().decode(Packet.self, from: Data($0.utf8)) }
+            if frame.type == "room_asset", var assetPacket = packet {
+                guard let rawHash = assetPacket.assetHash?.lowercased(),
+                      let data = assetPacket.data,
+                      data.count <= 1_200_000,
+                      rawHash.count == 64,
+                      rawHash.allSatisfy({ $0.isHexDigit }) else { return }
+                let actualHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                guard actualHash == rawHash else { return }
+                assetPacket.assetHash = rawHash
+                assetPacket.assetName = Self.sanitizeAssetName(assetPacket.assetName ?? "")
+                packet = assetPacket
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.session == key else { return }
                 self.handle(frame, packet)
             }
         }
+    }
+
+    private static func sanitizeAssetName(_ raw: String) -> String {
+        let base = URL(fileURLWithPath: raw).lastPathComponent
+        let cleaned = base
+            .replacingOccurrences(of: "..", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = cleaned.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return v >= 0x20 && v != 0x7F && scalar != ":" && scalar != "*" && scalar != "?" && scalar != "\"" && scalar != "<" && scalar != ">" && scalar != "|"
+        }
+        let result = String(String.UnicodeScalarView(allowed)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.isEmpty || result == "." || result == ".." {
+            return "asset-\(UUID().uuidString.prefix(8))"
+        }
+        return String(result.prefix(128))
     }
 
     private func handle(_ frame: Frame, _ packet: Packet?) {
@@ -127,6 +173,7 @@ final class RoomSync {
             room = code
             isHost = (frame.host == true)
             if isHost && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
+            timer?.invalidate()
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.publish() }
             }
@@ -142,7 +189,10 @@ final class RoomSync {
         }
         guard let peer = frame.from, peer != clientID, let packet, packet.sfWalV1 == book else { return }
         if frame.type == "sync_vector" {
-            if peers.insert(peer).inserted { sent = nil }
+            if peers.insert(peer).inserted {
+                sent = nil
+                sendingVersion = nil
+            }
         } else if frame.type == "delta_batch", writers.contains(peer), let data = packet.data {
             receive?(data)
         } else if frame.type == "viewport_sync", !isHost, isFollowingViewport, let vp = packet.viewport,
@@ -176,10 +226,24 @@ final class RoomSync {
 
     private func publish() {
         guard writers.contains(clientID), !peers.isEmpty, let current = revision?(), current != sent,
+              current != sendingVersion,
               let (version, data) = snapshot?() else { return }
-        sent = version
+        sendingVersion = version
+        var remaining = peers.count
+        var anySucceeded = false
+        let key = session
         for peer in peers {
-            send(Frame(type: "delta_batch", to: peer), packet: Packet(sfWalV1: book, data: data))
+            send(Frame(type: "delta_batch", to: peer), packet: Packet(sfWalV1: book, data: data)) { [weak self] ok in
+                guard let self, self.session == key else { return }
+                if ok { anySucceeded = true }
+                remaining -= 1
+                if remaining == 0 {
+                    if self.sendingVersion == version { self.sendingVersion = nil }
+                    if anySucceeded, (self.sent == nil || version > self.sent!) {
+                        self.sent = version
+                    }
+                }
+            }
         }
     }
 }

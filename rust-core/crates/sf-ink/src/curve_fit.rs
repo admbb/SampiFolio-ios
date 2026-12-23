@@ -21,12 +21,16 @@ impl ActivePoint {
         Self {
             x: s.x,
             y: s.y,
-            force: if s.force > 0.0 {
+            force: if s.force.is_finite() && s.force > 0.0 {
                 s.force.clamp(0.05, 1.0)
             } else {
                 0.5
             },
-            altitude: s.altitude,
+            altitude: if s.altitude.is_finite() {
+                s.altitude
+            } else {
+                0.0
+            },
             azimuth_x: s.azimuth_x,
             azimuth_y: s.azimuth_y,
             estimation_index: s.estimation_index,
@@ -34,7 +38,17 @@ impl ActivePoint {
     }
 
     pub fn to_stroke_point(self) -> StrokePoint {
-        StrokePoint::new(self.x, self.y, self.force, self.altitude)
+        let pressure = if self.force.is_finite() {
+            self.force.clamp(0.05, 1.0)
+        } else {
+            0.5
+        };
+        let tilt = if self.altitude.is_finite() {
+            self.altitude
+        } else {
+            0.0
+        };
+        StrokePoint::new(self.x, self.y, pressure, tilt)
     }
 }
 
@@ -87,10 +101,12 @@ impl ActiveStrokeBuffer {
         }
         for p in self.real_points.iter_mut().rev().take(64) {
             if p.estimation_index == s.estimation_index {
-                if s.force > 0.0 {
+                if s.force.is_finite() && s.force > 0.0 {
                     p.force = s.force.clamp(0.05, 1.0);
                 }
-                p.altitude = s.altitude;
+                if s.altitude.is_finite() {
+                    p.altitude = s.altitude;
+                }
                 p.azimuth_x = s.azimuth_x;
                 p.azimuth_y = s.azimuth_y;
                 return true;

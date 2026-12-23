@@ -20,6 +20,7 @@ public final class PageManagerSheetViewController: UIViewController {
     private var bookmarkFilterOnly = false
     private let listStack = UIStackView()
     private let filterSeg = UISegmentedControl(items: ["全部页面", "仅书签"])
+    private var thumbBorderViews: [UIView] = []
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -48,8 +49,10 @@ public final class PageManagerSheetViewController: UIViewController {
         SFDesignTokens.styleActionButton(jumpBtn)
         jumpBtn.backgroundColor = SFDesignTokens.surfaceElevated
         jumpBtn.layer.cornerRadius = 12
-        jumpBtn.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        SFDesignTokens.padButton(jumpBtn, vertical: 8, horizontal: 14)
         jumpBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        jumpBtn.setContentHuggingPriority(.required, for: .horizontal)
+        jumpBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         jumpBtn.isHidden = pageCount <= 3
         jumpBtn.addAction(UIAction { [weak self] _ in self?.promptJumpToPage() }, for: .touchUpInside)
 
@@ -80,8 +83,8 @@ public final class PageManagerSheetViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
@@ -92,8 +95,15 @@ public final class PageManagerSheetViewController: UIViewController {
         reloadPages()
     }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        let sep = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        for v in thumbBorderViews { v.layer.borderColor = sep }
+    }
+
     private func reloadPages() {
         filterSeg.setTitle("仅书签 (\(bookmarkedPages.count))", forSegmentAt: 1)
+        thumbBorderViews.removeAll()
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let all = Array(0..<max(1, pageCount))
         let indices = bookmarkFilterOnly ? all.filter { bookmarkedPages.contains($0) } : all
@@ -122,7 +132,8 @@ public final class PageManagerSheetViewController: UIViewController {
                 thumb.backgroundColor = .white
                 thumb.layer.cornerRadius = 6
                 thumb.layer.borderWidth = 0.5
-                thumb.layer.borderColor = UIColor.separator.cgColor
+                thumb.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+                thumbBorderViews.append(thumb)
                 thumb.clipsToBounds = true
                 thumb.translatesAutoresizingMaskIntoConstraints = false
                 NSLayoutConstraint.activate([
@@ -208,10 +219,18 @@ public final class PageManagerSheetViewController: UIViewController {
         alert.addTextField { $0.keyboardType = .numberPad; $0.placeholder = "\(self.currentPageIndex + 1)" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
-            guard let self = self,
-                  let text = alert?.textFields?.first?.text,
-                  let num = Int(text.trimmingCharacters(in: .whitespaces)),
-                  (1...self.pageCount).contains(num) else { return }
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let num = Int(raw), (1...self.pageCount).contains(num) else {
+                let err = SFGlassDialog(
+                    title: "页码无效",
+                    message: "请输入 1 到 \(self.pageCount) 之间的整数页码。",
+                    preferredStyle: .alert
+                )
+                err.addAction(SFDialogAction(title: "好", style: .default))
+                self.present(err, animated: true)
+                return
+            }
             self.onSelectPage?(num - 1)
             self.dismiss(animated: true)
         })
@@ -247,9 +266,10 @@ public final class ProblemBankViewController: UIViewController {
         stageScroll.showsHorizontalScrollIndicator = false
         let stageStack = UIStackView()
         stageStack.spacing = 6
+        stageStack.alignment = .center
         stageStack.translatesAutoresizingMaskIntoConstraints = false
         stageScroll.addSubview(stageStack)
-        stageScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        stageScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 
         let allBtn = makeStageChip("全部阶段", active: true) { [weak self] in
             self?.filterStage = nil
@@ -292,13 +312,14 @@ public final class ProblemBankViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             outer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            outer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            outer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            outer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            outer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             outer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             stageStack.topAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.topAnchor),
             stageStack.bottomAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.bottomAnchor),
             stageStack.leadingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.leadingAnchor),
             stageStack.trailingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.trailingAnchor),
+            stageStack.heightAnchor.constraint(equalTo: stageScroll.frameLayoutGuide.heightAnchor),
             listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
@@ -314,7 +335,8 @@ public final class ProblemBankViewController: UIViewController {
         b.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         b.titleLabel?.adjustsFontForContentSizeCategory = true
         b.layer.cornerRadius = 15
-        SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        SFDesignTokens.padButton(b, vertical: 8, horizontal: 12)
         b.backgroundColor = active ? SFDesignTokens.primaryFill : .secondarySystemGroupedBackground
         b.setTitleColor(active ? .white : .label, for: .normal)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -344,6 +366,13 @@ public final class ProblemBankViewController: UIViewController {
             return
         }
         for item in items {
+            let row = UIStackView()
+            row.spacing = 6
+            row.alignment = .center
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 6)
+            SFDesignTokens.styleContentSurface(row)
+
             let card = UIButton(type: .system)
             let stars = String(repeating: "★", count: item.difficulty)
             let flag = item.isMistake ? " [错题]" : ""
@@ -353,13 +382,21 @@ public final class ProblemBankViewController: UIViewController {
             card.titleLabel?.font = .preferredFont(forTextStyle: .body)
             card.titleLabel?.adjustsFontForContentSizeCategory = true
             card.contentHorizontalAlignment = .leading
-            SFDesignTokens.styleContentSurface(card)
-            SFDesignTokens.padButton(card, vertical: 12, horizontal: 14)
+            card.setTitleColor(.label, for: .normal)
+            SFDesignTokens.padButton(card, vertical: 10, horizontal: 2)
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             card.addAction(UIAction { [weak self] _ in
                 self?.onJumpToPage?(item.pageIndex)
                 self?.dismiss(animated: true)
             }, for: .touchUpInside)
-            card.menu = UIMenu(children: [
+
+            let menuButton = UIButton(type: .system)
+            menuButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+            menuButton.accessibilityLabel = "\(item.title)，更多操作"
+            menuButton.showsMenuAsPrimaryAction = true
+            menuButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            menuButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            menuButton.menu = UIMenu(children: [
                 UIAction(title: item.isMistake ? "移出错题本" : "标为错题", image: UIImage(systemName: "exclamationmark.triangle")) { [weak self] _ in
                     guard let self = self, let idx = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
                     self.problems[idx].isMistake.toggle()
@@ -369,7 +406,10 @@ public final class ProblemBankViewController: UIViewController {
                 UIAction(title: "编辑", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editProblem(item) },
                 UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteProblem(item) }
             ])
-            listStack.addArrangedSubview(card)
+
+            row.addArrangedSubview(card)
+            row.addArrangedSubview(menuButton)
+            listStack.addArrangedSubview(row)
         }
     }
 
@@ -464,20 +504,33 @@ public final class WebDavSettingsViewController: UIViewController {
         title = "WebDAV 云同步"
         SFDesignTokens.styleForm(view)
 
+        let keyboardBar = UIToolbar()
+        keyboardBar.sizeToFit()
+        keyboardBar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+
         urlField.placeholder = "https://dav.example.com/sampifolio/"
+        urlField.accessibilityLabel = "WebDAV 服务器地址"
         urlField.text = UserDefaults.standard.string(forKey: "sf.webdav.url") ?? ""
         SFDesignTokens.styleInput(urlField)
         urlField.autocapitalizationType = .none
         urlField.keyboardType = .URL
+        urlField.inputAccessoryView = keyboardBar
 
         userField.placeholder = "用户名"
+        userField.accessibilityLabel = "WebDAV 用户名"
         userField.text = UserDefaults.standard.string(forKey: "sf.webdav.user") ?? ""
         SFDesignTokens.styleInput(userField)
         userField.autocapitalizationType = .none
+        userField.inputAccessoryView = keyboardBar
 
         passField.placeholder = "密码（加密存入 Keychain）"
+        passField.accessibilityLabel = "WebDAV 密码"
         passField.isSecureTextEntry = true
         SFDesignTokens.styleInput(passField)
+        passField.inputAccessoryView = keyboardBar
         urlField.addAction(UIAction { [weak self] _ in
             self?.passField.text = nil
         }, for: .editingChanged)
@@ -492,6 +545,7 @@ public final class WebDavSettingsViewController: UIViewController {
         statusLabel.text = "支持坚果云 / Nextcloud / 自建 WebDAV 同步 `.sfwal` 增量日志。"
         statusLabel.textColor = .secondaryLabel
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
 
         autoSwitch.onTintColor = SFDesignTokens.switchTint
         autoSwitch.accessibilityLabel = "自动备份"
@@ -506,10 +560,13 @@ public final class WebDavSettingsViewController: UIViewController {
         let autoTitle = UILabel()
         autoTitle.text = "自动备份当前笔记本"
         autoTitle.font = .preferredFont(forTextStyle: .body)
+        autoTitle.adjustsFontForContentSizeCategory = true
+        autoTitle.numberOfLines = 0
         let autoRow = UIStackView(arrangedSubviews: [autoTitle, UIView(), autoSwitch])
         autoRow.alignment = .center
 
         intervalSeg.selectedSegmentIndex = UserDefaults.standard.integer(forKey: "sf.webdav.autoInterval") == 1 ? 1 : 0
+        intervalSeg.accessibilityLabel = "自动备份频率"
         intervalSeg.isEnabled = autoSwitch.isOn
         intervalSeg.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -519,16 +576,17 @@ public final class WebDavSettingsViewController: UIViewController {
 
         lastBackupLabel.numberOfLines = 0
         lastBackupLabel.font = .preferredFont(forTextStyle: .footnote)
+        lastBackupLabel.adjustsFontForContentSizeCategory = true
         lastBackupLabel.textColor = .secondaryLabel
         refreshLastBackupLabel()
 
         let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.primaryFill) { [weak self] in
             self?.testConnection()
         }
-        let backupBtn = makeBtn("立即上传备份当前笔记本", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15), textColor: SFDesignTokens.accentTeal) { [weak self] in
+        let backupBtn = makeBtn("立即上传备份当前笔记本", color: SFDesignTokens.accent.withAlphaComponent(0.14), textColor: SFDesignTokens.accent) { [weak self] in
             self?.triggerBackup()
         }
-        let listBtn = makeBtn("查看远端设备备份并合并", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.15), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+        let listBtn = makeBtn("查看远端设备备份并合并", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
             self?.listRemoteDevices()
         }
         let mergeBtn = makeBtn("按设备 UUID 手动合并", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
@@ -554,8 +612,8 @@ public final class WebDavSettingsViewController: UIViewController {
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
@@ -563,6 +621,8 @@ public final class WebDavSettingsViewController: UIViewController {
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
         ])
     }
+
+    @objc private func dismissKeyboard() { view.endEditing(true) }
 
     private func saveCredentials() -> (URL, String, String)? {
         let raw = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -610,21 +670,29 @@ public final class WebDavSettingsViewController: UIViewController {
     }
 
     private func triggerBackup() {
-        guard let (url, user, pass) = saveCredentials(), let handler = onBackupRequested else { return }
+        guard let (url, user, pass) = saveCredentials() else { return }
+        guard let handler = onBackupRequested else {
+            statusLabel.text = "⚠️ 当前上下文未配置备份处理器，请从笔记页面打开 WebDAV 设置。"
+            return
+        }
         statusLabel.text = "正在上传 `.sfwal`…"
         let client = WebDavSyncClient(endpoint: url)
         Task { @MainActor in
             let msg = await handler(client, user, pass)
             self.statusLabel.text = msg
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
+            let looksFailed = msg.contains("失败") || msg.contains("错误") || msg.contains("不可达") || msg.contains("无法") || msg.hasPrefix("❌") || msg.hasPrefix("⚠️")
+            if !looksFailed {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
+            }
             UserDefaults.standard.set(msg, forKey: "sf.webdav.lastBackupStatus")
             self.refreshLastBackupLabel()
         }
     }
 
     private func listRemoteDevices() {
-        guard let (url, user, pass) = saveCredentials(), let handler = onListDevicesRequested else {
-            statusLabel.text = "请先填写有效的 HTTPS 地址"
+        guard let (url, user, pass) = saveCredentials() else { return }
+        guard let handler = onListDevicesRequested else {
+            statusLabel.text = "⚠️ 当前上下文未配置远端设备列表处理器。"
             return
         }
         statusLabel.text = "正在拉取远端设备列表…"

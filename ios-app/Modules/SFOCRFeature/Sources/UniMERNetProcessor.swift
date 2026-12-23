@@ -190,16 +190,37 @@ public final class UniMERNetTokenizer {
     }
 
     public static func load(from url: URL) throws -> UniMERNetTokenizer {
-        let ext = url.pathExtension.lowercased()
-        if ext == "json" {
-            return try loadFromTokenizerJSON(url: url)
+        let rawData = try Data(contentsOf: url)
+        let data: Data
+        if rawData.count >= 3
+            && rawData[rawData.startIndex] == 0xEF
+            && rawData[rawData.startIndex + 1] == 0xBB
+            && rawData[rawData.startIndex + 2] == 0xBF {
+            data = Data(rawData.dropFirst(3))
+        } else {
+            data = rawData
         }
-        return try loadFromInferenceYAML(url: url)
+
+        if let firstIdx = data.firstIndex(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }),
+           data[firstIdx] == 0x7B { // '{'
+            return try loadFromTokenizerJSON(data: data)
+        }
+
+        var normalizedURL = url
+        while ["part", "tmp", "download"].contains(normalizedURL.pathExtension.lowercased()) {
+            normalizedURL = normalizedURL.deletingPathExtension()
+        }
+        if normalizedURL.pathExtension.lowercased() == "json" {
+            return try loadFromTokenizerJSON(data: data)
+        }
+        return try loadFromInferenceYAML(data: data)
     }
 
     /// Parses `PostProcess.character_dict.fast_tokenizer_file` from `PP-FormulaNet_plus-M_inference.yml`.
-    private static func loadFromInferenceYAML(url: URL) throws -> UniMERNetTokenizer {
-        let content = try String(contentsOf: url, encoding: .utf8)
+    private static func loadFromInferenceYAML(data: Data) throws -> UniMERNetTokenizer {
+        guard let content = String(data: data, encoding: .utf8) else {
+            throw FormulaModelError.invalidTokenizer("词表文件不是有效的 UTF-8 文本。")
+        }
         var inAddedTokens = false
         var addedIndent = -1
         var currentAddedContent: String?
@@ -210,8 +231,10 @@ public final class UniMERNetTokenizer {
 
         var inVocab = false
         var vocabIndent = -1
+        var seenAddedTokens = false
         var vocabPairs: [(Int, String)] = []
         vocabPairs.reserveCapacity(50_000)
+        var embeddedTokenizerJSON: Data?
 
         func flushAddedToken() {
             if let id = currentAddedID, let token = currentAddedContent {
@@ -229,10 +252,26 @@ public final class UniMERNetTokenizer {
             if rawLine.isEmpty { return }
             let indent = rawLine.prefix(while: { $0 == " " }).count
             let trimmed = rawLine.dropFirst(indent)
+            let trimmedStr = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedStr.isEmpty || trimmedStr.hasPrefix("#") { return }
+
+            // Support inline `fast_tokenizer_file: '{...}'` JSON payloads.
+            if !inVocab && trimmedStr.hasPrefix("fast_tokenizer_file:") {
+                let rest = String(trimmedStr.dropFirst("fast_tokenizer_file:".count)).trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty && !rest.hasPrefix("#") && rest != "null" && rest != "~" {
+                    let unquoted = unquoteYAML(rest).trimmingCharacters(in: .whitespaces)
+                    if unquoted.utf8.first == 0x7B { // '{'
+                        embeddedTokenizerJSON = Data(unquoted.utf8)
+                        stop = true
+                        return
+                    }
+                }
+            }
 
             // Detect added_tokens section
-            if trimmed == "added_tokens:" {
+            if trimmedStr == "added_tokens:" || trimmedStr.hasPrefix("added_tokens: #") {
                 inAddedTokens = true
+                seenAddedTokens = true
                 addedIndent = indent
                 inVocab = false
                 return
@@ -243,23 +282,49 @@ public final class UniMERNetTokenizer {
                     flushAddedToken()
                     inAddedTokens = false
                 } else {
-                    if trimmed.hasPrefix("- content:") {
+                    if trimmed.hasPrefix("- ") {
                         flushAddedToken()
-                        let val = trimmed.dropFirst("- content:".count).trimmingCharacters(in: .whitespaces)
+                        let firstField = trimmed.dropFirst(2).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if firstField.hasPrefix("content:") {
+                            let val = firstField.dropFirst("content:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                            currentAddedContent = unquoteYAML(String(val))
+                        } else if firstField.hasPrefix("id:") {
+                            let val = firstField.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
+                            currentAddedID = Int(val)
+                        } else if firstField.hasPrefix("special:") {
+                            let val = firstField.dropFirst(8).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            currentAddedSpecial = (val == "true")
+                        }
+                    } else if trimmed.hasPrefix("content:") {
+                        let val = trimmed.dropFirst("content:".count).trimmingCharacters(in: .whitespacesAndNewlines)
                         currentAddedContent = unquoteYAML(String(val))
                     } else if trimmed.hasPrefix("id:") {
-                        let val = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                        let val = trimmed.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
                         currentAddedID = Int(val)
                     } else if trimmed.hasPrefix("special:") {
-                        let val = trimmed.dropFirst(8).trimmingCharacters(in: .whitespaces).lowercased()
+                        let val = trimmed.dropFirst(8).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         currentAddedSpecial = (val == "true")
                     }
                     return
                 }
             }
 
-            // Detect model.vocab section
-            if trimmed == "vocab:" && !inVocab {
+            // Detect model.vocab section (block style or inline flow JSON)
+            if !inVocab && (trimmedStr == "vocab:" || trimmedStr.hasPrefix("vocab: #") || trimmedStr.hasPrefix("vocab:{") || trimmedStr.hasPrefix("vocab: {")) {
+                let afterVocab = String(trimmedStr.dropFirst("vocab:".count)).trimmingCharacters(in: .whitespaces)
+                if afterVocab.utf8.first == 0x7B { // '{'
+                    if let obj = try? JSONSerialization.jsonObject(with: Data(afterVocab.utf8)) as? [String: Any] {
+                        for (tok, rawID) in obj {
+                            if let id = (rawID as? NSNumber)?.intValue, id >= 0 {
+                                vocabPairs.append((id, tok))
+                            }
+                        }
+                        if seenAddedTokens {
+                            stop = true
+                        }
+                        return
+                    }
+                }
                 inVocab = true
                 vocabIndent = indent
                 return
@@ -268,15 +333,24 @@ public final class UniMERNetTokenizer {
             if inVocab {
                 if indent <= vocabIndent {
                     inVocab = false
-                    stop = true
+                    if seenAddedTokens {
+                        stop = true
+                        return
+                    }
+                    // Fall through so sibling keys like `added_tokens:` on this line are parsed.
+                } else {
+                    if let (key, value) = parseYAMLKeyIntPair(trimmedStr), let id = Int(value), id >= 0 {
+                        vocabPairs.append((id, key))
+                    }
                     return
-                }
-                if let (key, value) = parseYAMLKeyIntPair(String(trimmed)), let id = Int(value), id >= 0 {
-                    vocabPairs.append((id, key))
                 }
             }
         }
         flushAddedToken()
+
+        if let jsonData = embeddedTokenizerJSON {
+            return try loadFromTokenizerJSON(data: jsonData)
+        }
 
         guard !vocabPairs.isEmpty else {
             throw FormulaModelError.invalidTokenizer("YAML 中未找到有效的 model.vocab 词表。")
@@ -300,8 +374,7 @@ public final class UniMERNetTokenizer {
         return UniMERNetTokenizer(idToToken: table, specialIDs: specialIDs, eosID: FormulaModelSpec.eosTokenID)
     }
 
-    private static func loadFromTokenizerJSON(url: URL) throws -> UniMERNetTokenizer {
-        let data = try Data(contentsOf: url)
+    private static func loadFromTokenizerJSON(data: Data) throws -> UniMERNetTokenizer {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let model = root["model"] as? [String: Any],
               let vocab = model["vocab"] as? [String: Any], !vocab.isEmpty else {
@@ -375,12 +448,37 @@ public final class UniMERNetTokenizer {
     }
 
     private static func removeChineseTextWrapping(_ formula: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"\\text\s*\{\s*([^}]*?[\u4e00-\u9fff]+[^}]*?)\s*\}"#) else {
-            return formula.replacingOccurrences(of: "\"", with: "")
+        let unwrapped: String
+        if let regex = try? NSRegularExpression(pattern: #"\\text\s*\{\s*([^}]*?[\u4e00-\u9fff]+[^}]*?)\s*\}"#) {
+            let range = NSRange(formula.startIndex..., in: formula)
+            unwrapped = regex.stringByReplacingMatches(in: formula, range: range, withTemplate: "$1")
+        } else {
+            unwrapped = formula
         }
-        let range = NSRange(formula.startIndex..., in: formula)
-        return regex.stringByReplacingMatches(in: formula, range: range, withTemplate: "$1")
-            .replacingOccurrences(of: "\"", with: "")
+        return stripUnescapedQuotes(unwrapped)
+    }
+
+    /// Removes bare `"` characters while preserving escaped LaTeX umlaut accents such as `\"o` / `\"{u}`.
+    private static func stripUnescapedQuotes(_ input: String) -> String {
+        guard input.contains("\"") else { return input }
+        var out = ""
+        out.reserveCapacity(input.count)
+        var backslashes = 0
+        for ch in input {
+            if ch == "\\" {
+                backslashes += 1
+                out.append(ch)
+            } else if ch == "\"" {
+                if backslashes % 2 == 1 {
+                    out.append(ch)
+                }
+                backslashes = 0
+            } else {
+                backslashes = 0
+                out.append(ch)
+            }
+        }
+        return out
     }
 
     /// Removes unbalanced `\left`/`\right`/`\middle` commands (with null `.` delimiters) when counts differ.
@@ -460,7 +558,7 @@ public final class UniMERNetTokenizer {
         var out = s
         for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
             let tail = ns.substring(with: m.range(at: 1))
-            if ["arrow", "downarrow", "lus", "silon"].contains(tail) { continue }
+            if ["arrow", "downarrow", "lus", "silon", "uparrows", "harpoonright", "harpoonleft", "bracefill"].contains(tail) { continue }
             if let r = Range(m.range, in: out) {
                 out.replaceSubrange(r, with: "\\\(tail)")
             }
@@ -470,7 +568,7 @@ public final class UniMERNetTokenizer {
 
     private static func removeUnsupportedCommands(_ s: String) -> String {
         guard let re = try? NSRegularExpression(
-            pattern: #"\\(?:lefteqn|boldmath|ensuremath|centering|textsubscript|sides|textsl|textcent|emph|protect|null)"#
+            pattern: #"\\(?:lefteqn|boldmath|ensuremath|centering|textsubscript|sides|textsl|textcent|emph|protect|null)(?![A-Za-z])"#
         ) else { return s }
         return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
     }
@@ -561,6 +659,37 @@ public final class UniMERNetTokenizer {
                         case "t": out.append("\t")
                         case "\\": out.append("\\")
                         case "\"": out.append("\"")
+                        case "x":
+                            if let (scalar, after) = parseHexEscape(in: inner, from: inner.index(after: next), length: 2) {
+                                out.unicodeScalars.append(scalar)
+                                idx = after
+                                continue
+                            }
+                            out.append("x")
+                        case "u":
+                            if let (scalar, after) = parseHexEscape(in: inner, from: inner.index(after: next), length: 4) {
+                                out.unicodeScalars.append(scalar)
+                                idx = after
+                                continue
+                            }
+                            // Handle UTF-16 surrogate pairs (\uD800..\uDBFF followed by \uDC00..\uDFFF).
+                            if let (high, afterHigh) = parseHexUnit(in: inner, from: inner.index(after: next), length: 4),
+                               (0xD800...0xDBFF).contains(high),
+                               inner.distance(from: afterHigh, to: inner.endIndex) >= 6,
+                               inner[afterHigh] == "\\",
+                               inner[inner.index(after: afterHigh)] == "u" {
+                                let lowStart = inner.index(afterHigh, offsetBy: 2)
+                                if let (low, afterLow) = parseHexUnit(in: inner, from: lowStart, length: 4),
+                                   (0xDC00...0xDFFF).contains(low) {
+                                    let combined = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                                    if let scalar = UnicodeScalar(combined) {
+                                        out.unicodeScalars.append(scalar)
+                                        idx = afterLow
+                                        continue
+                                    }
+                                }
+                            }
+                            out.append("u")
                         default: out.append(inner[next])
                         }
                         idx = inner.index(after: next)
@@ -573,6 +702,22 @@ public final class UniMERNetTokenizer {
             return out
         }
         return s
+    }
+
+    private static func parseHexUnit(in s: String, from start: String.Index, length: Int) -> (UInt32, String.Index)? {
+        guard let end = s.index(start, offsetBy: length, limitedBy: s.endIndex),
+              let val = UInt32(s[start..<end], radix: 16) else {
+            return nil
+        }
+        return (val, end)
+    }
+
+    private static func parseHexEscape(in s: String, from start: String.Index, length: Int) -> (UnicodeScalar, String.Index)? {
+        guard let (val, end) = parseHexUnit(in: s, from: start, length: length),
+              let scalar = UnicodeScalar(val) else {
+            return nil
+        }
+        return (scalar, end)
     }
 
     /// Standard GPT-2 / Hugging Face ByteLevel `bytes_to_unicode()` inverse table.

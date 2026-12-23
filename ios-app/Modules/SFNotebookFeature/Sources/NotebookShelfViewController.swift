@@ -5,6 +5,7 @@ import SFUIKitDesign
 /// Paper appearance and canvas mode for the current notebook.
 public final class NotebookShelfViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     private var adaptiveRows: [UIStackView] = []
+    private var themeSwatches: [(theme: SFPaperTheme, button: UIButton, swatch: UIView, ruleColor: UIColor)] = []
     private var paperGrid: UICollectionView!
     private var paperGridHeight: NSLayoutConstraint!
     private var lastGridWidth: CGFloat = 0
@@ -26,7 +27,6 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         SFDesignTokens.styleForm(view)
         let densityKey = "sf.paper.density.\(activeNotebookId)"
         let storedDensity = UserDefaults.standard.object(forKey: densityKey) as? Float ?? 1.0
-        onDensityChanged?(storedDensity)
         let hideGridKey = "sf.paper.hideGridInPdf.\(activeNotebookId)"
 
         let scroll = UIScrollView()
@@ -58,6 +58,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         for theme in SFPaperTheme.allCases {
             let pageRGB = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
             let ruleRGB = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
+            let ruleColor = UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: 1)
             let tb = UIButton(type: .system)
             tb.accessibilityLabel = theme.displayName
             tb.accessibilityTraits = theme == currentTheme ? [.button, .selected] : .button
@@ -66,10 +67,11 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
             swatch.layer.cornerRadius = 21
             swatch.layer.borderWidth = theme == currentTheme ? 2 : 1
             swatch.layer.borderColor = (theme == currentTheme
-                ? SFDesignTokens.accent
-                : UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: 1)).cgColor
+                ? SFDesignTokens.accent.resolvedColor(with: traitCollection)
+                : ruleColor).cgColor
             swatch.widthAnchor.constraint(equalToConstant: 42).isActive = true
             swatch.heightAnchor.constraint(equalToConstant: 42).isActive = true
+            themeSwatches.append((theme: theme, button: tb, swatch: swatch, ruleColor: ruleColor))
             let caption = UILabel()
             caption.text = theme.displayName
             caption.font = .preferredFont(forTextStyle: .caption2)
@@ -95,12 +97,13 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
             tb.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 self.currentTheme = theme
+                self.refreshThemeSwatches()
+                self.paperGrid.reloadData()
                 if self.applyToWholeBook {
                     self.onApplyWholeBook?(self.currentStyle, theme, self.currentOpacity)
                 } else {
                     self.onSelectPaper?(self.currentStyle, theme, self.currentOpacity)
                 }
-                self.dismiss(animated: true)
             }, for: .touchUpInside)
             themeRow.addArrangedSubview(tb)
         }
@@ -144,8 +147,11 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         let hideGridLabel = UILabel()
         hideGridLabel.text = "导出 PDF 时隐藏辅助网格"
         hideGridLabel.font = .preferredFont(forTextStyle: .body)
+        hideGridLabel.adjustsFontForContentSizeCategory = true
+        hideGridLabel.numberOfLines = 0
         let hideGridSwitch = UISwitch()
         hideGridSwitch.onTintColor = SFDesignTokens.switchTint
+        hideGridSwitch.accessibilityLabel = "导出 PDF 时隐藏辅助网格"
         hideGridSwitch.isOn = UserDefaults.standard.bool(forKey: hideGridKey)
         hideGridSwitch.addAction(UIAction { _ in
             UserDefaults.standard.set(hideGridSwitch.isOn, forKey: hideGridKey)
@@ -172,14 +178,30 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor, constant: -24),
-            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scroll.widthAnchor, constant: -32)
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        refreshThemeSwatches()
+        paperGrid?.reloadData()
+    }
+
+    private func refreshThemeSwatches() {
+        let resolvedAccent = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
+        for entry in themeSwatches {
+            let selected = entry.theme == currentTheme
+            entry.button.accessibilityTraits = selected ? [.button, .selected] : .button
+            entry.swatch.layer.borderWidth = selected ? 2 : 1
+            entry.swatch.layer.borderColor = selected ? resolvedAccent : entry.ruleColor.cgColor
+        }
     }
 
     public override func viewDidLayoutSubviews() {
@@ -211,12 +233,12 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         currentStyle = SFPaperStyle.allCases[indexPath.item]
+        collectionView.reloadData()
         if applyToWholeBook {
             onApplyWholeBook?(currentStyle, currentTheme, currentOpacity)
         } else {
             onSelectPaper?(currentStyle, currentTheme, currentOpacity)
         }
-        dismiss(animated: true)
     }
 
     public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
@@ -272,7 +294,7 @@ private final class PaperPreviewCell: UICollectionViewCell {
         preview.style = style
         preview.theme = theme
         preview.layer.borderWidth = selected ? 2 : 0.5
-        preview.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
+        preview.layer.borderColor = (selected ? SFDesignTokens.accent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
         label.text = style.displayName
         accessibilityLabel = style.displayName
         accessibilityTraits = selected ? [.button, .selected] : .button

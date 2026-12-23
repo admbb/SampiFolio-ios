@@ -47,8 +47,9 @@ public final class WALNotebookStore {
         }
     }
 
-    public func flush(engine: OpaquePointer) {
-        _ = sf_wal_flush(engine)
+    @discardableResult
+    public func flush(engine: OpaquePointer) -> Bool {
+        sf_wal_flush(engine)
     }
 
     public func exportMathnoteV2(engine: OpaquePointer) -> String? {
@@ -128,6 +129,7 @@ public final class WebDavSyncClient {
                 guard let url = remoteURL(directory) else { throw URLError(.badURL) }
                 var mkdir = URLRequest(url: url)
                 mkdir.httpMethod = "MKCOL"
+                mkdir.timeoutInterval = 30
                 applyAuth(&mkdir, username: username, password: password)
                 let (_, response) = try await session.data(for: mkdir)
                 guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 405 else {
@@ -139,8 +141,7 @@ public final class WebDavSyncClient {
         req.httpMethod = "PUT"
         req.timeoutInterval = 60
         applyAuth(&req, username: username, password: password)
-        let data = try Data(contentsOf: localURL)
-        let (_, resp) = try await session.upload(for: req, from: data)
+        let (_, resp) = try await session.upload(for: req, fromFile: localURL)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
@@ -183,26 +184,57 @@ public final class WebDavSyncClient {
         guard (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        guard let xml = String(data: data, encoding: .utf8) else { return [] }
-        guard let regex = try? NSRegularExpression(pattern: "<(?:[A-Za-z0-9_-]+:)?href>([^<]+)</(?:[A-Za-z0-9_-]+:)?href>", options: [.caseInsensitive]) else {
-            return []
-        }
-        let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
-        let dirComponent = normalized.split(separator: "/").last.map(String.init) ?? ""
+        let hrefs = WebDavPropfindParser.parseHrefs(data: data)
+        let targetPath = Self.normalizedDirectoryPath(target.standardized.path)
         var seen = Set<String>()
         var names: [String] = []
-        for match in regex.matches(in: xml, options: [], range: range) {
-            guard let hrefRange = Range(match.range(at: 1), in: xml) else { continue }
-            let rawHref = String(xml[hrefRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let decoded = rawHref.removingPercentEncoding ?? rawHref
-            let trimmed = decoded.hasSuffix("/") ? String(decoded.dropLast()) : decoded
-            guard let last = trimmed.split(separator: "/").last.map(String.init),
-                  !last.isEmpty,
-                  last != dirComponent,
-                  seen.insert(last).inserted else { continue }
-            names.append(last)
+        for rawHref in hrefs {
+            let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let resolved = URL(string: trimmed, relativeTo: target)?.absoluteURL
+            let resolvedPath: String
+            let lastName: String
+            if let resolved = resolved {
+                resolvedPath = Self.normalizedDirectoryPath(resolved.standardized.path)
+                lastName = resolved.lastPathComponent
+            } else {
+                let decoded = trimmed.removingPercentEncoding ?? trimmed
+                resolvedPath = Self.normalizedDirectoryPath((decoded as NSString).standardizingPath)
+                lastName = (resolvedPath as NSString).lastPathComponent
+            }
+            guard resolvedPath != targetPath,
+                  !lastName.isEmpty,
+                  lastName != "/",
+                  seen.insert(lastName).inserted else { continue }
+            names.append(lastName)
         }
         return names.sorted()
+    }
+
+    private static func normalizedDirectoryPath(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result
+    }
+
+    private static func sha256Stream(fileURL: URL) throws -> (hex: String, byteCount: Int) {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var totalBytes = 0
+        let chunkSize = 1_048_576
+        while true {
+            let chunk: Data? = try autoreleasepool {
+                try handle.read(upToCount: chunkSize)
+            }
+            guard let chunk = chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+            totalBytes += chunk.count
+        }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (hex, totalBytes)
     }
 
     /// Returns sorted valid device UUIDs that have uploaded `.sfwal` backups for `notebookId`.
@@ -237,10 +269,13 @@ public final class WebDavSyncClient {
         guard WALNotebookStore.isSafeIdentifier(notebookId), WALNotebookStore.isSafeIdentifier(deviceId) else {
             throw URLError(.badURL)
         }
-        let data = try Data(contentsOf: localURL)
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let (hash, byteCount) = try Self.sha256Stream(fileURL: localURL)
         let blobPath = "blobs/\(hash)"
-        let lastHashKey = "sf.webdav.lastBlobHash.\(notebookId)"
+        let endpointHash = SHA256.hash(data: Data(endpoint.absoluteString.lowercased().utf8))
+            .prefix(8)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let lastHashKey = "sf.webdav.lastBlobHash.\(notebookId).\(endpointHash)"
         let previouslyUploaded = UserDefaults.standard.string(forKey: lastHashKey) == hash
         if !previouslyUploaded {
             try await uploadFile(localURL: localURL, remotePath: blobPath, username: username, password: password)
@@ -250,12 +285,13 @@ public final class WebDavSyncClient {
             notebookId: notebookId,
             deviceId: deviceId,
             sha256: hash,
-            byteCount: data.count,
+            byteCount: byteCount,
             updatedAt: Date().timeIntervalSince1970
         )
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try JSONEncoder().encode(manifest).write(to: tmp, options: .atomic)
+        // Upload manifest strictly after blob upload succeeds so readers never observe a 404 blob.
         try await uploadFile(localURL: tmp, remotePath: "notebooks/\(notebookId)/manifest.json", username: username, password: password)
         return (manifest, previouslyUploaded)
     }
@@ -271,5 +307,67 @@ public final class WebDavSyncClient {
             throw URLError(.cannotDecodeRawData)
         }
         return data
+    }
+}
+
+private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
+    private var elementStack: [String] = []
+    private var currentHref: String?
+    private var hrefs: [String] = []
+
+    static func parseHrefs(data: Data) -> [String] {
+        let delegate = WebDavPropfindParser()
+        let parser = XMLParser(data: data)
+        parser.shouldProcessNamespaces = false
+        parser.delegate = delegate
+        guard parser.parse() else { return [] }
+        return delegate.hrefs
+    }
+
+    private static func localName(_ elementName: String) -> String {
+        if let idx = elementName.lastIndex(of: ":") {
+            return String(elementName[elementName.index(after: idx)...]).lowercased()
+        }
+        return elementName.lowercased()
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let name = Self.localName(elementName)
+        let parent = elementStack.last
+        elementStack.append(name)
+        if name == "href", parent == "response" {
+            currentHref = ""
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if currentHref != nil {
+            currentHref?.append(string)
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        let name = Self.localName(elementName)
+        if name == "href", let value = currentHref {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                hrefs.append(trimmed)
+            }
+            currentHref = nil
+        }
+        if !elementStack.isEmpty {
+            elementStack.removeLast()
+        }
     }
 }

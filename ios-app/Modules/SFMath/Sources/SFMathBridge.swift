@@ -15,11 +15,27 @@ public struct SFMathError: Error, LocalizedError, CustomStringConvertible, Equat
 
 /// Registers the 20 bundled KaTeX Computer Modern TTF fonts once on launch.
 public enum KaTeXFontLoader {
-    private static var loaded = false
+    private static let lock = NSLock()
+    private static var registeredBundles = Set<URL>()
+
+    private static let registerOnce: Void = {
+        registerFonts(in: .main)
+    }()
 
     public static func registerBundledFonts(bundle: Bundle = .main) {
-        guard !loaded else { return }
-        loaded = true
+        if bundle == .main {
+            _ = registerOnce
+            return
+        }
+        lock.lock()
+        let shouldRegister = registeredBundles.insert(bundle.bundleURL).inserted
+        lock.unlock()
+        if shouldRegister {
+            registerFonts(in: bundle)
+        }
+    }
+
+    private static func registerFonts(in bundle: Bundle) {
         let urls = bundle.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts")
             ?? bundle.urls(forResourcesWithExtension: "ttf", subdirectory: nil)
             ?? []

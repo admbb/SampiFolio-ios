@@ -36,6 +36,11 @@ impl CrdtWalState {
         self.latest.is_empty()
     }
 
+    /// Returns the winning `OpId` currently stored for `key`, if any.
+    pub fn latest_op_id(&self, key: &ElementKey) -> Option<OpId> {
+        self.latest.get(key).map(|(op, _)| *op)
+    }
+
     /// Merges a single `WalRecord`. Returns `true` if it became the new winning state.
     pub fn apply(&mut self, rec: WalRecord) -> bool {
         if rec.header.op_id.clock > self.max_clock {
@@ -217,14 +222,41 @@ mod tests {
 
     #[test]
     fn stroke_payload_rejects_extreme_values() {
-        for (x, pressure, tilt) in [(1_000_001.0, 0.5, 0.0), (0.0, 1.1, 0.0), (0.0, 0.5, 7.0)] {
-            let mut stroke = sample_stroke("bad", 0.0);
-            stroke.points = vec![StrokePoint::new(x, 0.0, pressure, tilt)];
-            assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
-        }
+        let mut stroke = sample_stroke("bad", 0.0);
+        stroke.points = vec![StrokePoint::new(1_000_001.0, 0.0, 0.5, 0.0)];
+        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
+
         let mut stroke = sample_stroke("bad", 0.0);
         stroke.width = f32::NAN;
         assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
+
+        // Craft raw wire payloads with out-of-range quantized pressure (1100) and tilt (7000)
+        // since `encode_stroke_payload` now clamps finite values to protect the WAL.
+        let craft_point_payload = |qx: i64, qy: i64, qp: i64, qt: i64| {
+            let zz = |n: i64| ((n << 1) ^ (n >> 63)) as u64;
+            let push_varint = |mut v: u64, out: &mut Vec<u8>| {
+                while v >= 0x80 {
+                    out.push(((v as u8) & 0x7f) | 0x80);
+                    v >>= 7;
+                }
+                out.push(v as u8);
+            };
+            let mut payload = vec![0u8; 8]; // timestamp
+            payload.extend_from_slice(&3u16.to_le_bytes()); // id len
+            payload.extend_from_slice(b"bad"); // id
+            payload.extend_from_slice(&[0, 0, 255, 0]); // tool/nib/alpha/flags
+            payload.extend_from_slice(&0u32.to_le_bytes()); // color
+            payload.extend_from_slice(&1.0f32.to_le_bytes()); // width
+            payload.extend_from_slice(&0i32.to_le_bytes()); // layer
+            push_varint(1, &mut payload); // point count
+            push_varint(zz(qx), &mut payload);
+            push_varint(zz(qy), &mut payload);
+            push_varint(zz(qp), &mut payload);
+            push_varint(zz(qt), &mut payload);
+            payload
+        };
+        assert!(decode_stroke_payload(&craft_point_payload(0, 0, 1100, 0)).is_err());
+        assert!(decode_stroke_payload(&craft_point_payload(0, 0, 500, 7000)).is_err());
     }
 
     #[test]

@@ -27,14 +27,23 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
         rebuildData()
 
         searchField.placeholder = "搜索公式名 / 模块 / 拼音 / 首字母（如 wd、ds）"
+        searchField.accessibilityLabel = "搜索公式"
         SFDesignTokens.styleInput(searchField)
         searchField.clearButtonMode = .whileEditing
         searchField.autocapitalizationType = .none
         searchField.autocorrectionType = .no
-        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
+        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        let keyboardBar = UIToolbar()
+        keyboardBar.sizeToFit()
+        keyboardBar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+        searchField.inputAccessoryView = keyboardBar
         searchField.addAction(UIAction { [weak self] _ in self?.reloadList() }, for: .editingChanged)
 
         stageSeg.selectedSegmentIndex = 0
+        stageSeg.accessibilityLabel = "学段筛选"
         stageSeg.addAction(UIAction { [weak self] _ in self?.reloadList() }, for: .valueChanged)
 
         let importBtn = UIButton(type: .system)
@@ -43,10 +52,11 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
         SFDesignTokens.styleActionButton(importBtn)
         importBtn.backgroundColor = SFDesignTokens.subtleFill
         importBtn.setTitleColor(.label, for: .normal)
-        importBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        importBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         importBtn.addAction(UIAction { [weak self] _ in self?.pickFormulaPack() }, for: .touchUpInside)
 
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
 
@@ -66,9 +76,9 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         NSLayoutConstraint.activate([
             top.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
-            top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            top.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            top.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            top.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            top.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10),
             listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
@@ -78,6 +88,8 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         reloadList()
     }
+
+    @objc private func dismissKeyboard() { view.endEditing(true) }
 
     private func rebuildData() {
         entries = SFFormulaLibraryStore.loadCustomEntries() + SFFormulaLibraryStore.builtinEntries
@@ -129,19 +141,23 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         let title = UILabel()
         title.text = "\(entry.name)  ·  \(entry.stage)/\(entry.module)"
-        title.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        title.font = .preferredFont(forTextStyle: .subheadline)
+        title.adjustsFontForContentSizeCategory = true
         title.textColor = .label
         title.numberOfLines = 0
 
         let latex = UILabel()
         latex.text = entry.latex
-        latex.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        latex.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12.5, weight: .regular))
+        latex.adjustsFontForContentSizeCategory = true
         latex.textColor = SFDesignTokens.accent
         latex.numberOfLines = 0
 
         let copyBtn = UIButton(type: .system)
         copyBtn.setTitle("复制", for: .normal)
-        copyBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        SFDesignTokens.styleActionButton(copyBtn)
+        copyBtn.accessibilityLabel = "复制 \(entry.name) LaTeX"
+        copyBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         copyBtn.addAction(UIAction { [weak self] _ in
             UIPasteboard.general.string = entry.latex
             self?.statusLabel.text = "已复制：\(entry.name)"
@@ -149,7 +165,9 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setTitle("插入公式", for: .normal)
-        insertBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        SFDesignTokens.styleActionButton(insertBtn)
+        insertBtn.accessibilityLabel = "插入 \(entry.name) 公式到画布"
+        insertBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let clean = SFLatexSanitizer.sanitize(entry.latex)
@@ -180,20 +198,23 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         let header = UILabel()
         header.text = "[\(sheet.stage)] \(sheet.title)（\(sheet.rows.count) 条）"
-        header.font = .systemFont(ofSize: 14, weight: .bold)
+        header.font = .preferredFont(forTextStyle: .subheadline)
+        header.adjustsFontForContentSizeCategory = true
         header.textColor = .label
         header.numberOfLines = 0
 
         let preview = UILabel()
         preview.text = sheet.rows.prefix(4).map { "• \($0.label): \($0.latex)" }.joined(separator: "\n")
-        preview.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        preview.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedSystemFont(ofSize: 11.5, weight: .regular))
+        preview.adjustsFontForContentSizeCategory = true
         preview.textColor = .secondaryLabel
         preview.numberOfLines = 5
 
         let insertAllBtn = UIButton(type: .system)
         insertAllBtn.setTitle("整表插入画布", for: .normal)
-        insertAllBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        SFDesignTokens.styleActionButton(insertAllBtn)
         insertAllBtn.tintColor = SFDesignTokens.accent
+        insertAllBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         insertAllBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let h = max(180, CGFloat(sheet.rows.count) * 44 + 60)
@@ -203,7 +224,8 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         let browseBtn = UIButton(type: .system)
         browseBtn.setTitle("逐条选择", for: .normal)
-        browseBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+        SFDesignTokens.styleActionButton(browseBtn)
+        browseBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         browseBtn.addAction(UIAction { [weak self] _ in
             self?.presentSheetRows(sheet)
         }, for: .touchUpInside)

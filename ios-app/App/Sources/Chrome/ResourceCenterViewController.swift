@@ -126,6 +126,7 @@ final class ResourceCenterViewController: UIViewController {
             let active = b.tag == selectedCategory.rawValue
             b.backgroundColor = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
             b.setTitleColor(active ? .white : .label, for: .normal)
+            b.accessibilityTraits = active ? [.button, .selected] : .button
         }
     }
 
@@ -162,27 +163,33 @@ final class ResourceCenterViewController: UIViewController {
 
         case .problems:
             addShortcutCard(title: "打开题型与错题库", subtitle: "按教学阶段、知识点筛选错题并跳转页面", icon: "star.fill", tint: .systemOrange) { [weak self] in
-                self?.dismiss(animated: true) { self?.onOpenProblemBank?() }
+                let cb = self?.onOpenProblemBank
+                self?.dismiss(animated: true) { cb?() }
             }
         case .courses:
             addShortcutCard(title: "打开 Slidev 交互课件", subtitle: "逐页独立批注层 + 屏蔽 Netlify 角标 + 截图插入", icon: "rectangle.on.rectangle.angled", tint: SFDesignTokens.accentIndigo) { [weak self] in
-                self?.dismiss(animated: true) { self?.onOpenSlidev?() }
+                let cb = self?.onOpenSlidev
+                self?.dismiss(animated: true) { cb?() }
             }
         case .pdf:
             addShortcutCard(title: "导入 PDF 讲义作为底纸", subtitle: "流式瓦片光栅化，保持 120Hz 流畅书写", icon: "doc.richtext", tint: SFDesignTokens.accent) { [weak self] in
-                self?.dismiss(animated: true) { self?.onImportPDF?() }
+                let cb = self?.onImportPDF
+                self?.dismiss(animated: true) { cb?() }
             }
         case .geogebra:
             addShortcutCard(title: "打开 100% 离线 GeoGebra", subtitle: "函数 / 几何 / 3D / 经典模式 + 自定义模板库", icon: "point.3.connected.trianglepath.dotted", tint: SFDesignTokens.accentTeal) { [weak self] in
-                self?.dismiss(animated: true) { self?.onOpenGeoGebra?() }
+                let cb = self?.onOpenGeoGebra
+                self?.dismiss(animated: true) { cb?() }
             }
         case .library:
             addShortcutCard(title: "浏览 Excalidraw 元件库与官方市场", subtitle: "本地数学元件 + 在线市场镜像预览安装", icon: "square.grid.2x2", tint: SFDesignTokens.accentIndigo) { [weak self] in
-                self?.dismiss(animated: true) { self?.onOpenLibrary?() }
+                let cb = self?.onOpenLibrary
+                self?.dismiss(animated: true) { cb?() }
             }
         case .video:
             addShortcutCard(title: "打开视频 / 网页 / 抖音链接浮窗", subtitle: "自动提取链接与封面预览 + 历史记录", icon: "play.circle", tint: .systemBlue) { [weak self] in
-                self?.dismiss(animated: true) { self?.onOpenVideo?() }
+                let cb = self?.onOpenVideo
+                self?.dismiss(animated: true) { cb?() }
             }
             if let data = UserDefaults.standard.data(forKey: "sf.video.history"),
                let items = try? JSONDecoder().decode([VideoLauncherViewController.HistoryItem].self, from: data),
@@ -210,14 +217,17 @@ final class ResourceCenterViewController: UIViewController {
         openBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         openBtn.contentHorizontalAlignment = .leading
         openBtn.addAction(UIAction { [weak self] _ in
-            self?.dismiss(animated: true) { self?.onSelectNotebook?(meta) }
+            let cb = self?.onSelectNotebook
+            self?.dismiss(animated: true) { cb?(meta) }
         }, for: .touchUpInside)
 
         let fav = favorites.contains(meta.id)
         let starBtn = UIButton(type: .system)
         starBtn.setImage(UIImage(systemName: fav ? "star.fill" : "star"), for: .normal)
         starBtn.tintColor = .systemOrange
-        starBtn.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        starBtn.accessibilityLabel = fav ? "取消收藏 \(meta.title)" : "收藏 \(meta.title)"
+        starBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        starBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         starBtn.addAction(UIAction { [weak self] _ in
             self?.toggleFavorite(id: meta.id)
         }, for: .touchUpInside)

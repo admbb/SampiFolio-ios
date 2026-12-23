@@ -42,14 +42,22 @@ public final class AITutorViewController: UIViewController {
         title = "AI 数学助教"
         SFDesignTokens.styleForm(view)
 
-        providerSeg.selectedSegmentIndex = 0
+        let savedEndpoint = UserDefaults.standard.string(forKey: "sf.ai.endpoint") ?? "https://api.openai.com/v1/chat/completions"
+        if savedEndpoint.contains("generativelanguage.googleapis.com") {
+            providerSeg.selectedSegmentIndex = 1
+        } else if savedEndpoint.contains("localhost") || savedEndpoint.contains("127.0.0.1") {
+            providerSeg.selectedSegmentIndex = 2
+        } else {
+            providerSeg.selectedSegmentIndex = 0
+        }
+        providerSeg.accessibilityLabel = "AI 服务商"
         providerSeg.addAction(UIAction { [weak self] _ in self?.applyProviderDefaults() }, for: .valueChanged)
 
         SFDesignTokens.styleInput(endpointField)
         endpointField.accessibilityLabel = "服务地址"
         endpointField.autocapitalizationType = .none
         endpointField.keyboardType = .URL
-        endpointField.text = UserDefaults.standard.string(forKey: "sf.ai.endpoint") ?? "https://api.openai.com/v1/chat/completions"
+        endpointField.text = savedEndpoint
 
         apiKeyField.placeholder = "API Key（加密存入 Keychain）"
         apiKeyField.accessibilityLabel = "API 密钥"
@@ -58,17 +66,15 @@ public final class AITutorViewController: UIViewController {
         SFDesignTokens.styleInput(modelField)
         modelField.placeholder = "模型名称（需支持图片输入）"
         modelField.accessibilityLabel = "模型名称"
-        modelField.text = "gpt-4o-mini"
+        let savedModel = UserDefaults.standard.string(forKey: "sf.ai.model." + savedEndpoint)
+            ?? UserDefaults.standard.string(forKey: "sf.ai.model")
+            ?? defaultModel(for: providerSeg.selectedSegmentIndex)
+        modelField.text = savedModel
         modelField.autocapitalizationType = .none
         endpointField.addAction(UIAction { [weak self] _ in
-            self?.apiKeyField.text = nil
+            self?.reloadKeyForCurrentEndpoint()
         }, for: .editingChanged)
-        if let address = endpointField.text, !address.isEmpty,
-           let saved = KeychainStore.read(key: "ai-api-key." + address) ??
-               (UserDefaults.standard.string(forKey: "sf.ai.endpoint") == address &&
-                !UserDefaults.standard.bool(forKey: "sf.ai.endpoint.scoped") ? KeychainStore.read(key: "ai-api-key") : nil) {
-            apiKeyField.text = saved
-        }
+        reloadKeyForCurrentEndpoint()
 
         promptField.font = .preferredFont(forTextStyle: .body)
         promptField.adjustsFontForContentSizeCategory = true
@@ -121,16 +127,16 @@ public final class AITutorViewController: UIViewController {
         let snapshotRow = UIStackView(arrangedSubviews: [snapshotLabel, snapshotSwitch])
         snapshotRow.spacing = 8
 
-        let stageSeg = UISegmentedControl(items: SFTeachingStage.allCases.map(\.rawValue))
         stageSeg.selectedSegmentIndex = SFTeachingStage.allCases.firstIndex(of: selectedStage) ?? 2
+        stageSeg.accessibilityLabel = "教学阶段"
         stageSeg.addAction(UIAction { [weak self] _ in
-            guard let self = self, SFTeachingStage.allCases.indices.contains(stageSeg.selectedSegmentIndex) else { return }
-            self.selectedStage = SFTeachingStage.allCases[stageSeg.selectedSegmentIndex]
+            guard let self = self, SFTeachingStage.allCases.indices.contains(self.stageSeg.selectedSegmentIndex) else { return }
+            self.selectedStage = SFTeachingStage.allCases[self.stageSeg.selectedSegmentIndex]
             self.rebuildQuickPrompts()
         }, for: .valueChanged)
 
         quickPromptScroll.showsHorizontalScrollIndicator = false
-        quickPromptScroll.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        quickPromptScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         quickPromptStack.spacing = 6
         quickPromptStack.translatesAutoresizingMaskIntoConstraints = false
         quickPromptScroll.addSubview(quickPromptStack)
@@ -183,7 +189,8 @@ public final class AITutorViewController: UIViewController {
         let promptSettingsBtn = UIButton(type: .system)
         promptSettingsBtn.setTitle("提示词与模板", for: .normal)
         promptSettingsBtn.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
-        promptSettingsBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        SFDesignTokens.styleActionButton(promptSettingsBtn)
+        promptSettingsBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         promptSettingsBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let vc = AIPromptSettingsViewController()
@@ -194,8 +201,9 @@ public final class AITutorViewController: UIViewController {
         let clearConvBtn = UIButton(type: .system)
         clearConvBtn.setTitle("新对话", for: .normal)
         clearConvBtn.setImage(UIImage(systemName: "arrow.counterclockwise"), for: .normal)
-        clearConvBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        SFDesignTokens.styleActionButton(clearConvBtn)
         clearConvBtn.tintColor = .systemRed
+        clearConvBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         clearConvBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             AssistantConversation.shared.clear()
@@ -223,7 +231,8 @@ public final class AITutorViewController: UIViewController {
         let settingsButton = UIButton(type: .system)
         settingsButton.setTitle("服务设置", for: .normal)
         settingsButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
-        settingsButton.tintColor = .systemBlue
+        SFDesignTokens.styleActionButton(settingsButton)
+        settingsButton.tintColor = SFDesignTokens.accent
         settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         settingsButton.accessibilityValue = "已收起"
         settingsButton.addAction(UIAction { [weak settings, weak settingsButton] _ in
@@ -244,8 +253,8 @@ public final class AITutorViewController: UIViewController {
         fit.priority = .defaultLow
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
@@ -262,13 +271,36 @@ public final class AITutorViewController: UIViewController {
 
     @objc private func endEditing() { view.endEditing(true) }
 
-    private func applyProviderDefaults() {
-        apiKeyField.text = nil
-        switch providerSeg.selectedSegmentIndex {
-        case 1: endpointField.text = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"; modelField.text = "gemini-2.5-flash"
-        case 2: endpointField.text = "https://localhost:8000/v1/chat/completions"; modelField.text = ""
-        default: endpointField.text = "https://api.openai.com/v1/chat/completions"; modelField.text = "gpt-4o-mini"
+    private func defaultModel(for providerIndex: Int) -> String {
+        switch providerIndex {
+        case 1: return "gemini-2.5-flash"
+        case 2: return ""
+        default: return "gpt-4o-mini"
         }
+    }
+
+    private func reloadKeyForCurrentEndpoint() {
+        let address = endpointField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !address.isEmpty else {
+            apiKeyField.text = nil
+            return
+        }
+        apiKeyField.text = KeychainStore.read(key: "ai-api-key." + address) ??
+            (UserDefaults.standard.string(forKey: "sf.ai.endpoint") == address &&
+             !UserDefaults.standard.bool(forKey: "sf.ai.endpoint.scoped") ? KeychainStore.read(key: "ai-api-key") : nil)
+    }
+
+    private func applyProviderDefaults() {
+        let nextEndpoint: String
+        switch providerSeg.selectedSegmentIndex {
+        case 1: nextEndpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        case 2: nextEndpoint = "https://localhost:8000/v1/chat/completions"
+        default: nextEndpoint = "https://api.openai.com/v1/chat/completions"
+        }
+        endpointField.text = nextEndpoint
+        let savedModel = UserDefaults.standard.string(forKey: "sf.ai.model." + nextEndpoint)
+        modelField.text = (savedModel?.isEmpty == false) ? savedModel : defaultModel(for: providerSeg.selectedSegmentIndex)
+        reloadKeyForCurrentEndpoint()
     }
 
     private func sendPrompt() {
@@ -293,6 +325,8 @@ public final class AITutorViewController: UIViewController {
 
         let model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !model.isEmpty else { responseStatusLabel.text = "请在服务设置中输入模型名称。"; return }
+        UserDefaults.standard.set(model, forKey: "sf.ai.model")
+        UserDefaults.standard.set(model, forKey: "sf.ai.model." + rawURL)
         let userText = promptField.text ?? ""
         var userContent: Any = userText
         if snapshotSwitch.isOn {
@@ -343,6 +377,10 @@ public final class AITutorViewController: UIViewController {
                            let content = delta["content"] as? String {
                             self.answerText.append(content)
                             self.responseView.text = self.answerText
+                            let len = self.responseView.text.utf16.count
+                            if len > 0 {
+                                self.responseView.scrollRangeToVisible(NSRange(location: len - 1, length: 1))
+                            }
                             self.updateAnswerActions()
                         }
                     }
@@ -355,6 +393,10 @@ public final class AITutorViewController: UIViewController {
                         AssistantConversation.shared.latestAnswer = self.answerText
                         AssistantConversation.shared.messages.append(SFAIChatMessage(isUser: true, text: self.lastSubmittedPrompt, provider: self.lastProviderKey, complete: true))
                         AssistantConversation.shared.messages.append(SFAIChatMessage(isUser: false, text: self.answerText, provider: self.lastProviderKey, complete: true))
+                        if AssistantConversation.shared.messages.count > 60 {
+                            AssistantConversation.shared.messages = Array(AssistantConversation.shared.messages.suffix(60))
+                        }
+                        AssistantConversation.shared.onUpdated?()
                     }
                     let turns = AssistantConversation.shared.messages.count / 2
                     self.responseStatusLabel.text = hasText ? "回答已完成（当前保留 \(turns) 轮上下文）。" : "未收到回答，请检查服务设置后重试。"
@@ -383,12 +425,14 @@ public final class AITutorViewController: UIViewController {
         for (title, prompt) in customs + presets {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+            b.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+            b.titleLabel?.adjustsFontForContentSizeCategory = true
             b.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.11)
             b.setTitleColor(SFDesignTokens.accent, for: .normal)
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
-            SFDesignTokens.padButton(b, vertical: 5, horizontal: 10)
+            b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
             b.addAction(UIAction { [weak self] _ in
                 self?.promptField.text = prompt
             }, for: .touchUpInside)

@@ -3,6 +3,7 @@ import SFUIKitDesign
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private static let activeWorkspaces = NSHashTable<WorkspaceViewController>.weakObjects()
 
     func scene(
         _ scene: UIScene,
@@ -15,11 +16,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = WorkspaceViewController()
         window.makeKeyAndVisible()
         self.window = window
-        if let url = connectionOptions.urlContexts.first?.url { open(url) }
+        for context in connectionOptions.urlContexts {
+            open(context.url)
+        }
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-        if let url = contexts.first?.url { open(url) }
+        for context in contexts {
+            open(context.url)
+        }
     }
 
     private func open(_ url: URL) {
@@ -30,13 +35,35 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        WorkspaceViewController.presentationSource = window?.rootViewController as? WorkspaceViewController
+        if let workspace = window?.rootViewController as? WorkspaceViewController {
+            Self.activeWorkspaces.add(workspace)
+            WorkspaceViewController.presentationSource = workspace
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         let workspace = window?.rootViewController as? WorkspaceViewController
-        if WorkspaceViewController.presentationSource === workspace { WorkspaceViewController.presentationSource = nil }
+        releasePresentationSourceIfNeeded(for: workspace, excluding: scene)
         workspace?.flushWAL()
         workspace?.triggerAutoBackupIfEnabled(reason: "后台自动备份")
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        let workspace = window?.rootViewController as? WorkspaceViewController
+        releasePresentationSourceIfNeeded(for: workspace, excluding: scene)
+    }
+
+    private func releasePresentationSourceIfNeeded(for workspace: WorkspaceViewController?, excluding scene: UIScene) {
+        if let workspace = workspace {
+            Self.activeWorkspaces.remove(workspace)
+        }
+        guard WorkspaceViewController.presentationSource === workspace else { return }
+        let fallback = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive && $0 !== scene }
+            .compactMap { $0.windows.first?.rootViewController as? WorkspaceViewController }
+            .first
+            ?? Self.activeWorkspaces.allObjects.first(where: { $0 !== workspace })
+        WorkspaceViewController.presentationSource = fallback
     }
 }

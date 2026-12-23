@@ -156,6 +156,25 @@ public enum ScientificExpressionEvaluator {
                     numStr.append(chars[i])
                     i += 1
                 }
+                // Parse optional scientific notation exponent `[eE][+-]?[0-9]+`
+                // Only consume if followed by at least one digit so implicit multiplication like `2e` still works.
+                if i < chars.count && (chars[i] == "e" || chars[i] == "E") {
+                    var expIdx = i + 1
+                    var expStr = String(chars[i])
+                    if expIdx < chars.count && (chars[expIdx] == "+" || chars[expIdx] == "-") {
+                        expStr.append(chars[expIdx])
+                        expIdx += 1
+                    }
+                    let digitStart = expIdx
+                    while expIdx < chars.count && chars[expIdx].isNumber {
+                        expStr.append(chars[expIdx])
+                        expIdx += 1
+                    }
+                    if expIdx > digitStart {
+                        numStr.append(expStr)
+                        i = expIdx
+                    }
+                }
                 guard let val = Double(numStr) else { throw SFMathError("数字格式无效") }
                 tokens.append(.number(val))
                 continue
@@ -410,6 +429,7 @@ public final class ScientificCalculatorView: UIView {
     private let historyStack = UIStackView()
     private let expressionField = UITextField()
     private let resultLabel = UILabel()
+    private var digitButtons: [UIButton] = []
 
     private var lastAnswer: Double = 0
     private var committed = false
@@ -428,17 +448,21 @@ public final class ScientificCalculatorView: UIView {
     private func setupUI() {
         // 1. Top control bar: DEG/RAD + Workbench button
         angleSeg.selectedSegmentIndex = 0
+        angleSeg.accessibilityLabel = "角度单位"
         angleSeg.addAction(UIAction { [weak self] _ in
             self?.refreshPreview()
         }, for: .valueChanged)
 
         let workbenchBtn = UIButton(type: .system)
         workbenchBtn.setTitle("求导 / 绘图", for: .normal)
-        workbenchBtn.setImage(UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
-        workbenchBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        workbenchBtn.setImage(UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small)), for: .normal)
+        workbenchBtn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+        workbenchBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         workbenchBtn.tintColor = SFDesignTokens.accent
         workbenchBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.12)
         workbenchBtn.layer.cornerRadius = 16
+        workbenchBtn.accessibilityLabel = "打开求导与绘图工作台"
+        workbenchBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         SFDesignTokens.padButton(workbenchBtn, vertical: 6, horizontal: 10)
         workbenchBtn.addAction(UIAction { [weak self] _ in
             let expr = self?.expressionField.text ?? ""
@@ -459,26 +483,37 @@ public final class ScientificCalculatorView: UIView {
         historyStack.spacing = 6
         historyStack.translatesAutoresizingMaskIntoConstraints = false
         historyScroll.addSubview(historyStack)
-        historyScroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        historyScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 
         expressionField.placeholder = "输入算式或点击下方按键"
-        expressionField.font = .monospacedSystemFont(ofSize: 20, weight: .medium)
+        expressionField.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .monospacedSystemFont(ofSize: 20, weight: .medium))
+        expressionField.adjustsFontForContentSizeCategory = true
         expressionField.textColor = .label
         expressionField.textAlignment = .right
         expressionField.autocapitalizationType = .none
         expressionField.autocorrectionType = .no
+        expressionField.accessibilityLabel = "计算表达式"
         expressionField.inputView = UIView() // Prefer on-screen keypad while still allowing cursor placement & paste
+        let toolbar = UIToolbar()
+        toolbar.sizeToFit()
+        toolbar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+        expressionField.inputAccessoryView = toolbar
         expressionField.addAction(UIAction { [weak self] _ in
             self?.committed = false
             self?.refreshPreview()
         }, for: .editingChanged)
 
         resultLabel.text = "0"
-        resultLabel.font = .monospacedDigitSystemFont(ofSize: 26, weight: .bold)
+        resultLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 26, weight: .bold))
+        resultLabel.adjustsFontForContentSizeCategory = true
         resultLabel.textColor = SFDesignTokens.accent
         resultLabel.textAlignment = .right
         resultLabel.adjustsFontSizeToFitWidth = true
         resultLabel.minimumScaleFactor = 0.55
+        resultLabel.accessibilityLabel = "计算结果"
 
         let displayStack = UIStackView(arrangedSubviews: [historyScroll, expressionField, resultLabel])
         displayStack.axis = .vertical
@@ -495,11 +530,11 @@ public final class ScientificCalculatorView: UIView {
             historyStack.leadingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.leadingAnchor),
             historyStack.trailingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.trailingAnchor),
             historyStack.heightAnchor.constraint(equalTo: historyScroll.frameLayoutGuide.heightAnchor),
-            expressionField.heightAnchor.constraint(equalToConstant: 32),
-            resultLabel.heightAnchor.constraint(equalToConstant: 34)
+            expressionField.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            resultLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
         ])
 
-        // 3. Scientific function keypad (3 compact rows × 5 cols)
+        // 3. Scientific function keypad (4 rows × 5 cols)
         let sciRows: [[String]] = [
             ["sin(", "cos(", "tan(", "ln(", "log("],
             ["asin(", "acos(", "atan(", "√(", "x²"],
@@ -520,7 +555,7 @@ public final class ScientificCalculatorView: UIView {
         keypadStack.spacing = 6
 
         for row in sciRows {
-            keypadStack.addArrangedSubview(makeKeyRow(row, height: 34, isScientific: true))
+            keypadStack.addArrangedSubview(makeKeyRow(row, height: 44, isScientific: true))
         }
         keypadStack.setCustomSpacing(10, after: keypadStack.arrangedSubviews.last!)
         for row in numRows {
@@ -528,37 +563,69 @@ public final class ScientificCalculatorView: UIView {
         }
 
         tabSeg.selectedSegmentIndex = 0
+        tabSeg.accessibilityLabel = "计算器模式"
         tabSeg.addAction(UIAction { [weak self] _ in self?.switchTab() }, for: .valueChanged)
 
         eqPanel.onInsertFormula = { [weak self] item in self?.onInsertFormula?(item) }
         tablePanel.onPlotRequested = { [weak self] expr in self?.onOpenWorkbench?(expr) }
+        tablePanel.onInsertFormula = { [weak self] item in self?.onInsertFormula?(item) }
         matrixPanel.onInsertFormula = { [weak self] item in self?.onInsertFormula?(item) }
         specialPanel.onPlotRequested = { [weak self] expr in self?.onOpenWorkbench?(expr) }
 
         calcContainer.axis = .vertical
         calcContainer.spacing = 10
+        calcContainer.translatesAutoresizingMaskIntoConstraints = false
         calcContainer.addArrangedSubview(modeBar)
         calcContainer.addArrangedSubview(displayCard)
         calcContainer.addArrangedSubview(keypadStack)
 
-        let root = UIStackView(arrangedSubviews: [tabSeg, calcContainer, eqPanel, tablePanel, matrixPanel, specialPanel])
-        root.axis = .vertical
-        root.spacing = 10
-        root.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(root)
+        let calcScroll = UIScrollView()
+        calcScroll.keyboardDismissMode = .interactive
+        calcScroll.translatesAutoresizingMaskIntoConstraints = false
+        calcScroll.addSubview(calcContainer)
+        NSLayoutConstraint.activate([
+            calcContainer.topAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.topAnchor),
+            calcContainer.bottomAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            calcContainer.leadingAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.leadingAnchor),
+            calcContainer.trailingAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.trailingAnchor),
+            calcContainer.widthAnchor.constraint(equalTo: calcScroll.frameLayoutGuide.widthAnchor)
+        ])
+
+        let contentStack = UIStackView(arrangedSubviews: [calcScroll, eqPanel, tablePanel, matrixPanel, specialPanel])
+        contentStack.axis = .vertical
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        tabSeg.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tabSeg)
+        addSubview(contentStack)
 
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
+            tabSeg.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10),
+            tabSeg.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            tabSeg.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            contentStack.topAnchor.constraint(equalTo: tabSeg.bottomAnchor, constant: 10),
+            contentStack.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            contentStack.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor, constant: -10)
         ])
         switchTab()
     }
 
+    @objc private func dismissKeyboard() { endEditing(true) }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        let border = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        for btn in digitButtons {
+            btn.layer.borderColor = border
+        }
+    }
+
     private func switchTab() {
         let idx = tabSeg.selectedSegmentIndex
-        calcContainer.isHidden = (idx != 0)
+        if let calcScroll = calcContainer.superview {
+            calcScroll.isHidden = (idx != 0)
+        }
         eqPanel.isHidden = (idx != 1)
         tablePanel.isHidden = (idx != 2)
         matrixPanel.isHidden = (idx != 3)
@@ -575,9 +642,23 @@ public final class ScientificCalculatorView: UIView {
             btn.setTitle(key, for: .normal)
             btn.layer.cornerRadius = 16
             btn.layer.cornerCurve = .continuous
-            btn.heightAnchor.constraint(equalToConstant: height).isActive = true
+            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: height).isActive = true
             btn.titleLabel?.adjustsFontSizeToFitWidth = true
             btn.titleLabel?.minimumScaleFactor = 0.72
+            btn.titleLabel?.adjustsFontForContentSizeCategory = true
+            btn.accessibilityLabel = {
+                switch key {
+                case "⌫": return "退格"
+                case "AC": return "清空"
+                case "=": return "等于"
+                case "插公式": return "插入公式到画布"
+                case "√(": return "平方根"
+                case "x²": return "平方"
+                case "π": return "圆周率派"
+                case "Ans": return "上次结果"
+                default: return key
+                }
+            }()
 
             let (bg, fg, weight): (UIColor, UIColor, UIFont.Weight) = {
                 if key == "=" {
@@ -603,10 +684,12 @@ public final class ScientificCalculatorView: UIView {
 
             btn.backgroundColor = bg
             btn.setTitleColor(fg, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: isScientific ? 13 : (key.count > 2 ? 13 : 18), weight: weight)
+            let baseSize: CGFloat = isScientific ? 13 : (key.count > 2 ? 13 : 18)
+            btn.titleLabel?.font = UIFontMetrics(forTextStyle: isScientific ? .footnote : .body).scaledFont(for: .systemFont(ofSize: baseSize, weight: weight))
             if !isScientific && key.count == 1 && key.first!.isNumber {
                 btn.layer.borderWidth = 0.5
-                btn.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+                btn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+                digitButtons.append(btn)
             }
             btn.addAction(UIAction { [weak self] _ in
                 self?.handleKey(key)
@@ -735,11 +818,14 @@ public final class ScientificCalculatorView: UIView {
         for item in historyItems {
             let chip = UIButton(type: .system)
             chip.setTitle("#\(item.id) \(item.expr) = \(item.result)", for: .normal)
-            chip.titleLabel?.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+            chip.titleLabel?.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11, weight: .medium))
+            chip.titleLabel?.adjustsFontForContentSizeCategory = true
             chip.setTitleColor(.secondaryLabel, for: .normal)
             chip.backgroundColor = UIColor.tertiarySystemFill
             chip.layer.cornerRadius = 8
-            SFDesignTokens.padButton(chip, vertical: 4, horizontal: 8)
+            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            chip.accessibilityLabel = "历史记录 \(item.id)：\(item.expr) 等于 \(item.result)"
+            SFDesignTokens.padButton(chip, vertical: 6, horizontal: 10)
             chip.addAction(UIAction { [weak self] _ in
                 self?.expressionField.text = item.expr
                 self?.committed = false

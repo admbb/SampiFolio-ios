@@ -5,10 +5,12 @@ import SFUIKitDesign
 /// Full LAN / WSS Collaboration controller supporting:
 /// - **Join tab**: Bonjour `_sampifolio._tcp` discovery, manual `wss://` or trusted-LAN token-free `ws://`, 6-digit room code, Bearer token, and QR payload paste.
 /// - **Host tab**: Embedded native TCP 8787 WebSocket relay (`EmbeddedCollabHostServer`) + crisp `CoreImage` QR code + live member count + edit permission toggle.
-public final class CollabRoomViewController: UIViewController {
+public final class CollabRoomViewController: UIViewController, NetServiceDelegate {
     private let discovery = LanDiscoveryService()
     private let client = CollabWebSocketClient()
     private let hostServer = EmbeddedCollabHostServer()
+    private var resolvingService: NetService?
+    private var pendingServiceName: String?
 
     private let modeSeg = UISegmentedControl(items: ["加入房间", "创建房间"])
     private let joinContainer = UIStackView()
@@ -61,6 +63,7 @@ public final class CollabRoomViewController: UIViewController {
         SFDesignTokens.styleForm(view)
 
         modeSeg.selectedSegmentIndex = 0
+        modeSeg.accessibilityLabel = "协作模式"
         modeSeg.addAction(UIAction { [weak self] _ in
             self?.switchMode()
         }, for: .valueChanged)
@@ -82,8 +85,8 @@ public final class CollabRoomViewController: UIViewController {
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             root.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 18),
             root.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             root.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 18),
@@ -103,23 +106,38 @@ public final class CollabRoomViewController: UIViewController {
         hostContainer.isHidden = !hosting
     }
 
+    @objc private func dismissKeyboard() { view.endEditing(true) }
+
     private func buildJoinSection() {
         joinContainer.axis = .vertical
         joinContainer.spacing = 12
 
+        let keyboardBar = UIToolbar()
+        keyboardBar.sizeToFit()
+        keyboardBar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+
         endpointField.placeholder = "wss://teacher.local:8787/ 或 ws://192.168.x.x:8787/"
+        endpointField.accessibilityLabel = "协作房间地址"
         endpointField.text = UserDefaults.standard.string(forKey: "sf.collab.endpoint") ?? ""
         SFDesignTokens.styleInput(endpointField)
         endpointField.autocapitalizationType = .none
         endpointField.keyboardType = .URL
+        endpointField.inputAccessoryView = keyboardBar
 
         roomCodeField.placeholder = "6 位房间码；留空创建房间"
+        roomCodeField.accessibilityLabel = "6 位房间码"
         SFDesignTokens.styleInput(roomCodeField)
         roomCodeField.keyboardType = .numberPad
+        roomCodeField.inputAccessoryView = keyboardBar
 
         tokenField.placeholder = "房间 Token（仅 WSS 使用，加密存 Keychain）"
+        tokenField.accessibilityLabel = "房间 Token"
         tokenField.isSecureTextEntry = true
         SFDesignTokens.styleInput(tokenField)
+        tokenField.inputAccessoryView = keyboardBar
         endpointField.addAction(UIAction { [weak self] _ in
             self?.tokenField.text = nil
         }, for: .editingChanged)
@@ -148,7 +166,8 @@ public final class CollabRoomViewController: UIViewController {
         pasteBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         pasteBtn.addAction(UIAction { [weak self] _ in self?.pasteJoinPayload() }, for: .touchUpInside)
 
-        let pairRow = UIStackView(arrangedSubviews: [scanBtn, pasteBtn])
+        let pairRow = SFAdaptiveActionStack(arrangedSubviews: [scanBtn, pasteBtn])
+        pairRow.minimumHorizontalWidth = 280
         pairRow.spacing = 8
         pairRow.distribution = .fillEqually
 
@@ -169,13 +188,15 @@ public final class CollabRoomViewController: UIViewController {
         leaveBtn.setTitleColor(SFDesignTokens.accentRose, for: .normal)
         leaveBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         leaveBtn.layer.cornerCurve = .continuous
-        leaveBtn.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        leaveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        leaveBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
         leaveBtn.addAction(UIAction { [weak self] _ in
             self?.client.disconnect()
             self?.statusLabel.text = "已断开协作连接"
         }, for: .touchUpInside)
 
-        let btnRow = UIStackView(arrangedSubviews: [joinBtn, leaveBtn])
+        let btnRow = SFAdaptiveActionStack(arrangedSubviews: [joinBtn, leaveBtn])
+        btnRow.minimumHorizontalWidth = 280
         btnRow.spacing = 8
 
         statusLabel.numberOfLines = 0
@@ -217,16 +238,21 @@ public final class CollabRoomViewController: UIViewController {
 
         qrImageView.contentMode = .scaleAspectFit
         qrImageView.layer.magnificationFilter = .nearest
+        qrImageView.isAccessibilityElement = true
+        qrImageView.accessibilityLabel = "协作房间配对二维码"
         qrImageView.translatesAutoresizingMaskIntoConstraints = false
         qrBg.addSubview(qrImageView)
 
         hostRoomCodeLabel.text = "------"
-        hostRoomCodeLabel.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
+        hostRoomCodeLabel.font = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: .monospacedDigitSystemFont(ofSize: 32, weight: .bold))
+        hostRoomCodeLabel.adjustsFontForContentSizeCategory = true
         hostRoomCodeLabel.textAlignment = .center
         hostRoomCodeLabel.textColor = SFDesignTokens.accent
+        hostRoomCodeLabel.accessibilityLabel = "房间码"
 
         hostAddressLabel.text = "点击下方启动本机 TCP 8787 协作主机"
-        hostAddressLabel.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
+        hostAddressLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12.5, weight: .medium))
+        hostAddressLabel.adjustsFontForContentSizeCategory = true
         hostAddressLabel.textAlignment = .center
         hostAddressLabel.textColor = .secondaryLabel
         hostAddressLabel.numberOfLines = 0
@@ -311,6 +337,7 @@ public final class CollabRoomViewController: UIViewController {
 
         hostStatusLabel.numberOfLines = 0
         hostStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        hostStatusLabel.adjustsFontForContentSizeCategory = true
         hostStatusLabel.textColor = .secondaryLabel
         hostStatusLabel.text = "启动后将监听局域网 TCP 8787 并通过 Bonjour (_sampifolio._tcp) 广播；本机自动接入并同步当前笔记。"
 
@@ -344,26 +371,93 @@ public final class CollabRoomViewController: UIViewController {
             } else {
                 let heading = UILabel()
                 heading.text = "已发现 \(services.count) 个协作服务（需手动确认连接）："
-                heading.font = .systemFont(ofSize: 12, weight: .semibold)
+                heading.font = .preferredFont(forTextStyle: .footnote)
+                heading.adjustsFontForContentSizeCategory = true
+                heading.numberOfLines = 0
                 heading.textColor = .secondaryLabel
                 self.listStack.addArrangedSubview(heading)
                 for s in services {
                     let b = UIButton(type: .system)
                     b.setTitle("• \(s.name) (\(s.domain))", for: .normal)
+                    b.titleLabel?.font = .preferredFont(forTextStyle: .body)
+                    b.titleLabel?.adjustsFontForContentSizeCategory = true
+                    b.titleLabel?.numberOfLines = 0
                     b.contentHorizontalAlignment = .leading
+                    b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+                    b.accessibilityLabel = "解析并填入协作服务 \(s.name)"
                     SFDesignTokens.styleContentSurface(b)
                     SFDesignTokens.padButton(b, vertical: 10, horizontal: 12)
                     b.addAction(UIAction { [weak self] _ in
-                        self?.tokenField.text = nil
-                        if s.name.hasPrefix("SampiFolio-"), s.name.count == 17 {
-                            self?.roomCodeField.text = String(s.name.suffix(6))
-                        }
-                        self?.endpointField.text = "ws://\(s.name).local:8787/"
+                        self?.resolveAndPopulate(service: s)
                     }, for: .touchUpInside)
                     self.listStack.addArrangedSubview(b)
                 }
             }
         }
+    }
+
+    private func resolveAndPopulate(service: DiscoveredCollabService) {
+        resolvingService?.stop()
+        tokenField.text = nil
+        pendingServiceName = service.name
+        if service.name.hasPrefix("SampiFolio-"), service.name.count == 17 {
+            roomCodeField.text = String(service.name.suffix(6))
+        }
+        statusLabel.text = "正在解析「\(service.name)」地址…"
+        let netService = NetService(domain: service.domain, type: service.type, name: service.name)
+        netService.delegate = self
+        resolvingService = netService
+        netService.resolve(withTimeout: 5.0)
+    }
+
+    public func netServiceDidResolveAddress(_ sender: NetService) {
+        defer {
+            sender.stop()
+            if resolvingService === sender { resolvingService = nil }
+        }
+        let port = sender.port > 0 ? sender.port : Int(EmbeddedCollabHostServer.defaultPort)
+        var resolvedHost: String?
+        if let addresses = sender.addresses {
+            for addrData in addresses {
+                let ip = addrData.withUnsafeBytes { rawBuf -> String? in
+                    guard let base = rawBuf.baseAddress else { return nil }
+                    let sa = base.assumingMemoryBound(to: sockaddr.self)
+                    guard sa.pointee.sa_family == UInt8(AF_INET) else { return nil }
+                    var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    guard getnameinfo(
+                        sa,
+                        socklen_t(sa.pointee.sa_len),
+                        &hostBuffer,
+                        socklen_t(hostBuffer.count),
+                        nil,
+                        0,
+                        NI_NUMERICHOST
+                    ) == 0 else { return nil }
+                    return String(cString: hostBuffer)
+                }
+                if let ip, CollabSecurityPolicy.isTrustedLocalHost(ip) {
+                    resolvedHost = ip
+                    break
+                }
+            }
+        }
+        if resolvedHost == nil, let hn = sender.hostName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")), !hn.isEmpty {
+            resolvedHost = hn
+        }
+        guard let host = resolvedHost,
+              let url = URL(string: "ws://\(host):\(port)/"),
+              CollabSecurityPolicy.isAllowedEndpoint(url) else {
+            statusLabel.text = "❌ 未能解析「\(pendingServiceName ?? sender.name)」的有效局域网地址"
+            return
+        }
+        endpointField.text = url.absoluteString
+        statusLabel.text = "已解析服务地址：\(url.absoluteString)（请核对房间码后点击「加入协作房间」）"
+    }
+
+    public func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        sender.stop()
+        if resolvingService === sender { resolvingService = nil }
+        statusLabel.text = "❌ 无法解析「\(sender.name)」地址，请手动输入或扫码加入"
     }
 
     private func wireHostCallbacks() {
@@ -476,6 +570,7 @@ public final class CollabRoomViewController: UIViewController {
     }
 
     deinit {
+        resolvingService?.stop()
         discovery.stop()
         client.disconnect()
         hostServer.stop()

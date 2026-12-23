@@ -133,7 +133,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         statusDetailLabel.textColor = .secondaryLabel
         statusDetailLabel.numberOfLines = 0
 
-        digestLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        digestLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11.5, weight: .regular))
+        digestLabel.adjustsFontForContentSizeCategory = true
         digestLabel.textColor = .tertiaryLabel
         digestLabel.numberOfLines = 0
 
@@ -150,7 +151,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         progressCard.isHidden = true
         progressPhaseLabel.font = .preferredFont(forTextStyle: .subheadline)
         progressPhaseLabel.adjustsFontForContentSizeCategory = true
-        progressDetailLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        progressDetailLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedDigitSystemFont(ofSize: 12, weight: .regular))
+        progressDetailLabel.adjustsFontForContentSizeCategory = true
         progressDetailLabel.textColor = .secondaryLabel
         progressDetailLabel.numberOfLines = 0
         progressView.progressTintColor = SFDesignTokens.accent
@@ -177,7 +179,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         // 3. Download Sources Card
         let dlCard = makeCard()
         let dlHeading = makeSectionLabel("下载模型")
-        configureButton(modelScopeBtn, title: "从 ModelScope 主源下载（约 566 MB）", bg: SFDesignTokens.primaryFill, fg: .white, height: 44) { [weak self] in
+        configureButton(modelScopeBtn, title: "从 ModelScope 主源下载", bg: SFDesignTokens.primaryFill, fg: .white, height: 44) { [weak self] in
             self?.startDownload(.modelScopeWithFallback)
         }
         configureButton(hfMirrorBtn, title: "从 HF-Mirror 国内镜像下载（推荐）", bg: SFDesignTokens.accent.withAlphaComponent(0.14), fg: SFDesignTokens.accent, height: 42) { [weak self] in
@@ -262,7 +264,9 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         vlDesc.text = PaddleVlModelSpec.statusNote
         let q8Label = UILabel()
         q8Label.text = "启用 Q8 高精度量化档"
-        q8Label.font = .systemFont(ofSize: 13.5, weight: .medium)
+        q8Label.font = .preferredFont(forTextStyle: .subheadline)
+        q8Label.adjustsFontForContentSizeCategory = true
+        q8Label.numberOfLines = 0
         let q8Switch = UISwitch()
         q8Switch.onTintColor = SFDesignTokens.switchTint
         q8Switch.accessibilityLabel = "使用 Q8 模型"
@@ -275,7 +279,9 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         q8Row.alignment = .center
         let copyVlURLBtn = UIButton(type: .system)
         copyVlURLBtn.setTitle("复制 HF-Mirror 镜像地址", for: .normal)
-        copyVlURLBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        SFDesignTokens.styleActionButton(copyVlURLBtn)
+        copyVlURLBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        copyVlURLBtn.accessibilityLabel = "复制 PaddleOCR-VL 镜像地址"
         copyVlURLBtn.addAction(UIAction { _ in
             UIPasteboard.general.string = PaddleVlModelSpec.defaultMirrorURL
         }, for: .touchUpInside)
@@ -290,7 +296,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         // 6. Verified Model Specs Footer
         let specCard = makeCard()
         specLabel.numberOfLines = 0
-        specLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        specLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11, weight: .regular))
+        specLabel.adjustsFontForContentSizeCategory = true
         specLabel.textColor = .secondaryLabel
         specLabel.translatesAutoresizingMaskIntoConstraints = false
         specCard.addSubview(specLabel)

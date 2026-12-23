@@ -62,13 +62,16 @@ public final class PPFormulaNetEngine {
         }
         idleUnloadWork?.cancel()
         idleUnloadWork = nil
+        session = nil
+        tokenizer = nil
+        loadedModelStamp = nil
+        env = nil
         if isResidentTracked {
             isResidentTracked = false
             Self.residentLock.lock()
             Self.residentCount = max(0, Self.residentCount - 1)
             Self.residentLock.unlock()
         }
-        unloadSession()
     }
 
     /// Runtime version string exposed by ONNX Runtime (e.g. `"1.24.2"`).

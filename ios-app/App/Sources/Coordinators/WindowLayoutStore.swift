@@ -22,7 +22,8 @@ enum WindowLayoutStore {
 
     static func load(key: String, defaultFrame: CGRect, within bounds: CGRect) -> CGRect {
         guard let dict = UserDefaults.standard.dictionary(forKey: keyPrefix + key) as? [String: Double],
-              let x = dict["x"], let y = dict["y"], let w = dict["w"], let h = dict["h"] else {
+              let x = dict["x"], let y = dict["y"], let w = dict["w"], let h = dict["h"],
+              x.isFinite, y.isFinite, w.isFinite, h.isFinite else {
             return clamp(defaultFrame, within: bounds)
         }
         let raw = CGRect(x: x, y: y, width: w, height: h)
@@ -30,13 +31,29 @@ enum WindowLayoutStore {
     }
 
     private static func clamp(_ rect: CGRect, within bounds: CGRect) -> CGRect {
-        let usable = bounds.width > minWidth && bounds.height > minHeight
-            ? bounds
-            : CGRect(x: 0, y: 0, width: max(minWidth, bounds.width), height: max(minHeight, bounds.height))
-        let w = min(usable.width - 16, max(minWidth, rect.width))
-        let h = min(usable.height - 16, max(minHeight, rect.height))
-        let x = min(max(usable.minX + 8, rect.origin.x), usable.maxX - w - 8)
-        let y = min(max(usable.minY + 8, rect.origin.y), usable.maxY - h - 8)
-        return CGRect(x: x, y: y, width: max(minWidth, w), height: max(minHeight, h))
+        let usable = bounds.isNull || bounds.isEmpty
+            || !bounds.origin.x.isFinite || !bounds.origin.y.isFinite
+            || !bounds.width.isFinite || !bounds.height.isFinite
+            ? CGRect(x: 0, y: 0, width: minWidth, height: minHeight)
+            : bounds
+        let padX = min(8, usable.width * 0.05)
+        let padY = min(8, usable.height * 0.05)
+        let maxW = max(0, usable.width - padX * 2)
+        let maxH = max(0, usable.height - padY * 2)
+        let effMinW = min(minWidth, maxW)
+        let effMinH = min(minHeight, maxH)
+        let rawW = rect.width.isFinite ? rect.width : effMinW
+        let rawH = rect.height.isFinite ? rect.height : effMinH
+        let w = min(maxW, max(effMinW, rawW))
+        let h = min(maxH, max(effMinH, rawH))
+        let minX = usable.minX + padX
+        let maxX = max(minX, usable.maxX - w - padX)
+        let minY = usable.minY + padY
+        let maxY = max(minY, usable.maxY - h - padY)
+        let rawX = rect.origin.x.isFinite ? rect.origin.x : minX
+        let rawY = rect.origin.y.isFinite ? rect.origin.y : minY
+        let x = min(max(minX, rawX), maxX)
+        let y = min(max(minY, rawY), maxY)
+        return CGRect(x: x, y: y, width: w, height: h)
     }
 }

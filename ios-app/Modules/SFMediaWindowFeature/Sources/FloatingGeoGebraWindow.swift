@@ -25,6 +25,7 @@ public final class FloatingWindowContainerView: UIView {
     private var resizeStartSize: CGSize = .zero
     private var restoredFrame: CGRect?
     private let expandBtn = UIButton(type: .system)
+    private let resizeBadge = UIImageView()
 
     public init(title: String, frame: CGRect) {
         super.init(frame: frame)
@@ -71,15 +72,23 @@ public final class FloatingWindowContainerView: UIView {
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
-        let resizeHandle = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
-        resizeHandle.tintColor = SFDesignTokens.accent
-        resizeHandle.backgroundColor = SFDesignTokens.surfaceLight
-        resizeHandle.contentMode = .center
-        resizeHandle.layer.cornerRadius = 11
-        resizeHandle.layer.borderWidth = 0.5
-        resizeHandle.layer.borderColor = UIColor.separator.cgColor
+        let resizeHandle = UIView()
         resizeHandle.isUserInteractionEnabled = true
+        resizeHandle.isAccessibilityElement = true
+        resizeHandle.accessibilityLabel = "调整窗口大小"
+        resizeHandle.accessibilityTraits = .adjustable
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
+
+        resizeBadge.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))
+        resizeBadge.tintColor = SFDesignTokens.accent
+        resizeBadge.backgroundColor = SFDesignTokens.surfaceLight
+        resizeBadge.contentMode = .center
+        resizeBadge.layer.cornerRadius = 11
+        resizeBadge.layer.borderWidth = 0.5
+        resizeBadge.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        resizeBadge.isUserInteractionEnabled = false
+        resizeBadge.translatesAutoresizingMaskIntoConstraints = false
+        resizeHandle.addSubview(resizeBadge)
 
         headerBar.addSubview(titleLabel)
         headerBar.addSubview(expandBtn)
@@ -109,10 +118,14 @@ public final class FloatingWindowContainerView: UIView {
             contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            resizeHandle.widthAnchor.constraint(equalToConstant: 22),
-            resizeHandle.heightAnchor.constraint(equalToConstant: 22),
-            resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            resizeHandle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
+            resizeHandle.widthAnchor.constraint(equalToConstant: 44),
+            resizeHandle.heightAnchor.constraint(equalToConstant: 44),
+            resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor),
+            resizeHandle.bottomAnchor.constraint(equalTo: bottomAnchor),
+            resizeBadge.widthAnchor.constraint(equalToConstant: 22),
+            resizeBadge.heightAnchor.constraint(equalToConstant: 22),
+            resizeBadge.trailingAnchor.constraint(equalTo: resizeHandle.trailingAnchor, constant: -4),
+            resizeBadge.bottomAnchor.constraint(equalTo: resizeHandle.bottomAnchor, constant: -4)
         ])
 
         headerBar.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
@@ -135,6 +148,11 @@ public final class FloatingWindowContainerView: UIView {
                        width: width, height: height)
     }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        resizeBadge.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    }
+
     private func toggleMaximize() {
         guard let area = superview?.safeAreaLayoutGuide.layoutFrame, area.width > 0, area.height > 0 else { return }
         superview?.bringSubviewToFront(self)
@@ -142,17 +160,23 @@ public final class FloatingWindowContainerView: UIView {
             restoredFrame = nil
             expandBtn.accessibilityLabel = "最大化窗口"
             expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
-            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22) {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22, animations: {
                 self.frame = saved
                 self.fitInsideParent()
-            }
+            }, completion: { [weak self] _ in
+                guard let self = self else { return }
+                self.onFrameCommitted?(self.frame)
+            })
         } else {
             restoredFrame = frame
             expandBtn.accessibilityLabel = "还原窗口"
             expandBtn.setImage(UIImage(systemName: "arrow.down.right.and.arrow.up.left"), for: .normal)
-            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22) {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22, animations: {
                 self.frame = area.insetBy(dx: 8, dy: 8)
-            }
+            }, completion: { [weak self] _ in
+                guard let self = self else { return }
+                self.onFrameCommitted?(self.frame)
+            })
         }
     }
 
@@ -196,6 +220,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     public var onSnapshotExported: ((UIImage) -> Void)?
     public var onRequestPresenter: (() -> UIViewController?)?
     private var pendingTemplateName: String?
+    private var isGeoReady = false
+    private var pendingCommands: [String] = []
 
     public override init(frame: CGRect) {
         let config = WKWebViewConfiguration()
@@ -297,6 +323,14 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func evalCommands(_ commands: String) {
+        guard isGeoReady else {
+            pendingCommands.append(commands)
+            return
+        }
+        runCommands(commands)
+    }
+
+    private func runCommands(_ commands: String) {
         let escaped = commands
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "`", with: "\\`")
@@ -438,7 +472,15 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         let payload = dict["payload"] as? String ?? ""
         switch type {
         case "ready":
+            isGeoReady = true
             statusLabel.text = "100% 本地离线 GeoGebra 已就绪（\(payload)）"
+            if !pendingCommands.isEmpty {
+                let queued = pendingCommands
+                pendingCommands.removeAll()
+                for cmds in queued {
+                    runCommands(cmds)
+                }
+            }
         case "toast":
             statusLabel.text = payload
         case "error":
@@ -483,15 +525,32 @@ public final class ReferencePDFWindowView: UIView {
         super.init(frame: frame)
         pdfView.autoScales = true
         pdfView.displayMode = .singlePageContinuous
-        pdfView.document = PDFDocument(url: url)
-        pdfView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(pdfView)
-        NSLayoutConstraint.activate([
-            pdfView.topAnchor.constraint(equalTo: topAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            pdfView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            pdfView.trailingAnchor.constraint(equalTo: trailingAnchor)
-        ])
+        if let doc = PDFDocument(url: url) {
+            pdfView.document = doc
+            pdfView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(pdfView)
+            NSLayoutConstraint.activate([
+                pdfView.topAnchor.constraint(equalTo: topAnchor),
+                pdfView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                pdfView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                pdfView.trailingAnchor.constraint(equalTo: trailingAnchor)
+            ])
+        } else {
+            let emptyLabel = UILabel()
+            emptyLabel.text = "无法打开 PDF 文件：\(url.lastPathComponent)\n请确认文件未损坏且具有读取权限。"
+            emptyLabel.font = .preferredFont(forTextStyle: .callout)
+            emptyLabel.adjustsFontForContentSizeCategory = true
+            emptyLabel.textColor = .secondaryLabel
+            emptyLabel.textAlignment = .center
+            emptyLabel.numberOfLines = 0
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(emptyLabel)
+            NSLayoutConstraint.activate([
+                emptyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+                emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+                emptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20)
+            ])
+        }
     }
 
     @available(*, unavailable)
@@ -505,49 +564,120 @@ public final class VideoPlayerWindowView: UIView {
     private let playButton = UIButton(type: .system)
     private let muteButton = UIButton(type: .system)
     private let seekSlider = UISlider()
+    private let statusLabel = UILabel()
     private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var itemStatusObservation: NSKeyValueObservation?
 
     public init(url: URL, frame: CGRect) {
-        self.player = AVPlayer(url: url)
+        let item = AVPlayerItem(url: url)
+        self.player = AVPlayer(playerItem: item)
         self.playerLayer = AVPlayerLayer(player: player)
         super.init(frame: frame)
         playerLayer.videoGravity = .resizeAspect
         layer.addSublayer(playerLayer)
+
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.textColor = .white
+        statusLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        statusLabel.textAlignment = .center
+        statusLabel.numberOfLines = 0
+        statusLabel.layer.cornerRadius = 10
+        statusLabel.clipsToBounds = true
+        statusLabel.isHidden = true
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(statusLabel)
+
         playButton.setTitle("暂停", for: .normal)
+        playButton.accessibilityLabel = "播放或暂停"
+        SFDesignTokens.styleActionButton(playButton)
+        playButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        playButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         playButton.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
-            if self.player.rate == 0 { self.player.play(); self.playButton.setTitle("暂停", for: .normal) }
-            else { self.player.pause(); self.playButton.setTitle("播放", for: .normal) }
+            if self.player.rate == 0 {
+                if let item = self.player.currentItem,
+                   item.currentTime() >= item.duration,
+                   item.duration.isNumeric {
+                    self.player.seek(to: .zero)
+                }
+                self.player.play()
+                self.playButton.setTitle("暂停", for: .normal)
+            } else {
+                self.player.pause()
+                self.playButton.setTitle("播放", for: .normal)
+            }
         }, for: .touchUpInside)
+
         muteButton.setTitle("静音", for: .normal)
+        muteButton.accessibilityLabel = "切换静音"
+        SFDesignTokens.styleActionButton(muteButton)
+        muteButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         muteButton.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.player.isMuted.toggle()
             self.muteButton.setTitle(self.player.isMuted ? "取消静音" : "静音", for: .normal)
         }, for: .touchUpInside)
+
         seekSlider.minimumValue = 0
         seekSlider.maximumValue = 1
+        seekSlider.accessibilityLabel = "播放进度"
         seekSlider.addAction(UIAction { [weak self] _ in
             guard let self = self, let duration = self.player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
             self.player.seek(to: CMTime(seconds: duration * Double(self.seekSlider.value), preferredTimescale: 600))
         }, for: .valueChanged)
+
+        let glassControls = SFGlassPanelView()
         let controls = UIStackView(arrangedSubviews: [playButton, seekSlider, muteButton])
         controls.spacing = 8
         controls.alignment = .center
-        controls.backgroundColor = .clear
-        SFDesignTokens.addGlass(to: controls, shape: .rounded(20))
         controls.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(controls)
+        glassControls.contentView.addSubview(controls)
+        addSubview(glassControls)
+
         NSLayoutConstraint.activate([
-            controls.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            controls.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            controls.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            controls.heightAnchor.constraint(equalToConstant: 44)
+            statusLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            statusLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+
+            glassControls.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            glassControls.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            glassControls.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            glassControls.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            controls.topAnchor.constraint(equalTo: glassControls.contentView.topAnchor, constant: 2),
+            controls.bottomAnchor.constraint(equalTo: glassControls.contentView.bottomAnchor, constant: -2),
+            controls.leadingAnchor.constraint(equalTo: glassControls.contentView.leadingAnchor, constant: 12),
+            controls.trailingAnchor.constraint(equalTo: glassControls.contentView.trailingAnchor, constant: -12)
         ])
+
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             guard let self = self, !self.seekSlider.isTracking, let duration = self.player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
             self.seekSlider.value = Float(max(0, min(1, time.seconds / duration)))
         }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            self?.playButton.setTitle("播放", for: .normal)
+            self?.seekSlider.value = 1
+        }
+
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if observed.status == .failed {
+                    self.playButton.setTitle("播放", for: .normal)
+                    let desc = observed.error?.localizedDescription ?? "未知错误"
+                    self.statusLabel.text = "视频加载失败：\(desc)"
+                    self.statusLabel.isHidden = false
+                }
+            }
+        }
+
         player.play()
     }
 
@@ -561,6 +691,8 @@ public final class VideoPlayerWindowView: UIView {
 
     deinit {
         if let observer = timeObserver { player.removeTimeObserver(observer) }
+        if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        itemStatusObservation?.invalidate()
         player.pause()
     }
 }

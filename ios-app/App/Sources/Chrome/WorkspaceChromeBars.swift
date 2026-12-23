@@ -54,9 +54,10 @@ final class WorkspaceTopLeftPill: UIView {
 
         modeBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
         modeBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
-        modeBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        modeBtn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
+        modeBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         modeBtn.layer.cornerRadius = 17
-        modeBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        modeBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
         modeBtn.layer.cornerCurve = .continuous
         SFDesignTokens.padButton(modeBtn, vertical: 5, horizontal: 10)
         modeBtn.showsMenuAsPrimaryAction = true
@@ -274,7 +275,7 @@ final class WorkspacePagePill: UIView {
         zoomBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         zoomBtn.backgroundColor = SFDesignTokens.accentSoft
         zoomBtn.layer.cornerRadius = 17
-        zoomBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        zoomBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
         zoomBtn.layer.cornerCurve = .continuous
         zoomBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         SFDesignTokens.padButton(zoomBtn, vertical: 5, horizontal: 10)
@@ -367,16 +368,11 @@ final class BrushQuickWheelView: UIView {
         }
         isExpanded = isPinned
 
-        // Collapsed 48pt circular trigger
+        // Collapsed 48pt circular trigger using native glass
         toggleBtn.translatesAutoresizingMaskIntoConstraints = false
-        toggleBtn.backgroundColor = SFDesignTokens.surfaceLight
+        toggleBtn.backgroundColor = .clear
         toggleBtn.layer.cornerRadius = 24
-        toggleBtn.layer.borderWidth = 0.8
-        toggleBtn.layer.borderColor = UIColor.black.withAlphaComponent(0.12).cgColor
-        toggleBtn.layer.shadowColor = UIColor.black.cgColor
-        toggleBtn.layer.shadowOpacity = 0.14
-        toggleBtn.layer.shadowRadius = 10
-        toggleBtn.layer.shadowOffset = CGSize(width: 0, height: 4)
+        SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: true)
         toggleBtn.accessibilityLabel = "展开画笔圆盘"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
 
@@ -884,11 +880,13 @@ final class QuickActionWheelView: UIView {
         settingsBtn.menu = makeSettingsMenu()
         discContainer.addSubview(settingsBtn)
 
-        // Right-edge half-disc toggle ear
+        // Right-edge half-disc toggle ear with native glass
         earBtn.translatesAutoresizingMaskIntoConstraints = false
-        earBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.16)
+        earBtn.backgroundColor = .clear
         earBtn.tintColor = SFDesignTokens.accent
-        earBtn.layer.cornerRadius = 28
+        let earGlass = SFDesignTokens.addGlass(to: earBtn, shape: .rounded(24), interactive: true)
+        earGlass.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        earBtn.layer.cornerRadius = 24
         earBtn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
         earBtn.accessibilityLabel = "展开或收起快捷转盘"
         earBtn.addAction(UIAction { [weak self] _ in
@@ -943,6 +941,14 @@ final class QuickActionWheelView: UIView {
         }
         let dist = hypot(bounds.width - point.x, point.y - bounds.midY)
         guard dist <= Self.wheelRadius + 4 else { return nil }
+        // Expand small rim controls (`pinBtn`/`settingsBtn`) to 44pt touch target.
+        let targets = [pinBtn, settingsBtn]
+        func distance(_ button: UIButton) -> CGFloat {
+            hypot(point.x - button.center.x, point.y - button.center.y)
+        }
+        if let closest = targets.min(by: { distance($0) < distance($1) }), distance(closest) <= 22 {
+            return closest
+        }
         return super.hitTest(point, with: event)
     }
 

@@ -166,6 +166,17 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
         finish(nil)
     }
 
+    func cancel() {
+        guard !finished else { return }
+        finished = true
+        timeoutWork?.cancel()
+        timeoutWork = nil
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
+        webView = nil
+    }
+
     private func finish(_ output: Output?) {
         guard !finished else { return }
         finished = true

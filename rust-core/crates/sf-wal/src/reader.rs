@@ -1,9 +1,10 @@
 //! Crash-safe sequential `.sfwal` reader with automatic torn-tail truncation
 //! and explicit mid-file corruption reporting (M4 fix).
 
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::crc32c::crc32c;
 use crate::format::{
@@ -102,13 +103,9 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
     let truncated_tail_bytes = file_len.saturating_sub(offset);
     if truncate_corrupt_tail && truncated_tail_bytes > 0 {
         // Preserve the complete original before any destructive recovery.
-        let mut backup_path = path.as_os_str().to_os_string();
-        backup_path.push(".corrupt-backup");
-        let mut backup = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&backup_path)
-            .map_err(|e| format!("create WAL backup failed: {e}"))?;
+        // Keep `<wal>.corrupt-backup` for the first recovery; fall back to unique
+        // timestamp/sequence suffixes so repeated torn-tail crashes never wedge recovery.
+        let (backup_path, mut backup) = open_unique_corrupt_backup(path)?;
         let mut original = OpenOptions::new()
             .read(true)
             .open(path)
@@ -118,6 +115,7 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
         backup
             .sync_all()
             .map_err(|e| format!("sync WAL backup failed: {e}"))?;
+        let _ = backup_path;
         file.set_len(offset)
             .map_err(|e| format!("truncate torn WAL tail failed: {e}"))?;
         let _ = file.sync_data();
@@ -132,4 +130,127 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
         corrupted_reason,
         max_clock,
     })
+}
+
+fn open_unique_corrupt_backup(path: &Path) -> Result<(PathBuf, File), String> {
+    let mut base = path.as_os_str().to_os_string();
+    base.push(".corrupt-backup");
+    let primary = PathBuf::from(&base);
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&primary)
+    {
+        Ok(file) => return Ok((primary, file)),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("create WAL backup failed: {e}")),
+    }
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    for seq in 0..1024u32 {
+        let mut candidate_os = base.clone();
+        candidate_os.push(format!(".{ts_ms}-{seq}"));
+        let candidate = PathBuf::from(candidate_os);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create WAL backup failed: {e}")),
+        }
+    }
+    Err("create WAL backup failed: too many backup name collisions".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::{
+        encode_tombstone_payload, OpHeader, ENCODING_RAW, OP_FLAG_TOMBSTONE,
+        OP_KIND_ERASE_TOMBSTONE,
+    };
+    use sf_protocol::crdt::{DeviceId, OpId};
+    use std::io::Write;
+
+    #[test]
+    fn repeated_torn_tail_recovery_creates_unique_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "sf_wal_repeat_recover_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_path = dir.join("data.wal");
+        let hdr = WalFileHeader {
+            notebook_id: [7; 16],
+            created_at_ms: 1,
+            base_clock: 0,
+            flags: 0,
+        };
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(1, DeviceId::from_bytes([1; 16]), 0),
+                target_op_id: 0,
+                page_id: [2; 16],
+                op_kind: OP_KIND_ERASE_TOMBSTONE,
+                payload_encoding: ENCODING_RAW,
+                flags: OP_FLAG_TOMBSTONE,
+            },
+            payload: encode_tombstone_payload("s1", 10),
+        };
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&wal_path)
+            .unwrap();
+        f.write_all(&hdr.encode()).unwrap();
+        f.write_all(&rec.encode_frame()).unwrap();
+        f.flush().unwrap();
+        drop(f);
+        let valid_len = wal_path.metadata().unwrap().len();
+
+        // First torn tail -> creates `<wal>.corrupt-backup`.
+        OpenOptions::new()
+            .append(true)
+            .open(&wal_path)
+            .unwrap()
+            .write_all(&[9, 8, 7])
+            .unwrap();
+        let r1 = recover_wal(&wal_path, true).unwrap();
+        assert_eq!(r1.truncated_tail_bytes, 3);
+        assert_eq!(wal_path.metadata().unwrap().len(), valid_len);
+        assert!(dir.join("data.wal.corrupt-backup").exists());
+
+        // Second torn tail -> must succeed with a unique suffixed backup.
+        OpenOptions::new()
+            .append(true)
+            .open(&wal_path)
+            .unwrap()
+            .write_all(&[6, 5, 4, 3])
+            .unwrap();
+        let r2 = recover_wal(&wal_path, true).unwrap();
+        assert_eq!(r2.truncated_tail_bytes, 4);
+        assert_eq!(wal_path.metadata().unwrap().len(), valid_len);
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("data.wal.corrupt-backup")
+            })
+            .collect();
+        assert_eq!(backups.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

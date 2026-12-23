@@ -206,6 +206,11 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
         runRecognition()
     }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        fallbackBanner.layer.borderColor = SFDesignTokens.accentAmber.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor
+    }
+
     public override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         service.releaseMemory()

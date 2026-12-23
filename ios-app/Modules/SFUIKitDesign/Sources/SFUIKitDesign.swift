@@ -161,14 +161,31 @@ public enum SFDesignTokens {
         view.directionalLayoutMargins = .init(top: 16, leading: 20, bottom: 20, trailing: 20)
     }
 
+    /// Wraps adjacent floating controls in a native `UIGlassContainerEffect` on iOS 26+,
+    /// falling back to a plain transparent `UIView` on older systems or when Reduce Transparency is on.
+    public static func makeGlassContainer(spacing: CGFloat = 10) -> (container: UIView, contentView: UIView) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            let effect = UIGlassContainerEffect()
+            effect.spacing = spacing
+            let view = UIVisualEffectView(effect: effect)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            return (view, view.contentView)
+        }
+        #endif
+        let plain = UIView()
+        plain.translatesAutoresizingMaskIntoConstraints = false
+        plain.backgroundColor = .clear
+        return (plain, plain)
+    }
+
     /// A single material behind floating controls. Keep embedded content and document pixels unfiltered.
     @discardableResult
-    public static func addGlass(to host: UIView, shape: GlassShape) -> UIVisualEffectView {
-        let glass = UIVisualEffectView(effect: floatingControlEffect())
+    public static func addGlass(to host: UIView, shape: GlassShape, interactive: Bool = false) -> UIVisualEffectView {
+        let glass = SFGlassMaterialView(interactive: interactive, shape: shape, showsFallbackBorder: false)
         glass.isUserInteractionEnabled = false
         glass.frame = host.bounds
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        configureGlassShape(glass, shape: shape)
         host.insertSubview(glass, at: 0)
         return glass
     }
@@ -253,7 +270,7 @@ public final class SFAdaptiveActionStack: UIStackView {
 /// delicate hairline border, and soft ambient drop shadow.
 public final class SFFloatingPillView: UIView {
     public let contentStack = UIStackView()
-    private let blurView = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
+    private let blurView = SFGlassMaterialView(interactive: true, shape: .capsule)
 
     public init(axis: NSLayoutConstraint.Axis = .horizontal) {
         super.init(frame: .zero)
@@ -266,9 +283,6 @@ public final class SFFloatingPillView: UIView {
         }
 
         blurView.translatesAutoresizingMaskIntoConstraints = false
-        SFDesignTokens.configureGlassShape(blurView, shape: .capsule)
-        blurView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
-        blurView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         addSubview(blurView)
 
         contentStack.axis = axis
@@ -301,7 +315,7 @@ public final class SFFloatingPillView: UIView {
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        blurView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        blurView.refreshMaterial()
     }
 
     @available(*, unavailable)

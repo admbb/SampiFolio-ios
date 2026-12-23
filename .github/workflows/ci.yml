@@ -90,7 +90,7 @@ jobs:
             shopt -s nullglob
             apps="$HOME/Library/Developer/CoreSimulator/Devices/$DEST_ID/data/Containers/Data/Application"
             while sleep 0.3; do
-              for marker in "$apps"/*/tmp/{Delete-light,More-dark}.ready; do
+              for marker in "$apps"/*/tmp/{Delete-light,More-dark,Insert-light,Settings-dark}.ready; do
                 name=$(basename "$marker" .ready)
                 touch "$marker.capturing"
                 xcrun simctl io "$DEST_ID" screenshot "$RUNNER_TEMP/display/$name.png"

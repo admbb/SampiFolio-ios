@@ -61,6 +61,7 @@ public final class CanvasMetalView: UIView {
     private var handLastPoint: CGPoint = .zero
     private var holdSnapWork: DispatchWorkItem?
     private var holdSnapAnchor: CGPoint = .zero
+    private var holdSnapDeadline: CFTimeInterval = 0
     private var holdSnapFired = false
     private let snapFeedback = UIImpactFeedbackGenerator(style: .light)
     public var holdToSnapEnabled: Bool = true
@@ -153,6 +154,7 @@ public final class CanvasMetalView: UIView {
                 physics.pan(delta: CGPoint(x: bounds.midX - oldCenter.x, y: bounds.midY - oldCenter.y))
             }
             lastViewport = bounds.size
+            equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
             onZoomChanged?(physics.scale)
             onCameraChanged?()
         }
@@ -167,6 +169,18 @@ public final class CanvasMetalView: UIView {
     }
 
     public func applyBrush(_ brush: SFBrushState) {
+        if brush.tool != activeTool {
+            cancelHoldSnap()
+            if let active = activePencilTouch {
+                let wasSnapped = holdSnapFired
+                holdSnapFired = false
+                if !wasSnapped {
+                    pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+                }
+                activePencilTouch = nil
+            }
+            activeHandTouch = nil
+        }
         activeTool = brush.tool
         compositor.hoverBrush = brush
         sf_engine_set_brush_ex(
@@ -254,7 +268,7 @@ public final class CanvasMetalView: UIView {
         pencilBridge.onDoubleTap = { [weak self] action in
             self?.onPencilDoubleTap?(action)
         }
-        pencilBridge.onHover = { [weak self] screenPt, altitude, visible in
+        pencilBridge.onHoverWithAzimuth = { [weak self] screenPt, altitude, azimuth, visible in
             guard let self = self else { return }
             self.hoverEnded = !visible
             if visible {
@@ -264,8 +278,8 @@ public final class CanvasMetalView: UIView {
                     y: Float(w.y),
                     force: 0,
                     altitude: Float(altitude),
-                    azimuth_x: 1,
-                    azimuth_y: 0,
+                    azimuth_x: Float(azimuth.dx),
+                    azimuth_y: Float(azimuth.dy),
                     timestamp_ns: UInt64(CACurrentMediaTime() * 1e9),
                     estimation_index: 0,
                     stroke_seq: self.strokeSeq,
@@ -383,20 +397,40 @@ public final class CanvasMetalView: UIView {
     // MARK: - Zero-Allocation Direct Touch -> Lock-Free SPSC Ring Buffer
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let incomingPencil = touches.first(where: { $0.type == .pencil })
         if let hand = activeHandTouch {
-            if hand.type != .pencil && touches.contains(where: { $0 !== hand && $0.type == .direct }) { activeHandTouch = nil }
-            return
+            if incomingPencil != nil, hand.type != .pencil {
+                activeHandTouch = nil
+            } else {
+                if hand.type != .pencil && touches.contains(where: { $0 !== hand && $0.type == .direct }) {
+                    activeHandTouch = nil
+                }
+                return
+            }
         }
         if let active = activePencilTouch {
-            if active.type != .pencil && touches.contains(where: { $0 !== active && $0.type == .direct }) {
-                pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+            if incomingPencil != nil, active.type != .pencil {
+                // Allow Apple Pencil to preempt an active non-pencil finger stroke.
+                cancelHoldSnap()
+                let wasSnapped = holdSnapFired
+                holdSnapFired = false
+                if !wasSnapped {
+                    pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+                }
                 activePencilTouch = nil
                 wakeDisplayLink()
+            } else {
+                if active.type != .pencil && touches.contains(where: { $0 !== active && $0.type == .direct }) {
+                    cancelHoldSnap()
+                    pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+                    activePencilTouch = nil
+                    wakeDisplayLink()
+                }
+                return
             }
-            return
         }
         guard activeHandTouch == nil,
-              let touch = touches.first(where: { $0.type == .pencil }) ?? (!pencilOnlyMode && touches.count == 1 ? touches.first : nil) else { return }
+              let touch = incomingPencil ?? (!pencilOnlyMode && touches.count == 1 ? touches.first : nil) else { return }
         if activeTool == .text {
             onTextTapRequested?(physics.screenToWorld(touch.preciseLocation(in: self)))
             return
@@ -425,6 +459,7 @@ public final class CanvasMetalView: UIView {
             let point = hand.location(in: self)
             physics.pan(delta: CGPoint(x: point.x - handLastPoint.x, y: point.y - handLastPoint.y))
             handLastPoint = point
+            equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
             onCameraChanged?()
             wakeDisplayLink()
             return
@@ -492,15 +527,35 @@ public final class CanvasMetalView: UIView {
     }
 
     private func cancelHoldSnap() {
+        holdSnapDeadline = 0
         holdSnapWork?.cancel()
         holdSnapWork = nil
     }
 
     private func scheduleHoldSnap() {
-        cancelHoldSnap()
-        guard holdToSnapEnabled, [.pen, .pencil, .highlighter].contains(activeTool) else { return }
+        guard holdToSnapEnabled, [.pen, .pencil, .highlighter].contains(activeTool) else {
+            cancelHoldSnap()
+            return
+        }
+        let delay: CFTimeInterval = 0.48
+        holdSnapDeadline = CACurrentMediaTime() + delay
+        // Reuse the pending check item while the pen keeps moving instead of allocating per touchesMoved.
+        if holdSnapWork != nil {
+            return
+        }
+        enqueueHoldSnapCheck(after: delay)
+    }
+
+    private func enqueueHoldSnapCheck(after delay: CFTimeInterval) {
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.activePencilTouch != nil, !self.holdSnapFired else { return }
+            guard let self = self else { return }
+            self.holdSnapWork = nil
+            guard self.activePencilTouch != nil, !self.holdSnapFired else { return }
+            let remaining = self.holdSnapDeadline - CACurrentMediaTime()
+            if remaining > 0.015 {
+                self.enqueueHoldSnapCheck(after: remaining)
+                return
+            }
             let ts = UInt64(CACurrentMediaTime() * 1e9)
             let code = sf_engine_snap_active_stroke(self.engine, ts)
             if code > 0 {
@@ -512,7 +567,7 @@ public final class CanvasMetalView: UIView {
             }
         }
         holdSnapWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {

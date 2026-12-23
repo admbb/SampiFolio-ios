@@ -6,6 +6,8 @@ public final class PencilInteractionBridge: NSObject, UIPencilInteractionDelegat
     public var onDoubleTap: ((UIPencilPreferredAction) -> Void)?
     public var onSqueeze: (() -> Void)?
     public var onHover: ((CGPoint, CGFloat, Bool) -> Void)?
+    /// Optional extended hover callback supplying the Apple Pencil azimuth unit vector.
+    public var onHoverWithAzimuth: ((CGPoint, CGFloat, CGVector, Bool) -> Void)?
 
     public func attach(to view: UIView) {
         let interaction = UIPencilInteraction()
@@ -34,14 +36,21 @@ public final class PencilInteractionBridge: NSObject, UIPencilInteractionDelegat
         guard let view = gesture.view else { return }
         let pt = gesture.location(in: view)
         var altitude: CGFloat = .pi * 0.5
+        var azimuth = CGVector(dx: 1, dy: 0)
         if #available(iOS 16.4, *) {
             altitude = gesture.altitudeAngle
+            let vec = gesture.azimuthUnitVector(in: view)
+            if vec.dx.isFinite && vec.dy.isFinite && (vec.dx != 0 || vec.dy != 0) {
+                azimuth = vec
+            }
         }
         switch gesture.state {
         case .began, .changed:
             onHover?(pt, altitude, true)
+            onHoverWithAzimuth?(pt, altitude, azimuth, true)
         default:
             onHover?(pt, altitude, false)
+            onHoverWithAzimuth?(pt, altitude, azimuth, false)
         }
     }
 }

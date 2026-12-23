@@ -61,6 +61,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var hudLeadingConstraint: NSLayoutConstraint?
     private var brushBottomConstraint: NSLayoutConstraint?
     private var brushLeadingConstraint: NSLayoutConstraint?
+    private var timerTrailingFreeConstraint: NSLayoutConstraint?
+    private var timerTrailingBesidePanelConstraint: NSLayoutConstraint?
     private var sidebarWidth: CGFloat = 0
 
     // Extracted thin coordinators (keep WorkspaceViewController focused on orchestration)
@@ -159,7 +161,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
         let availableWidth = safe.width - sidebarWidth
         let liftBrush = showBrush && brushWheel.isExpanded && availableWidth < 224 + pagePill.bounds.width
-        let lift = liftBrush ? view.safeAreaInsets.bottom + 70 : 0
+        let shortWindow = safe.height < 420
+        if shortWindow {
+            if brushWheel.isExpanded { brushWheel.setExpanded(false) }
+            if quickWheel.isExpanded { quickWheel.setExpanded(false) }
+        }
+        let lift = (liftBrush && !shortWindow) ? view.safeAreaInsets.bottom + 70 : 0
         if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
         let bottomLeftReserve: CGFloat = showBrush ? (brushWheel.isExpanded ? 210 : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
@@ -635,9 +642,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.addSubview(quickWheel)
 
         // Wide-screen non-modal right-edge side panel (Insert / More hubs)
-        sidePanel.onVisibilityChanged = { [weak self] _ in
-            self?.view.setNeedsLayout()
-            self?.syncTopChrome()
+        sidePanel.onVisibilityChanged = { [weak self] showing in
+            guard let self else { return }
+            self.timerTrailingFreeConstraint?.isActive = !showing
+            self.timerTrailingBesidePanelConstraint?.isActive = showing
+            self.view.setNeedsLayout()
+            self.syncTopChrome()
         }
         view.addSubview(sidePanel)
 
@@ -655,6 +665,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.brush = b
             self.brushWheel.syncBrush(b)
             self.canvasView?.applyBrush(b)
+            self.splitCompare.applyBrush(b)
             self.view.setNeedsLayout()
         }
         dock.onAction = { [weak self] action in
@@ -677,7 +688,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         spotlight.isHidden = true
         view.addSubview(spotlight)
 
-        router.beforePresentSheet = { [weak self] in self?.dock.dismissOptionsBubble() }
+        router.beforePresentSheetAsync = { [weak self] done in
+            guard let self else { done(); return }
+            self.dock.dismissOptionsBubble(completion: done)
+        }
 
         // Optional real-device Performance & Memory HUD (zero timer cost when hidden)
         perfHUD.metricsProvider = { [weak self] in
@@ -762,6 +776,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         scratchBottom.priority = UILayoutPriority(700)
         let preferredPanelWidth = sidePanel.widthAnchor.constraint(equalToConstant: 360)
         preferredPanelWidth.priority = UILayoutPriority(999)
+        let preferredPanelBottom = sidePanel.bottomAnchor.constraint(equalTo: pagePill.topAnchor, constant: -10)
+        preferredPanelBottom.priority = UILayoutPriority(750)
+        let timerFree = timerPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16)
+        let timerBeside = timerPill.trailingAnchor.constraint(equalTo: sidePanel.leadingAnchor, constant: -10)
+        timerTrailingFreeConstraint = timerFree
+        timerTrailingBesidePanelConstraint = timerBeside
         NSLayoutConstraint.activate([
             topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             chromeLeading,
@@ -788,12 +808,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
             sidePanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             sidePanel.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
-            sidePanel.bottomAnchor.constraint(equalTo: pagePill.topAnchor, constant: -10),
+            sidePanel.bottomAnchor.constraint(lessThanOrEqualTo: pagePill.topAnchor, constant: -10),
+            sidePanel.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            preferredPanelBottom,
             preferredPanelWidth,
             sidePanel.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24),
 
             timerPill.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
-            timerPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            timerFree,
 
             scratchpad.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             scratchBottom, scratchWidth, scratchHeight,
@@ -1138,6 +1160,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .togglePencilOnly(let enabled):
                 UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
                 self.canvasView?.pencilOnlyMode = enabled
+                self.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
                 self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
             case .togglePerfHUD(let enabled):
                 self.showPerfHUD = enabled
@@ -1710,19 +1733,27 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         })
         sheet.addAction(SFDialogAction(title: "随堂草稿纸", style: .default) { [weak self] _ in
             self?.scratchpad.isHidden.toggle()
+            self?.syncTopChrome()
         })
         sheet.addAction(SFDialogAction(title: "课堂计时器", style: .default) { [weak self] _ in
             self?.timerPill.isHidden.toggle()
             if self?.timerPill.isHidden == true { self?.timerPill.pause() }
+            self?.syncTopChrome()
         })
         sheet.addAction(SFDialogAction(title: "聚光灯演示", style: .default) { [weak self] _ in
             self?.spotlight.isHidden.toggle()
+            self?.syncTopChrome()
         })
         sheet.addAction(SFDialogAction(title: "放置记忆遮挡胶带", style: .default) { [weak self] _ in
             self?.insert(.tape(SFTapeMask(worldRect: CGRect(x: 0, y: 0, width: 220, height: 56))))
         })
         sheet.addAction(SFDialogAction(title: "切换仅 Pencil 书写", style: .default) { [weak self] _ in
-            self?.canvasView?.pencilOnlyMode.toggle()
+            guard let self else { return }
+            let enabled = !(self.canvasView?.pencilOnlyMode ?? UserDefaults.standard.bool(forKey: "sf.input.pencilOnly"))
+            UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
+            self.canvasView?.pencilOnlyMode = enabled
+            self.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
+            self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
         })
         sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
         present(sheet, animated: true)
@@ -1749,25 +1780,30 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
               endpoint.host != nil,
               let localURL = walStore.walURL(for: activeNotebookId) else { return }
         let user = UserDefaults.standard.string(forKey: "sf.webdav.user") ?? ""
-        let pass = KeychainStore.read(key: "webdav-password." + rawURL) ?? ""
+        let pass = KeychainStore.read(key: "webdav-password." + rawURL) ?? KeychainStore.read(key: "webdav-password") ?? ""
         guard !pass.isEmpty || user.isEmpty else { return }
-        guard sf_wal_flush(engine) else { return }
+        guard sf_wal_flush(engine) else {
+            UserDefaults.standard.set("\(reason)失败：本地 WAL 写入异常", forKey: "sf.webdav.lastBackupStatus")
+            return
+        }
 
         let bookId = activeNotebookId
         let devId = deviceID.uuidString
         isAutoBackupRunning = true
         let client = WebDavSyncClient(endpoint: endpoint)
-        Task { @MainActor [weak self] in
-            var bgTask: UIBackgroundTaskIdentifier = .invalid
-            let endTask = {
-                if bgTask != .invalid {
-                    UIApplication.shared.endBackgroundTask(bgTask)
-                    bgTask = .invalid
-                }
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        var backupTask: Task<Void, Never>?
+        let endTask = {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
             }
-            bgTask = UIApplication.shared.beginBackgroundTask(withName: "SampiFolioWebDavAutoBackup") {
-                endTask()
-            }
+        }
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "SampiFolioWebDavAutoBackup") {
+            backupTask?.cancel()
+            endTask()
+        }
+        backupTask = Task { @MainActor [weak self] in
             defer {
                 self?.isAutoBackupRunning = false
                 endTask()
@@ -1915,6 +1951,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.onPencilOnlyChanged = { [weak self] enabled in
             UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
             self?.canvasView?.pencilOnlyMode = enabled
+            self?.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
             self?.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
         }
         vc.onPerfHUDChanged = { [weak self] enabled in
@@ -2319,6 +2356,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if pages > 0 {
             canvas.compositor.hasPDF = true
             canvas.wakeDisplayLink()
+        } else {
+            report("无法加载该 PDF 文件，请检查文件是否损坏或受密码保护。")
         }
     }
 
@@ -2327,6 +2366,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override var canBecomeFirstResponder: Bool { true }
 
     override var keyCommands: [UIKeyCommand]? {
+        if isEditingTextInput() {
+            return nil
+        }
         let undo = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleUndoCommand))
         undo.discoverabilityTitle = "撤销"
         let redo = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleRedoCommand))
@@ -2339,6 +2381,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let nextClick = UIKeyCommand(input: UIKeyCommand.inputPageDown, modifierFlags: [], action: #selector(handleNextPageCommand))
         let focus = UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(handleToggleFocusCommand))
         focus.discoverabilityTitle = "专注全屏书写"
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeOverlayCommand))
         let tools: [(String, String)] = [
             ("1", "钢笔"),
             ("2", "铅笔"),
@@ -2346,26 +2389,35 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             ("4", "橡皮擦"),
             ("5", "套索选择")
         ]
-        var cmds: [UIKeyCommand] = [undo, redo, prevArrow, nextArrow, prevClick, nextClick, focus]
+        var cmds: [UIKeyCommand] = [undo, redo, prevArrow, nextArrow, prevClick, nextClick, focus, escape]
         for (key, title) in tools {
             let cmd = UIKeyCommand(input: key, modifierFlags: [], action: #selector(handleBrushShortcut(_:)))
             cmd.discoverabilityTitle = "切换到\(title)"
             cmds.append(cmd)
         }
-        if #available(iOS 15.0, *) {
-            cmds.forEach { $0.wantsPriorityOverSystemBehavior = true }
-        }
         return cmds
     }
 
+    @objc private func handleEscapeOverlayCommand() {
+        if !spotlight.isHidden { spotlight.isHidden = true; syncTopChrome(); return }
+        if !scratchpad.isHidden { scratchpad.isHidden = true; syncTopChrome(); return }
+        if !timerPill.isHidden { timerPill.pause(); timerPill.isHidden = true; syncTopChrome(); return }
+        if sidePanel.isShowing { sidePanel.hide(); return }
+        if bookshelfDrawer.isOpen { bookshelfDrawer.dismissDrawer(); return }
+    }
+
     private func isEditingTextInput() -> Bool {
-        if presentedViewController != nil { return true }
+        if presentedViewController != nil || !view.isUserInteractionEnabled { return true }
         guard let root = view.window else { return false }
         return Self.hasEditingResponder(in: root)
     }
 
     private static func hasEditingResponder(in view: UIView) -> Bool {
         if (view is UITextField || view is UITextView), view.isFirstResponder {
+            return true
+        }
+        let className = NSStringFromClass(type(of: view))
+        if className.contains("WKContentView"), view.isFirstResponder {
             return true
         }
         for sub in view.subviews {

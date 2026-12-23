@@ -144,26 +144,36 @@ fn rdp(points: &[StrokePoint], epsilon: f32) -> Vec<StrokePoint> {
     if points.len() < 3 {
         return points.to_vec();
     }
-    let first = points[0];
-    let last = points[points.len() - 1];
-    let mut best_idx = 0;
-    let mut best_dist = 0.0_f32;
-    for (i, &p) in points.iter().enumerate().take(points.len() - 1).skip(1) {
-        let d = perp_distance(p, first, last);
-        if d > best_dist {
-            best_dist = d;
-            best_idx = i;
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    let mut stack = vec![(0usize, points.len() - 1)];
+    while let Some((start, end)) = stack.pop() {
+        if end <= start + 1 {
+            continue;
+        }
+        let first = points[start];
+        let last = points[end];
+        let mut best_idx = start;
+        let mut best_dist = 0.0_f32;
+        for (i, &p) in points.iter().enumerate().take(end).skip(start + 1) {
+            let d = perp_distance(p, first, last);
+            if d > best_dist {
+                best_dist = d;
+                best_idx = i;
+            }
+        }
+        if best_dist > epsilon && best_idx > start && best_idx < end {
+            keep[best_idx] = true;
+            stack.push((best_idx, end));
+            stack.push((start, best_idx));
         }
     }
-    if best_dist > epsilon {
-        let mut left = rdp(&points[..=best_idx], epsilon);
-        let right = rdp(&points[best_idx..], epsilon);
-        left.pop();
-        left.extend(right);
-        left
-    } else {
-        vec![first, last]
-    }
+    points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &p)| keep[i].then_some(p))
+        .collect()
 }
 
 fn simplify_closed_polygon(points: &[StrokePoint], epsilon: f32) -> Vec<StrokePoint> {
@@ -276,5 +286,20 @@ mod tests {
             recognize_shape(&sq),
             Some(RecognizedShape::Square(_))
         ));
+    }
+
+    #[test]
+    fn iterative_rdp_handles_large_pathological_stroke() {
+        let pts: Vec<_> = (0..12_000)
+            .map(|i| {
+                let x = i as f32 * 0.5;
+                let y = if i % 2 == 0 { 0.0 } else { 0.25 } + (i as f32 * 0.01).sin() * 5.0;
+                pt(x, y)
+            })
+            .collect();
+        let out = rdp(&pts, 2.0);
+        assert!(out.len() >= 2);
+        assert_eq!(out[0], pts[0]);
+        assert_eq!(*out.last().unwrap(), *pts.last().unwrap());
     }
 }

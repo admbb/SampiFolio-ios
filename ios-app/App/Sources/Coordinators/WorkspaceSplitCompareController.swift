@@ -196,6 +196,7 @@ final class WorkspaceSplitCompareController {
     /// Strict C2/H4 teardown order: stop CADisplayLink and async bake callbacks
     /// before flushing and destroying the Rust engine handle.
     func tearDown() {
+        compareOverlayRevision = UUID()
         compareCanvasView?.tearDown()
         compareCanvasView?.removeFromSuperview()
         compareCanvasView = nil

@@ -20,19 +20,50 @@ public final class NotebookLibraryStore {
     }
 
     public func loadNotebooks() -> [SFNotebookMeta] {
-        guard let data = try? Data(contentsOf: catalogURL),
-              let list = try? JSONDecoder().decode([SFNotebookMeta].self, from: data),
-              !list.isEmpty else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: catalogURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             let initial = [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
             saveNotebooks(initial)
             return initial
+        } catch {
+            NSLog("NotebookLibraryStore: failed to read catalog.json: %@", error.localizedDescription)
+            return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
         }
-        return list
+
+        do {
+            let list = try JSONDecoder().decode([SFNotebookMeta].self, from: data)
+            if list.isEmpty {
+                NSLog("NotebookLibraryStore: catalog.json is empty; returning fallback without overwriting disk")
+                return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
+            }
+            return list
+        } catch {
+            let timestamp = Int(Date().timeIntervalSince1970)
+            let backupURL = rootURL.appendingPathComponent("catalog.json.corrupt-\(timestamp)")
+            if !FileManager.default.fileExists(atPath: backupURL.path) {
+                do {
+                    try FileManager.default.copyItem(at: catalogURL, to: backupURL)
+                } catch {
+                    NSLog("NotebookLibraryStore: failed to back up corrupt catalog.json: %@", error.localizedDescription)
+                }
+            }
+            NSLog("NotebookLibraryStore: failed to decode catalog.json (backed up to %@): %@", backupURL.lastPathComponent, error.localizedDescription)
+            return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
+        }
     }
 
-    public func saveNotebooks(_ list: [SFNotebookMeta]) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: catalogURL, options: [.atomic])
+    @discardableResult
+    public func saveNotebooks(_ list: [SFNotebookMeta]) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(list)
+            try data.write(to: catalogURL, options: [.atomic])
+            return true
+        } catch {
+            NSLog("NotebookLibraryStore: failed to save catalog.json: %@", error.localizedDescription)
+            return false
+        }
     }
 
     @discardableResult
@@ -58,7 +89,14 @@ public final class NotebookLibraryStore {
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: wal.path + suffix))
         }
         if let file = problemURL(notebookId: id) { try? FileManager.default.removeItem(at: file) }
-        UserDefaults.standard.removeObject(forKey: "sf.paper.density.\(id)")
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "sf.paper.density.\(id)")
+        defaults.removeObject(forKey: "sf.paper.hideGridInPdf.\(id)")
+        defaults.removeObject(forKey: "sf.webdav.lastBlobHash.\(id)")
+        let scopedHashPrefix = "sf.webdav.lastBlobHash.\(id)."
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(scopedHashPrefix) {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     private func problemURL(notebookId: String) -> URL? {
@@ -75,8 +113,16 @@ public final class NotebookLibraryStore {
         return list
     }
 
-    public func saveProblems(_ list: [SFProblemMeta], notebookId: String = "default-ipad-notebook") {
-        guard let url = problemURL(notebookId: notebookId), let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: url, options: [.atomic])
+    @discardableResult
+    public func saveProblems(_ list: [SFProblemMeta], notebookId: String = "default-ipad-notebook") -> Bool {
+        guard let url = problemURL(notebookId: notebookId) else { return false }
+        do {
+            let data = try JSONEncoder().encode(list)
+            try data.write(to: url, options: [.atomic])
+            return true
+        } catch {
+            NSLog("NotebookLibraryStore: failed to save problems for %@: %@", notebookId, error.localizedDescription)
+            return false
+        }
     }
 }

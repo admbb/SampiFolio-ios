@@ -67,9 +67,8 @@ final class VideoLauncherViewController: UIViewController {
         localBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         localBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
-            self.dismiss(animated: true) {
-                self.onPickLocalVideo?()
-            }
+            let cb = self.onPickLocalVideo
+            self.dismiss(animated: true) { cb?() }
         }, for: .touchUpInside)
 
         let quickRow = UIStackView(arrangedSubviews: [pasteBtn, localBtn])
@@ -106,6 +105,7 @@ final class VideoLauncherViewController: UIViewController {
         clearBtn.setImage(UIImage(systemName: "trash"), for: .normal)
         clearBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         clearBtn.tintColor = .systemRed
+        clearBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         clearBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.history.removeAll()

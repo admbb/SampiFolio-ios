@@ -4,6 +4,7 @@ import SFModel
 import CSampiFolioCore
 @testable import SFStorage
 @testable import SFNetwork
+import SFOCRFeature
 
 final class SFCompatibilityTests: XCTestCase {
     func testStructSizesMatchRustABI() {
@@ -105,5 +106,67 @@ final class SFCompatibilityTests: XCTestCase {
         XCTAssertFalse(CollabSecurityPolicy.isTrustedLocalHost("10.0.0.1.example"))
         XCTAssertFalse(CollabSecurityPolicy.isTrustedLocalHost("10..0.0.1"))
         XCTAssertFalse(CollabSecurityPolicy.isAllowedEndpoint(URL(string: "ws://public.example.com:8787/ws")!))
+    }
+
+    func testTokenizerLoadsFromPartExtensionsAndYAMLFormats() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sf-tok-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jsonPartURL = dir.appendingPathComponent("tokenizer.json.part")
+        let jsonPayload = """
+        {"model":{"vocab":{"\\\\frac":10,"x":11},"type":"BPE"},"added_tokens":[{"id":1,"content":"<s>","special":true},{"id":2,"content":"</s>","special":true}]}
+        """
+        try Data(jsonPayload.utf8).write(to: jsonPartURL)
+        let jsonTok = try UniMERNetTokenizer.load(from: jsonPartURL)
+        XCTAssertEqual(jsonTok.decode(tokenIDs: [1, 10, 11, 2]), "\\fracx")
+
+        let yamlPartURL = dir.appendingPathComponent("PP-FormulaNet_plus-M_inference.yml.part")
+        let bom: [UInt8] = [0xEF, 0xBB, 0xBF]
+        let yamlPayload = [
+            "PostProcess:",
+            "  character_dict:",
+            "    fast_tokenizer_file:",
+            "      added_tokens:",
+            "      - content: <s>",
+            "        id: 0",
+            "        special: true",
+            "      - content: </s>",
+            "        id: 2",
+            "        special: true",
+            "      model:",
+            "        vocab:",
+            "          '!': 23",
+            "          '\\alpha': 24",
+            "      normalizer:",
+            "        type: NFKC"
+        ].joined(separator: "\r\n")
+        var yamlData = Data(bom)
+        yamlData.append(Data(yamlPayload.utf8))
+        try yamlData.write(to: yamlPartURL)
+        let yamlTok = try UniMERNetTokenizer.load(from: yamlPartURL)
+        XCTAssertEqual(yamlTok.decode(tokenIDs: [0, 24, 23, 2]), "\\alpha!")
+    }
+
+    func testLatexSanitizerPreservesMismatchedOuterDelimiters() {
+        XCTAssertEqual(SFLatexSanitizer.sanitize("\\(a\\) + \\(b\\)"), "\\(a\\) + \\(b\\)")
+        XCTAssertEqual(SFLatexSanitizer.sanitize("\\[x^2\\]"), "x^2")
+        XCTAssertEqual(SFLatexSanitizer.sanitize("$$a$$ + $$b$$"), "$$a$$ + $$b$$")
+        XCTAssertEqual(SFLatexSanitizer.sanitize("$x + y$"), "x + y")
+    }
+
+    func testWindowLayoutStoreClampsNarrowAndNonFiniteFrames() {
+        let narrow = CGRect(x: 0, y: 0, width: 280, height: 220)
+        let raw = CGRect(x: CGFloat.nan, y: -50, width: 600, height: 500)
+        let clamped = WindowLayoutStore.load(key: "unit-test-nonexistent-\(UUID().uuidString)", defaultFrame: raw, within: narrow)
+        XCTAssertTrue(clamped.origin.x.isFinite && clamped.origin.y.isFinite)
+        XCTAssertTrue(narrow.contains(clamped))
+    }
+
+    func testNotebookMetaDecodesWithMissingOptionalFields() throws {
+        let minimal = Data(#"{"id":"nb-1","title":"Legacy"}"#.utf8)
+        let meta = try JSONDecoder().decode(SFNotebookMeta.self, from: minimal)
+        XCTAssertEqual(meta.id, "nb-1")
+        XCTAssertEqual(meta.title, "Legacy")
     }
 }

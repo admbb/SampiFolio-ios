@@ -194,30 +194,42 @@ public final class AIPromptSettingsViewController: UIViewController {
     private let stageField = UITextView()
     private let ocrField = UITextView()
     private let quickStack = UIStackView()
+    private var activeStage: SFTeachingStage = .example
+    private var bufferedStagePrompts: [SFTeachingStage: String] = [:]
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "AI 提示词与快捷模板"
         SFDesignTokens.styleForm(view)
 
+        let toolbar = UIToolbar()
+        toolbar.sizeToFit()
+        toolbar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
+        ]
+
         bgSeg.selectedSegmentIndex = bgKeys.firstIndex(of: SFAIPromptSettingsStore.aiNoteBackground) ?? 1
+        bgSeg.accessibilityLabel = "插入笔记卡片背景"
         bgSeg.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             SFAIPromptSettingsStore.aiNoteBackground = self.bgKeys[max(0, min(3, self.bgSeg.selectedSegmentIndex))]
             self.onChanged?()
         }, for: .valueChanged)
 
-        styleEditor(extraField, text: SFAIPromptSettingsStore.extraSystemPrompt)
-        extraField.heightAnchor.constraint(equalToConstant: 74).isActive = true
+        styleEditor(extraField, text: SFAIPromptSettingsStore.extraSystemPrompt, label: "全局附加教学要求", toolbar: toolbar)
+        extraField.heightAnchor.constraint(greaterThanOrEqualToConstant: 74).isActive = true
 
         stageSeg.selectedSegmentIndex = 2
-        stageSeg.addAction(UIAction { [weak self] _ in self?.loadStagePrompt() }, for: .valueChanged)
-        styleEditor(stageField, text: "")
-        stageField.heightAnchor.constraint(equalToConstant: 74).isActive = true
-        loadStagePrompt()
+        stageSeg.accessibilityLabel = "教学阶段"
+        activeStage = currentStage()
+        stageSeg.addAction(UIAction { [weak self] _ in self?.switchStagePrompt() }, for: .valueChanged)
+        styleEditor(stageField, text: "", label: "学段系统提示词", toolbar: toolbar)
+        stageField.heightAnchor.constraint(greaterThanOrEqualToConstant: 74).isActive = true
+        loadStagePrompt(for: activeStage)
 
-        styleEditor(ocrField, text: SFAIPromptSettingsStore.customOcrPrompt)
-        ocrField.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        styleEditor(ocrField, text: SFAIPromptSettingsStore.customOcrPrompt, label: "在线 OCR 自定义系统提示词", toolbar: toolbar)
+        ocrField.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
 
         let saveBtn = UIButton(type: .system)
         saveBtn.setTitle("保存提示词设置", for: .normal)
@@ -233,21 +245,16 @@ public final class AIPromptSettingsViewController: UIViewController {
         SFDesignTokens.styleActionButton(addTplBtn)
         addTplBtn.backgroundColor = SFDesignTokens.subtleFill
         addTplBtn.setTitleColor(.label, for: .normal)
-        addTplBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
+        addTplBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         addTplBtn.addAction(UIAction { [weak self] _ in self?.promptAddTemplate() }, for: .touchUpInside)
 
         let resetBtn = UIButton(type: .system)
         resetBtn.setTitle("恢复全部默认提示词", for: .normal)
+        SFDesignTokens.styleActionButton(resetBtn)
         resetBtn.setTitleColor(.systemRed, for: .normal)
-        resetBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        resetBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         resetBtn.addAction(UIAction { [weak self] _ in
-            SFAIPromptSettingsStore.resetAll()
-            self?.extraField.text = ""
-            self?.ocrField.text = ""
-            self?.bgSeg.selectedSegmentIndex = 1
-            self?.loadStagePrompt()
-            self?.reloadTemplates()
-            self?.onChanged?()
+            self?.confirmResetAll()
         }, for: .touchUpInside)
 
         quickStack.axis = .vertical
@@ -275,8 +282,8 @@ public final class AIPromptSettingsViewController: UIViewController {
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
@@ -285,9 +292,14 @@ public final class AIPromptSettingsViewController: UIViewController {
         ])
     }
 
-    private func styleEditor(_ tv: UITextView, text: String) {
+    @objc private func dismissKeyboard() { view.endEditing(true) }
+
+    private func styleEditor(_ tv: UITextView, text: String, label: String, toolbar: UIToolbar) {
         tv.text = text
         tv.font = .preferredFont(forTextStyle: .body)
+        tv.adjustsFontForContentSizeCategory = true
+        tv.accessibilityLabel = label
+        tv.inputAccessoryView = toolbar
         SFDesignTokens.styleContentSurface(tv)
         tv.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
     }
@@ -296,20 +308,55 @@ public final class AIPromptSettingsViewController: UIViewController {
         SFTeachingStage.allCases[max(0, min(SFTeachingStage.allCases.count - 1, stageSeg.selectedSegmentIndex))]
     }
 
-    private func loadStagePrompt() {
-        let s = currentStage()
-        let saved = SFAIPromptSettingsStore.customStagePrompt(for: s)
-        stageField.text = saved.isEmpty ? SFAIPromptSettingsStore.defaultStagePrompt(for: s) : saved
+    private func switchStagePrompt() {
+        bufferedStagePrompts[activeStage] = stageField.text ?? ""
+        activeStage = currentStage()
+        loadStagePrompt(for: activeStage)
+    }
+
+    private func loadStagePrompt(for stage: SFTeachingStage) {
+        if let buffered = bufferedStagePrompts[stage] {
+            stageField.text = buffered
+            return
+        }
+        let saved = SFAIPromptSettingsStore.customStagePrompt(for: stage)
+        stageField.text = saved.isEmpty ? SFAIPromptSettingsStore.defaultStagePrompt(for: stage) : saved
     }
 
     private func savePrompts() {
         SFAIPromptSettingsStore.extraSystemPrompt = extraField.text ?? ""
         SFAIPromptSettingsStore.customOcrPrompt = ocrField.text ?? ""
-        let stage = currentStage()
-        let txt = stageField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        SFAIPromptSettingsStore.setCustomStagePrompt(txt == SFAIPromptSettingsStore.defaultStagePrompt(for: stage) ? "" : txt, for: stage)
+        bufferedStagePrompts[activeStage] = stageField.text ?? ""
+        for (stage, rawText) in bufferedStagePrompts {
+            let txt = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            SFAIPromptSettingsStore.setCustomStagePrompt(
+                txt == SFAIPromptSettingsStore.defaultStagePrompt(for: stage) ? "" : txt,
+                for: stage
+            )
+        }
         onChanged?()
         dismiss(animated: true)
+    }
+
+    private func confirmResetAll() {
+        let dialog = SFGlassDialog(
+            title: "恢复全部默认提示词？",
+            message: "将清空所有自定义学段提示词、全局教学要求、OCR 提示词及快捷模板。",
+            preferredStyle: .alert
+        )
+        dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
+        dialog.addAction(SFDialogAction(title: "恢复默认", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            SFAIPromptSettingsStore.resetAll()
+            self.bufferedStagePrompts.removeAll()
+            self.extraField.text = ""
+            self.ocrField.text = ""
+            self.bgSeg.selectedSegmentIndex = 1
+            self.loadStagePrompt(for: self.activeStage)
+            self.reloadTemplates()
+            self.onChanged?()
+        })
+        present(dialog, animated: true)
     }
 
     private func reloadTemplates() {
@@ -329,11 +376,15 @@ public final class AIPromptSettingsViewController: UIViewController {
             row.alignment = .center
             let lbl = UILabel()
             lbl.text = "\(item.title)：\(item.prompt)"
-            lbl.font = .systemFont(ofSize: 13)
+            lbl.font = .preferredFont(forTextStyle: .footnote)
+            lbl.adjustsFontForContentSizeCategory = true
             lbl.numberOfLines = 2
             let del = UIButton(type: .system)
             del.setImage(UIImage(systemName: "trash"), for: .normal)
             del.tintColor = .systemRed
+            del.accessibilityLabel = "删除模板 \(item.title)"
+            del.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            del.heightAnchor.constraint(equalToConstant: 44).isActive = true
             del.addAction(UIAction { [weak self] _ in
                 var list = SFAIPromptSettingsStore.loadQuickPrompts()
                 guard list.indices.contains(idx) else { return }

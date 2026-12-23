@@ -179,6 +179,8 @@ pub struct SFEngine {
     pending_bake_key: Option<TileKey>,
     // Zero-blink pen-up: committed strokes kept in Layer A until all overlapping tiles finish baking.
     pending_bake_strokes: Vec<PendingBakeStroke>,
+    bake_query_hits: Vec<u64>,
+    bake_index_scratch: Vec<usize>,
     // Geometry tool drag endpoints
     drag_start: Option<ActivePoint>,
     drag_current: Option<ActivePoint>,
@@ -235,6 +237,8 @@ impl SFEngine {
             indexed_page_index: 0,
             pending_bake_key: None,
             pending_bake_strokes: Vec::new(),
+            bake_query_hits: Vec::new(),
+            bake_index_scratch: Vec::new(),
             drag_start: None,
             drag_current: None,
             eraser_touched_ids: HashSet::new(),
@@ -1615,6 +1619,32 @@ fn apply_scale_history(
     true
 }
 
+/// Subdivides a straight polygon edge with near-corner anchor points so Catmull-Rom
+/// interpolation in baked tiles keeps snapped corners crisp without duplicate points.
+fn subdivide_polygon_edge(out: &mut Vec<StrokePoint>, a: StrokePoint, b: StrokePoint) {
+    if out.is_empty() {
+        out.push(a);
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let dist = dx.hypot(dy);
+    if !dist.is_finite() || dist <= 1e-4 {
+        return;
+    }
+    let n = ((dist / 16.0).ceil() as usize).clamp(4, 32);
+    let eps = 0.02_f32.min(1.0 / (n as f32 * 2.0));
+    let pressure = (a.pressure + b.pressure) * 0.5;
+    let mut push_t = |t: f32| {
+        out.push(StrokePoint::new(a.x + dx * t, a.y + dy * t, pressure, 0.0));
+    };
+    push_t(eps);
+    for i in 1..n {
+        push_t((i as f32) / (n as f32));
+    }
+    push_t(1.0 - eps);
+    out.push(b);
+}
+
 /// Attempts Hold-to-Snap geometric recognition on the currently active freehand stroke.
 /// Returns `0` if not recognized (active stroke preserved), `1` = line, `2` = rect, `3` = oval.
 #[no_mangle]
@@ -1643,7 +1673,16 @@ pub unsafe extern "C" fn sf_engine_snap_active_stroke(
     let Some(shape) = sf_ink::smart_shape::recognize_shape(&raw_pts) else {
         return 0;
     };
-    let hw = (eng.brush.base_width * 0.5).max(0.6);
+    let hw = sf_ink::nib::compute_half_width(
+        eng.brush,
+        0.5,
+        core::f32::consts::FRAC_PI_2,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+    )
+    .max(0.6);
     let (mut snapped, code): (Vec<StrokePoint>, u8) = match shape {
         sf_ink::smart_shape::RecognizedShape::Line(a, b) => (
             sf_ink::geometry::synthesize_geometry(ToolType::Line, a.x, a.y, b.x, b.y, false),
@@ -1672,7 +1711,11 @@ pub unsafe extern "C" fn sf_engine_snap_active_stroke(
             3,
         ),
         sf_ink::smart_shape::RecognizedShape::Triangle(verts) => {
-            (vec![verts[0], verts[1], verts[2], verts[0]], 4)
+            let mut pts = Vec::with_capacity(48);
+            subdivide_polygon_edge(&mut pts, verts[0], verts[1]);
+            subdivide_polygon_edge(&mut pts, verts[1], verts[2]);
+            subdivide_polygon_edge(&mut pts, verts[2], verts[0]);
+            (pts, 4)
         }
         sf_ink::smart_shape::RecognizedShape::Circle(bounds) => (
             sf_ink::geometry::synthesize_geometry(
@@ -1977,12 +2020,12 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         eng.pending_bake_strokes.clear();
     }
 
-    // Prune laser points older than 1.2s and pending-bake safety TTL (1.5s).
+    // Prune laser points older than 1.2s and pending-bake safety TTL (10s).
     let laser_cutoff = req.timestamp_ns.saturating_sub(1_200_000_000);
     eng.laser_trail.retain(|(t, _, _)| *t >= laser_cutoff);
     eng.pending_bake_strokes.retain(|item| {
         req.timestamp_ns <= item.created_ns
-            || req.timestamp_ns.saturating_sub(item.created_ns) <= 1_500_000_000
+            || req.timestamp_ns.saturating_sub(item.created_ns) <= 10_000_000_000
     });
 
     // 1. Drain all samples from the lock-free SPSC ring buffer.
@@ -2377,16 +2420,34 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
     let Some(page) = eng.doc.pages.get(key.page_index as usize) else {
         return SFBakeBatchOutput::default();
     };
-    let strokes: Vec<&InkStroke> = page
-        .strokes
-        .iter()
-        .filter(|st| {
-            !st.is_deleted
-                && st.aabb().is_some_and(|a| {
-                    a[0] <= bounds[2] && a[2] >= bounds[0] && a[1] <= bounds[3] && a[3] >= bounds[1]
-                })
-        })
-        .collect();
+    let strokes: Vec<&InkStroke> = if key.page_index as usize == eng.indexed_page_index {
+        eng.spatial_index.query(bounds, &mut eng.bake_query_hits);
+        eng.bake_index_scratch.clear();
+        for &sid in &eng.bake_query_hits {
+            if let Some(&pos) = eng.stroke_index_map.get(&sid) {
+                eng.bake_index_scratch.push(pos);
+            }
+        }
+        eng.bake_index_scratch.sort_unstable();
+        eng.bake_index_scratch.dedup();
+        eng.bake_index_scratch
+            .iter()
+            .filter_map(|&pos| page.strokes.get(pos).filter(|st| !st.is_deleted))
+            .collect()
+    } else {
+        page.strokes
+            .iter()
+            .filter(|st| {
+                !st.is_deleted
+                    && st.aabb().is_some_and(|a| {
+                        a[0] <= bounds[2]
+                            && a[2] >= bounds[0]
+                            && a[1] <= bounds[3]
+                            && a[3] >= bounds[1]
+                    })
+            })
+            .collect()
+    };
 
     let scene = encode_tile_scene(
         page.paper_style,
@@ -2593,6 +2654,17 @@ pub unsafe extern "C" fn sf_wal_open(
     } else {
         None
     };
+    // Primary WAL is verified (or absent/empty); clean up any interrupted compaction temp file.
+    let mut compact_tmp = wal_path.as_os_str().to_os_string();
+    compact_tmp.push(".compact-tmp");
+    if Path::new(&compact_tmp).exists() {
+        if let Err(e) = std::fs::remove_file(&compact_tmp) {
+            eprintln!(
+                "sf_wal_open: failed to remove stale compact tmp {:?}: {e}",
+                compact_tmp
+            );
+        }
+    }
     let hdr = WalFileHeader {
         notebook_id: nb_bytes,
         created_at_ms: 0,
@@ -2652,8 +2724,9 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
     tmp.push(".compact-tmp");
     let mut backup = path.as_os_str().to_os_string();
     backup.push(".precompact-backup");
-    // Never overwrite an old interrupted attempt or a backup.
-    if Path::new(&tmp).exists() {
+    // Remove stale temp file from a previously interrupted compaction once the primary WAL is live.
+    if Path::new(&tmp).exists() && std::fs::remove_file(&tmp).is_err() {
+        eprintln!("sf_wal_flush: failed to remove stale compact tmp {:?}", tmp);
         return false;
     }
     use std::io::Write;
@@ -2672,30 +2745,44 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
         flags: 1,
     };
     if output.write_all(&header.encode()).is_err() {
+        drop(output);
+        let _ = std::fs::remove_file(&tmp);
         return false;
     }
     for rec in eng.crdt_state.all_records() {
         if output.write_all(&rec.encode_frame()).is_err() {
+            drop(output);
+            let _ = std::fs::remove_file(&tmp);
             return false;
         }
     }
     if output.sync_all().is_err() {
+        drop(output);
+        let _ = std::fs::remove_file(&tmp);
         return false;
     }
     drop(output);
     let Ok(report) = recover_wal(Path::new(&tmp), false) else {
+        let _ = std::fs::remove_file(&tmp);
         return false;
     };
     if report.corrupted_offset.is_some() {
+        let _ = std::fs::remove_file(&tmp);
         return false;
     }
     let old_len = match path.metadata() {
         Ok(m) => m.len(),
-        Err(_) => return false,
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
     };
     let compact_len = match Path::new(&tmp).metadata() {
         Ok(m) => m.len(),
-        Err(_) => return false,
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
     };
     // Require at least 25% space saving; do not archive an already compact large document.
     if compact_len >= old_len.saturating_sub(old_len / 4) {
@@ -2708,17 +2795,41 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
     }
     // Drop joins the writer so the OS closes its handle before renames on Windows.
     eng.wal_writer.take();
-    if std::fs::rename(&path, &backup).is_err() {
+    if let Err(e) = std::fs::rename(&path, &backup) {
+        eprintln!(
+            "sf_wal_flush: failed to rotate WAL to backup {:?}: {e}",
+            backup
+        );
         eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
         return false;
     }
-    if std::fs::rename(&tmp, &path).is_err() {
-        if std::fs::copy(&backup, &path).is_ok() {
-            eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+    if let Err(rename_err) = std::fs::rename(&tmp, &path) {
+        eprintln!(
+            "sf_wal_flush: failed to install compacted WAL {:?} -> {:?}: {rename_err}",
+            tmp, path
+        );
+        match std::fs::copy(&backup, &path) {
+            Ok(_) => {
+                eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+            }
+            Err(copy_err) => {
+                // Leave `eng.wal_writer` as `None` so subsequent `sf_wal_flush` calls continue
+                // returning `false` instead of silently reporting durability success.
+                eprintln!(
+                    "sf_wal_flush: CRITICAL failed to restore WAL backup {:?} -> {:?}: {copy_err}; WAL durability halted until reopen",
+                    backup, path
+                );
+            }
         }
         return false;
     }
     eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+    if eng.wal_writer.is_none() {
+        eprintln!(
+            "sf_wal_flush: compacted WAL installed at {:?} but writer reopen failed",
+            path
+        );
+    }
     eng.compact_retry_bytes = (8 * 1024 * 1024).max(compact_len.saturating_add(1024 * 1024));
     eng.wal_writer.is_some()
 }
@@ -2873,19 +2984,61 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
         });
         pos += n;
     }
-    let mut applied = 0u32;
+    // 1. Determine winning records against current CRDT state without mutating state yet.
+    let mut winners: std::collections::BTreeMap<sf_wal::merge::ElementKey, WalRecord> =
+        std::collections::BTreeMap::new();
     for rec in records {
-        if eng.crdt_state.apply(rec.clone()) {
-            if let Some(w) = &eng.wal_writer {
-                if w.append_async(rec).is_err() {
-                    return 0;
-                }
+        let Ok(element_id) = decode_element_id_from_payload(&rec.payload) else {
+            continue;
+        };
+        let key = sf_wal::merge::ElementKey {
+            page_id: rec.header.page_id,
+            element_id,
+        };
+        let beats_existing = eng
+            .crdt_state
+            .latest_op_id(&key)
+            .is_none_or(|op| rec.header.op_id > op);
+        if !beats_existing {
+            continue;
+        }
+        let beats_staged = winners
+            .get(&key)
+            .is_none_or(|staged| rec.header.op_id > staged.header.op_id);
+        if beats_staged {
+            winners.insert(key, rec);
+        }
+    }
+
+    // 2. Append winning records to WAL first (stopping cleanly on write failure).
+    let mut to_apply: Vec<WalRecord> = Vec::with_capacity(winners.len());
+    let mut append_failed = false;
+    for (_, rec) in winners {
+        if let Some(w) = &eng.wal_writer {
+            if w.append_async(rec.clone()).is_err() {
+                append_failed = true;
+                break;
             }
+        }
+        to_apply.push(rec);
+    }
+
+    // 3. Apply only durable/accepted records and always rebuild pages if any applied.
+    let mut applied = 0u32;
+    let mut applied_max_clock = 0u64;
+    for rec in to_apply {
+        let c = rec.header.op_id.clock;
+        if eng.crdt_state.apply(rec) {
             applied = applied.saturating_add(1);
+            applied_max_clock = applied_max_clock.max(c);
         }
     }
     if applied > 0 {
-        eng.lamport.observe(max_clock);
+        eng.lamport.observe(if append_failed {
+            applied_max_clock
+        } else {
+            max_clock
+        });
         eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
         eng.pending_bake_key = None;
         eng.pending_bake_strokes.clear();
@@ -4309,5 +4462,127 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_compact_tmp_is_removed_on_open_and_flush() {
+        let dir = std::env::temp_dir().join(format!("sf_stale_tmp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.wal");
+        let tmp = dir.join("data.wal.compact-tmp");
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [23; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            // 1. Stale `.compact-tmp` present on `sf_wal_open` must be removed.
+            std::fs::write(&tmp, b"partial-stale").unwrap();
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, cpath.as_ptr(), c"stale".as_ptr()));
+            assert!(!tmp.exists());
+
+            // 2. Stale `.compact-tmp` created before compaction in `sf_wal_flush` must not wedge flush.
+            for i in 0..10 {
+                let json = CString::new(format!(
+                    "{{\"v\":{},\"data\":\"{}\"}}",
+                    i,
+                    "b".repeat(900_000)
+                ))
+                .unwrap();
+                assert!(sf_engine_set_page_overlay(e, 0, json.as_ptr()));
+            }
+            std::fs::write(&tmp, b"interrupted-tmp").unwrap();
+            assert!(sf_wal_flush(e));
+            assert!(!tmp.exists());
+            assert!(path.metadata().unwrap().len() < 2_000_000);
+            sf_engine_destroy(e);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn highlighter_snap_preserves_highlighter_width() {
+        let cfg = SFEngineConfig {
+            device_id: [24; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let width = 10.0_f32;
+            sf_engine_set_brush(eng, ToolType::Highlighter as u8, 0, 0xFFFFEB3B, width, 0.45);
+            (&mut *eng).active_in_flight = true;
+            for i in 0..12 {
+                (&mut *eng)
+                    .active_stroke
+                    .real_points
+                    .push(sf_ink::curve_fit::ActivePoint {
+                        x: i as f32 * 10.0,
+                        y: 50.0,
+                        force: 0.5,
+                        altitude: core::f32::consts::FRAC_PI_2,
+                        azimuth_x: 1.0,
+                        azimuth_y: 0.0,
+                        estimation_index: 0,
+                    });
+            }
+            assert_eq!(sf_engine_snap_active_stroke(eng, 1_000_000), 1);
+            let st = &(&*eng).doc.pages[0].strokes[0];
+            let expected_hw = width * 1.9;
+            assert!((st.points[0].half_width - expected_hw).abs() < 1e-3);
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn triangle_snap_subdivides_edges_for_crisp_corners() {
+        let cfg = SFEngineConfig {
+            device_id: [25; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            sf_engine_set_brush(eng, ToolType::Pen as u8, 0, 0xFF000000, 3.0, 1.0);
+            (&mut *eng).active_in_flight = true;
+            let push = |eng: *mut SFEngine, x: f32, y: f32| {
+                (&mut *eng)
+                    .active_stroke
+                    .real_points
+                    .push(sf_ink::curve_fit::ActivePoint {
+                        x,
+                        y,
+                        force: 0.5,
+                        altitude: core::f32::consts::FRAC_PI_2,
+                        azimuth_x: 1.0,
+                        azimuth_y: 0.0,
+                        estimation_index: 0,
+                    });
+            };
+            for i in 0..6 {
+                push(eng, i as f32 * 20.0, 100.0);
+            }
+            for i in 0..6 {
+                let t = i as f32 / 5.0;
+                push(eng, 100.0 - t * 50.0, 100.0 - t * 90.0);
+            }
+            for i in 0..6 {
+                let t = i as f32 / 5.0;
+                push(eng, 50.0 - t * 50.0, 10.0 + t * 90.0);
+            }
+            assert_eq!(sf_engine_snap_active_stroke(eng, 2_000_000), 4);
+            let st = &(&*eng).doc.pages[0].strokes[0];
+            assert!(st.points.len() > 12, "expected subdivided triangle edges");
+            sf_engine_destroy(eng);
+        }
     }
 }

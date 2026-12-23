@@ -36,7 +36,13 @@ public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
         if target.lastPathComponent == "geogebra_host.html", let html = String(data: data, encoding: .utf8) {
             // The bundled runtime needs inline scripts/styles, WASM and blob workers; remote origins remain blocked.
             let csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src sampifolio-ggb: 'unsafe-inline' 'unsafe-eval' blob:; style-src sampifolio-ggb: 'unsafe-inline'; img-src sampifolio-ggb: data: blob:; font-src sampifolio-ggb: data:; connect-src sampifolio-ggb:; worker-src blob: sampifolio-ggb:; frame-src sampifolio-ggb: blob:; object-src 'none'; base-uri 'none'\">"
-            data = Data(html.replacingOccurrences(of: "<head>", with: "<head>\n" + csp).utf8)
+            if let headRange = html.range(of: "<head>", options: .caseInsensitive) {
+                var injected = html
+                injected.replaceSubrange(headRange, with: String(html[headRange]) + "\n" + csp)
+                data = Data(injected.utf8)
+            } else {
+                data = Data((csp + "\n" + html).utf8)
+            }
         }
         let mime = Self.mimeType(for: target.pathExtension.lowercased())
         let textual = mime.hasPrefix("text/") || mime.contains("javascript") || mime.contains("json")

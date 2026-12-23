@@ -183,22 +183,32 @@ final class WorkspaceAppearanceTests: XCTestCase {
         page.textColor = .secondaryLabel
         page.text = String(repeating: "数学讲义     ∫ f(x) dx       导数与微积分应用          矩阵特征值       y = sin(x)\n\n", count: 32)
         host.view.addSubview(page)
-        for dark in [false, true] {
-            window.overrideUserInterfaceStyle = dark ? .dark : .light
-            host.view.backgroundColor = .systemGroupedBackground
-            let controller: SFGlassPanelController
-            if dark {
-                controller = SFGlassPanelController(root: MoreHubViewController())
-            } else {
+        let captures: [(String, Bool, () -> UIViewController)] = [
+            ("Delete-light", false, {
                 let dialog = SFGlassDialog(title: "删除页面", message: "确认删除当前页面？", preferredStyle: .alert)
                 dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
                 dialog.addAction(SFDialogAction(title: "删除", style: .destructive))
-                controller = dialog
-            }
+                return dialog
+            }),
+            ("Insert-light", false, { SFGlassPanelController(root: InsertHubViewController()) }),
+            ("More-dark", true, { SFGlassPanelController(root: MoreHubViewController()) }),
+            ("Settings-dark", true, {
+                let settings = AppSettingsViewController(state: .init(
+                    brushWheelPinned: true, quickWheelPinned: false, quickWheelLabels: true,
+                    pencilOnlyMode: false, showPerfHUD: false
+                ))
+                settings.modalPresentationStyle = .overFullScreen
+                return settings
+            })
+        ]
+        for (name, dark, makeController) in captures {
+            window.overrideUserInterfaceStyle = dark ? .dark : .light
+            host.view.backgroundColor = .systemGroupedBackground
+            let controller = makeController()
             host.present(controller, animated: false)
             try await Task.sleep(nanoseconds: 650_000_000)
             XCTAssertTrue(controller.view.window === window)
-            let marker = FileManager.default.temporaryDirectory.appendingPathComponent(dark ? "More-dark.ready" : "Delete-light.ready")
+            let marker = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).ready")
             try Data().write(to: marker)
             let capture = marker.appendingPathExtension("capturing")
             for attempt in 0..<450 {

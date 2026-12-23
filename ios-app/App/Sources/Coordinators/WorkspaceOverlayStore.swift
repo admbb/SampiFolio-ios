@@ -2,6 +2,29 @@ import UIKit
 import SFModel
 import CSampiFolioCore
 
+/// Reference-counted main-thread interaction lock so overlapping async saves and
+/// PDF exports never prematurely re-enable user interaction.
+enum WorkspaceInteractionLock {
+    private static let counts = NSMapTable<UIView, NSNumber>.weakToStrongObjects()
+
+    static func acquire(_ view: UIView) {
+        let next = (counts.object(forKey: view)?.intValue ?? 0) + 1
+        counts.setObject(NSNumber(value: next), forKey: view)
+        view.isUserInteractionEnabled = false
+    }
+
+    static func release(_ view: UIView) {
+        let current = counts.object(forKey: view)?.intValue ?? 0
+        let next = max(0, current - 1)
+        if next == 0 {
+            counts.removeObject(forKey: view)
+            view.isUserInteractionEnabled = true
+        } else {
+            counts.setObject(NSNumber(value: next), forKey: view)
+        }
+    }
+}
+
 /// Serializes `PageOverlay` decode/encode/commit and defers remote CRDT merges
 /// while an async local overlay save is in flight.
 final class WorkspaceOverlayStore {
@@ -45,7 +68,11 @@ final class WorkspaceOverlayStore {
     ) {
         let result = sf_engine_page_overlay(engine, index)
         defer { sf_string_free(result.ptr) }
-        guard result.ok, let ptr = result.ptr else { return }
+        guard result.ok, let ptr = result.ptr else {
+            isReadable = true
+            onError("无法读取此页卡片数据，请稍后重试或切换页面。")
+            return
+        }
         let raw = String(cString: ptr)
         let expectedRevision = revision
         DispatchQueue.global(qos: .userInitiated).async {
@@ -77,12 +104,14 @@ final class WorkspaceOverlayStore {
             return
         }
         let expectedRevision = revision
-        lockView.isUserInteractionEnabled = false
+        WorkspaceInteractionLock.acquire(lockView)
         DispatchQueue.global(qos: .userInitiated).async {
             let encoded = page.valid ? try? JSONEncoder().encode(page) : nil
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async { [weak self, weak lockView] in
+                if let lockView = lockView {
+                    WorkspaceInteractionLock.release(lockView)
+                }
                 guard let self = self else { return }
-                lockView.isUserInteractionEnabled = true
                 defer {
                     if let remote = self.consumeDeferredRemote() {
                         onDeferredRemote(remote)

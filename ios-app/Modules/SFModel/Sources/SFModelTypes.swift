@@ -373,6 +373,23 @@ public struct SFNotebookMeta: Identifiable, Codable, Equatable {
         self.paperStyle = paperStyle
         self.canvasMode = canvasMode
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, subject, cover, pageCount, updatedAt, paperTheme, paperStyle, canvasMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? "未命名笔记"
+        self.subject = try container.decodeIfPresent(String.self, forKey: .subject) ?? "数学"
+        self.cover = (try? container.decodeIfPresent(SFBookCover.self, forKey: .cover)) ?? .navy
+        self.pageCount = max(1, (try? container.decodeIfPresent(Int.self, forKey: .pageCount)) ?? 1)
+        self.updatedAt = (try? container.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? Date()
+        self.paperTheme = (try? container.decodeIfPresent(SFPaperTheme.self, forKey: .paperTheme)) ?? .warmIvory
+        self.paperStyle = (try? container.decodeIfPresent(SFPaperStyle.self, forKey: .paperStyle)) ?? .grid
+        self.canvasMode = (try? container.decodeIfPresent(SFCanvasMode.self, forKey: .canvasMode)) ?? .a4Paged
+    }
 }
 
 public struct SFNotebookSummary: Identifiable, Codable, Equatable {

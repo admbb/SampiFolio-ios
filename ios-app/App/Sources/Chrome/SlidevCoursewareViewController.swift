@@ -272,7 +272,7 @@ final class SlidevCoursewareViewController: UIViewController {
         swatch.backgroundColor = SlidevInkOverlayView.color(hex: hex)
         swatch.layer.cornerRadius = 11
         swatch.layer.borderWidth = 1
-        swatch.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
+        swatch.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         swatch.translatesAutoresizingMaskIntoConstraints = false
         b.addSubview(swatch)
         NSLayoutConstraint.activate([
@@ -283,6 +283,19 @@ final class SlidevCoursewareViewController: UIViewController {
         ])
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
+    }
+
+    @objc private func handleEscapeKey() {
+        dismiss(animated: true)
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [SFGlassComponents.escapeKeyCommand(action: #selector(handleEscapeKey))]
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        dismiss(animated: true)
+        return true
     }
 
     private func makeDivider() -> UIView {

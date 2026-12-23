@@ -218,13 +218,19 @@ public final class Pix2TextMFR15Engine {
         }
         idleUnloadWork?.cancel()
         idleUnloadWork = nil
+        // Capture `nativeSession` directly in deinit — never rely on `[weak self]` here.
+        if let session = nativeSession {
+            nativeSession = nil
+            sf_p2t_destroy(session)
+        }
+        tokenizer = nil
+        loadedModelStamp = nil
         if isResidentTracked {
             isResidentTracked = false
             Self.residentLock.lock()
             Self.residentCount = max(0, Self.residentCount - 1)
             Self.residentLock.unlock()
         }
-        unloadSession()
     }
 
     public func unloadSession() {

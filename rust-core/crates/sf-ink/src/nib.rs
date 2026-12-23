@@ -43,7 +43,11 @@ pub fn compute_half_width(
     azimuth_x: f32,
     azimuth_y: f32,
 ) -> f32 {
-    let p = force.clamp(0.05, 1.0);
+    let p = if force.is_finite() {
+        force.clamp(0.05, 1.0)
+    } else {
+        0.5
+    };
     let base = brush.base_width * 0.5;
     match brush.tool {
         ToolType::Highlighter => base * 3.8,
@@ -62,5 +66,21 @@ pub fn compute_half_width(
                 (base * (0.4 + 0.8 * p) * angle_factor).max(0.4)
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nan_and_inf_force_fall_back_safely() {
+        let brush = BrushParams::default();
+        let hw_nan = compute_half_width(brush, f32::NAN, 1.0, 1.0, 0.0, 1.0, 0.0);
+        let hw_inf = compute_half_width(brush, f32::INFINITY, 1.0, 1.0, 0.0, 1.0, 0.0);
+        let hw_mid = compute_half_width(brush, 0.5, 1.0, 1.0, 0.0, 1.0, 0.0);
+        assert!(hw_nan.is_finite());
+        assert_eq!(hw_nan, hw_mid);
+        assert_eq!(hw_inf, hw_mid);
     }
 }
