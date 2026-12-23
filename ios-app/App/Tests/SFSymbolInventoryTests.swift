@@ -41,7 +41,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "gearshape.fill",
         "globe",
         "hand.raised",
-        "hand.tap",
+        "hand.draw",
         "highlighter",
         "icloud",
         "lasso",
