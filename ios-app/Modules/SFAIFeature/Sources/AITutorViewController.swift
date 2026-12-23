@@ -40,12 +40,12 @@ public final class AITutorViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "AI 数学助教"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         providerSeg.selectedSegmentIndex = 0
         providerSeg.addAction(UIAction { [weak self] _ in self?.applyProviderDefaults() }, for: .valueChanged)
 
-        endpointField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(endpointField)
         endpointField.accessibilityLabel = "服务地址"
         endpointField.autocapitalizationType = .none
         endpointField.keyboardType = .URL
@@ -54,8 +54,8 @@ public final class AITutorViewController: UIViewController {
         apiKeyField.placeholder = "API Key（加密存入 Keychain）"
         apiKeyField.accessibilityLabel = "API 密钥"
         apiKeyField.isSecureTextEntry = true
-        apiKeyField.borderStyle = .roundedRect
-        modelField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(apiKeyField)
+        SFDesignTokens.styleInput(modelField)
         modelField.placeholder = "模型名称（需支持图片输入）"
         modelField.accessibilityLabel = "模型名称"
         modelField.text = "gpt-4o-mini"
@@ -150,7 +150,7 @@ public final class AITutorViewController: UIViewController {
             responseStatusLabel.text = "已保留最近对话上下文（共 \(turns) 轮）。"
         }
 
-        let sendBtn = makeBtn("开始解答", color: SFDesignTokens.accentBlue) { [weak self] in
+        let sendBtn = makeBtn("开始解答", color: SFDesignTokens.primaryFill) { [weak self] in
             self?.sendPrompt()
         }
         let stopBtn = makeBtn("停止", color: SFDesignTokens.subtleFill) { [weak self] in
@@ -234,7 +234,7 @@ public final class AITutorViewController: UIViewController {
         }, for: .touchUpInside)
         let stack = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("提问"), stageSeg, quickPromptScroll, promptField, snapshotRow, btnRow, metaRow, SFDesignTokens.sectionLabel("回答"), responseModeSeg, responseStatusLabel, responseView, markdownView, katexPreviewView, settingsButton, settings])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         let scroll = UIScrollView()
         scroll.keyboardDismissMode = .interactive
@@ -385,9 +385,10 @@ public final class AITutorViewController: UIViewController {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
-            b.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.11)
-            b.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
-            b.layer.cornerRadius = 10
+            b.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.11)
+            b.setTitleColor(SFDesignTokens.accent, for: .normal)
+            b.layer.cornerRadius = SFDesignTokens.cornerControl
+            b.layer.cornerCurve = .continuous
             b.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
             b.addAction(UIAction { [weak self] _ in
                 self?.promptField.text = prompt

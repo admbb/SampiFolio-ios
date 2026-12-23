@@ -2,6 +2,17 @@ import UIKit
 import SFModel
 import SFUIKitDesign
 
+/// A true circle centered on the canvas edge. Only the visible arc receives touches.
+private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool) {
+    host.clipsToBounds = true
+    let glass = SFDesignTokens.addGlass(to: host, shape: .rounded(radius))
+    glass.autoresizingMask = []
+    glass.frame = CGRect(x: quarter ? -radius : 0, y: quarter ? 200 - radius : 0,
+                         width: radius * 2, height: radius * 2)
+    SFDesignTokens.configureGlassShape(glass, shape: .rounded(radius))
+    glass.accessibilityIdentifier = quarter ? "brush.material" : "quick.material"
+}
+
 /// Top-left floating pill matching Android `GeminiTopBar` left cluster:
 /// [Bookshelf | Notebook Title (tap to rename) | Canvas Mode chip (A4 / 无限)]
 final class WorkspaceTopLeftPill: UIView {
@@ -41,10 +52,11 @@ final class WorkspaceTopLeftPill: UIView {
         titleBtn.accessibilityLabel = "重命名笔记"
         titleBtn.addAction(UIAction { [weak self] _ in self?.onRenameNotebook?() }, for: .touchUpInside)
 
-        modeBtn.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.14)
-        modeBtn.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
+        modeBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
+        modeBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         modeBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
-        modeBtn.layer.cornerRadius = 13
+        modeBtn.layer.cornerRadius = 17
+        modeBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
         modeBtn.layer.cornerCurve = .continuous
         modeBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
         modeBtn.showsMenuAsPrimaryAction = true
@@ -236,6 +248,7 @@ final class WorkspacePagePill: UIView {
         configureSmallBtn(prevBtn)
         prevBtn.addAction(UIAction { [weak self] _ in self?.onPrevPage?() }, for: .touchUpInside)
 
+        pageBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         pageBtn.setTitle("1 / 1", for: .normal)
         pageBtn.setTitleColor(.label, for: .normal)
         pageBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
@@ -258,9 +271,10 @@ final class WorkspacePagePill: UIView {
         ])
 
         zoomBtn.setTitle("100%", for: .normal)
-        zoomBtn.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
+        zoomBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         zoomBtn.backgroundColor = SFDesignTokens.accentSoft
-        zoomBtn.layer.cornerRadius = 14
+        zoomBtn.layer.cornerRadius = 17
+        zoomBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
         zoomBtn.layer.cornerCurve = .continuous
         zoomBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         zoomBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
@@ -369,10 +383,7 @@ final class BrushQuickWheelView: UIView {
         // Expanded quarter-disc container anchored flush at bottom-left
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
-        discContainer.layer.shadowColor = UIColor.black.cgColor
-        discContainer.layer.shadowOpacity = 0.12
-        discContainer.layer.shadowRadius = 14
-        discContainer.layer.shadowOffset = CGSize(width: 3, height: -2)
+        installWheelGlass(in: discContainer, radius: Self.outerRadius, quarter: true)
 
         arcView.translatesAutoresizingMaskIntoConstraints = false
         arcView.isUserInteractionEnabled = false
@@ -536,8 +547,9 @@ final class BrushQuickWheelView: UIView {
 
     private func refreshPinButton() {
         pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
-        pinBtn.backgroundColor = isPinned ? SFDesignTokens.accentBlue.withAlphaComponent(0.18) : UIColor.tertiarySystemBackground
-        pinBtn.tintColor = isPinned ? SFDesignTokens.accentBlue : .secondaryLabel
+        pinBtn.accessibilityValue = isPinned ? "已固定" : "未固定"
+        pinBtn.backgroundColor = isPinned ? SFDesignTokens.accent.withAlphaComponent(0.18) : UIColor.tertiarySystemBackground
+        pinBtn.tintColor = isPinned ? SFDesignTokens.accent : .secondaryLabel
     }
 
     private func makeSettingsMenu() -> UIMenu {
@@ -613,7 +625,7 @@ final class BrushQuickWheelView: UIView {
         let (minW, maxW) = widthRange()
         let clamped = max(minW, min(maxW, brush.width))
         let fraction = CGFloat((clamped - minW) / max(0.001, maxW - minW))
-        let tint = brush.tool == .eraser ? SFDesignTokens.accentBlue : Self.color(argb: brush.colorARGB)
+        let tint = brush.tool == .eraser ? SFDesignTokens.accent : Self.color(argb: brush.colorARGB)
 
         readoutLabel.text = String(format: "%.1f px", clamped)
         strokePreview.strokeColor = tint
@@ -650,7 +662,7 @@ final class BrushQuickWheelView: UIView {
             } else {
                 btn.layer.borderWidth = selected ? 2.0 : 0.6
                 btn.layer.borderColor = selected
-                    ? SFDesignTokens.accentBlue.cgColor
+                    ? SFDesignTokens.accent.cgColor
                     : UIColor.black.withAlphaComponent(0.14).cgColor
                 btn.layer.shadowOpacity = 0
             }
@@ -690,7 +702,7 @@ final class BrushQuickWheelView: UIView {
 
 private final class BrushQuarterArcCanvasView: UIView {
     var fraction: CGFloat = 0.2
-    var trackTint: UIColor = SFDesignTokens.accentBlue
+    var trackTint: UIColor = SFDesignTokens.accent
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -706,15 +718,15 @@ private final class BrushQuarterArcCanvasView: UIView {
         let start = -CGFloat.pi / 2 // 270°
         let end: CGFloat = 0        // 360°
 
-        // Outer ring band (r=148..196): crisp pure white floating ring matching Android screenshot
+        // Subtle contrast behind the palette, leaving the underlying material visible.
         let band = UIBezierPath()
         band.addArc(withCenter: origin, radius: 196, startAngle: start, endAngle: end, clockwise: true)
         band.addArc(withCenter: origin, radius: 148, startAngle: end, endAngle: start, clockwise: false)
         band.close()
-        ctx.setFillColor(SFDesignTokens.surfaceElevated.withAlphaComponent(0.96).cgColor)
+        ctx.setFillColor(SFDesignTokens.surfaceElevated.withAlphaComponent(0.23).cgColor)
         ctx.addPath(band.cgPath)
         ctx.fillPath()
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.06).cgColor)
+        ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.22).cgColor)
         ctx.setLineWidth(0.75)
         ctx.addPath(band.cgPath)
         ctx.strokePath()
@@ -724,10 +736,7 @@ private final class BrushQuarterArcCanvasView: UIView {
         inner.move(to: origin)
         inner.addArc(withCenter: origin, radius: 148, startAngle: start, endAngle: end, clockwise: true)
         inner.close()
-        ctx.setFillColor(UIColor { $0.userInterfaceStyle == .dark
-            ? UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.88)
-            : UIColor(red: 0.965, green: 0.970, blue: 0.980, alpha: 0.92)
-        }.cgColor)
+        ctx.setFillColor(SFDesignTokens.accent.withAlphaComponent(0.045).cgColor)
         ctx.addPath(inner.cgPath)
         ctx.fillPath()
         ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.05).cgColor)
@@ -764,7 +773,7 @@ private final class BrushQuarterArcCanvasView: UIView {
 }
 
 private final class SineStrokePreviewView: UIView {
-    var strokeColor: UIColor = SFDesignTokens.accentBlue { didSet { setNeedsDisplay() } }
+    var strokeColor: UIColor = SFDesignTokens.accent { didSet { setNeedsDisplay() } }
     var strokeWidth: CGFloat = 2.4 { didSet { setNeedsDisplay() } }
 
     override init(frame: CGRect) {
@@ -833,10 +842,7 @@ final class QuickActionWheelView: UIView {
 
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
-        discContainer.layer.shadowColor = UIColor.black.cgColor
-        discContainer.layer.shadowOpacity = 0.14
-        discContainer.layer.shadowRadius = 16
-        discContainer.layer.shadowOffset = CGSize(width: -4, height: 2)
+        installWheelGlass(in: discContainer, radius: Self.wheelRadius, quarter: false)
 
         discBg.translatesAutoresizingMaskIntoConstraints = false
         discBg.isUserInteractionEnabled = false
@@ -867,8 +873,8 @@ final class QuickActionWheelView: UIView {
 
         // Right-edge half-disc toggle ear
         earBtn.translatesAutoresizingMaskIntoConstraints = false
-        earBtn.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.16)
-        earBtn.tintColor = SFDesignTokens.accentBlue
+        earBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.16)
+        earBtn.tintColor = SFDesignTokens.accent
         earBtn.layer.cornerRadius = 28
         earBtn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
         earBtn.accessibilityLabel = "展开或收起快捷转盘"
@@ -949,8 +955,9 @@ final class QuickActionWheelView: UIView {
 
     private func refreshPin() {
         pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
-        pinBtn.backgroundColor = isPinned ? SFDesignTokens.accentBlue.withAlphaComponent(0.18) : UIColor.tertiarySystemBackground
-        pinBtn.tintColor = isPinned ? SFDesignTokens.accentBlue : .secondaryLabel
+        pinBtn.accessibilityValue = isPinned ? "已固定" : "未固定"
+        pinBtn.backgroundColor = isPinned ? SFDesignTokens.accent.withAlphaComponent(0.18) : UIColor.tertiarySystemBackground
+        pinBtn.tintColor = isPinned ? SFDesignTokens.accent : .secondaryLabel
     }
 
     private func makeSettingsMenu() -> UIMenu {
@@ -974,7 +981,7 @@ final class QuickActionWheelView: UIView {
             track = radius * 0.78
         case 5...8:
             degrees = CGFloat(index * 48 - 312)
-            track = radius * 0.43
+            track = radius * 0.425
         case 9:
             degrees = -78
             track = radius * 0.82
@@ -992,7 +999,7 @@ final class QuickActionWheelView: UIView {
         let r = Self.wheelRadius
 
         let items: [(String, String, UIColor, Action)] = [
-            // Outer arc (0..4): calm monochrome slate matching Android screenshot
+            // Outer arc (0..4)
             ("photo", "图片", .label.withAlphaComponent(0.82), .image),
             ("sum", "公式", .label.withAlphaComponent(0.82), .formula),
             ("chart.xyaxis.line", "绘图", .label.withAlphaComponent(0.82), .graph),
@@ -1001,7 +1008,7 @@ final class QuickActionWheelView: UIView {
             // Inner arc (5..8): subtle accent only on AI
             ("function", "转式", .label.withAlphaComponent(0.82), .ocrFormula),
             ("text.viewfinder", "转字", .label.withAlphaComponent(0.82), .ocrText),
-            ("sparkles", "AI", SFDesignTokens.accentBlue, .ai),
+            ("sparkles", "AI", SFDesignTokens.accent, .ai),
             ("plus.slash.minus", "计算", .label.withAlphaComponent(0.82), .calculator)
         ]
 
@@ -1009,14 +1016,14 @@ final class QuickActionWheelView: UIView {
             let (symbol, title, tint, action) = item
             let b = UIButton(type: .system)
             var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
             if showLabels {
                 config.title = title
                 config.imagePlacement = .top
-                config.imagePadding = 2
+                config.imagePadding = 4
                 config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                     var out = incoming
-                    out.font = .systemFont(ofSize: 9.5, weight: .medium)
+                    out.font = .systemFont(ofSize: 11, weight: .medium)
                     return out
                 }
             }
@@ -1059,30 +1066,26 @@ private final class QuickHalfDiscCanvasView: UIView {
         outer.move(to: mid)
         outer.addArc(withCenter: mid, radius: r, startAngle: .pi / 2, endAngle: .pi * 1.5, clockwise: true)
         outer.close()
-        ctx.setFillColor(UIColor { $0.userInterfaceStyle == .dark
-            ? UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 0.92)
-            : UIColor(red: 0.975, green: 0.978, blue: 0.985, alpha: 0.94)
-        }.cgColor)
+        ctx.setFillColor(SFDesignTokens.accent.withAlphaComponent(0.045).cgColor)
         ctx.addPath(outer.cgPath)
         ctx.fillPath()
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.06).cgColor)
+        ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.22).cgColor)
         ctx.setLineWidth(0.75)
         ctx.addPath(outer.cgPath)
         ctx.strokePath()
 
-        // Inner raised pure-white half-disc (0.56r) with subtle layered shadow
-        let innerR = r * 0.56
+        // Separate the action tracks with a translucent tonal step.
+        let innerR = r * 0.60
         let inner = UIBezierPath()
         inner.move(to: mid)
         inner.addArc(withCenter: mid, radius: innerR, startAngle: .pi / 2, endAngle: .pi * 1.5, clockwise: true)
         inner.close()
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: -3, height: 0), blur: 12, color: UIColor.black.withAlphaComponent(0.09).cgColor)
-        ctx.setFillColor(SFDesignTokens.surfaceElevated.cgColor)
+        ctx.setFillColor(SFDesignTokens.surfaceElevated.withAlphaComponent(0.36).cgColor)
         ctx.addPath(inner.cgPath)
         ctx.fillPath()
         ctx.restoreGState()
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.045).cgColor)
+        ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.25).cgColor)
         ctx.setLineWidth(0.6)
         ctx.addPath(inner.cgPath)
         ctx.strokePath()

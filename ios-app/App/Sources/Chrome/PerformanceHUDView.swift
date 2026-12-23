@@ -26,25 +26,23 @@ final class PerformanceHUDView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
 
-        backgroundColor = UIColor.black.withAlphaComponent(0.76)
-        layer.cornerRadius = 12
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.22, radius: 10, offsetY: 4)
+        SFDesignTokens.addGlass(to: self, shape: .rounded(18))
+        accessibilityIdentifier = "workspace.metrics"
+        isAccessibilityElement = true
+        accessibilityLabel = "性能监控"
 
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
-        label.textColor = UIColor(red: 0.72, green: 0.96, blue: 0.80, alpha: 1.0)
+        label.textColor = .label
         label.numberOfLines = 2
-        label.text = "FPS -- · Tiles --/--\nMem -- MB · ONNX -- · WAL --"
+        label.text = "-- FPS   瓦片 --/--\n内存 -- MB   ONNX --   WAL --"
         addSubview(label)
 
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
         ])
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
@@ -106,7 +104,7 @@ final class PerformanceHUDView: UIView {
         let onnxText = snap.onnxResident ? "驻留" : "空闲"
         let memWarn = footprintMB >= 1800 ? " ⚠" : ""
         label.text = String(
-            format: "FPS %d · Tiles %d/%d (PDF %d)\nMem %.0f MB%@ · ONNX %@ · WAL %@",
+            format: "%d FPS   瓦片 %d/%d   PDF %d\n内存 %.0f MB%@   ONNX %@   WAL %@",
             measuredFPS,
             snap.activeTiles,
             snap.tileCapacity,
@@ -116,6 +114,8 @@ final class PerformanceHUDView: UIView {
             onnxText,
             walStr
         )
+        label.textColor = footprintMB >= 1800 ? .systemOrange : .label
+        accessibilityValue = label.text
     }
 
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {

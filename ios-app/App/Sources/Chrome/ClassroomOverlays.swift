@@ -49,11 +49,11 @@ final class CanvasOverlayLayerView: UIView {
         backgroundColor = .clear
         isUserInteractionEnabled = true
 
-        lassoBox.layer.borderColor = SFDesignTokens.accentBlue.withAlphaComponent(0.8).cgColor
+        lassoBox.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.8).cgColor
         lassoBox.layer.borderWidth = 1.4
         lassoBox.layer.cornerRadius = 8
         lassoBox.layer.cornerCurve = .continuous
-        lassoBox.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.055)
+        lassoBox.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.055)
         lassoBox.isHidden = true
         lassoBox.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(moveLasso(_:))))
         lassoBar.translatesAutoresizingMaskIntoConstraints = true
@@ -62,7 +62,7 @@ final class CanvasOverlayLayerView: UIView {
         lassoResizeHandle.backgroundColor = .white
         lassoResizeHandle.layer.cornerRadius = 11
         lassoResizeHandle.layer.borderWidth = 3
-        lassoResizeHandle.layer.borderColor = SFDesignTokens.accentBlue.cgColor
+        lassoResizeHandle.layer.borderColor = SFDesignTokens.accent.cgColor
         SFDesignTokens.applyFloatingShadow(to: lassoResizeHandle, opacity: 0.18, radius: 6, offsetY: 2)
         lassoResizeHandle.isHidden = true
         lassoResizeHandle.accessibilityLabel = "拖动缩放选区"
@@ -339,7 +339,7 @@ final class CanvasOverlayLayerView: UIView {
         for (i, v) in cardViews.enumerated() {
             if editingCards && selectedCardIndex == i {
                 v.layer.borderWidth = 2
-                v.layer.borderColor = SFDesignTokens.accentBlue.cgColor
+                v.layer.borderColor = SFDesignTokens.accent.cgColor
             } else {
                 v.layer.borderWidth = 0
             }
@@ -456,23 +456,11 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = SFDesignTokens.surfaceElevated
-        layer.cornerRadius = 18
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 18, offsetY: 6)
-        layer.cornerRadius = 18
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.75
-        layer.borderColor = UIColor.separator.cgColor
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.18
-        layer.shadowRadius = 16
+        SFDesignTokens.addGlass(to: self, shape: .rounded(SFDesignTokens.cornerPanel))
 
         let title = UILabel()
         title.text = "随堂草稿纸"
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.font = .preferredFont(forTextStyle: .headline)
 
         let clear = UIButton(type: .system)
         clear.setTitle("清空", for: .normal)
@@ -486,7 +474,8 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
         header.spacing = 8
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        textView.font = .systemFont(ofSize: 15)
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.adjustsFontForContentSizeCategory = true
         textView.backgroundColor = .clear
         textView.delegate = self
         textViewDidEndEditing(textView)

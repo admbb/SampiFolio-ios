@@ -22,13 +22,13 @@ final class ReferenceShelfViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "资料预览"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         view.addSubview(scroll)
@@ -104,15 +104,11 @@ final class ReferenceShelfViewController: UIViewController {
 
     private func makeActionBtn(_ title: String, symbol: String, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.backgroundColor = SFDesignTokens.surfaceElevated
-        b.layer.cornerRadius = SFDesignTokens.cornerCard
-        b.layer.cornerCurve = .continuous
-        b.layer.borderWidth = 0.6
-        b.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(b)
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
         b.accessibilityLabel = title
 
-        let badge = SFDesignTokens.makeIconBadge(symbol: symbol, tint: SFDesignTokens.accentBlue, size: 30)
+        let badge = SFDesignTokens.makeIconBadge(symbol: symbol, tint: SFDesignTokens.accent, size: 30)
         badge.isUserInteractionEnabled = false
         let lbl = UILabel()
         lbl.text = title
@@ -146,16 +142,16 @@ final class ReferenceShelfViewController: UIViewController {
 
         let btn = UIButton(type: .system)
         btn.accessibilityLabel = "第 \(idx + 1) 页" + (isCurrent ? "，当前页" : "") + (isStarred ? "，已添加书签" : "")
-        btn.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.12) : .secondarySystemGroupedBackground
+        btn.backgroundColor = isCurrent ? SFDesignTokens.accent.withAlphaComponent(0.12) : .secondarySystemGroupedBackground
         btn.layer.cornerRadius = 12
         btn.layer.borderWidth = isCurrent ? 1.8 : 0.5
-        btn.layer.borderColor = (isCurrent ? SFDesignTokens.accentBlue : UIColor.separator.withAlphaComponent(0.5)).cgColor
+        btn.layer.borderColor = (isCurrent ? SFDesignTokens.accent : UIColor.separator.withAlphaComponent(0.5)).cgColor
         btn.heightAnchor.constraint(equalToConstant: hasPDF ? 132 : 56).isActive = true
 
         let label = UILabel()
         label.text = "第 \(idx + 1) 页" + (isStarred ? " ★" : "")
         label.font = .systemFont(ofSize: 12, weight: isCurrent ? .bold : .medium)
-        label.textColor = isCurrent ? SFDesignTokens.accentBlue : .label
+        label.textColor = isCurrent ? SFDesignTokens.accent : .label
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -233,7 +229,7 @@ final class ReferenceShelfViewController: UIViewController {
         config.title = title
         config.subtitle = "轻点复制一份到画布"
         config.baseForegroundColor = .label
-        config.background.backgroundColor = .secondarySystemGroupedBackground
+        config.background.backgroundColor = SFDesignTokens.surfaceElevated
         config.background.cornerRadius = 10
         config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in

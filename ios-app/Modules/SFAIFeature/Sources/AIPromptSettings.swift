@@ -198,7 +198,7 @@ public final class AIPromptSettingsViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "AI 提示词与快捷模板"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         bgSeg.selectedSegmentIndex = bgKeys.firstIndex(of: SFAIPromptSettingsStore.aiNoteBackground) ?? 1
         bgSeg.addAction(UIAction { [weak self] _ in
@@ -222,7 +222,7 @@ public final class AIPromptSettingsViewController: UIViewController {
         let saveBtn = UIButton(type: .system)
         saveBtn.setTitle("保存提示词设置", for: .normal)
         SFDesignTokens.styleActionButton(saveBtn)
-        saveBtn.backgroundColor = SFDesignTokens.accentBlue
+        saveBtn.backgroundColor = SFDesignTokens.primaryFill
         saveBtn.setTitleColor(.white, for: .normal)
         saveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         saveBtn.addAction(UIAction { [weak self] _ in self?.savePrompts() }, for: .touchUpInside)
@@ -264,7 +264,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             resetBtn
         ])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()

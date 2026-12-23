@@ -22,12 +22,12 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "公式速查库"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         rebuildData()
 
         searchField.placeholder = "搜索公式名 / 模块 / 拼音 / 首字母（如 wd、ds）"
-        searchField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(searchField)
         searchField.clearButtonMode = .whileEditing
         searchField.autocapitalizationType = .none
         searchField.autocorrectionType = .no
@@ -136,7 +136,7 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
         let latex = UILabel()
         latex.text = entry.latex
         latex.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        latex.textColor = SFDesignTokens.accentBlue
+        latex.textColor = SFDesignTokens.accent
         latex.numberOfLines = 0
 
         let copyBtn = UIButton(type: .system)
@@ -193,7 +193,7 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
         let insertAllBtn = UIButton(type: .system)
         insertAllBtn.setTitle("整表插入画布", for: .normal)
         insertAllBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        insertAllBtn.tintColor = SFDesignTokens.accentBlue
+        insertAllBtn.tintColor = SFDesignTokens.accent
         insertAllBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let h = max(180, CGFloat(sheet.rows.count) * 44 + 60)

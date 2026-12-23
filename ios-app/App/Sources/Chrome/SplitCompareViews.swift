@@ -67,7 +67,7 @@ final class CompareHeaderBar: UIView {
         let copyBtn = UIButton(type: .system)
         copyBtn.setTitle("← 复制卡片", for: .normal)
         copyBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        copyBtn.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
+        copyBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         copyBtn.backgroundColor = SFDesignTokens.accentSoft
         copyBtn.layer.cornerRadius = 11
         copyBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
@@ -97,11 +97,11 @@ final class CompareHeaderBar: UIView {
 
     private func makeIconBtn(_ symbol: String, label: String, tint: UIColor = .label, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
         b.tintColor = tint
         b.accessibilityLabel = label
         b.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }

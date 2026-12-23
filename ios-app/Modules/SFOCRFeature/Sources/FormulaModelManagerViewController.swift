@@ -30,6 +30,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private let scroll = UIScrollView()
     private let mirrorField = UITextField()
     private let modelScopeBtn = UIButton(type: .system)
+    private let hfMirrorBtn = UIButton(type: .system)
     private let huggingFaceBtn = UIButton(type: .system)
     private let customDownloadBtn = UIButton(type: .system)
     private let importBtn = UIButton(type: .system)
@@ -56,17 +57,18 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         super.viewDidAppear(animated)
         guard opensDownloadSources else { return }
         opensDownloadSources = false
-        let target = modelScopeBtn.convert(modelScopeBtn.bounds, to: scroll)
+        let firstSource = modelScopeBtn.isHidden ? hfMirrorBtn : modelScopeBtn
+        let target = firstSource.convert(firstSource.bounds, to: scroll)
         let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
         let y = max(-scroll.adjustedContentInset.top, min(target.minY - 48, bottom))
         scroll.setContentOffset(CGPoint(x: 0, y: y), animated: !UIAccessibility.isReduceMotionEnabled)
-        UIAccessibility.post(notification: .layoutChanged, argument: modelScopeBtn)
+        UIAccessibility.post(notification: .layoutChanged, argument: firstSource)
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "公式模型管理"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         let stack = UIStackView()
@@ -110,7 +112,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         let statusTitleRow = UIStackView()
         statusTitleRow.alignment = .center
         statusTitleRow.spacing = 10
-        let icon = SFDesignTokens.makeIconBadge(symbol: "cpu", tint: SFDesignTokens.accentBlue, size: 36)
+        let icon = SFDesignTokens.makeIconBadge(symbol: "cpu", tint: SFDesignTokens.accent, size: 36)
         statusTitleLabel.text = selectedModelID.displayName
         statusTitleLabel.font = .preferredFont(forTextStyle: .headline)
         statusTitleLabel.adjustsFontForContentSizeCategory = true
@@ -151,7 +153,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         progressDetailLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         progressDetailLabel.textColor = .secondaryLabel
         progressDetailLabel.numberOfLines = 0
-        progressView.progressTintColor = SFDesignTokens.accentBlue
+        progressView.progressTintColor = SFDesignTokens.accent
 
         configureButton(pauseResumeBtn, title: "暂停", bg: SFDesignTokens.accentAmber.withAlphaComponent(0.16), fg: SFDesignTokens.accentAmber, height: 38) { [weak self] in
             self?.handlePauseResume()
@@ -175,26 +177,47 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         // 3. Download Sources Card
         let dlCard = makeCard()
         let dlHeading = makeSectionLabel("下载模型")
-        configureButton(modelScopeBtn, title: "从 ModelScope 主源下载（约 566 MB）", bg: SFDesignTokens.accentBlue, fg: .white, height: 44) { [weak self] in
+        configureButton(modelScopeBtn, title: "从 ModelScope 主源下载（约 566 MB）", bg: SFDesignTokens.primaryFill, fg: .white, height: 44) { [weak self] in
             self?.startDownload(.modelScopeWithFallback)
         }
-        configureButton(huggingFaceBtn, title: "从 Hugging Face 备源下载", bg: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), fg: SFDesignTokens.accentIndigo, height: 42) { [weak self] in
+        configureButton(hfMirrorBtn, title: "从 HF-Mirror 国内镜像下载（推荐）", bg: SFDesignTokens.accent.withAlphaComponent(0.14), fg: SFDesignTokens.accent, height: 42) { [weak self] in
+            self?.startDownload(.hfMirrorWithFallback)
+        }
+        configureButton(huggingFaceBtn, title: "从 Hugging Face 官方下载", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
             self?.startDownload(.huggingFace)
         }
 
-        mirrorField.placeholder = "自定义 HTTPS 镜像或局域网 http://192.168.x.x:8080/..."
-        mirrorField.borderStyle = .roundedRect
-        mirrorField.font = .systemFont(ofSize: 13)
+        mirrorField.placeholder = "自定义 HTTPS 镜像（如 https://hf-mirror.com）或局域网 http://192.168.x.x:8080/..."
+        SFDesignTokens.styleInput(mirrorField)
         mirrorField.autocapitalizationType = .none
         mirrorField.autocorrectionType = .no
         mirrorField.keyboardType = .URL
         mirrorField.text = UserDefaults.standard.string(forKey: Self.customMirrorDefaultsKey)
 
-        configureButton(customDownloadBtn, title: "从自定义镜像 / 局域网下载", bg: .secondarySystemGroupedBackground, fg: .label, height: 40) { [weak self] in
+        let presetRow = SFAdaptiveActionStack()
+        presetRow.minimumHorizontalWidth = 340
+        presetRow.axis = .horizontal
+        presetRow.spacing = 6
+        presetRow.distribution = .fillEqually
+        for preset in FormulaModelSpec.presetMirrors {
+            let chip = UIButton(type: .system)
+            chip.setTitle(preset.label, for: .normal)
+            SFDesignTokens.styleActionButton(chip)
+            chip.backgroundColor = UIColor.tertiarySystemFill
+            chip.setTitleColor(.label, for: .normal)
+            chip.layer.cornerRadius = 18
+            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            chip.addAction(UIAction { [weak self] _ in
+                self?.mirrorField.text = preset.url
+            }, for: .touchUpInside)
+            presetRow.addArrangedSubview(chip)
+        }
+
+        configureButton(customDownloadBtn, title: "从自定义镜像 / 局域网下载", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
             self?.startCustomMirrorDownload()
         }
 
-        let dlStack = UIStackView(arrangedSubviews: [dlHeading, modelScopeBtn, huggingFaceBtn, mirrorField, customDownloadBtn])
+        let dlStack = UIStackView(arrangedSubviews: [dlHeading, modelScopeBtn, hfMirrorBtn, huggingFaceBtn, mirrorField, presetRow, customDownloadBtn])
         dlStack.axis = .vertical
         dlStack.spacing = 10
         dlStack.translatesAutoresizingMaskIntoConstraints = false
@@ -211,10 +234,10 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             picker.allowsMultipleSelection = false
             self?.present(picker, animated: true)
         }
-        configureButton(verifyBtn, title: "校验已安装模型 SHA-256", bg: .secondarySystemGroupedBackground, fg: .label, height: 40) { [weak self] in
+        configureButton(verifyBtn, title: "校验已安装模型 SHA-256", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
             self?.runIntegrityCheck()
         }
-        configureButton(releaseBtn, title: "立即释放推理会话内存", bg: .secondarySystemGroupedBackground, fg: .label, height: 40) { [weak self] in
+        configureButton(releaseBtn, title: "立即释放推理会话内存", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
             self?.service.releaseMemory()
             self?.showAlert(title: "已释放", message: "ONNX 推理会话已从内存卸载，下次识别时按需重新加载。")
         }
@@ -249,10 +272,10 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         let q8Row = UIStackView(arrangedSubviews: [q8Label, UIView(), q8Switch])
         q8Row.alignment = .center
         let copyVlURLBtn = UIButton(type: .system)
-        copyVlURLBtn.setTitle("复制 Hugging Face 模型页地址", for: .normal)
+        copyVlURLBtn.setTitle("复制 HF-Mirror 镜像地址", for: .normal)
         copyVlURLBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
         copyVlURLBtn.addAction(UIAction { _ in
-            UIPasteboard.general.string = PaddleVlModelSpec.defaultHuggingFaceURL
+            UIPasteboard.general.string = PaddleVlModelSpec.defaultMirrorURL
         }, for: .touchUpInside)
         let vlStack = UIStackView(arrangedSubviews: [vlHeading, vlDesc, q8Row, copyVlURLBtn])
         vlStack.axis = .vertical
@@ -454,13 +477,19 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         modelScopeBtn.isHidden = !model.hasModelScopeSource
         if model.hasModelScopeSource {
             modelScopeBtn.setTitle("从 ModelScope 主源下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
-            huggingFaceBtn.setTitle("从 Hugging Face 备源下载", for: .normal)
-            huggingFaceBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.14)
-            huggingFaceBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
+            hfMirrorBtn.setTitle("从 HF-Mirror 国内镜像下载", for: .normal)
+            hfMirrorBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
+            hfMirrorBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
+            huggingFaceBtn.setTitle("从 Hugging Face 官方下载", for: .normal)
+            huggingFaceBtn.backgroundColor = .tertiarySystemFill
+            huggingFaceBtn.setTitleColor(.label, for: .normal)
         } else {
-            huggingFaceBtn.setTitle("从 Hugging Face 下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
-            huggingFaceBtn.backgroundColor = SFDesignTokens.accentBlue
-            huggingFaceBtn.setTitleColor(.white, for: .normal)
+            hfMirrorBtn.setTitle("从 HF-Mirror 国内镜像下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
+            hfMirrorBtn.backgroundColor = SFDesignTokens.primaryFill
+            hfMirrorBtn.setTitleColor(.white, for: .normal)
+            huggingFaceBtn.setTitle("从 Hugging Face 官方下载", for: .normal)
+            huggingFaceBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
+            huggingFaceBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         }
 
         switch model {
@@ -534,6 +563,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private func setDownloadButtonsEnabled(_ enabled: Bool) {
         modelControl.isEnabled = enabled
         modelScopeBtn.isEnabled = enabled
+        hfMirrorBtn.isEnabled = enabled
         huggingFaceBtn.isEnabled = enabled
         customDownloadBtn.isEnabled = enabled
         importBtn.isEnabled = enabled
@@ -546,11 +576,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func styleCard(_ v: UIView) {
-        v.backgroundColor = SFDesignTokens.surfaceElevated
-        v.layer.cornerRadius = SFDesignTokens.cornerCard
-        v.layer.cornerCurve = .continuous
-        v.layer.borderWidth = 0.6
-        v.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(v)
     }
 
     private func makeSectionLabel(_ text: String) -> UILabel {

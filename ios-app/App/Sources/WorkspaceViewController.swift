@@ -117,7 +117,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.90, green: 0.89, blue: 0.86, alpha: 1.0)
+        view.backgroundColor = SFDesignTokens.workspace
         let books = library.loadNotebooks()
         let last = UserDefaults.standard.string(forKey: "sf.lastNotebook")
         let available = books.filter { !Self.isOpen($0.id) }

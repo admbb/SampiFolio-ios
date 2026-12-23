@@ -80,7 +80,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
     }
 
     public var defaultSource: FormulaModelSource {
-        hasModelScopeSource ? .modelScopeWithFallback : .huggingFace
+        hasModelScopeSource ? .modelScopeWithFallback : .hfMirrorWithFallback
     }
 
     public var tokenizerEOSID: Int64 {
@@ -125,8 +125,10 @@ public struct FormulaModelFileSpec: Equatable, Sendable {
 
 /// Download source selector for local formula models.
 public enum FormulaModelSource: Equatable, Sendable {
-    /// ModelScope primary with automatic fallback to Hugging Face (falls back to HF when ModelScope unavailable).
+    /// ModelScope primary with automatic fallback to HF-Mirror then Hugging Face.
     case modelScopeWithFallback
+    /// HF-Mirror (`hf-mirror.com`) primary with automatic fallback to Hugging Face.
+    case hfMirrorWithFallback
     /// Hugging Face direct source.
     case huggingFace
     /// User-supplied HTTPS mirror or trusted LAN HTTP endpoint.
@@ -135,9 +137,11 @@ public enum FormulaModelSource: Equatable, Sendable {
     public var displayName: String {
         switch self {
         case .modelScopeWithFallback:
-            return "ModelScope（自动备援 Hugging Face）"
+            return "ModelScope（备援 HF-Mirror / 官方）"
+        case .hfMirrorWithFallback:
+            return "HF-Mirror 国内镜像（备援官方）"
         case .huggingFace:
-            return "Hugging Face"
+            return "Hugging Face 官方"
         case .customMirror(let url):
             return "自定义镜像（\(url.host ?? url.absoluteString)）"
         }
@@ -201,31 +205,58 @@ public enum FormulaModelSpec {
         return false
     }
 
+    /// Replaces `huggingface.co` with `hf-mirror.com` while preserving exact path/query.
+    public static func hfMirrorURL(from original: URL) -> URL? {
+        guard var components = URLComponents(url: original, resolvingAgainstBaseURL: false),
+              components.host?.lowercased() == "huggingface.co" else {
+            return nil
+        }
+        components.host = "hf-mirror.com"
+        return components.url
+    }
+
+    /// Preset quick-fill mirror endpoints for users in mainland China.
+    public static let presetMirrors: [(label: String, url: String)] = [
+        (label: "hf-mirror.com", url: "https://hf-mirror.com"),
+        (label: "modelscope.cn", url: "https://modelscope.cn/models"),
+        (label: "aliendao.cn", url: "https://aliendao.cn")
+    ]
+
     /// Builds ordered candidate URLs for a given file and source.
-    /// Custom mirrors try repo-nested path first, then flat directory layout.
+    /// Custom mirrors support both HF reverse-proxy roots (`https://mirror.example.com`)
+    /// and direct repository/flat-directory endpoints.
     public static func candidateURLs(for file: FormulaModelFileSpec, source: FormulaModelSource) -> [URL] {
+        let hfMirror = hfMirrorURL(from: file.huggingFaceURL)
+        var rawCandidates: [URL] = []
         switch source {
         case .modelScopeWithFallback:
-            if let ms = file.modelScopeURL {
-                return [ms, file.huggingFaceURL]
-            }
-            return [file.huggingFaceURL]
+            if let ms = file.modelScopeURL { rawCandidates.append(ms) }
+            if let m = hfMirror { rawCandidates.append(m) }
+            rawCandidates.append(file.huggingFaceURL)
+        case .hfMirrorWithFallback:
+            if let m = hfMirror { rawCandidates.append(m) }
+            rawCandidates.append(file.huggingFaceURL)
         case .huggingFace:
-            return [file.huggingFaceURL]
+            rawCandidates.append(file.huggingFaceURL)
         case .customMirror(let baseURL):
-            var urls: [URL] = []
             let raw = baseURL.absoluteString
             if raw.lowercased().hasSuffix(file.fileName.lowercased()) {
-                urls.append(baseURL)
-                return urls
+                return [baseURL]
             }
             let normalized = raw.hasSuffix("/") ? baseURL : baseURL.appendingPathComponent("", isDirectory: true)
-            urls.append(normalized.appendingPathComponent(file.repoRelativePath))
-            urls.append(normalized.appendingPathComponent(file.fileName))
-            // Avoid duplicates while preserving order
-            var seen = Set<String>()
-            return urls.filter { seen.insert($0.absoluteString).inserted }
+            let basePath = baseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if basePath.isEmpty {
+                // Reverse-proxy root (e.g. https://hf-mirror.com or custom Worker): preserve full HF resolve path first.
+                let hfRel = file.huggingFaceURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !hfRel.isEmpty {
+                    rawCandidates.append(normalized.appendingPathComponent(hfRel))
+                }
+            }
+            rawCandidates.append(normalized.appendingPathComponent(file.repoRelativePath))
+            rawCandidates.append(normalized.appendingPathComponent(file.fileName))
         }
+        var seen = Set<String>()
+        return rawCandidates.filter { seen.insert($0.absoluteString).inserted }
     }
 }
 

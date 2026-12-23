@@ -28,10 +28,11 @@ public final class FloatingWindowContainerView: UIView {
 
     public init(title: String, frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .secondarySystemBackground
-        layer.cornerRadius = 16
+        backgroundColor = .clear
+        contentContainer.backgroundColor = SFDesignTokens.surfaceElevated
+        layer.cornerRadius = SFDesignTokens.cornerPanel
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.75
+        layer.borderWidth = 0
         layer.borderColor = UIColor.separator.cgColor
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.12
@@ -40,12 +41,12 @@ public final class FloatingWindowContainerView: UIView {
         clipsToBounds = false
 
         headerBar.backgroundColor = .clear
-        headerBar.layer.cornerRadius = 16
+        headerBar.layer.cornerRadius = SFDesignTokens.cornerPanel
         headerBar.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         let headerGlass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
         headerGlass.translatesAutoresizingMaskIntoConstraints = false
-        SFDesignTokens.configureGlassShape(headerGlass, shape: .topCorners(16))
+        SFDesignTokens.configureGlassShape(headerGlass, shape: .topCorners(SFDesignTokens.cornerPanel))
         headerBar.addSubview(headerGlass)
         NSLayoutConstraint.activate([
             headerGlass.topAnchor.constraint(equalTo: headerBar.topAnchor),
@@ -78,12 +79,12 @@ public final class FloatingWindowContainerView: UIView {
         }, for: .touchUpInside)
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        contentContainer.layer.cornerRadius = 16
+        contentContainer.layer.cornerRadius = SFDesignTokens.cornerPanel
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
         let resizeHandle = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
-        resizeHandle.tintColor = SFDesignTokens.accentBlue
+        resizeHandle.tintColor = SFDesignTokens.accent
         resizeHandle.backgroundColor = SFDesignTokens.surfaceLight
         resizeHandle.contentMode = .center
         resizeHandle.layer.cornerRadius = 11
@@ -542,7 +543,8 @@ public final class VideoPlayerWindowView: UIView {
         let controls = UIStackView(arrangedSubviews: [playButton, seekSlider, muteButton])
         controls.spacing = 8
         controls.alignment = .center
-        controls.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.85)
+        controls.backgroundColor = .clear
+        SFDesignTokens.addGlass(to: controls, shape: .rounded(20))
         controls.translatesAutoresizingMaskIntoConstraints = false
         addSubview(controls)
         NSLayoutConstraint.activate([

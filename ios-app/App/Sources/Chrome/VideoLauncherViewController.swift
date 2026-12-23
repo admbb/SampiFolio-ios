@@ -34,12 +34,12 @@ final class VideoLauncherViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "视频与网页浮窗"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         history = Self.loadHistory()
 
         urlField.placeholder = "https://...（MP4 / M3U8 / 网页 / Slidev）"
-        urlField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(urlField)
         urlField.keyboardType = .URL
         urlField.autocapitalizationType = .none
         urlField.autocorrectionType = .no
@@ -53,7 +53,7 @@ final class VideoLauncherViewController: UIViewController {
         SFDesignTokens.styleActionButton(pasteBtn)
         pasteBtn.backgroundColor = SFDesignTokens.subtleFill
         pasteBtn.setTitleColor(.label, for: .normal)
-        pasteBtn.tintColor = SFDesignTokens.accentBlue
+        pasteBtn.tintColor = SFDesignTokens.accent
         pasteBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         pasteBtn.addAction(UIAction { [weak self] _ in self?.extractFromClipboard() }, for: .touchUpInside)
 
@@ -87,7 +87,7 @@ final class VideoLauncherViewController: UIViewController {
         openBtn.setTitle("打开浮窗", for: .normal)
         openBtn.setImage(UIImage(systemName: "play.fill"), for: .normal)
         SFDesignTokens.styleActionButton(openBtn)
-        openBtn.backgroundColor = SFDesignTokens.accentBlue
+        openBtn.backgroundColor = SFDesignTokens.primaryFill
         openBtn.setTitleColor(.white, for: .normal)
         openBtn.tintColor = .white
         openBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
@@ -154,7 +154,7 @@ final class VideoLauncherViewController: UIViewController {
             historyStack
         ])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
@@ -266,7 +266,7 @@ final class VideoLauncherViewController: UIViewController {
             row.contentHorizontalAlignment = .leading
             row.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
             row.setImage(UIImage(systemName: iconName), for: .normal)
-            row.tintColor = SFDesignTokens.accentBlue
+            row.tintColor = SFDesignTokens.accent
             let host = URL(string: item.urlString)?.host ?? item.urlString
             let ago = formatter.localizedString(for: item.addedAt, relativeTo: Date())
             row.setTitle("  \(host)  ·  \(badge) · \(ago)\n  \(item.urlString)", for: .normal)

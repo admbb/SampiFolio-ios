@@ -15,7 +15,7 @@ public final class GraphViewportView: UIView {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .secondarySystemGroupedBackground
+        backgroundColor = SFDesignTokens.surfaceElevated
         layer.cornerRadius = SFDesignTokens.cornerCard
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
@@ -63,7 +63,7 @@ public final class GraphViewportView: UIView {
         ctx.strokePath()
 
         // Plot sampled curve(s) via Rust evaluator (`op = 1`, substitute x)
-        let colors: [UIColor] = [SFDesignTokens.accentBlue, .systemRed, .systemGreen, .systemOrange]
+        let colors: [UIColor] = [.systemBlue, .systemRed, .systemGreen, .systemOrange]
         let steps = min(140, max(40, Int(rect.width / 3)))
         for (ci, rawExpr) in expressions.prefix(4).enumerated() {
             let expr = rawExpr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -112,11 +112,11 @@ public final class CalculatorPanelViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "数学工作台"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         inputField.placeholder = "例如: x^3 - 3*x 或 sin(x); cos(x)"
         inputField.text = initialExpression?.isEmpty == false ? initialExpression : "x^3 - 3*x"
-        inputField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(inputField)
         inputField.autocapitalizationType = .none
         inputField.autocorrectionType = .no
         inputField.font = .monospacedSystemFont(ofSize: 16, weight: .medium)
@@ -124,12 +124,12 @@ public final class CalculatorPanelViewController: UIViewController {
 
         paramAField.placeholder = "a (如 0)"
         paramAField.text = "0"
-        paramAField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(paramAField)
         paramAField.keyboardType = .numbersAndPunctuation
 
         paramBField.placeholder = "b (如 2)"
         paramBField.text = "2"
-        paramBField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(paramBField)
         paramBField.keyboardType = .numbersAndPunctuation
 
         angleSeg.selectedSegmentIndex = 0
@@ -159,7 +159,7 @@ public final class CalculatorPanelViewController: UIViewController {
                 btn.setTitle(label, for: .normal)
                 SFDesignTokens.styleActionButton(btn)
                 btn.backgroundColor = SFDesignTokens.surfaceElevated
-                btn.setTitleColor(op == -1 ? SFDesignTokens.accentBlue : .label, for: .normal)
+                btn.setTitleColor(op == -1 ? SFDesignTokens.accent : .label, for: .normal)
                 btn.layer.cornerRadius = SFDesignTokens.cornerControl
                 btn.layer.cornerCurve = .continuous
                 btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -185,7 +185,7 @@ public final class CalculatorPanelViewController: UIViewController {
             UIPasteboard.general.string = txt
             self.outputLabel.text = "= \(txt)（已复制）"
         }
-        let insertFormulaBtn = makeActionButton("插公式", color: SFDesignTokens.accentBlue, textColor: .white) { [weak self] in
+        let insertFormulaBtn = makeActionButton("插公式", color: SFDesignTokens.primaryFill, textColor: .white) { [weak self] in
             guard let self = self else { return }
             let expr = (self.lastResultText?.isEmpty == false ? self.lastResultText : self.inputField.text) ?? ""
             guard !expr.isEmpty else { return }
@@ -221,7 +221,7 @@ public final class CalculatorPanelViewController: UIViewController {
         let scroll = UIScrollView()
         let stack = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("表达式"), inputField, paramRow, SFDesignTokens.sectionLabel("计算"), opsStack, SFDesignTokens.sectionLabel("结果"), outputLabel, graphView, exportRow])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive

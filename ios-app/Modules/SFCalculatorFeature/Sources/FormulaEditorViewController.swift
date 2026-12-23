@@ -35,7 +35,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "公式编辑器"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         latexView.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
         latexView.adjustsFontForContentSizeCategory = true
@@ -98,7 +98,8 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             b.titleLabel?.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .medium))
             b.titleLabel?.adjustsFontForContentSizeCategory = true
             b.backgroundColor = .tertiarySystemGroupedBackground
-            b.layer.cornerRadius = 8
+            b.layer.cornerRadius = SFDesignTokens.cornerControl
+            b.layer.cornerCurve = .continuous
             b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
             b.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -125,8 +126,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             btn.titleLabel?.font = .preferredFont(forTextStyle: .body)
             btn.titleLabel?.adjustsFontForContentSizeCategory = true
             btn.titleLabel?.numberOfLines = 0
-            btn.backgroundColor = .secondarySystemGroupedBackground
-            btn.layer.cornerRadius = 10
+            btn.backgroundColor = SFDesignTokens.surfaceElevated
+            btn.layer.cornerRadius = SFDesignTokens.cornerControl
+            btn.layer.cornerCurve = .continuous
             btn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
             btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             btn.addAction(UIAction { [weak self] _ in
@@ -198,7 +200,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         let insertBtn = UIButton(type: .system)
         insertBtn.setTitle("插入公式", for: .normal)
         SFDesignTokens.styleActionButton(insertBtn)
-        insertBtn.backgroundColor = SFDesignTokens.accentBlue
+        insertBtn.backgroundColor = SFDesignTokens.primaryFill
         insertBtn.setTitleColor(.white, for: .normal)
         insertBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         insertBtn.layer.cornerCurve = .continuous
@@ -227,7 +229,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
         let stack = UIStackView(arrangedSubviews: [previewContainer, previewErrorLabel, latexView, symScroll, sizeRow, presetScroll, btnRow])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

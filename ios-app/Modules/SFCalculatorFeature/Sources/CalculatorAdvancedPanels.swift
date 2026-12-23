@@ -33,9 +33,10 @@ final class CalcEquationSolverPanelView: UIView {
         let solveBtn = UIButton(type: .system)
         solveBtn.setTitle("求解并展示步骤", for: .normal)
         solveBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        solveBtn.backgroundColor = SFDesignTokens.accentBlue
+        solveBtn.backgroundColor = SFDesignTokens.primaryFill
         solveBtn.setTitleColor(.white, for: .normal)
-        solveBtn.layer.cornerRadius = 10
+        solveBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        solveBtn.layer.cornerCurve = .continuous
         solveBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
         solveBtn.addAction(UIAction { [weak self] _ in self?.solve() }, for: .touchUpInside)
 
@@ -44,7 +45,8 @@ final class CalcEquationSolverPanelView: UIView {
         insertBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         insertBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
         insertBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
-        insertBtn.layer.cornerRadius = 10
+        insertBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        insertBtn.layer.cornerCurve = .continuous
         insertBtn.widthAnchor.constraint(equalToConstant: 80).isActive = true
         insertBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
         insertBtn.addAction(UIAction { [weak self] _ in
@@ -57,10 +59,7 @@ final class CalcEquationSolverPanelView: UIView {
 
         resultView.isEditable = false
         resultView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        resultView.backgroundColor = SFDesignTokens.surfaceElevated
-        resultView.layer.cornerRadius = SFDesignTokens.cornerCard
-        resultView.layer.borderWidth = 0.6
-        resultView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(resultView)
         resultView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         resultView.text = "输入系数后点「求解并展示步骤」"
 
@@ -111,7 +110,7 @@ final class CalcEquationSolverPanelView: UIView {
             let f = UITextField()
             f.placeholder = label
             f.text = def
-            f.borderStyle = .roundedRect
+            SFDesignTokens.styleInput(f)
             f.keyboardType = .numbersAndPunctuation
             f.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
             f.textAlignment = .center
@@ -272,13 +271,13 @@ final class CalcTablePanelView: UIView {
     private func setupUI() {
         exprField.placeholder = "f(x) 或 a(n)，如 x^2 - 1"
         exprField.text = "x^2"
-        exprField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(exprField)
         exprField.autocapitalizationType = .none
         exprField.autocorrectionType = .no
         exprField.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
 
         [startField, endField, stepField].forEach {
-            $0.borderStyle = .roundedRect
+            SFDesignTokens.styleInput($0)
             $0.keyboardType = .numbersAndPunctuation
             $0.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
             $0.textAlignment = .center
@@ -293,9 +292,10 @@ final class CalcTablePanelView: UIView {
         let genBtn = UIButton(type: .system)
         genBtn.setTitle("生成取值表", for: .normal)
         genBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        genBtn.backgroundColor = SFDesignTokens.accentBlue
+        genBtn.backgroundColor = SFDesignTokens.primaryFill
         genBtn.setTitleColor(.white, for: .normal)
-        genBtn.layer.cornerRadius = 10
+        genBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        genBtn.layer.cornerCurve = .continuous
         genBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
         genBtn.addAction(UIAction { [weak self] _ in self?.generate() }, for: .touchUpInside)
 
@@ -304,7 +304,8 @@ final class CalcTablePanelView: UIView {
         plotBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         plotBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
         plotBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
-        plotBtn.layer.cornerRadius = 10
+        plotBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        plotBtn.layer.cornerCurve = .continuous
         plotBtn.widthAnchor.constraint(equalToConstant: 78).isActive = true
         plotBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
         plotBtn.addAction(UIAction { [weak self] _ in
@@ -317,10 +318,7 @@ final class CalcTablePanelView: UIView {
 
         tableView.isEditable = false
         tableView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        tableView.backgroundColor = SFDesignTokens.surfaceElevated
-        tableView.layer.cornerRadius = SFDesignTokens.cornerCard
-        tableView.layer.borderWidth = 0.6
-        tableView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(tableView)
         tableView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
 
         let root = UIStackView(arrangedSubviews: [exprField, rangeRow, btnRow, tableView])
@@ -404,7 +402,7 @@ final class CalcMatrixPanelView: UIView {
 
         scalarField.text = "2"
         scalarField.placeholder = "k"
-        scalarField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(scalarField)
         scalarField.keyboardType = .numbersAndPunctuation
         scalarField.textAlignment = .center
         scalarField.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
@@ -425,10 +423,7 @@ final class CalcMatrixPanelView: UIView {
 
         resultView.isEditable = false
         resultView.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        resultView.backgroundColor = SFDesignTokens.surfaceElevated
-        resultView.layer.cornerRadius = SFDesignTokens.cornerCard
-        resultView.layer.borderWidth = 0.6
-        resultView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(resultView)
         resultView.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         resultView.text = "支持 2×2 / 3×3 / 4×4 精确分数矩阵运算"
 
@@ -462,9 +457,10 @@ final class CalcMatrixPanelView: UIView {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-            b.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.14)
-            b.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
-            b.layer.cornerRadius = 8
+            b.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
+            b.setTitleColor(SFDesignTokens.accent, for: .normal)
+            b.layer.cornerRadius = SFDesignTokens.cornerControl
+            b.layer.cornerCurve = .continuous
             b.heightAnchor.constraint(equalToConstant: 32).isActive = true
             b.addAction(UIAction { [weak self] _ in self?.compute(op: tag) }, for: .touchUpInside)
             row.addArrangedSubview(b)
@@ -495,7 +491,7 @@ final class CalcMatrixPanelView: UIView {
     private func makeCell(defaultText: String) -> UITextField {
         let f = UITextField()
         f.text = defaultText
-        f.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(f)
         f.keyboardType = .numbersAndPunctuation
         f.textAlignment = .center
         f.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
@@ -617,13 +613,14 @@ final class CalcSpecialPanelView: UIView {
             b.tag = i
             b.setTitle(op.name, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-            b.layer.cornerRadius = 9
+            b.layer.cornerRadius = SFDesignTokens.cornerControl
+            b.layer.cornerCurve = .continuous
             b.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
             b.addAction(UIAction { [weak self] _ in self?.selectOp(at: i) }, for: .touchUpInside)
             opStack.addArrangedSubview(b)
         }
 
-        inputField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(inputField)
         inputField.font = .monospacedSystemFont(ofSize: 13.5, weight: .medium)
         inputField.autocapitalizationType = .none
         inputField.autocorrectionType = .no
@@ -636,9 +633,10 @@ final class CalcSpecialPanelView: UIView {
         let runBtn = UIButton(type: .system)
         runBtn.setTitle("计算", for: .normal)
         runBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        runBtn.backgroundColor = SFDesignTokens.accentBlue
+        runBtn.backgroundColor = SFDesignTokens.primaryFill
         runBtn.setTitleColor(.white, for: .normal)
-        runBtn.layer.cornerRadius = 9
+        runBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        runBtn.layer.cornerCurve = .continuous
         runBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         runBtn.addAction(UIAction { [weak self] _ in self?.execute() }, for: .touchUpInside)
 
@@ -646,7 +644,8 @@ final class CalcSpecialPanelView: UIView {
         plotBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         plotBtn.backgroundColor = SFDesignTokens.accentTeal.withAlphaComponent(0.16)
         plotBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
-        plotBtn.layer.cornerRadius = 9
+        plotBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        plotBtn.layer.cornerCurve = .continuous
         plotBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         plotBtn.isHidden = true
         plotBtn.addAction(UIAction { [weak self] _ in
@@ -660,10 +659,7 @@ final class CalcSpecialPanelView: UIView {
 
         resultView.isEditable = false
         resultView.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        resultView.backgroundColor = SFDesignTokens.surfaceElevated
-        resultView.layer.cornerRadius = SFDesignTokens.cornerCard
-        resultView.layer.borderWidth = 0.6
-        resultView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(resultView)
         resultView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
 
         let root = UIStackView(arrangedSubviews: [opScroll, hintLabel, inputField, btnRow, resultView])
@@ -685,7 +681,7 @@ final class CalcSpecialPanelView: UIView {
         selectedOp = SFHighSchoolCalcEngine.operations[idx]
         for case let b as UIButton in opStack.arrangedSubviews {
             let active = b.tag == idx
-            b.backgroundColor = active ? SFDesignTokens.accentBlue : UIColor.tertiarySystemFill
+            b.backgroundColor = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
             b.setTitleColor(active ? .white : .label, for: .normal)
         }
         hintLabel.text = "\(selectedOp.name) 参数格式：\(selectedOp.hint)"

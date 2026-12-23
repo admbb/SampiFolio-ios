@@ -23,7 +23,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "纸张与画布"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
         let densityKey = "sf.paper.density.\(activeNotebookId)"
         let storedDensity = UserDefaults.standard.object(forKey: densityKey) as? Float ?? 1.0
         onDensityChanged?(storedDensity)
@@ -32,7 +32,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         let scroll = UIScrollView()
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
@@ -66,7 +66,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
             swatch.layer.cornerRadius = 21
             swatch.layer.borderWidth = theme == currentTheme ? 2 : 1
             swatch.layer.borderColor = (theme == currentTheme
-                ? SFDesignTokens.accentBlue
+                ? SFDesignTokens.accent
                 : UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: 1)).cgColor
             swatch.widthAnchor.constraint(equalToConstant: 42).isActive = true
             swatch.heightAnchor.constraint(equalToConstant: 42).isActive = true
@@ -145,6 +145,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         hideGridLabel.text = "导出 PDF 时隐藏辅助网格"
         hideGridLabel.font = .preferredFont(forTextStyle: .body)
         let hideGridSwitch = UISwitch()
+        hideGridSwitch.onTintColor = SFDesignTokens.switchTint
         hideGridSwitch.isOn = UserDefaults.standard.bool(forKey: hideGridKey)
         hideGridSwitch.addAction(UIAction { _ in
             UserDefaults.standard.set(hideGridSwitch.isOn, forKey: hideGridKey)

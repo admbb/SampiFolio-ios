@@ -45,7 +45,9 @@ public final class MovableToolDockView: UIView {
         backgroundColor = .clear
         layer.cornerRadius = SFDesignTokens.cornerPill
         layer.cornerCurve = .continuous
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.08, radius: 14, offsetY: 4)
+        if !SFDesignTokens.usesNativeGlass {
+            SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.08, radius: 14, offsetY: 4)
+        }
 
         SFDesignTokens.configureGlassShape(glassView, shape: .capsule)
         glassView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
@@ -271,8 +273,8 @@ public final class MovableToolDockView: UIView {
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
-        insertBtn.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.14)
-        insertBtn.tintColor = SFDesignTokens.accentBlue
+        insertBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
+        insertBtn.tintColor = SFDesignTokens.accent
         insertBtn.accessibilityLabel = "插入到画布"
         insertBtn.layer.cornerRadius = 22
         insertBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -359,20 +361,20 @@ public final class MovableToolDockView: UIView {
         for (tool, btn) in toolButtons {
             let active = (tool == brush.tool)
             btn.viewWithTag(2027)?.backgroundColor = active ? SFDesignTokens.accentSoft : .clear
-            btn.tintColor = active ? SFDesignTokens.accentBlue : .label.withAlphaComponent(0.84)
+            btn.tintColor = active ? SFDesignTokens.accent : .label.withAlphaComponent(0.84)
             btn.accessibilityTraits = active ? [.button, .selected] : .button
             btn.layer.borderWidth = 0
         }
         for (color, button) in colorButtons {
             button.viewWithTag(2028)?.layer.borderWidth = color == brush.colorARGB ? 1.5 : 0
-            button.viewWithTag(2028)?.layer.borderColor = UIColor.systemBlue.cgColor
+            button.viewWithTag(2028)?.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
             button.accessibilityTraits = color == brush.colorARGB ? [.button, .selected] : .button
         }
 
         if let geoBtn = geoButton {
             let geoActive = brush.tool.isGeometry
             geoBtn.backgroundColor = geoActive ? SFDesignTokens.accentSoft : .clear
-            geoBtn.tintColor = geoActive ? SFDesignTokens.accentBlue : .label.withAlphaComponent(0.84)
+            geoBtn.tintColor = geoActive ? SFDesignTokens.accent : .label.withAlphaComponent(0.84)
             geoBtn.accessibilityTraits = geoActive ? [.button, .selected] : .button
             geoBtn.layer.borderWidth = 0
         }
@@ -471,15 +473,15 @@ public final class MovableToolDockView: UIView {
         b.layer.cornerRadius = 17
         let selection = UIView()
         selection.tag = 2027
-        selection.layer.cornerRadius = 17
+        selection.layer.cornerRadius = 19
         selection.isUserInteractionEnabled = false
         selection.translatesAutoresizingMaskIntoConstraints = false
         b.insertSubview(selection, at: 0)
         NSLayoutConstraint.activate([
             selection.centerXAnchor.constraint(equalTo: b.centerXAnchor),
             selection.centerYAnchor.constraint(equalTo: b.centerYAnchor),
-            selection.widthAnchor.constraint(equalToConstant: 34),
-            selection.heightAnchor.constraint(equalToConstant: 34)
+            selection.widthAnchor.constraint(equalToConstant: 38),
+            selection.heightAnchor.constraint(equalToConstant: 38)
         ])
         b.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -658,8 +660,8 @@ final class ToolOptionsBubbleView: UIView {
     private func refreshShapeButtons() {
         for b in chipButtons {
             let active = UInt8(b.tag) == brush.tool.rawValue
-            b.backgroundColor = active ? SFDesignTokens.accentBlue.withAlphaComponent(0.18) : .tertiarySystemGroupedBackground
-            b.tintColor = active ? SFDesignTokens.accentBlue : .label
+            b.backgroundColor = active ? SFDesignTokens.accent.withAlphaComponent(0.18) : .tertiarySystemGroupedBackground
+            b.tintColor = active ? SFDesignTokens.accent : .label
         }
     }
 
@@ -675,7 +677,7 @@ final class ToolOptionsBubbleView: UIView {
     }
 
     private func styleToggleChip(_ b: UIButton, active: Bool) {
-        b.backgroundColor = active ? SFDesignTokens.accentBlue.withAlphaComponent(0.18) : .tertiarySystemGroupedBackground
-        b.setTitleColor(active ? SFDesignTokens.accentBlue : .label, for: .normal)
+        b.backgroundColor = active ? SFDesignTokens.accent.withAlphaComponent(0.18) : .tertiarySystemGroupedBackground
+        b.setTitleColor(active ? SFDesignTokens.accent : .label, for: .normal)
     }
 }

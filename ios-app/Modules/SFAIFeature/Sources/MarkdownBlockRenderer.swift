@@ -287,8 +287,8 @@ public enum SFMarkdownParser {
             case .inlineMath(let latex):
                 out.append(NSAttributedString(string: " \(latex) ", attributes: [
                     .font: mathFont,
-                    .foregroundColor: SFDesignTokens.accentBlue,
-                    .backgroundColor: SFDesignTokens.accentBlue.withAlphaComponent(0.08)
+                    .foregroundColor: SFDesignTokens.accent,
+                    .backgroundColor: SFDesignTokens.accent.withAlphaComponent(0.08)
                 ]))
             }
         }
@@ -361,7 +361,7 @@ public final class MarkdownBlockStackView: UIView {
             let m = UILabel()
             m.text = marker
             m.font = .systemFont(ofSize: 15, weight: .semibold)
-            m.textColor = SFDesignTokens.accentBlue
+            m.textColor = SFDesignTokens.accent
             m.setContentHuggingPriority(.required, for: .horizontal)
             let body = UILabel()
             body.numberOfLines = 0
@@ -372,10 +372,10 @@ public final class MarkdownBlockStackView: UIView {
 
         case .quote(let text):
             let box = UIView()
-            box.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.06)
+            box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.06)
             box.layer.cornerRadius = 8
             let bar = UIView()
-            bar.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.75)
+            bar.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.75)
             bar.layer.cornerRadius = 1.5
             bar.translatesAutoresizingMaskIntoConstraints = false
             let lbl = UILabel()
@@ -426,10 +426,10 @@ public final class MarkdownBlockStackView: UIView {
 
         case .displayMath(let latex):
             let box = UIView()
-            box.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.07)
+            box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.07)
             box.layer.cornerRadius = 10
             box.layer.borderWidth = 0.5
-            box.layer.borderColor = SFDesignTokens.accentBlue.withAlphaComponent(0.25).cgColor
+            box.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.25).cgColor
 
             let formula = UILabel()
             formula.text = latex

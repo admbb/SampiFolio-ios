@@ -56,7 +56,7 @@ public final class CollabRoomViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "局域网协作"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         modeSeg.selectedSegmentIndex = 0
         modeSeg.addAction(UIAction { [weak self] _ in
@@ -107,17 +107,17 @@ public final class CollabRoomViewController: UIViewController {
 
         endpointField.placeholder = "wss://teacher.local:8787/ 或 ws://192.168.x.x:8787/"
         endpointField.text = UserDefaults.standard.string(forKey: "sf.collab.endpoint") ?? ""
-        endpointField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(endpointField)
         endpointField.autocapitalizationType = .none
         endpointField.keyboardType = .URL
 
         roomCodeField.placeholder = "6 位房间码；留空创建房间"
-        roomCodeField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(roomCodeField)
         roomCodeField.keyboardType = .numberPad
 
         tokenField.placeholder = "房间 Token（仅 WSS 使用，加密存 Keychain）"
         tokenField.isSecureTextEntry = true
-        tokenField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(tokenField)
         endpointField.addAction(UIAction { [weak self] _ in
             self?.tokenField.text = nil
         }, for: .editingChanged)
@@ -153,7 +153,7 @@ public final class CollabRoomViewController: UIViewController {
         let joinBtn = UIButton(type: .system)
         joinBtn.setTitle("加入协作房间", for: .normal)
         SFDesignTokens.styleActionButton(joinBtn)
-        joinBtn.backgroundColor = SFDesignTokens.accentBlue
+        joinBtn.backgroundColor = SFDesignTokens.primaryFill
         joinBtn.setTitleColor(.white, for: .normal)
         joinBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         joinBtn.layer.cornerCurve = .continuous
@@ -221,7 +221,7 @@ public final class CollabRoomViewController: UIViewController {
         hostRoomCodeLabel.text = "------"
         hostRoomCodeLabel.font = .monospacedDigitSystemFont(ofSize: 32, weight: .bold)
         hostRoomCodeLabel.textAlignment = .center
-        hostRoomCodeLabel.textColor = SFDesignTokens.accentBlue
+        hostRoomCodeLabel.textColor = SFDesignTokens.accent
 
         hostAddressLabel.text = "点击下方启动本机 TCP 8787 协作主机"
         hostAddressLabel.font = .monospacedSystemFont(ofSize: 12.5, weight: .medium)
@@ -284,7 +284,7 @@ public final class CollabRoomViewController: UIViewController {
 
         hostToggleBtn.setTitle("启动本机协作主机 (8787)", for: .normal)
         SFDesignTokens.styleActionButton(hostToggleBtn)
-        hostToggleBtn.backgroundColor = SFDesignTokens.accentBlue
+        hostToggleBtn.backgroundColor = SFDesignTokens.primaryFill
         hostToggleBtn.setTitleColor(.white, for: .normal)
         hostToggleBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         hostToggleBtn.layer.cornerCurve = .continuous
@@ -347,10 +347,7 @@ public final class CollabRoomViewController: UIViewController {
                     let b = UIButton(type: .system)
                     b.setTitle("• \(s.name) (\(s.domain))", for: .normal)
                     b.contentHorizontalAlignment = .leading
-                    b.backgroundColor = SFDesignTokens.surfaceElevated
-                    b.layer.cornerRadius = SFDesignTokens.cornerCard
-                    b.layer.borderWidth = 0.6
-                    b.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+                    SFDesignTokens.styleContentSurface(b)
                     b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
                     b.addAction(UIAction { [weak self] _ in
                         self?.tokenField.text = nil
@@ -388,7 +385,7 @@ public final class CollabRoomViewController: UIViewController {
             self.hostAddressLabel.text = "点击下方启动本机 TCP 8787 协作主机"
             self.qrImageView.image = nil
             self.hostToggleBtn.setTitle("启动本机协作主机 (8787)", for: .normal)
-            self.hostToggleBtn.backgroundColor = SFDesignTokens.accentBlue
+            self.hostToggleBtn.backgroundColor = SFDesignTokens.primaryFill
             self.hostCopyBtn.isEnabled = false
         }
         hostServer.onMemberCountChanged = { [weak self] count in

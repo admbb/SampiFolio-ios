@@ -131,22 +131,22 @@ public final class OnlineOcrSettingsViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "在线 OCR 回退设置"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         let cur = OnlineOcrClient.currentProvider
         providerSeg.selectedSegmentIndex = SFOnlineOCRProvider.allCases.firstIndex(of: cur) ?? 1
         providerSeg.addAction(UIAction { [weak self] _ in self?.applyDefaultsForSelection() }, for: .valueChanged)
 
-        urlField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(urlField)
         urlField.autocapitalizationType = .none
         urlField.keyboardType = .URL
         urlField.text = OnlineOcrClient.baseURL
 
-        modelField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(modelField)
         modelField.autocapitalizationType = .none
         modelField.text = OnlineOcrClient.model
 
-        keyField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(keyField)
         keyField.placeholder = "API Key（加密存入 Keychain）"
         keyField.isSecureTextEntry = true
         keyField.text = KeychainStore.read(key: OnlineOcrClient.keychainKey(for: cur))
@@ -159,7 +159,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         let saveBtn = UIButton(type: .system)
         saveBtn.setTitle("保存设置", for: .normal)
         SFDesignTokens.styleActionButton(saveBtn)
-        saveBtn.backgroundColor = SFDesignTokens.accentBlue
+        saveBtn.backgroundColor = SFDesignTokens.primaryFill
         saveBtn.setTitleColor(.white, for: .normal)
         saveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         saveBtn.addAction(UIAction { [weak self] _ in self?.save() }, for: .touchUpInside)
@@ -172,7 +172,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
             saveBtn, statusLabel
         ])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([

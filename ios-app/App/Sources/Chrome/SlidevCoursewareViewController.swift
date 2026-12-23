@@ -90,7 +90,7 @@ final class SlidevCoursewareViewController: UIViewController {
         bar.contentStack.spacing = 6
 
         let prevBtn = makeIconBtn("chevron.left", label: "上一页") { [weak self] in self?.stepSlide(-1) }
-        slideLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        slideLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
         slideLabel.textColor = .label
         slideLabel.text = "第 1 页"
         slideLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
@@ -100,7 +100,7 @@ final class SlidevCoursewareViewController: UIViewController {
         let sep = makeDivider()
 
         drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
-        drawToggleBtn.tintColor = SFDesignTokens.accentBlue
+        drawToggleBtn.tintColor = SFDesignTokens.accent
         drawToggleBtn.accessibilityLabel = "切换自动笔写 / 手指批注"
         drawToggleBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         drawToggleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -111,7 +111,7 @@ final class SlidevCoursewareViewController: UIViewController {
             self.inkLayer.isUserInteractionEnabled = self.fingerDrawingEnabled
             self.pencilRecognizer?.isEnabled = !self.fingerDrawingEnabled
             self.drawToggleBtn.accessibilityValue = self.fingerDrawingEnabled ? "手指也可批注" : "自动模式：笔批注，指操作"
-            self.drawToggleBtn.tintColor = self.fingerDrawingEnabled ? SFDesignTokens.accentAmber : SFDesignTokens.accentBlue
+            self.drawToggleBtn.tintColor = self.fingerDrawingEnabled ? SFDesignTokens.accentAmber : SFDesignTokens.accent
             self.drawToggleBtn.setImage(
                 UIImage(systemName: self.fingerDrawingEnabled ? "hand.draw" : "pencil.tip.crop.circle"),
                 for: .normal

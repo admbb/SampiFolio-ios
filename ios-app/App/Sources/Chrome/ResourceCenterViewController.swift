@@ -53,19 +53,19 @@ final class ResourceCenterViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "资源中心"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         favorites = Set(UserDefaults.standard.stringArray(forKey: Self.favoritesKey) ?? [])
 
         searchField.placeholder = "搜索笔记 / 学科 / 历史视频…"
-        searchField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(searchField)
         searchField.clearButtonMode = .whileEditing
         searchField.autocapitalizationType = .none
         searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
         searchField.addAction(UIAction { [weak self] _ in self?.reloadContent() }, for: .editingChanged)
 
         catScroll.showsHorizontalScrollIndicator = false
-        catScroll.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        catScroll.heightAnchor.constraint(equalToConstant: 44).isActive = true
         catStack.spacing = 6
         catStack.translatesAutoresizingMaskIntoConstraints = false
         catScroll.addSubview(catStack)
@@ -124,7 +124,7 @@ final class ResourceCenterViewController: UIViewController {
     private func updateCategoryChips() {
         for case let b as UIButton in catStack.arrangedSubviews {
             let active = b.tag == selectedCategory.rawValue
-            b.backgroundColor = active ? SFDesignTokens.accentBlue : UIColor.tertiarySystemFill
+            b.backgroundColor = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
             b.setTitleColor(active ? .white : .label, for: .normal)
         }
     }
@@ -169,7 +169,7 @@ final class ResourceCenterViewController: UIViewController {
                 self?.dismiss(animated: true) { self?.onOpenSlidev?() }
             }
         case .pdf:
-            addShortcutCard(title: "导入 PDF 讲义作为底纸", subtitle: "流式瓦片光栅化，保持 120Hz 流畅书写", icon: "doc.richtext", tint: SFDesignTokens.accentBlue) { [weak self] in
+            addShortcutCard(title: "导入 PDF 讲义作为底纸", subtitle: "流式瓦片光栅化，保持 120Hz 流畅书写", icon: "doc.richtext", tint: SFDesignTokens.accent) { [weak self] in
                 self?.dismiss(animated: true) { self?.onImportPDF?() }
             }
         case .geogebra:

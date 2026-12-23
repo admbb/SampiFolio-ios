@@ -24,6 +24,9 @@ final class WorkspacePresentationRouter {
             primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) }
         )
         nav.modalPresentationStyle = .pageSheet
+        nav.navigationBar.tintColor = SFDesignTokens.accent
+        nav.sheetPresentationController?.prefersGrabberVisible = true
+        nav.sheetPresentationController?.preferredCornerRadius = 34
         host.present(nav, animated: true)
     }
 
@@ -54,18 +57,25 @@ final class WorkspacePresentationRouter {
         pill.isUserInteractionEnabled = false
         let label = UILabel()
         label.text = text
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        pill.contentStack.isLayoutMarginsRelativeArrangement = true
+        pill.contentStack.directionalLayoutMargins = .init(top: 7, leading: 16, bottom: 7, trailing: 16)
+        UIAccessibility.post(notification: .announcement, argument: text)
         label.textColor = .label
         pill.contentStack.addArrangedSubview(label)
         view.addSubview(pill)
         NSLayoutConstraint.activate([
+            pill.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -32),
             pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             pill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 62)
         ])
-        UIView.animate(withDuration: 0.18) {
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18) {
             pill.alpha = 1
         } completion: { _ in
-            UIView.animate(withDuration: 0.25, delay: 1.4, options: []) {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25, delay: 2.0, options: []) {
                 pill.alpha = 0
             } completion: { _ in
                 pill.removeFromSuperview()

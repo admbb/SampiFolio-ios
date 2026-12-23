@@ -360,7 +360,7 @@ final class AppSettingsViewController: UIViewController {
                         changed: @escaping (Bool) -> Void) -> UIView {
         let control = UISwitch()
         control.isOn = value
-        control.onTintColor = UIColor { $0.userInterfaceStyle == .dark ? .systemTeal : UIColor(red: 0.08, green: 0.62, blue: 0.65, alpha: 1) }
+        control.onTintColor = SFDesignTokens.switchTint
         control.accessibilityLabel = text
         control.accessibilityHint = hint
         control.addAction(UIAction { [weak control] _ in

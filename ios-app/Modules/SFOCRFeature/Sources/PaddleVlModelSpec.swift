@@ -21,6 +21,12 @@ public enum PaddleVlModelSpec {
             : "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-0.9B"
     }
 
+    public static var defaultMirrorURL: String {
+        useQ8
+            ? "https://hf-mirror.com/PaddlePaddle/PaddleOCR-VL-0.9B-GGUF"
+            : "https://hf-mirror.com/PaddlePaddle/PaddleOCR-VL-0.9B"
+    }
+
     public static var customMirrorURL: String {
         get { UserDefaults.standard.string(forKey: customURLKey) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: customURLKey) }

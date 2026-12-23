@@ -24,14 +24,14 @@ public final class PageManagerSheetViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "页面管理（共 \(pageCount) 页）"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         let addBtn = UIButton(type: .system)
         addBtn.setTitle("新建空白页", for: .normal)
         addBtn.setImage(UIImage(systemName: "plus"), for: .normal)
         addBtn.imageEdgeInsets = UIEdgeInsets(top: 0, left: -6, bottom: 0, right: 6)
         SFDesignTokens.styleActionButton(addBtn)
-        addBtn.backgroundColor = SFDesignTokens.accentBlue
+        addBtn.backgroundColor = SFDesignTokens.primaryFill
         addBtn.setTitleColor(.white, for: .normal)
         addBtn.layer.cornerRadius = 12
         addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -43,7 +43,7 @@ public final class PageManagerSheetViewController: UIViewController {
         let jumpBtn = UIButton(type: .system)
         jumpBtn.setTitle("跳转", for: .normal)
         SFDesignTokens.styleActionButton(jumpBtn)
-        jumpBtn.backgroundColor = .secondarySystemGroupedBackground
+        jumpBtn.backgroundColor = SFDesignTokens.surfaceElevated
         jumpBtn.layer.cornerRadius = 12
         jumpBtn.widthAnchor.constraint(equalToConstant: 72).isActive = true
         jumpBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -71,7 +71,7 @@ public final class PageManagerSheetViewController: UIViewController {
 
         let stack = UIStackView(arrangedSubviews: [topRow, filterSeg, scroll])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
 
@@ -230,7 +230,7 @@ public final class ProblemBankViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "题库与错题本"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
         problems = library.loadProblems(notebookId: notebookId)
 
         let filterSeg = UISegmentedControl(items: ["全部题目", "仅错题"])
@@ -268,7 +268,7 @@ public final class ProblemBankViewController: UIViewController {
         let addBtn = UIButton(type: .system)
         addBtn.setTitle("录入当前页为题目", for: .normal)
         SFDesignTokens.styleActionButton(addBtn)
-        addBtn.backgroundColor = SFDesignTokens.accentBlue
+        addBtn.backgroundColor = SFDesignTokens.primaryFill
         addBtn.setTitleColor(.white, for: .normal)
         addBtn.layer.cornerRadius = 10
         addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -312,7 +312,7 @@ public final class ProblemBankViewController: UIViewController {
         b.titleLabel?.adjustsFontForContentSizeCategory = true
         b.layer.cornerRadius = 15
         b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
-        b.backgroundColor = active ? SFDesignTokens.accentBlue : .secondarySystemGroupedBackground
+        b.backgroundColor = active ? SFDesignTokens.primaryFill : .secondarySystemGroupedBackground
         b.setTitleColor(active ? .white : .label, for: .normal)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
@@ -321,7 +321,7 @@ public final class ProblemBankViewController: UIViewController {
     private func updateStageChips(in stack: UIStackView, selectedTag: Int) {
         for case let b as UIButton in stack.arrangedSubviews {
             let active = b.tag == selectedTag
-            b.backgroundColor = active ? SFDesignTokens.accentBlue : .secondarySystemGroupedBackground
+            b.backgroundColor = active ? SFDesignTokens.primaryFill : .secondarySystemGroupedBackground
             b.setTitleColor(active ? .white : .label, for: .normal)
         }
     }
@@ -457,22 +457,22 @@ public final class WebDavSettingsViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "WebDAV 云同步"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         urlField.placeholder = "https://dav.example.com/sampifolio/"
         urlField.text = UserDefaults.standard.string(forKey: "sf.webdav.url") ?? ""
-        urlField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(urlField)
         urlField.autocapitalizationType = .none
         urlField.keyboardType = .URL
 
         userField.placeholder = "用户名"
         userField.text = UserDefaults.standard.string(forKey: "sf.webdav.user") ?? ""
-        userField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(userField)
         userField.autocapitalizationType = .none
 
         passField.placeholder = "密码（加密存入 Keychain）"
         passField.isSecureTextEntry = true
-        passField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(passField)
         urlField.addAction(UIAction { [weak self] _ in
             self?.passField.text = nil
         }, for: .editingChanged)
@@ -515,7 +515,7 @@ public final class WebDavSettingsViewController: UIViewController {
         lastBackupLabel.textColor = .secondaryLabel
         refreshLastBackupLabel()
 
-        let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.accentBlue) { [weak self] in
+        let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.primaryFill) { [weak self] in
             self?.testConnection()
         }
         let backupBtn = makeBtn("立即上传备份当前笔记本", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15), textColor: SFDesignTokens.accentTeal) { [weak self] in
@@ -536,7 +536,7 @@ public final class WebDavSettingsViewController: UIViewController {
             statusLabel
         ])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

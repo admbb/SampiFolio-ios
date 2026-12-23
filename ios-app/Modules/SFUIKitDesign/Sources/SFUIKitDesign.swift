@@ -97,24 +97,81 @@ public enum SFDesignTokens {
         return label
     }
     public static let cornerPill: CGFloat = 24
-    public static let cornerPanel: CGFloat = 22
-    public static let cornerCard: CGFloat = 14
-    public static let cornerControl: CGFloat = 10
+    public static let cornerPanel: CGFloat = 26
+    public static let cornerCard: CGFloat = 19
+    public static let cornerControl: CGFloat = 13
 
     // Primary & harmonious muted teaching accents
-    public static let accentBlue = UIColor.systemBlue
+    // Keep primary fills dark enough for white text. Use the lighter tint for text on dark surfaces.
+    public static let primaryFill = UIColor(red: 0.015, green: 0.43, blue: 0.47, alpha: 1)
+    public static let accent = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(red: 0.38, green: 0.86, blue: 0.85, alpha: 1)
+        }
+        return traits.accessibilityContrast == .high ? UIColor(red: 0, green: 0.31, blue: 0.34, alpha: 1) : SFDesignTokens.primaryFill
+    }
+    public static let switchTint = UIColor { $0.userInterfaceStyle == .dark ? .systemTeal : UIColor(red: 0.08, green: 0.62, blue: 0.65, alpha: 1) }
+    public static let workspace = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.105, green: 0.115, blue: 0.125, alpha: 1)
+            : UIColor(red: 0.922, green: 0.919, blue: 0.902, alpha: 1)
+    }
+    public static let formBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.075, green: 0.082, blue: 0.09, alpha: 1)
+            : UIColor(red: 0.947, green: 0.951, blue: 0.945, alpha: 1)
+    }
+
+    public static func styleInput(_ field: UITextField) {
+        field.borderStyle = .none
+        field.backgroundColor = .tertiarySystemFill
+        field.layer.cornerCurve = .continuous
+        field.layer.cornerRadius = cornerControl
+        field.tintColor = accent
+        field.font = .preferredFont(forTextStyle: .subheadline)
+        field.adjustsFontForContentSizeCategory = true
+        field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        field.leftViewMode = .always
+        field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        field.rightViewMode = .unlessEditing
+        let minimum = field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minimum.priority = .defaultHigh
+        minimum.isActive = true
+    }
+
+    public static func styleForm(_ view: UIView) {
+        view.backgroundColor = formBackground
+        view.tintColor = accent
+        view.directionalLayoutMargins = .init(top: 16, leading: 20, bottom: 20, trailing: 20)
+    }
+
+    /// A single material behind floating controls. Keep embedded content and document pixels unfiltered.
+    @discardableResult
+    public static func addGlass(to host: UIView, shape: GlassShape) -> UIVisualEffectView {
+        let glass = UIVisualEffectView(effect: floatingControlEffect())
+        glass.isUserInteractionEnabled = false
+        glass.frame = host.bounds
+        glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        configureGlassShape(glass, shape: shape)
+        host.insertSubview(glass, at: 0)
+        return glass
+    }
     public static let accentIndigo = UIColor.systemIndigo
     public static let accentTeal = UIColor.systemTeal
     public static let accentAmber = UIColor.systemOrange
     public static let accentViolet = UIColor.systemPurple
     public static let accentRose = UIColor.systemPink
 
-    public static let accentSoft = accentBlue.withAlphaComponent(0.11)
+    public static let accentSoft = accent.withAlphaComponent(0.11)
 
     /// Dynamic adaptive frosted surface (pure warm white in Light, deep slate in Dark).
     public static let surfaceLight = UIColor.secondarySystemBackground
 
-    public static let surfaceElevated = UIColor.secondarySystemGroupedBackground
+    public static let surfaceElevated = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.155, green: 0.166, blue: 0.18, alpha: 1)
+            : UIColor.white
+    }
 
     public static let surfaceDark = UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.90)
 

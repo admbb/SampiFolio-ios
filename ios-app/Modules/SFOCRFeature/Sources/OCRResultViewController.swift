@@ -35,7 +35,7 @@ public final class OCRResultViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
         updateTitle()
 
         let manageItem = UIBarButtonItem(
@@ -87,7 +87,8 @@ public final class OCRResultViewController: UIViewController {
         getModelBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         getModelBtn.setTitleColor(.white, for: .normal)
         getModelBtn.backgroundColor = SFDesignTokens.accentAmber
-        getModelBtn.layer.cornerRadius = 8
+        getModelBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        getModelBtn.layer.cornerCurve = .continuous
         getModelBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         getModelBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         getModelBtn.setContentHuggingPriority(.required, for: .horizontal)
@@ -128,7 +129,7 @@ public final class OCRResultViewController: UIViewController {
         textView.inputAccessoryView = keyboardBar
 
         let btnRow1 = SFAdaptiveActionStack(arrangedSubviews: [
-            makeBtn("插入公式", color: SFDesignTokens.accentBlue) { [weak self] in
+            makeBtn("插入公式", color: SFDesignTokens.primaryFill) { [weak self] in
                 guard let self = self else { return }
                 let t = SFLatexSanitizer.sanitize(self.textView.text ?? "")
                 guard !t.isEmpty else {
@@ -166,7 +167,7 @@ public final class OCRResultViewController: UIViewController {
             makeBtn("在线设置", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in
                 self?.openOnlineOCRSettings()
             },
-            makeBtn("本地模型", color: .secondarySystemGroupedBackground, textColor: SFDesignTokens.accentBlue) { [weak self] in
+            makeBtn("本地模型", color: .secondarySystemGroupedBackground, textColor: SFDesignTokens.accent) { [weak self] in
                 self?.openModelManager()
             }
         ])
@@ -194,7 +195,7 @@ public final class OCRResultViewController: UIViewController {
 
         let stack = UIStackView(arrangedSubviews: [modeControl, SFDesignTokens.sectionLabel("原图"), preview, fallbackBanner, SFDesignTokens.sectionLabel("识别结果"), statusLabel, textView, btnRow1, btnRow2, btnRow3])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

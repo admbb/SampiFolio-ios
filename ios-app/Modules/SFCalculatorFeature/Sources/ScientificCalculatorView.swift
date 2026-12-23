@@ -418,7 +418,7 @@ public final class ScientificCalculatorView: UIView {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .systemGroupedBackground
+        backgroundColor = SFDesignTokens.formBackground
         setupUI()
     }
 
@@ -436,9 +436,9 @@ public final class ScientificCalculatorView: UIView {
         workbenchBtn.setTitle("求导 / 绘图", for: .normal)
         workbenchBtn.setImage(UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
         workbenchBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        workbenchBtn.tintColor = SFDesignTokens.accentBlue
-        workbenchBtn.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.12)
-        workbenchBtn.layer.cornerRadius = 10
+        workbenchBtn.tintColor = SFDesignTokens.accent
+        workbenchBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.12)
+        workbenchBtn.layer.cornerRadius = 16
         workbenchBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         workbenchBtn.addAction(UIAction { [weak self] _ in
             let expr = self?.expressionField.text ?? ""
@@ -451,11 +451,7 @@ public final class ScientificCalculatorView: UIView {
 
         // 2. Display card (expression + live preview + history strip)
         let displayCard = UIView()
-        displayCard.backgroundColor = SFDesignTokens.surfaceElevated
-        displayCard.layer.cornerRadius = SFDesignTokens.cornerCard
-        displayCard.layer.cornerCurve = .continuous
-        displayCard.layer.borderWidth = 0.6
-        displayCard.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(displayCard)
 
         historyScroll.showsHorizontalScrollIndicator = false
         historyScroll.isHidden = true
@@ -479,7 +475,7 @@ public final class ScientificCalculatorView: UIView {
 
         resultLabel.text = "0"
         resultLabel.font = .monospacedDigitSystemFont(ofSize: 26, weight: .bold)
-        resultLabel.textColor = SFDesignTokens.accentBlue
+        resultLabel.textColor = SFDesignTokens.accent
         resultLabel.textAlignment = .right
         resultLabel.adjustsFontSizeToFitWidth = true
         resultLabel.minimumScaleFactor = 0.55
@@ -577,7 +573,7 @@ public final class ScientificCalculatorView: UIView {
         for key in keys {
             let btn = UIButton(type: .system)
             btn.setTitle(key, for: .normal)
-            btn.layer.cornerRadius = 10
+            btn.layer.cornerRadius = 16
             btn.layer.cornerCurve = .continuous
             btn.heightAnchor.constraint(equalToConstant: height).isActive = true
             btn.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -585,7 +581,7 @@ public final class ScientificCalculatorView: UIView {
 
             let (bg, fg, weight): (UIColor, UIColor, UIFont.Weight) = {
                 if key == "=" {
-                    return (SFDesignTokens.accentBlue, .white, .bold)
+                    return (SFDesignTokens.primaryFill, .white, .bold)
                 }
                 if key == "AC" {
                     return (SFDesignTokens.accentRose.withAlphaComponent(0.16), SFDesignTokens.accentRose, .semibold)
@@ -597,7 +593,7 @@ public final class ScientificCalculatorView: UIView {
                     return (SFDesignTokens.accentAmber.withAlphaComponent(0.14), SFDesignTokens.accentAmber, .semibold)
                 }
                 if ["+", "−", "×", "÷"].contains(key) {
-                    return (SFDesignTokens.accentBlue.withAlphaComponent(0.12), SFDesignTokens.accentBlue, .semibold)
+                    return (SFDesignTokens.accent.withAlphaComponent(0.12), SFDesignTokens.accent, .semibold)
                 }
                 if key.count == 1 && (key.first!.isNumber || key == ".") {
                     return (SFDesignTokens.surfaceElevated, .label, .semibold)
@@ -625,7 +621,7 @@ public final class ScientificCalculatorView: UIView {
         case "AC":
             expressionField.text = ""
             resultLabel.text = "0"
-            resultLabel.textColor = SFDesignTokens.accentBlue
+            resultLabel.textColor = SFDesignTokens.accent
             committed = false
         case "⌫":
             var text = expressionField.text ?? ""
@@ -688,7 +684,7 @@ public final class ScientificCalculatorView: UIView {
         let expr = (expressionField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !expr.isEmpty else {
             resultLabel.text = "0"
-            resultLabel.textColor = SFDesignTokens.accentBlue
+            resultLabel.textColor = SFDesignTokens.accent
             return
         }
         if containsVariableX(expr) {
@@ -700,7 +696,7 @@ public final class ScientificCalculatorView: UIView {
         switch ScientificExpressionEvaluator.evaluate(expandHistoryRefs(in: expr), angleUnit: unit, ans: lastAnswer) {
         case .success(let val):
             resultLabel.text = "= \(ScientificExpressionEvaluator.formatNumber(val))"
-            resultLabel.textColor = SFDesignTokens.accentBlue
+            resultLabel.textColor = SFDesignTokens.accent
         case .failure:
             resultLabel.text = "…"
             resultLabel.textColor = .secondaryLabel
@@ -721,7 +717,7 @@ public final class ScientificCalculatorView: UIView {
             lastAnswer = val
             committed = true
             resultLabel.text = formatted
-            resultLabel.textColor = SFDesignTokens.accentBlue
+            resultLabel.textColor = SFDesignTokens.accent
             pushHistory(expr: expr, result: formatted)
         case .failure(let err):
             resultLabel.text = err.message

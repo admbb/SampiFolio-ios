@@ -43,7 +43,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Excalidraw 数学元件库"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
         loadBundledLibrary()
         installedLibs = ExcalidrawMarketStore.loadInstalled()
         officialLibs = ExcalidrawMarketStore.cachedCatalog()
@@ -52,7 +52,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         tabSeg.addAction(UIAction { [weak self] _ in self?.reloadTab() }, for: .valueChanged)
 
         searchField.placeholder = "搜索元件 / 官方库名称…"
-        searchField.borderStyle = .roundedRect
+        SFDesignTokens.styleInput(searchField)
         searchField.clearButtonMode = .whileEditing
         searchField.autocapitalizationType = .none
         searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
@@ -241,22 +241,22 @@ final class ExcalidrawLibraryViewController: UIViewController {
         SFDesignTokens.styleContentSurface(card)
         let title = UILabel()
         title.text = lib.name
-        title.font = .systemFont(ofSize: 14.5, weight: .semibold)
+        title.font = .preferredFont(forTextStyle: .headline)
         title.numberOfLines = 1
         let desc = UILabel()
         desc.text = lib.description
-        desc.font = .systemFont(ofSize: 12.5)
+        desc.font = .preferredFont(forTextStyle: .footnote)
         desc.textColor = .secondaryLabel
         desc.numberOfLines = 2
         let previewBtn = UIButton(type: .system)
         previewBtn.setTitle("预览大图", for: .normal)
-        previewBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+        previewBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         previewBtn.addAction(UIAction { [weak self] _ in self?.previewOfficialLibrary(lib) }, for: .touchUpInside)
         let installBtn = UIButton(type: .system)
         installBtn.setTitle("安装到本地", for: .normal)
         installBtn.setImage(UIImage(systemName: "square.and.arrow.down"), for: .normal)
-        installBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        installBtn.tintColor = SFDesignTokens.accentBlue
+        installBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        installBtn.tintColor = SFDesignTokens.accent
         installBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.statusLabel.text = "正在下载安装「\(lib.name)」…"

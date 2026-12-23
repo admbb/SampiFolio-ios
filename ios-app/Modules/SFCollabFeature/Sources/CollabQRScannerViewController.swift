@@ -24,11 +24,13 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
 
         hintLabel.text = "将相机对准房主 iPad 上的协作二维码"
         hintLabel.textColor = .white
-        hintLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        hintLabel.font = .preferredFont(forTextStyle: .headline)
+        hintLabel.adjustsFontForContentSizeCategory = true
         hintLabel.textAlignment = .center
         hintLabel.numberOfLines = 0
         hintLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        hintLabel.layer.cornerRadius = 12
+        hintLabel.layer.cornerRadius = SFDesignTokens.cornerCard
+        hintLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
         hintLabel.clipsToBounds = true
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hintLabel)
@@ -105,7 +107,7 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
             previewLayer = preview
 
             let guide = UIView()
-            guide.layer.borderColor = SFDesignTokens.accentBlue.cgColor
+            guide.layer.borderColor = SFDesignTokens.accent.cgColor
             guide.layer.borderWidth = 2.5
             guide.layer.cornerRadius = 18
             guide.isUserInteractionEnabled = false

@@ -94,7 +94,7 @@ final class BookshelfDrawerView: UIView {
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), libraryMenu, closeBtn])
         header.alignment = .center
 
-        let newBtn = makePrimaryBtn("新建笔记", symbol: "plus", color: SFDesignTokens.accentBlue, fg: .white) { [weak self] in
+        let newBtn = makePrimaryBtn("新建笔记", symbol: "plus", color: SFDesignTokens.accent, fg: .white) { [weak self] in
             self?.promptNewNotebook()
         }
         let importBtn = makePrimaryBtn("导入", symbol: "square.and.arrow.down", color: SFDesignTokens.subtleFill, fg: .label) { [weak self] in
@@ -317,7 +317,7 @@ final class BookshelfDrawerView: UIView {
             let rowContainer = UIStackView(arrangedSubviews: [row, menuButton])
             rowContainer.alignment = .center
             rowContainer.spacing = 4
-            rowContainer.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.14) : .clear
+            rowContainer.backgroundColor = isCurrent ? SFDesignTokens.accent.withAlphaComponent(0.14) : .clear
             rowContainer.layer.cornerRadius = 16
             rowContainer.layer.cornerCurve = .continuous
             listStack.addArrangedSubview(rowContainer)
@@ -376,7 +376,7 @@ final class InsertHubViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "插入到画布"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -389,15 +389,15 @@ final class InsertHubViewController: UIViewController {
 
         addSection("常用快捷", to: stack)
         addRow(icon: "rectangle.fill", tint: .systemOrange, title: "答案胶带", subtitle: "点击揭晓 / 遮盖答案", item: .tape, to: stack)
-        addRow(icon: "doc.on.clipboard", tint: SFDesignTokens.accentBlue, title: "剪贴板粘贴", subtitle: "自动识别图片 / LaTeX 公式 / 文本", item: .paste, to: stack)
+        addRow(icon: "doc.on.clipboard", tint: SFDesignTokens.accent, title: "剪贴板粘贴", subtitle: "自动识别图片 / LaTeX 公式 / 文本", item: .paste, to: stack)
         addRow(icon: "photo", tint: .systemBlue, title: "插入图片", subtitle: "从文件选取并缩放", item: .image, to: stack)
         addRow(icon: "textformat", tint: .label, title: "文本注释", subtitle: "点击画布位置插入文本卡", item: .text, to: stack)
 
         addSection("数学与科学", to: stack)
         addRow(icon: "square.on.circle", tint: .systemTeal, title: "Excalidraw 元件库", subtitle: "坐标系 / 数轴 / 单位圆 / 立体几何", item: .excalidraw, to: stack)
-        addRow(icon: "sum", tint: SFDesignTokens.accentBlue, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
+        addRow(icon: "sum", tint: SFDesignTokens.accent, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
         addRow(icon: "books.vertical", tint: SFDesignTokens.accentIndigo, title: "公式速查库 (20 表)", subtitle: "小初高大学公式 + 拼音检索 + JSON 导入", item: .formulaLibrary, to: stack)
-        addRow(icon: "plus.slash.minus", tint: SFDesignTokens.accentBlue, title: "科学计算器", subtitle: "0–9 按键 / 三角对数 / 浮动窗口", item: .scientificCalc, to: stack)
+        addRow(icon: "plus.slash.minus", tint: SFDesignTokens.accent, title: "科学计算器", subtitle: "0–9 按键 / 三角对数 / 浮动窗口", item: .scientificCalc, to: stack)
         addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, title: "计算器与绘图工作台", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
         addRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra, to: stack)
         addRow(icon: "doc.badge.arrow.up", tint: .systemPurple, title: "导入 .ggb 构造文件", subtitle: "直接加载至离线 GeoGebra 浮窗", item: .ggbFile, to: stack)
@@ -440,11 +440,7 @@ final class InsertHubViewController: UIViewController {
 
     private func addRow(icon: String, tint: UIColor, title: String, subtitle: String, item: Item, to stack: UIStackView) {
         let btn = UIButton(type: .system)
-        btn.backgroundColor = SFDesignTokens.surfaceElevated
-        btn.layer.cornerRadius = SFDesignTokens.cornerCard
-        btn.layer.cornerCurve = .continuous
-        btn.layer.borderWidth = 0.6
-        btn.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(btn)
         btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
         btn.accessibilityLabel = title
         btn.accessibilityHint = subtitle
@@ -542,13 +538,13 @@ final class MoreHubViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "更多"
-        view.backgroundColor = .systemGroupedBackground
+        SFDesignTokens.styleForm(view)
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         view.addSubview(scroll)
@@ -569,18 +565,18 @@ final class MoreHubViewController: UIViewController {
         stack.addArrangedSubview(makeSectionHeader("当前笔记"))
         stack.addArrangedSubview(makeCardRow([
             ("books.vertical", "资源中心", SFDesignTokens.accentTeal, .openResourceCenter),
-            ("sum", "公式速查库", SFDesignTokens.accentBlue, .openFormulaLibrary),
+            ("sum", "公式速查库", SFDesignTokens.accent, .openFormulaLibrary),
             ("checklist", "题库与错题本", .systemOrange, .openProblemBank)
         ]))
         stack.addArrangedSubview(makeCardRow([
             ("square.and.pencil", "重命名笔记", .label, .renameNotebook),
-            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings),
+            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accent, .openPaperSettings),
             ("gearshape.fill", "应用设置", SFDesignTokens.accentIndigo, .openAppSettings)
         ]))
 
         stack.addArrangedSubview(makeSectionHeader("工作区"))
         stack.addArrangedSubview(makeCardRow([
-            ("rectangle.split.2x1", "左右分屏对照", SFDesignTokens.accentBlue, .toggleCompare),
+            ("rectangle.split.2x1", "左右分屏对照", SFDesignTokens.accent, .toggleCompare),
             ("arrow.up.left.and.arrow.down.right", "专注全屏书写", .systemIndigo, .toggleFocusMode),
             ("person.2", "局域网协作", .systemTeal, .openCollab),
             ("airplayvideo", "切换投影比例", .label, .toggleProjectionFitMode)
@@ -589,7 +585,7 @@ final class MoreHubViewController: UIViewController {
         // Classroom helpers
         stack.addArrangedSubview(makeSectionHeader("课堂辅助"))
         stack.addArrangedSubview(makeCardRow([
-            ("plus.slash.minus", "科学计算器", SFDesignTokens.accentBlue, .openScientificCalc),
+            ("plus.slash.minus", "科学计算器", SFDesignTokens.accent, .openScientificCalc),
             ("note.text", "随堂草稿纸", .label, .openScratchpad),
             ("timer", "课堂计时器", .label, .openTimer),
             ("flashlight.on.fill", "聚光灯演示", .label, .openSpotlight)
@@ -600,7 +596,7 @@ final class MoreHubViewController: UIViewController {
             stack.addArrangedSubview(makeSectionHeader("本页答案胶带（\(tapeCount) 条）"))
             let tapeRow = UIStackView(arrangedSubviews: [
                 makeTextPill("全部盖上", color: .label, action: .tapeHideAll),
-                makeTextPill("全部揭开", color: SFDesignTokens.accentBlue, action: .tapeRevealAll),
+                makeTextPill("全部揭开", color: SFDesignTokens.accent, action: .tapeRevealAll),
                 makeTextPill("清除本页", color: .systemRed, action: .tapeClearAll)
             ])
             tapeRow.spacing = 8
@@ -611,14 +607,13 @@ final class MoreHubViewController: UIViewController {
         // Preference switches
         stack.addArrangedSubview(makeSectionHeader("输入偏好"))
         let prefCard = UIView()
-        prefCard.backgroundColor = .secondarySystemGroupedBackground
-        prefCard.layer.cornerRadius = 14
+        SFDesignTokens.styleContentSurface(prefCard)
         let labelStack = UIStackView()
         labelStack.axis = .vertical
         labelStack.spacing = 2
         let pTitle = UILabel()
         pTitle.text = "仅 Apple Pencil 书写"
-        pTitle.font = .systemFont(ofSize: 15, weight: .medium)
+        pTitle.font = .systemFont(ofSize: 16, weight: .medium)
         let pSub = UILabel()
         pSub.text = "开启后手指仅用于平移与双指缩放"
         pSub.font = .systemFont(ofSize: 12)
@@ -627,6 +622,7 @@ final class MoreHubViewController: UIViewController {
         labelStack.addArrangedSubview(pSub)
 
         let sw = UISwitch()
+        sw.onTintColor = SFDesignTokens.switchTint
         sw.isOn = pencilOnlyMode
         sw.accessibilityLabel = "仅 Apple Pencil 书写"
         sw.addAction(UIAction { [weak self] _ in
@@ -648,14 +644,13 @@ final class MoreHubViewController: UIViewController {
 
         stack.addArrangedSubview(makeSectionHeader("开发者调试"))
         let hudCard = UIView()
-        hudCard.backgroundColor = .secondarySystemGroupedBackground
-        hudCard.layer.cornerRadius = 14
+        SFDesignTokens.styleContentSurface(hudCard)
         let hudLabelStack = UIStackView()
         hudLabelStack.axis = .vertical
         hudLabelStack.spacing = 2
         let hTitle = UILabel()
         hTitle.text = "性能与内存 HUD"
-        hTitle.font = .systemFont(ofSize: 15, weight: .medium)
+        hTitle.font = .systemFont(ofSize: 16, weight: .medium)
         let hSub = UILabel()
         hSub.text = "显示 FPS、瓦片数、物理内存、ONNX 驻留与 WAL 体积"
         hSub.font = .systemFont(ofSize: 12)
@@ -665,6 +660,7 @@ final class MoreHubViewController: UIViewController {
         hudLabelStack.addArrangedSubview(hSub)
 
         let hudSwitch = UISwitch()
+        hudSwitch.onTintColor = SFDesignTokens.switchTint
         hudSwitch.isOn = showPerfHUD
         hudSwitch.accessibilityLabel = "性能与内存 HUD"
         hudSwitch.addAction(UIAction { [weak self] _ in
@@ -710,23 +706,22 @@ final class MoreHubViewController: UIViewController {
     private func makeCardRow(_ items: [(String, String, UIColor, Action)]) -> UIStackView {
         let list = UIStackView()
         list.axis = .vertical
-        list.spacing = 2
-        list.backgroundColor = .secondarySystemGroupedBackground
-        list.layer.cornerRadius = SFDesignTokens.cornerCard
-        list.layer.cornerCurve = .continuous
+        list.spacing = 0
+        SFDesignTokens.styleContentSurface(list)
         list.clipsToBounds = true
         for (symbol, title, tint, action) in items {
             let button = UIButton(type: .system)
             var configuration = UIButton.Configuration.plain()
             configuration.title = title
             configuration.image = UIImage(systemName: symbol)
-            configuration.imagePadding = 12
+            configuration.imagePadding = 14
+            configuration.titleLineBreakMode = .byWordWrapping
             configuration.baseForegroundColor = .label
             configuration.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
             button.configuration = configuration
             button.tintColor = tint
             button.contentHorizontalAlignment = .leading
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
             button.accessibilityLabel = title
             button.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
@@ -737,6 +732,14 @@ final class MoreHubViewController: UIViewController {
                     self.dismiss(animated: true) { callback?(action) }
                 }
             }, for: .touchUpInside)
+            if !list.arrangedSubviews.isEmpty {
+                let divider = UIStackView(arrangedSubviews: [UIView()])
+                divider.isLayoutMarginsRelativeArrangement = true
+                divider.directionalLayoutMargins = .init(top: 0, leading: 50, bottom: 0, trailing: 16)
+                divider.arrangedSubviews.first?.backgroundColor = .separator
+                divider.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)).isActive = true
+                list.addArrangedSubview(divider)
+            }
             list.addArrangedSubview(button)
         }
         return list
@@ -747,7 +750,7 @@ final class MoreHubViewController: UIViewController {
         b.setTitle(title, for: .normal)
         b.setTitleColor(color, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        b.backgroundColor = .secondarySystemGroupedBackground
+        b.backgroundColor = SFDesignTokens.surfaceElevated
         b.layer.cornerRadius = 10
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { [weak self] _ in
@@ -775,7 +778,7 @@ final class SideDockedPanelHostView: UIView {
     private(set) var isPinned = false {
         didSet {
             pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin"), for: .normal)
-            pinBtn.tintColor = isPinned ? SFDesignTokens.accentBlue : .secondaryLabel
+            pinBtn.tintColor = isPinned ? SFDesignTokens.accent : .secondaryLabel
         }
     }
     var isShowing: Bool { !isHidden }
@@ -826,7 +829,7 @@ final class SideDockedPanelHostView: UIView {
         sep.translatesAutoresizingMaskIntoConstraints = false
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        contentContainer.layer.cornerRadius = 22
+        contentContainer.layer.cornerRadius = SFDesignTokens.cornerCard
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
