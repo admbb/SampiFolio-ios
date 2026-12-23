@@ -43,17 +43,20 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
     ) {
         self.baseVersion = SFInkPaletteStore.version()
         let loaded = SFInkPaletteStore.loadSlots()
+        let normalizedColor = 0xFF000000 | (currentBrushColorARGB & 0x00FFFFFF)
         self.draftSlots = loaded
-        self.currentBrushColorARGB = 0xFF000000 | (currentBrushColorARGB & 0x00FFFFFF)
+        self.currentBrushColorARGB = normalizedColor
         self.isErasing = isErasing
+        let resolvedActiveID: String?
         if let activeSlotID, loaded.contains(where: { $0.id == activeSlotID }) {
-            self.activeSlotID = activeSlotID
+            resolvedActiveID = activeSlotID
         } else {
-            self.activeSlotID = loaded.first(where: { $0.colorARGB == self.currentBrushColorARGB })?.id
+            resolvedActiveID = loaded.first(where: { $0.colorARGB == normalizedColor })?.id
         }
+        self.activeSlotID = resolvedActiveID
         if let initialSlotIndex, loaded.indices.contains(initialSlotIndex) {
             self.selectedIndex = initialSlotIndex
-        } else if let aid = self.activeSlotID, let idx = loaded.firstIndex(where: { $0.id == aid }) {
+        } else if let aid = resolvedActiveID, let idx = loaded.firstIndex(where: { $0.id == aid }) {
             self.selectedIndex = idx
         } else {
             self.selectedIndex = 0
