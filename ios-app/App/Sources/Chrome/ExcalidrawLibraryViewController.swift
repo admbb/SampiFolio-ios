@@ -1479,11 +1479,11 @@ extension ExcalidrawLibraryViewController: UIDocumentPickerDelegate {
 
 // MARK: - Filter Chip Button with Context Menu
 
-private final class LibraryFilterChipButton: UIButton, UIContextMenuInteractionDelegate {
+private final class LibraryFilterChipButton: UIButton {
     var uninstallLibrary: ExcalidrawMarketStore.InstalledLibrary?
     var onRequestUninstall: ((ExcalidrawMarketStore.InstalledLibrary) -> Void)?
 
-    func contextMenuInteraction(
+    override func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
