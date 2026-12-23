@@ -365,7 +365,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         let text = textView.textColor == .placeholderText ? "" : textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 22), .foregroundColor: UIColor.black]
-        let rect = (text as NSString).boundingRect(with: CGSize(width: 520, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin, attributes: attrs, context: nil)
+        let rect = (text as NSString).boundingRect(with: CGSize(width: 520, height: CGFloat.greatestFiniteMagnitude), options: .usesLineFragmentOrigin, attributes: attrs, context: nil)
         let size = CGSize(width: max(120, rect.width + 32), height: max(60, rect.height + 32))
         return UIGraphicsImageRenderer(size: size).image { ctx in
             UIColor.white.setFill()
