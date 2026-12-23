@@ -448,7 +448,7 @@ final class AppSettingsViewController: UIViewController {
     private func makeWheelScaleCard() -> UIView {
         let heading = label("圆盘大小", .subheadline, weight: .semibold)
         heading.accessibilityTraits = .header
-        let headingWrap = padded(heading, top: 12, bottom: 4)
+        let headingWrap = padded(vertical([heading], gap: 0), inset: 10)
 
         let brushRow = makeWheelScaleRow(
             title: "左下画笔圆盘",
@@ -478,9 +478,9 @@ final class AppSettingsViewController: UIViewController {
             brushRow.refresh()
             quickRow.refresh()
         }, for: .touchUpInside)
-        let resetWrap = padded(resetAllBtn, top: 10, bottom: 12)
+        let resetWrap = padded(vertical([resetAllBtn], gap: 0), inset: 10)
 
-        return card([headingWrap, brushRow.view, quickRow.view, resetWrap], separatorLeading: 16)
+        return card([headingWrap, brushRow.view, quickRow.view, resetWrap])
     }
 
     private func makeWheelScaleRow(
@@ -563,7 +563,7 @@ final class AppSettingsViewController: UIViewController {
         controlRow.spacing = 6
 
         let stack = vertical([titleRow, controlRow], gap: 8)
-        let wrap = padded(stack, top: 10, bottom: 10)
+        let wrap = padded(stack, inset: 10)
         return (wrap, { applyUI(getPercent()) })
     }
 
