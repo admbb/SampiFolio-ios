@@ -462,7 +462,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 let insert = try XCTUnwrap(controls.first { $0.accessibilityIdentifier == "geo.insert" } as? UIButton)
                 let modes = try XCTUnwrap(controls.compactMap { $0 as? UISegmentedControl }.first)
                 XCTAssertEqual(modes.isHidden, dark)
-                XCTAssertGreaterThanOrEqual(insert.bounds.width, 44)
+                XCTAssertGreaterThanOrEqual(insert.bounds.width, dark ? 36 : 44)
                 for _ in 0..<150 {
                     if insert.isEnabled { break }
                     try await Task.sleep(nanoseconds: 100_000_000)

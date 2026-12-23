@@ -250,6 +250,14 @@ public final class FloatingWindowContainerView: UIView {
     }
 }
 
+private final class HeaderLayoutView: UIView {
+    var onLayout: (() -> Void)?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
 /// Offline GeoGebra host view supporting Graphing / Geometry / 3D / Classic, built-in templates,
 /// LaTeX command injection, .ggb import/export, and PNG snapshot insertion back onto the SampiFolio canvas.
 /// Designed to mount a single 52pt glass header into `SFFloatingToolWindow.installCustomHeader(...)` (V9 §8).
@@ -257,7 +265,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let webView: WKWebView
 
     // Single-row custom header view mounted into SFFloatingToolWindow.titleBar
-    public let headerView = UIView()
+    private let customHeaderView = HeaderLayoutView()
+    public var headerView: UIView { customHeaderView }
     private let headerTitle = UILabel()
     private let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
     private let modeMenuBtn = UIButton(type: .system)
@@ -347,12 +356,17 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     /// Attaches this GeoGebra view's single-row header into the shared B1 floating shell (V9 §8.1).
     public func attachHeader(to shell: SFFloatingToolWindow) {
         shellWidthProvider = { [weak shell] in shell?.bounds.width ?? 0 }
+        customHeaderView.onLayout = { [weak self, weak shell] in
+            guard let self, let shell else { return }
+            self.layoutHeader(shellWidth: shell.bounds.width)
+        }
         shell.installCustomHeader(
             headerView,
             showsMaximizeButton: false,
             allowsDoubleTapMaximize: true,
             cornerMaskDisabled: true
         )
+        shell.layoutIfNeeded()
         layoutHeader(shellWidth: shell.bounds.width)
     }
 

@@ -3,6 +3,14 @@ import SFModel
 import SFNetwork
 import SFUIKitDesign
 
+private final class AIHeaderLayoutView: UIView {
+    var onLayout: (() -> Void)?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
 /// Answer-first single-row glass AI Math Tutor floating window (V9 §14).
 /// Hosts a 52pt custom header inside `SFFloatingToolWindow` (preserving maximize button),
 /// 44pt answer toolbar + shared card, 28pt single-row quick prompts, and bottom-docked input card.
@@ -10,7 +18,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private let sseClient = AITutorSSEClient()
 
     // Single-row custom header mounted into SFFloatingToolWindow.titleBar
-    public let headerView = UIView()
+    private let customHeaderView = AIHeaderLayoutView()
+    public var headerView: UIView { customHeaderView }
     private let headerIcon = UIImageView()
     private let headerTitle = UILabel()
     private let newChatBtn = UIButton(type: .system)
@@ -105,12 +114,17 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     /// Installs the single 52pt custom header into the shared B1 floating shell (keeps maximize button!).
     public func attachHeader(to shell: SFFloatingToolWindow) {
         shellWidthProvider = { [weak shell] in shell?.bounds.width ?? 0 }
+        customHeaderView.onLayout = { [weak self, weak shell] in
+            guard let self, let shell else { return }
+            self.layoutHeader(shellWidth: shell.bounds.width)
+        }
         shell.installCustomHeader(
             headerView,
             showsMaximizeButton: true,
             allowsDoubleTapMaximize: false,
             cornerMaskDisabled: true
         )
+        shell.layoutIfNeeded()
         layoutHeader(shellWidth: shell.bounds.width)
     }
 
