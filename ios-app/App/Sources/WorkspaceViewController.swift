@@ -1930,7 +1930,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let rasterizer = self.canvasView?.compositor.pdfRasterizer
             let pdfProvider: ((Int, CGFloat, @escaping (UIImage?) -> Void) -> Void)? = rasterizer.map { r in
                 { idx, maxDim, cb in
-                    r.renderThumbnail(pageIndex: idx, maxDimension: maxDim) { cg in
+                    r.renderThumbnail(pageIndex: idx, maxDimension: Int(maxDim)) { cg in
                         cb(cg.map { UIImage(cgImage: $0) })
                     }
                 }
