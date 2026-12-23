@@ -11,10 +11,16 @@ public final class AITutorViewController: UIViewController {
     private let apiKeyField = UITextField()
     private let promptField = UITextView()
     private let responseView = UITextView()
+    private let responseStatusLabel = UILabel()
     private let snapshotSwitch = UISwitch()
     private let modelField = UITextField()
     private var streamTask: Task<Void, Never>?
     private var requestID = UUID()
+    private var answerText = ""
+    private var isStreaming = false
+    private weak var stopButton: UIButton?
+    private weak var copyButton: UIButton?
+    private weak var insertButton: UIButton?
     private var selectedStage: SFTeachingStage = .example
 
     public var isEmbedded: Bool = false
@@ -64,7 +70,7 @@ public final class AITutorViewController: UIViewController {
         promptField.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
         promptField.backgroundColor = SFDesignTokens.surfaceElevated
         promptField.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        promptField.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        promptField.heightAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
 
         responseView.isEditable = false
         responseView.font = .preferredFont(forTextStyle: .body)
@@ -76,7 +82,11 @@ public final class AITutorViewController: UIViewController {
         responseView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
         responseView.backgroundColor = SFDesignTokens.surfaceElevated
         responseView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        responseView.text = "等待提问…"
+        responseStatusLabel.text = "输入问题后开始解答。"
+        responseStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        responseStatusLabel.adjustsFontForContentSizeCategory = true
+        responseStatusLabel.textColor = .secondaryLabel
+        responseStatusLabel.numberOfLines = 0
         let snapshotLabel = UILabel()
         snapshotLabel.text = attachedSnapshot == nil ? "未提供画布截图" : "发送画布截图（需多模态模型）"
         snapshotLabel.font = .preferredFont(forTextStyle: .footnote)
@@ -102,23 +112,31 @@ public final class AITutorViewController: UIViewController {
             guard let self = self else { return }
             self.streamTask?.cancel()
             self.requestID = UUID()
+            self.isStreaming = false
+            self.responseStatusLabel.text = self.answerText.isEmpty ? "已停止解答。" : "已停止解答，可使用已生成的内容。"
+            self.updateAnswerActions()
         }
         stopBtn.setTitleColor(SFDesignTokens.accentRose, for: .normal)
         let copyBtn = makeBtn("复制", color: SFDesignTokens.subtleFill) { [weak self] in
             guard let self = self else { return }
-            let txt = self.responseView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             UIPasteboard.general.string = txt
+            self.responseStatusLabel.text = self.isStreaming ? "正在生成回答；已复制当前内容。" : "已复制回答。"
         }
         copyBtn.setTitleColor(.label, for: .normal)
         let insertBtn = makeBtn("插入卡片", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15)) { [weak self] in
             guard let self = self else { return }
-            let txt = self.responseView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt))
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
         insertBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
+        stopButton = stopBtn
+        copyButton = copyBtn
+        insertButton = insertBtn
+        updateAnswerActions()
         let btnRow = SFAdaptiveActionStack(arrangedSubviews: [sendBtn, stopBtn, copyBtn, insertBtn])
         btnRow.spacing = 6
         btnRow.distribution = .fillEqually
@@ -138,7 +156,7 @@ public final class AITutorViewController: UIViewController {
             settings.isHidden.toggle()
             settingsButton?.accessibilityValue = settings.isHidden ? "已收起" : "已展开"
         }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [stageSeg, promptField, snapshotRow, btnRow, responseView, settingsButton, settings])
+        let stack = UIStackView(arrangedSubviews: [stageSeg, promptField, snapshotRow, btnRow, responseStatusLabel, responseView, settingsButton, settings])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -180,11 +198,13 @@ public final class AITutorViewController: UIViewController {
 
     private func sendPrompt() {
         streamTask?.cancel()
+        isStreaming = false
         let id = UUID()
         requestID = id
+        updateAnswerActions()
         let rawURL = endpointField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let url = URL(string: rawURL), url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            responseView.text = "无效的 API 地址"
+            responseStatusLabel.text = "API 地址无效，请在服务设置中检查地址。"
             return
         }
         let key = apiKeyField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -197,11 +217,11 @@ public final class AITutorViewController: UIViewController {
         }
 
         let model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !model.isEmpty else { responseView.text = "请输入服务使用的模型名称"; return }
+        guard !model.isEmpty else { responseStatusLabel.text = "请在服务设置中输入模型名称。"; return }
         var userContent: Any = promptField.text ?? ""
         if snapshotSwitch.isOn {
             guard let image = attachedSnapshot, let jpeg = image.jpegData(compressionQuality: 0.8) else {
-                responseView.text = "无法编码画布截图"
+                responseStatusLabel.text = "无法处理画布截图，请重试或关闭截图后再发送。"
                 return
             }
             userContent = [["type": "text", "text": promptField.text ?? ""],
@@ -215,8 +235,15 @@ public final class AITutorViewController: UIViewController {
                 ["role": "user", "content": userContent]
             ]
         ]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            responseStatusLabel.text = "无法准备请求，请重试。"
+            return
+        }
+        answerText = ""
         responseView.text = ""
+        isStreaming = true
+        responseStatusLabel.text = "正在生成回答…"
+        updateAnswerActions()
 
         streamTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
@@ -229,14 +256,35 @@ public final class AITutorViewController: UIViewController {
                            let choices = json["choices"] as? [[String: Any]],
                            let delta = choices.first?["delta"] as? [String: Any],
                            let content = delta["content"] as? String {
-                            self.responseView.text.append(content)
+                            self.answerText.append(content)
+                            self.responseView.text = self.answerText
+                            self.updateAnswerActions()
                         }
                     }
                 }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.requestID == id else { return }
+                    self.isStreaming = false
+                    self.responseStatusLabel.text = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未收到回答，请检查服务设置后重试。" : "回答已完成。"
+                    self.updateAnswerActions()
+                }
             } catch {
-                if self.requestID == id && !Task.isCancelled { self.responseView.text.append("\n[错误] \(error.localizedDescription)") }
+                let message = error.localizedDescription
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.requestID == id else { return }
+                    self.isStreaming = false
+                    self.responseStatusLabel.text = "解答未完成：\(message)。请检查服务设置后重试。"
+                    self.updateAnswerActions()
+                }
             }
         }
+    }
+
+    private func updateAnswerActions() {
+        let hasAnswer = !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        stopButton?.isEnabled = isStreaming
+        copyButton?.isEnabled = hasAnswer
+        insertButton?.isEnabled = hasAnswer && onInsertAnswerCard != nil
     }
 
     private func makeBtn(_ title: String, color: UIColor, action: @escaping () -> Void) -> UIButton {

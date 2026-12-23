@@ -90,7 +90,8 @@ final class BookshelfDrawerView: UIView {
             self?.dismissDrawer()
             self?.onImportMathnote?()
         }
-        let topActions = UIStackView(arrangedSubviews: [newBtn, importBtn])
+        let topActions = SFAdaptiveActionStack(arrangedSubviews: [newBtn, importBtn])
+        topActions.minimumHorizontalWidth = 280
         topActions.spacing = 8
         topActions.distribution = .fillEqually
 
@@ -213,7 +214,7 @@ final class BookshelfDrawerView: UIView {
             row.titleLabel?.font = .preferredFont(forTextStyle: .body)
             row.titleLabel?.adjustsFontForContentSizeCategory = true
             row.accessibilityLabel = "\(meta.title)，\(meta.subject)" + (isCurrent ? "，当前笔记本" : "")
-            row.accessibilityHint = "轻点打开，长按查看更多操作"
+            row.accessibilityHint = "轻点打开笔记本"
             row.contentEdgeInsets = UIEdgeInsets(top: 12, left: 22, bottom: 12, right: 14)
 
             // Colored cover spine indicator aligned with SFBookCover
@@ -233,7 +234,7 @@ final class BookshelfDrawerView: UIView {
                 self?.dismissDrawer()
                 self?.onSelectNotebook?(meta)
             }, for: .touchUpInside)
-            row.menu = UIMenu(children: [
+            let notebookMenu = UIMenu(children: [
                 UIAction(title: "重命名 / 修改学科", image: UIImage(systemName: "pencil")) { [weak self] _ in
                     self?.dismissDrawer()
                     self?.onRenameNotebook?(meta)
@@ -262,7 +263,18 @@ final class BookshelfDrawerView: UIView {
                     }
                 }
             ])
-            listStack.addArrangedSubview(row)
+            row.menu = notebookMenu
+            let menuButton = UIButton(type: .system)
+            menuButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+            menuButton.accessibilityLabel = "\(meta.title)，更多操作"
+            menuButton.showsMenuAsPrimaryAction = true
+            menuButton.menu = notebookMenu
+            menuButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            menuButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            let rowContainer = UIStackView(arrangedSubviews: [row, menuButton])
+            rowContainer.alignment = .center
+            rowContainer.spacing = 4
+            listStack.addArrangedSubview(rowContainer)
         }
     }
 
@@ -465,10 +477,12 @@ final class MoreHubViewController: UIViewController {
         case tapeRevealAll
         case tapeClearAll
         case togglePencilOnly(Bool)
+        case togglePerfHUD(Bool)
     }
 
     var isEmbedded = false
     var pencilOnlyMode = false
+    var showPerfHUD = false
     var tapeCount = 0
     var onAction: ((Action) -> Void)?
 
@@ -571,6 +585,44 @@ final class MoreHubViewController: UIViewController {
             prefRow.trailingAnchor.constraint(equalTo: prefCard.trailingAnchor, constant: -14)
         ])
         stack.addArrangedSubview(prefCard)
+
+        stack.addArrangedSubview(makeSectionHeader("开发者调试"))
+        let hudCard = UIView()
+        hudCard.backgroundColor = .secondarySystemGroupedBackground
+        hudCard.layer.cornerRadius = 14
+        let hudLabelStack = UIStackView()
+        hudLabelStack.axis = .vertical
+        hudLabelStack.spacing = 2
+        let hTitle = UILabel()
+        hTitle.text = "性能与内存 HUD"
+        hTitle.font = .systemFont(ofSize: 15, weight: .medium)
+        let hSub = UILabel()
+        hSub.text = "显示 FPS、瓦片数、物理内存、ONNX 驻留与 WAL 体积"
+        hSub.font = .systemFont(ofSize: 12)
+        hSub.textColor = .secondaryLabel
+        hSub.numberOfLines = 0
+        hudLabelStack.addArrangedSubview(hTitle)
+        hudLabelStack.addArrangedSubview(hSub)
+
+        let hudSwitch = UISwitch()
+        hudSwitch.isOn = showPerfHUD
+        hudSwitch.accessibilityLabel = "性能与内存 HUD"
+        hudSwitch.addAction(UIAction { [weak self] _ in
+            self?.onAction?(.togglePerfHUD(hudSwitch.isOn))
+        }, for: .valueChanged)
+
+        let hudRow = UIStackView(arrangedSubviews: [hudLabelStack, hudSwitch])
+        hudRow.alignment = .center
+        hudRow.spacing = 12
+        hudRow.translatesAutoresizingMaskIntoConstraints = false
+        hudCard.addSubview(hudRow)
+        NSLayoutConstraint.activate([
+            hudRow.topAnchor.constraint(equalTo: hudCard.topAnchor, constant: 12),
+            hudRow.bottomAnchor.constraint(equalTo: hudCard.bottomAnchor, constant: -12),
+            hudRow.leadingAnchor.constraint(equalTo: hudCard.leadingAnchor, constant: 14),
+            hudRow.trailingAnchor.constraint(equalTo: hudCard.trailingAnchor, constant: -14)
+        ])
+        stack.addArrangedSubview(hudCard)
 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),

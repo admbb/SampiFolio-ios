@@ -396,6 +396,26 @@ final class CanvasOverlayLayerView: UIView {
         }
     }
 
+    /// Temporarily hides selection chrome (`lassoBox`, `lassoResizeHandle`, `lassoBar`, `cardBar`)
+    /// while executing a snapshot closure so exported or OCR/AI images never capture UI borders.
+    func withChromeHidden<T>(_ body: () -> T) -> T {
+        let wasLassoBoxHidden = lassoBox.isHidden
+        let wasResizeHidden = lassoResizeHandle.isHidden
+        let wasLassoBarHidden = lassoBar.isHidden
+        let wasCardBarHidden = cardBar.isHidden
+        lassoBox.isHidden = true
+        lassoResizeHandle.isHidden = true
+        lassoBar.isHidden = true
+        cardBar.isHidden = true
+        defer {
+            lassoBox.isHidden = wasLassoBoxHidden
+            lassoResizeHandle.isHidden = wasResizeHidden
+            lassoBar.isHidden = wasLassoBarHidden
+            cardBar.isHidden = wasCardBarHidden
+        }
+        return body()
+    }
+
     private func updateLassoBar() {
         guard let rect = lassoScreenRect else {
             lassoBox.isHidden = true

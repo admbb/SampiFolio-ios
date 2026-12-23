@@ -4,6 +4,7 @@ import OnnxRuntimeBindings
 
 public enum FormulaRecognitionOutcome: Sendable {
     case ppFormulaNet(latex: String, elapsedMs: Int)
+    case pix2textMFR(latex: String, elapsedMs: Int)
     case visionFallback(text: String, reason: FormulaFallbackReason)
     case visionText(text: String)
 }
@@ -15,9 +16,21 @@ public enum FormulaRecognitionOutcome: Sendable {
 /// - Validates installed metadata & tokenizer integrity before loading.
 /// - Releases `ORTSession` and tokenizer immediately on memory warning or model deletion/replacement.
 public final class PPFormulaNetEngine {
+    /// Automatically frees the ~600 MB ONNX Runtime session after this idle window.
+    public let idleTimeoutSeconds: TimeInterval
+
     private let queue = DispatchQueue(label: "com.sampifolio.ocr.ppformulanet", qos: .userInitiated)
     private let queueKey = DispatchSpecificKey<Void>()
     private let store: FormulaModelStore
+    private static let residentLock = NSLock()
+    private static var residentCount = 0
+
+    /// Lock-guarded snapshot suitable for zero-blocking reads from the Performance HUD.
+    public static var isAnySessionLoaded: Bool {
+        residentLock.lock()
+        defer { residentLock.unlock() }
+        return residentCount > 0
+    }
 
     // Guarded exclusively by `queue`.
     private var env: ORTEnv?
@@ -26,10 +39,13 @@ public final class PPFormulaNetEngine {
     private var inputName: String = FormulaModelSpec.inputTensorName
     private var outputName: String = FormulaModelSpec.outputTensorName
     private var loadedModelStamp: String?
+    private var idleUnloadWork: DispatchWorkItem?
+    private var isResidentTracked = false
     private var memoryObserver: NSObjectProtocol?
 
-    public init(store: FormulaModelStore = .shared) {
+    public init(store: FormulaModelStore = .shared, idleTimeoutSeconds: TimeInterval = 105) {
         self.store = store
+        self.idleTimeoutSeconds = max(30, idleTimeoutSeconds)
         queue.setSpecific(key: queueKey, value: ())
         self.memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -43,6 +59,14 @@ public final class PPFormulaNetEngine {
     deinit {
         if let observer = memoryObserver {
             NotificationCenter.default.removeObserver(observer)
+        }
+        idleUnloadWork?.cancel()
+        idleUnloadWork = nil
+        if isResidentTracked {
+            isResidentTracked = false
+            Self.residentLock.lock()
+            Self.residentCount = max(0, Self.residentCount - 1)
+            Self.residentLock.unlock()
         }
         unloadSession()
     }
@@ -104,6 +128,7 @@ public final class PPFormulaNetEngine {
             }
 
             do {
+                self.cancelIdleUnloadLocked()
                 try self.ensureSessionLoadedLocked(meta: meta, onnxURL: onnxURL, tokenizerURL: tokURL)
                 guard let session = self.session, let tokenizer = self.tokenizer else {
                     throw FormulaModelError.installFailed("推理会话未就绪")
@@ -157,6 +182,7 @@ public final class PPFormulaNetEngine {
 
                 let latex = tokenizer.decode(tokenIDs: tokenIDs)
                 let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded())
+                self.scheduleIdleUnloadLocked()
                 DispatchQueue.main.async {
                     completion(.success((latex: latex, elapsedMs: elapsedMs)))
                 }
@@ -227,45 +253,118 @@ public final class PPFormulaNetEngine {
         self.inputName = resolvedInput
         self.outputName = resolvedOutput
         self.loadedModelStamp = stamp
+        if !self.isResidentTracked {
+            self.isResidentTracked = true
+            Self.residentLock.lock()
+            Self.residentCount += 1
+            Self.residentLock.unlock()
+        }
+    }
+
+    private func cancelIdleUnloadLocked() {
+        idleUnloadWork?.cancel()
+        idleUnloadWork = nil
+    }
+
+    private func scheduleIdleUnloadLocked() {
+        cancelIdleUnloadLocked()
+        guard session != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.clearLoadedStateLocked()
+        }
+        idleUnloadWork = work
+        queue.asyncAfter(deadline: .now() + idleTimeoutSeconds, execute: work)
     }
 
     private func clearLoadedStateLocked() {
+        cancelIdleUnloadLocked()
         session = nil
         tokenizer = nil
         loadedModelStamp = nil
         env = nil
+        if isResidentTracked {
+            isResidentTracked = false
+            Self.residentLock.lock()
+            Self.residentCount = max(0, Self.residentCount - 1)
+            Self.residentLock.unlock()
+        }
     }
 }
 
-/// Unified entry point coordinating `PP-FormulaNet_plus-M` (for formula mode)
-/// and `LocalVisionOCREngine` (for text mode and seamless fallback).
+/// Unified entry point coordinating local ONNX formula models (`PP-FormulaNet_plus-M`
+/// and `Pix2Text-MFR-1.5-Cache`) plus `LocalVisionOCREngine` (for text mode and seamless fallback).
 public final class FormulaRecognitionService {
     public static let shared = FormulaRecognitionService()
+    public static let selectedModelDefaultsKey = "sf.ocr.selectedFormulaModel"
 
     public let modelStore: FormulaModelStore
+    public let pix2textStore: FormulaModelStore
     public let formulaEngine: PPFormulaNetEngine
+    public let pix2textEngine: Pix2TextMFR15Engine
     public let visionEngine: LocalVisionOCREngine
+
+    public var selectedModel: FormulaModelID {
+        get {
+            if let raw = UserDefaults.standard.string(forKey: Self.selectedModelDefaultsKey),
+               let parsed = FormulaModelID(rawValue: raw) {
+                return parsed
+            }
+            return .ppFormulaNetPlusM
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.selectedModelDefaultsKey)
+        }
+    }
 
     public init(
         modelStore: FormulaModelStore = .shared,
+        pix2textStore: FormulaModelStore = .pix2textShared,
         visionEngine: LocalVisionOCREngine = LocalVisionOCREngine()
     ) {
         self.modelStore = modelStore
+        self.pix2textStore = pix2textStore
         self.formulaEngine = PPFormulaNetEngine(store: modelStore)
+        self.pix2textEngine = Pix2TextMFR15Engine(store: pix2textStore)
         self.visionEngine = visionEngine
-        // Always release the ONNX session synchronously before deleting or atomically swapping model files.
+        // Always release ONNX sessions synchronously before deleting or atomically swapping model files.
         self.modelStore.onWillModifyInstalledModel = { [weak formulaEngine] in
             formulaEngine?.unloadSessionSync()
         }
+        self.pix2textStore.onWillModifyInstalledModel = { [weak pix2textEngine] in
+            pix2textEngine?.unloadSessionSync()
+        }
+    }
+
+    public func store(for modelID: FormulaModelID) -> FormulaModelStore {
+        switch modelID {
+        case .ppFormulaNetPlusM: return modelStore
+        case .pix2textMFR15: return pix2textStore
+        }
+    }
+
+    /// Returns the preferred model if installed, otherwise falls back to the other installed model, or `nil`.
+    public func resolvedInstalledModel(preferring preferred: FormulaModelID? = nil) -> FormulaModelID? {
+        let target = preferred ?? selectedModel
+        if store(for: target).hasInstalledFiles { return target }
+        for candidate in FormulaModelID.allCases where candidate != target {
+            if store(for: candidate).hasInstalledFiles { return candidate }
+        }
+        return nil
+    }
+
+    public var isModelResident: Bool {
+        PPFormulaNetEngine.isAnySessionLoaded || Pix2TextMFR15Engine.isAnySessionLoaded
     }
 
     public func releaseMemory() {
         formulaEngine.unloadSession()
+        pix2textEngine.unloadSession()
     }
 
     public func recognize(
         cgImage: CGImage,
         mode: SFOCRMode,
+        preferredModel: FormulaModelID? = nil,
         completion: @escaping (FormulaRecognitionOutcome) -> Void
     ) {
         switch mode {
@@ -279,16 +378,36 @@ public final class FormulaRecognitionService {
                 }
             }
         case .formula:
-            formulaEngine.recognizeFormula(in: cgImage) { [weak self] result in
-                switch result {
-                case .success(let out):
-                    if out.latex.isEmpty {
-                        self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("模型返回空公式"), completion: completion)
-                    } else {
-                        completion(.ppFormulaNet(latex: out.latex, elapsedMs: out.elapsedMs))
+            guard let activeModel = resolvedInstalledModel(preferring: preferredModel) else {
+                fallbackToVision(cgImage: cgImage, reason: .notInstalled, completion: completion)
+                return
+            }
+            switch activeModel {
+            case .ppFormulaNetPlusM:
+                formulaEngine.recognizeFormula(in: cgImage) { [weak self] result in
+                    switch result {
+                    case .success(let out):
+                        if out.latex.isEmpty {
+                            self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("模型返回空公式"), completion: completion)
+                        } else {
+                            completion(.ppFormulaNet(latex: out.latex, elapsedMs: out.elapsedMs))
+                        }
+                    case .failure(let reason):
+                        self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
                     }
-                case .failure(let reason):
-                    self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
+                }
+            case .pix2textMFR15:
+                pix2textEngine.recognizeFormula(in: cgImage) { [weak self] result in
+                    switch result {
+                    case .success(let out):
+                        if out.latex.isEmpty {
+                            self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("Pix2Text 返回空公式"), completion: completion)
+                        } else {
+                            completion(.pix2textMFR(latex: out.latex, elapsedMs: out.elapsedMs))
+                        }
+                    case .failure(let reason):
+                        self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
+                    }
                 }
             }
         }

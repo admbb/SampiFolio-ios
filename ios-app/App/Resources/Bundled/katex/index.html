@@ -1,1 +1,109 @@
-<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="katex.min.css"><script src="katex.min.js"></script><style>html,body{margin:0;background:transparent;overflow:hidden} #formula{padding:4px;white-space:nowrap}</style></head><body><div id="formula"></div></body></html>
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <link rel="stylesheet" href="katex.min.css">
+  <script src="katex.min.js"></script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      overflow: visible;
+    }
+    #formula {
+      display: inline-block;
+      padding: 8px 12px;
+      line-height: 1.25;
+      white-space: nowrap;
+      box-sizing: border-box;
+      transform-origin: top left;
+    }
+    body.preview {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    body.preview #formula {
+      white-space: normal;
+      max-width: 100%;
+      overflow-x: auto;
+      text-align: center;
+    }
+    .katex-display {
+      margin: 0 !important;
+    }
+    .katex-error {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 0.65em;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div id="formula"></div>
+  <script>
+    window.__sfRenderKaTeX = async function(latex, fontSizePx, color, displayMode, throwOnError) {
+      const el = document.getElementById('formula');
+      el.style.fontSize = fontSizePx + 'px';
+      el.style.color = color;
+      el.innerHTML = '';
+
+      if (typeof katex === 'undefined') {
+        return { ok: false, width: 0, height: 0, error: 'KaTeX 脚本未加载' };
+      }
+
+      const trimmed = (latex || '').trim();
+      if (!trimmed) {
+        return { ok: true, width: 64, height: 36, error: '' };
+      }
+
+      let errorMsg = '';
+      try {
+        katex.render(trimmed, el, {
+          displayMode: !!displayMode,
+          throwOnError: true,
+          strict: 'ignore',
+          trust: false,
+          errorColor: '#dc2626'
+        });
+      } catch (err) {
+        errorMsg = err && err.message ? String(err.message) : String(err);
+        if (throwOnError) {
+          return { ok: false, width: 0, height: 0, error: errorMsg };
+        }
+        try {
+          katex.render(trimmed, el, {
+            displayMode: !!displayMode,
+            throwOnError: false,
+            strict: 'ignore',
+            trust: false,
+            errorColor: '#dc2626'
+          });
+        } catch (fallbackErr) {
+          el.textContent = trimmed;
+        }
+      }
+
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      // Wait two animation frames so newly loaded KaTeX fonts and SVG radicals paint completely.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+      const rect = el.getBoundingClientRect();
+      const width = Math.ceil(Math.max(el.scrollWidth, rect.width));
+      const height = Math.ceil(Math.max(el.scrollHeight, rect.height));
+      return {
+        ok: errorMsg.length === 0,
+        width: width,
+        height: height,
+        error: errorMsg
+      };
+    };
+  </script>
+</body>
+</html>

@@ -104,6 +104,21 @@
   - `PPFormulaNetEngine.swift`：串行队列懒加载 `ORTSession`、`unloadSessionSync()` 原子替换防竞态、`UIApplication.didReceiveMemoryWarningNotification` 自动卸载会话、统一 `FormulaRecognitionService` 分流 `.text`（Vision）与 `.formula`（PP-FormulaNet 优先，缺失/损坏/异常自动降级 Vision）。
   - `FormulaModelManagerViewController.swift` & `OCRResultViewController.swift`：下载/暂停/继续/取消、自定义镜像输入、文件夹导入、完整性校验、释放内存、删除模型 UI，以及识别页模式切换与降级提示横幅；`WorkspaceViewController.swift` 区分 `.ocrFormula`/`.ocrText` 入口并转发内存告警。
 
+## 2026-12-23 — LaTeX/悬停修复、协调器拆分、内存红线与原生 iPadOS 交互
+- **已推送基线**：`3148aba` 在 GitHub Actions `macos-15`（run `51240024309`）全绿通过（含 `OnnxRuntimeBindings.o` 去重与 0 个 `.onnx` 打包校验）。
+- **本轮本地完成（未提交，待用户确认后由 `macos-15` CI 与 M1 iPad 真机验收）**：
+  1. **LaTeX 渲染 5 项修复**：`SFLatexSanitizer.swift` 清洗分隔符与全角符号；`FormulaAtlasBridge.swift` 移除错误 Y 轴翻转并改返回 `(texture, naturalSize)`；`KaTeXRenderTask.swift` / `katex/index.html` 修复 `displayMode`、字体就绪双 `rAF` 截图缩放与超时；`FrameCompositor.swift` 在实时与离屏 PDF 合成中按原始宽高比等比适配；`FormulaEditorViewController.swift` 接入真实离线 KaTeX `WKWebView` 实时预览（`project.yml` 补充 `WebKit.framework`）；`OCRResultViewController.swift` 与剪贴板/拖放公式插入前统一清洗。
+  2. **Apple Notes 风格悬停微点**：`OverlayEffects.metal` + `FrameCompositor.swift` + `CanvasMetalView.swift` 改为跟随笔色的半透明微点，橡皮为细空心环，`.lasso`/`.text`/`.pointer`/`.hand` 隐藏悬停预览。
+  3. **薄协调器拆分**：在 `ios-app/App/Sources/Coordinators/` 新增 `WorkspaceExportCoordinator.swift`、`WorkspaceSplitCompareController.swift`、`WorkspaceOverlayStore.swift`、`WorkspacePresentationRouter.swift`，并接入 `WorkspaceViewController.swift`（保留 C2/H4 先 `tearDown()` 再销毁引擎的顺序）。
+  4. **未签名侧载内存红线**：`PPFormulaNetEngine.swift` 增加 `105s` 空闲自动卸载计时器与无锁/轻量驻留计数；新增 `MemoryBudgetCoordinator.swift` 读取 Mach `phys_footprint`，在开启分屏对照与整本离屏 PDF 导出前主动释放空闲 ONNX 会话并裁剪非当前页 PDF 瓦片（高水位同步清空公式图集缓存）。
+  5. **3 项 iPadOS 原生交互**：`SlidevCoursewareViewController.swift` 区分 Apple Pencil（自动落笔批注）与手指（默认透传 `WKWebView` 翻页/点击动画）；`WorkspaceViewController.swift` 新增 `UIDropInteraction` 全局拖放导入（图片/PDF/LaTeX 或文本）与 `UIKeyCommand` 外接键盘/翻页笔快捷键（`⌘Z`/`⇧⌘Z`/`←`/`→`/`PageUp`/`PageDown`/`1–5`/`⌘F`）。
+  6. **性能与内存 HUD**：新增 `PerformanceHUDView.swift` 并在「更多」面板（`WorkspacePanels.swift`）添加开发者调试开关，隐藏时零 Timer 开销，显示时悬浮展示 FPS、活跃 Metal 瓦片数/容量、PDF 瓦片缓存、`phys_footprint`、ONNX 会话驻留与 WAL 体积。
+  7. **OCR 截图污染根治（去蓝框 + 去网格底纸）**：`CanvasOverlayLayerView.withChromeHidden` 在 `captureCanvas()` 时临时隐藏 `lassoBox` / `lassoResizeHandle` / `lassoBar` / `cardBar`（并将 `captureSelectionOrCanvas` 外扩由 `16pt` 收紧到 `4pt`）；`CanvasMetalView` 新增 `querySelectionWorldRect()`；`FrameCompositor` 新增 `renderOffscreenCleanRegionAsync(...)`（`paper_style=0`, `paper_opacity=0`, `canvas_mode=1` 无阴影无边框，浅色主题纯白底、暗黑粉笔主题纯黑底交由预处理器自动反色）；`presentOCR` 切换为 `captureCleanForOCR`。
+  8. **接入第二本地公式识别模型 `strangelab/pix2text-mfr-1.5-onnx-cache`**（约 **114 MiB**，MIT，Hugging Face 源，零内置权重，排除 iCloud 备份）：
+     - 实测核验文件与 SHA-256：`encoder_model.onnx`（`87,510,770` B，`080a3f66…`）、`decoder_model_merged.onnx`（`32,196,694` B，`bdaca28c…`）、`tokenizer.json`（`113,168` B，`4ffbeb21…`）；核验张量契约 `pixel_values [1,3,384,384]` -> `last_hidden_state` -> 6 层 KV-Cache 解码（`use_cache_branch BOOL [1]`, `heads=8`, `head_dim=32`, `bos=1`, `eos=2`, `pad=0`）。
+     - 扩展 `FormulaModelSpec.swift`（`FormulaModelID` + `Pix2TextModelSpec`）与 `FormulaModelStore.swift`（按模型 ID 隔离存储、支持 3 文件断点续传/校验/原子安装/本地文件夹导入）。
+     - 新增 `Pix2TextMFR15Engine.swift`（RGB `[0.5,0.5,0.5]` 归一化白底裁剪预处理 + KV-Cache 自回归推理 + `105s` 空闲卸载 + 内存告警卸载），并更新 `FormulaRecognitionService`、`FormulaModelManagerViewController`（顶部模型切换器）与 `OCRResultViewController`。
+
 
 
 

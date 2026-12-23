@@ -2,18 +2,28 @@ import Foundation
 import CryptoKit
 
 /// Manages on-demand download, resumable Range transfer, streaming SHA-256 verification,
-/// atomic installation, local folder import, backup exclusion, and deletion of
-/// `PP-FormulaNet_plus-M` in `Application Support`.
+/// atomic installation, local folder import, backup exclusion, and deletion of local ONNX
+/// formula recognition models (`PP-FormulaNet_plus-M` / `Pix2Text-MFR-1.5-Cache`) in `Application Support`.
 ///
 /// Strictly zero bundled weights: nothing under this store is packaged in `.ipa`.
 public final class FormulaModelStore: NSObject {
-    public static let shared = FormulaModelStore()
+    public static let shared = FormulaModelStore(modelID: .ppFormulaNetPlusM)
+    public static let pix2textShared = FormulaModelStore(modelID: .pix2textMFR15)
+
+    public static func shared(for modelID: FormulaModelID) -> FormulaModelStore {
+        switch modelID {
+        case .ppFormulaNetPlusM: return .shared
+        case .pix2textMFR15: return .pix2textShared
+        }
+    }
+
+    public let modelID: FormulaModelID
 
     /// Posted or invoked before deleting/replacing files so any live `ORTSession` is torn down first.
     public var onWillModifyInstalledModel: (() -> Void)?
 
     private let fileManager = FileManager.default
-    private let workQueue = DispatchQueue(label: "com.sampifolio.ocr.modelstore", qos: .utility)
+    private let workQueue: DispatchQueue
     private let stateLock = NSLock()
 
     private var activeDownloader: ResumableFileDownloader?
@@ -35,7 +45,7 @@ public final class FormulaModelStore: NSObject {
     }
 
     public var modelDirectoryURL: URL {
-        modelsRootURL.appendingPathComponent(FormulaModelSpec.modelID, isDirectory: true)
+        modelsRootURL.appendingPathComponent(modelID.rawValue, isDirectory: true)
     }
 
     public var activeDirectoryURL: URL {
@@ -60,6 +70,12 @@ public final class FormulaModelStore: NSObject {
         return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
+    public var installedDecoderURL: URL? {
+        guard let meta = readMetadata(), let name = meta.decoderFileName else { return nil }
+        let url = activeDirectoryURL.appendingPathComponent(name)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
     public var installedTokenizerURL: URL? {
         guard let meta = readMetadata() else { return nil }
         let url = activeDirectoryURL.appendingPathComponent(meta.tokenizerFileName)
@@ -67,10 +83,15 @@ public final class FormulaModelStore: NSObject {
     }
 
     public var hasInstalledFiles: Bool {
-        installedONNXURL != nil && installedTokenizerURL != nil
+        let needsDecoder = modelID.decoderFile != nil
+        return installedONNXURL != nil
+            && installedTokenizerURL != nil
+            && (!needsDecoder || installedDecoderURL != nil)
     }
 
-    public override init() {
+    public init(modelID: FormulaModelID = .ppFormulaNetPlusM) {
+        self.modelID = modelID
+        self.workQueue = DispatchQueue(label: "com.sampifolio.ocr.modelstore.\(modelID.rawValue)", qos: .utility)
         super.init()
         ensureBaseDirectories()
     }
@@ -82,7 +103,7 @@ public final class FormulaModelStore: NSObject {
 
     /// Bytes currently cached in `downloads/` for resumable transfer.
     public func partialDownloadedBytes() -> Int64 {
-        let urls = FormulaModelSpec.allFiles.map { downloadsDirectoryURL.appendingPathComponent("\($0.fileName).part") }
+        let urls = modelID.allFiles.map { downloadsDirectoryURL.appendingPathComponent("\($0.fileName).part") }
         return urls.reduce(0) { sum, url in
             sum + (Self.fileSize(at: url) ?? 0)
         }
@@ -219,6 +240,30 @@ public final class FormulaModelStore: NSObject {
                         actual: onnxRes.sha256Hex
                     )
                 }
+                if let decName = meta.decoderFileName, let expectedDecSHA = meta.decoderSHA256 {
+                    guard let decURL = self.installedDecoderURL else {
+                        throw FormulaModelError.missingFilesInFolder("缺少解码器文件 \(decName)")
+                    }
+                    let decRes = try Self.computeStreamingSHA256(fileURL: decURL) { done, total in
+                        DispatchQueue.main.async {
+                            progress?(FormulaDownloadProgress(
+                                phase: .verifying,
+                                fileName: decName,
+                                bytesCompleted: done,
+                                bytesTotal: total,
+                                bytesPerSecond: 0,
+                                sourceHost: nil
+                            ))
+                        }
+                    }
+                    guard decRes.sha256Hex == expectedDecSHA else {
+                        throw FormulaModelError.checksumMismatch(
+                            fileName: decName,
+                            expected: expectedDecSHA,
+                            actual: decRes.sha256Hex
+                        )
+                    }
+                }
                 let tokRes = try Self.computeStreamingSHA256(fileURL: tokURL)
                 guard tokRes.sha256Hex == meta.tokenizerSHA256 else {
                     throw FormulaModelError.checksumMismatch(
@@ -270,7 +315,7 @@ public final class FormulaModelStore: NSObject {
             }
 
             let existingPartial = self.partialDownloadedBytes()
-            let needed = max(0, FormulaModelSpec.totalExpectedBytes - existingPartial) + 128 * 1024 * 1024
+            let needed = max(0, self.modelID.totalExpectedBytes - existingPartial) + 128 * 1024 * 1024
             if let avail = self.availableDiskBytes(), avail < needed {
                 DispatchQueue.main.async {
                     completion(.failure(FormulaModelError.insufficientDiskSpace(requiredBytes: needed, availableBytes: avail)))
@@ -293,7 +338,7 @@ public final class FormulaModelStore: NSObject {
             var usedSourceHost = source.displayName
 
             do {
-                for spec in FormulaModelSpec.allFiles {
+                for spec in self.modelID.allFiles {
                     try self.checkInterrupt()
                     let candidates = FormulaModelSpec.candidateURLs(for: spec, source: source)
                     let partURL = self.downloadsDirectoryURL.appendingPathComponent("\(spec.fileName).part")
@@ -306,7 +351,9 @@ public final class FormulaModelStore: NSObject {
                     for url in candidates {
                         try self.checkInterrupt()
                         usedSourceHost = url.host ?? source.displayName
-                        let phase: FormulaDownloadProgress.Phase = spec.isTokenizer ? .downloadingTokenizer : .downloadingModel
+                        let phase: FormulaDownloadProgress.Phase = spec.isTokenizer
+                            ? .downloadingTokenizer
+                            : (spec.isDecoder ? .downloadingDecoder : .downloadingModel)
                         DispatchQueue.main.async {
                             progress(FormulaDownloadProgress(
                                 phase: phase,
@@ -408,22 +455,29 @@ public final class FormulaModelStore: NSObject {
                 DispatchQueue.main.async {
                     progress(FormulaDownloadProgress(
                         phase: .installing,
-                        fileName: FormulaModelSpec.modelID,
-                        bytesCompleted: FormulaModelSpec.totalExpectedBytes,
-                        bytesTotal: FormulaModelSpec.totalExpectedBytes,
+                        fileName: self.modelID.rawValue,
+                        bytesCompleted: self.modelID.totalExpectedBytes,
+                        bytesTotal: self.modelID.totalExpectedBytes,
                         bytesPerSecond: 0,
                         sourceHost: usedSourceHost
                     ))
                 }
 
-                let onnxInfo = verifiedDigests[FormulaModelSpec.onnxFile.fileName]!
-                let tokInfo = verifiedDigests[FormulaModelSpec.configFile.fileName]!
+                let onnxSpec = self.modelID.onnxFile
+                let decSpec = self.modelID.decoderFile
+                let tokSpec = self.modelID.tokenizerFile
+                let onnxInfo = verifiedDigests[onnxSpec.fileName]!
+                let decInfo = decSpec.flatMap { verifiedDigests[$0.fileName] }
+                let tokInfo = verifiedDigests[tokSpec.fileName]!
                 let metadata = FormulaModelMetadata(
-                    modelID: FormulaModelSpec.modelID,
-                    onnxFileName: FormulaModelSpec.onnxFile.fileName,
+                    modelID: self.modelID.rawValue,
+                    onnxFileName: onnxSpec.fileName,
                     onnxSizeBytes: onnxInfo.size,
                     onnxSHA256: onnxInfo.sha,
-                    tokenizerFileName: FormulaModelSpec.configFile.fileName,
+                    decoderFileName: decSpec?.fileName,
+                    decoderSizeBytes: decInfo?.size,
+                    decoderSHA256: decInfo?.sha,
+                    tokenizerFileName: tokSpec.fileName,
                     tokenizerSizeBytes: tokInfo.size,
                     tokenizerSHA256: tokInfo.sha,
                     sourceLabel: usedSourceHost,
@@ -498,48 +552,67 @@ public final class FormulaModelStore: NSObject {
                 return
             }
 
+            let onnxSpec = self.modelID.onnxFile
+            let decSpec = self.modelID.decoderFile
+            let tokSpec = self.modelID.tokenizerFile
+
             guard let onnxSource = Self.locateFile(
                 in: folderURL,
                 candidates: [
-                    FormulaModelSpec.onnxFile.fileName,
-                    FormulaModelSpec.onnxFile.repoRelativePath
+                    onnxSpec.fileName,
+                    onnxSpec.repoRelativePath
                 ]
             ) else {
                 DispatchQueue.main.async {
-                    completion(.failure(FormulaModelError.missingFilesInFolder("未找到 \(FormulaModelSpec.onnxFile.fileName)")))
+                    completion(.failure(FormulaModelError.missingFilesInFolder("未找到 \(onnxSpec.fileName)")))
                 }
                 return
             }
 
-            guard let tokSource = Self.locateFile(
-                in: folderURL,
-                candidates: [
-                    FormulaModelSpec.configFile.fileName,
-                    FormulaModelSpec.configFile.repoRelativePath,
+            let decSource: URL?
+            if let decSpec = decSpec {
+                guard let foundDec = Self.locateFile(
+                    in: folderURL,
+                    candidates: [decSpec.fileName, decSpec.repoRelativePath]
+                ) else {
+                    DispatchQueue.main.async {
+                        completion(.failure(FormulaModelError.missingFilesInFolder("未找到 \(decSpec.fileName)")))
+                    }
+                    return
+                }
+                decSource = foundDec
+            } else {
+                decSource = nil
+            }
+
+            var tokCandidates = [tokSpec.fileName, tokSpec.repoRelativePath, "tokenizer.json"]
+            if self.modelID == .ppFormulaNetPlusM {
+                tokCandidates.append(contentsOf: [
                     "inference.yml",
                     "MFR/pp_formulanet_plus_m/inference.yml",
-                    "tokenizer.json",
                     "MFR/pp_formulanet_plus_m/tokenizer.json"
-                ]
-            ) else {
+                ])
+            }
+            guard let tokSource = Self.locateFile(in: folderURL, candidates: tokCandidates) else {
                 DispatchQueue.main.async {
                     completion(.failure(FormulaModelError.missingFilesInFolder(
-                        "未找到 \(FormulaModelSpec.configFile.fileName)（或 inference.yml / tokenizer.json）"
+                        "未找到 \(tokSpec.fileName)（或 tokenizer.json）"
                     )))
                 }
                 return
             }
 
             let onnxSize = Self.fileSize(at: onnxSource) ?? 0
+            let decSize = decSource.flatMap { Self.fileSize(at: $0) } ?? 0
             let tokSize = Self.fileSize(at: tokSource) ?? 0
-            guard onnxSize > 1024 * 1024, tokSize > 1024 else {
+            guard onnxSize > 1024 * 1024, (decSpec == nil || decSize > 1024 * 1024), tokSize > 1024 else {
                 DispatchQueue.main.async {
                     completion(.failure(FormulaModelError.missingFilesInFolder("所选文件过小，可能不完整。")))
                 }
                 return
             }
 
-            let needed = onnxSize + tokSize + 64 * 1024 * 1024
+            let needed = onnxSize + decSize + tokSize + 64 * 1024 * 1024
             if let avail = self.availableDiskBytes(), avail < needed {
                 DispatchQueue.main.async {
                     completion(.failure(FormulaModelError.insufficientDiskSpace(requiredBytes: needed, availableBytes: avail)))
@@ -552,22 +625,38 @@ public final class FormulaModelStore: NSObject {
                 try self.fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
                 Self.excludeFromBackup(stagingDir)
 
-                let stagedONNX = stagingDir.appendingPathComponent(FormulaModelSpec.onnxFile.fileName)
+                let stagedONNX = stagingDir.appendingPathComponent(onnxSpec.fileName)
                 let stagedTokName = tokSource.pathExtension.lowercased() == "json"
                     ? "tokenizer.json"
-                    : FormulaModelSpec.configFile.fileName
+                    : tokSpec.fileName
                 let stagedTok = stagingDir.appendingPathComponent(stagedTokName)
 
                 let onnxCopy = try Self.copyWithStreamingSHA256(from: onnxSource, to: stagedONNX) { done, total in
                     DispatchQueue.main.async {
                         progress(FormulaDownloadProgress(
                             phase: .importing,
-                            fileName: FormulaModelSpec.onnxFile.fileName,
+                            fileName: onnxSpec.fileName,
                             bytesCompleted: done,
                             bytesTotal: total,
                             bytesPerSecond: 0,
                             sourceHost: folderURL.lastPathComponent
                         ))
+                    }
+                }
+                var decCopyResult: (sha256Hex: String, byteCount: Int64)?
+                if let decSpec = decSpec, let decSource = decSource {
+                    let stagedDec = stagingDir.appendingPathComponent(decSpec.fileName)
+                    decCopyResult = try Self.copyWithStreamingSHA256(from: decSource, to: stagedDec) { done, total in
+                        DispatchQueue.main.async {
+                            progress(FormulaDownloadProgress(
+                                phase: .importing,
+                                fileName: decSpec.fileName,
+                                bytesCompleted: done,
+                                bytesTotal: total,
+                                bytesPerSecond: 0,
+                                sourceHost: folderURL.lastPathComponent
+                            ))
+                        }
                     }
                 }
                 let tokCopy = try Self.copyWithStreamingSHA256(from: tokSource, to: stagedTok) { done, total in
@@ -586,14 +675,24 @@ public final class FormulaModelStore: NSObject {
                 // Validate tokenizer parses cleanly before committing.
                 _ = try UniMERNetTokenizer.load(from: stagedTok)
 
-                let officialVerified = (onnxCopy.sha256Hex == FormulaModelSpec.onnxFile.expectedSHA256)
-                    && (tokCopy.sha256Hex == FormulaModelSpec.configFile.expectedSHA256)
+                let decOK: Bool
+                if let decSpec = decSpec {
+                    decOK = (decCopyResult?.sha256Hex == decSpec.expectedSHA256)
+                } else {
+                    decOK = true
+                }
+                let officialVerified = (onnxCopy.sha256Hex == onnxSpec.expectedSHA256)
+                    && decOK
+                    && (tokCopy.sha256Hex == tokSpec.expectedSHA256)
 
                 let metadata = FormulaModelMetadata(
-                    modelID: FormulaModelSpec.modelID,
-                    onnxFileName: FormulaModelSpec.onnxFile.fileName,
+                    modelID: self.modelID.rawValue,
+                    onnxFileName: onnxSpec.fileName,
                     onnxSizeBytes: onnxCopy.byteCount,
                     onnxSHA256: onnxCopy.sha256Hex,
+                    decoderFileName: decSpec?.fileName,
+                    decoderSizeBytes: decCopyResult?.byteCount,
+                    decoderSHA256: decCopyResult?.sha256Hex,
                     tokenizerFileName: stagedTokName,
                     tokenizerSizeBytes: tokCopy.byteCount,
                     tokenizerSHA256: tokCopy.sha256Hex,

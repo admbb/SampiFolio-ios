@@ -152,6 +152,7 @@ targets:
       - target: SFMath
       - target: SFUIKitDesign
       - sdk: UIKit.framework
+      - sdk: WebKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.calculator

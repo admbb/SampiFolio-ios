@@ -62,6 +62,13 @@ public final class SparseTilePool {
         device.makeTexture(descriptor: descriptor)
     }
 
+    /// Current count of allocated 512×512 Metal tile textures (for Performance HUD).
+    public var allocatedSlotCount: Int {
+        var count = 0
+        for tex in textures where tex != nil { count += 1 }
+        return count
+    }
+
     /// Truly frees all standalone overflow textures (`hotHeapSlots..<capacity`) plus references past `keepCount`.
     public func releaseMemoryUnderPressure(keepCount: Int) {
         let keep = max(16, min(keepCount, hotHeapSlots))

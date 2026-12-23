@@ -25,6 +25,7 @@ public final class FrameCompositor {
     public var paperDensityScale: Float = 1.0
     public var paperOpacity: Float = 1.0
     public var canvasMode: UInt32 = 0 // 0 = A4_PAGED, 1 = INFINITE
+    public var hoverBrush: SFBrushState = SFBrushState()
 
     public init?(context: MetalContext, tileCapacity: Int = 256) {
         guard let buffers = UnifiedBufferPool(device: context.device) else {
@@ -220,15 +221,16 @@ public final class FrameCompositor {
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
-        // 3. Formula cards rendered in the exact same Metal frame
+        // 3. Formula cards rendered in the exact same Metal frame (aspect-fit to avoid stretching/clipping)
         let effScale = cameraScale * contentScale
         let viewport = CGRect(x: CGFloat(minX), y: CGFloat(minY),
                               width: CGFloat(maxX - minX), height: CGFloat(maxY - minY))
         for item in formulas where item.worldRect.intersects(viewport) {
-            guard let tex = formulaBridge.texture(for: item, effectiveScale: effScale, onReady: onAsyncTileReady) else { continue }
+            guard let entry = formulaBridge.textureEntry(for: item, effectiveScale: effScale, onReady: onAsyncTileReady) else { continue }
+            let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
             var q = SFGpuDrawQuad(
-                world_rect: sf_float4_t(x: Float(item.worldRect.origin.x), y: Float(item.worldRect.origin.y),
-                                        z: Float(item.worldRect.width), w: Float(item.worldRect.height)),
+                world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
+                                        z: Float(drawRect.width), w: Float(drawRect.height)),
                 uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
                 tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
                 texture_id: 0,
@@ -237,7 +239,7 @@ public final class FrameCompositor {
                 _pad: 0
             )
             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
-            enc.setFragmentTexture(tex, index: 0)
+            enc.setFragmentTexture(entry.texture, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
@@ -249,18 +251,49 @@ public final class FrameCompositor {
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: Int(output.live_vertex_count))
         }
 
-        // 5. Apple Pencil Hover reticle overlay
+        // 5. Apple Pencil Hover preview (Apple Notes style: subtle ink-colored micro-dot, faint ring for eraser)
         if output.hover_visible != 0 {
-            enc.setRenderPipelineState(context.hoverReticlePipeline)
-            enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
-            var ov = SFOverlayUniform(
-                hover_world_pos: sf_float2_t(x: output.hover_x, y: output.hover_y),
-                hover_radius: 10.0 * invScale,
-                hover_altitude: output.hover_altitude,
-                color: sf_float4_t(x: 0.2, y: 0.45, z: 0.98, w: 0.85)
-            )
-            enc.setVertexBytes(&ov, length: MemoryLayout<SFOverlayUniform>.stride, index: 1)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            let tool = hoverBrush.tool
+            switch tool {
+            case .lasso, .text, .pointer, .hand:
+                break
+            case .eraser:
+                let radiusPt = max(5.0, min(32.0, CGFloat(hoverBrush.width) * 0.5 * cameraScale))
+                let isDark = theme.isDark
+                let ringColor = isDark
+                    ? sf_float4_t(x: 0.92, y: 0.93, z: 0.96, w: 0.44)
+                    : sf_float4_t(x: 0.18, y: 0.20, z: 0.24, w: 0.38)
+                enc.setRenderPipelineState(context.hoverReticlePipeline)
+                enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
+                var ov = SFOverlayUniform(
+                    hover_world_pos: sf_float2_t(x: output.hover_x, y: output.hover_y),
+                    hover_radius: Float(radiusPt) * invScale,
+                    hover_altitude: -1.0,
+                    color: ringColor
+                )
+                enc.setVertexBytes(&ov, length: MemoryLayout<SFOverlayUniform>.stride, index: 1)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            default:
+                let radiusPt = max(2.2, min(12.0, CGFloat(hoverBrush.width) * 0.5 * cameraScale))
+                let rgb = SFColorUtil.rgbaTuple(argb: hoverBrush.colorARGB)
+                let hoverAlpha: Float = {
+                    switch tool {
+                    case .highlighter: return 0.32
+                    case .laser: return 0.52
+                    default: return 0.45
+                    }
+                }()
+                enc.setRenderPipelineState(context.hoverReticlePipeline)
+                enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
+                var ov = SFOverlayUniform(
+                    hover_world_pos: sf_float2_t(x: output.hover_x, y: output.hover_y),
+                    hover_radius: Float(radiusPt) * invScale,
+                    hover_altitude: max(0.0, output.hover_altitude),
+                    color: sf_float4_t(x: rgb.0, y: rgb.1, z: rgb.2, w: hoverAlpha)
+                )
+                enc.setVertexBytes(&ov, length: MemoryLayout<SFOverlayUniform>.stride, index: 1)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
         }
 
         enc.endEncoding()
@@ -468,12 +501,13 @@ public final class FrameCompositor {
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
 
-            // 3. Formulas
+            // 3. Formulas (aspect-fit to preserve exact KaTeX proportions)
             for item in pageFormulas {
-                guard let tex = self.formulaBridge.texture(for: item, effectiveScale: renderScale, onReady: nil) else { continue }
+                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: renderScale, onReady: nil) else { continue }
+                let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
                 var q = SFGpuDrawQuad(
-                    world_rect: sf_float4_t(x: Float(item.worldRect.origin.x), y: Float(item.worldRect.origin.y),
-                                            z: Float(item.worldRect.width), w: Float(item.worldRect.height)),
+                    world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
+                                            z: Float(drawRect.width), w: Float(drawRect.height)),
                     uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
                     tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
                     texture_id: 0,
@@ -482,7 +516,7 @@ public final class FrameCompositor {
                     _pad: 0
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
-                enc.setFragmentTexture(tex, index: 0)
+                enc.setFragmentTexture(entry.texture, index: 0)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
 
@@ -583,5 +617,275 @@ public final class FrameCompositor {
         }
 
         waitForBake()
+    }
+
+    /// Renders an arbitrary world-space region cleanly onto a flat background (`.blank`, `paper_opacity = 0`)
+    /// with NO grid/ruled/dots lines, NO desk shadow, NO hover reticle, and NO UI selection chrome.
+    /// Ideal for math formula / handwriting OCR where paper grids and lasso borders destroy recognition accuracy.
+    public func renderOffscreenCleanRegionAsync(
+        engine: OpaquePointer,
+        pageIndex: UInt32,
+        worldRect: CGRect,
+        isDarkInkTheme: Bool = false,
+        pageFormulas: [SFFormulaItem] = [],
+        includePDF: Bool = true,
+        maxOutputDim: CGFloat = 1536,
+        maxWaitSec: TimeInterval = 2.0,
+        completion: @escaping (CGImage?) -> Void
+    ) {
+        assert(Thread.isMainThread, "renderOffscreenCleanRegionAsync must be called on the main thread")
+        let safeRect = worldRect.standardized
+        guard safeRect.width >= 4, safeRect.height >= 4 else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+
+        let longEdge = max(safeRect.width, safeRect.height)
+        let renderScale = max(0.5, min(2.5, maxOutputDim / longEdge))
+        let pxW = max(32, min(2048, Int((safeRect.width * renderScale).rounded())))
+        let pxH = max(32, min(2048, Int((safeRect.height * renderScale).rounded())))
+        let scaleX = Float(pxW) / Float(safeRect.width)
+        let scaleY = Float(pxH) / Float(safeRect.height)
+        let effectiveScale = min(scaleX, scaleY)
+        let deadline = Date().addingTimeInterval(maxWaitSec)
+
+        let req = SFFrameRequest(
+            viewport_w: Float(pxW),
+            viewport_h: Float(pxH),
+            camera_offset_x: Float(-safeRect.minX) * effectiveScale,
+            camera_offset_y: Float(-safeRect.minY) * effectiveScale,
+            camera_scale: effectiveScale,
+            content_scale: 1.0,
+            page_index: pageIndex,
+            timestamp_ns: UInt64(CACurrentMediaTime() * 1e9)
+        )
+
+        func finish(_ image: CGImage?) {
+            DispatchQueue.main.async {
+                completion(image)
+            }
+        }
+
+        func encodeAndBlit(targetLod: Int32) {
+            let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: pxW,
+                height: pxH,
+                mipmapped: false
+            )
+            texDesc.usage = [.renderTarget, .shaderRead]
+            texDesc.storageMode = .shared
+            guard let targetTex = self.context.device.makeTexture(descriptor: texDesc) else {
+                finish(nil)
+                return
+            }
+
+            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+                finish(nil)
+                return
+            }
+            let slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
+            self.frameIndex &+= 1
+            sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
+
+            guard let cmdBuffer = self.context.displayQueue.makeCommandBuffer() else {
+                self.frameSemaphore.signal()
+                finish(nil)
+                return
+            }
+
+            // Pure flat white (or pure black for chalk-on-dark themes, which OCR preprocessors auto-invert).
+            let bgVal: Float = isDarkInkTheme ? 0.0 : 1.0
+            let bgVec = sf_float4_t(x: bgVal, y: bgVal, z: bgVal, w: 1.0)
+            var cam = SFGpuCameraUniform(
+                viewport_size: sf_float2_t(x: Float(pxW), y: Float(pxH)),
+                offset: sf_float2_t(x: Float(-safeRect.minX) * effectiveScale, y: Float(-safeRect.minY) * effectiveScale),
+                scale: effectiveScale,
+                inv_scale: 1.0 / max(effectiveScale, 0.001),
+                content_scale: 1.0,
+                time_sec: Float(Double(CACurrentMediaTime())),
+                page_size: sf_float2_t(x: max(1190, Float(safeRect.maxX)), y: max(1684, Float(safeRect.maxY))),
+                desk_color: bgVec,
+                page_color: bgVec,
+                rule_color: bgVec,
+                paper_style: 0,      // BLANK — zero grid/ruled/dot lines
+                paper_density_scale: 1.0,
+                paper_opacity: 0.0,  // Zero pattern opacity
+                canvas_mode: 1,      // Infinite flat sheet — zero A4 border or drop shadow
+                _pad: sf_float2_t(x: 0, y: 0)
+            )
+
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = targetTex
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(bgVal), green: Double(bgVal), blue: Double(bgVal), alpha: 1.0)
+            pass.colorAttachments[0].storeAction = .store
+
+            guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                self.frameSemaphore.signal()
+                finish(nil)
+                return
+            }
+
+            // 1. Pure flat backdrop (no grid, no shadow, no tint)
+            enc.setRenderPipelineState(self.context.paperBackdropPipeline)
+            enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
+            enc.setFragmentBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
+            // 2. Optional PDF background tiles intersecting safeRect
+            enc.setRenderPipelineState(self.context.tileQuadPipeline)
+            enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
+            enc.setFragmentSamplerState(self.context.linearSampler, index: 0)
+
+            if includePDF && self.hasPDF {
+                let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
+                let tx0 = max(0, Int(floor(safeRect.minX / ext)))
+                let ty0 = max(0, Int(floor(safeRect.minY / ext)))
+                let tx1 = max(tx0, Int(floor(safeRect.maxX / ext)))
+                let ty1 = max(ty0, min(Int(floor(safeRect.maxY / ext)), ty0 + 8))
+                for ty in ty0...ty1 {
+                    for tx in tx0...min(tx1, tx0 + 8) {
+                        if let pdfTex = self.pdfRasterizer.requestTile(pageIndex: Int(pageIndex), lodLevel: 0, tileX: tx, tileY: ty, onReady: {}) {
+                            var q = SFGpuDrawQuad(
+                                world_rect: sf_float4_t(x: Float(CGFloat(tx) * ext), y: Float(CGFloat(ty) * ext), z: Float(ext), w: Float(ext)),
+                                uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                                tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
+                                texture_id: 0,
+                                kind: 0,
+                                opacity: 1.0,
+                                _pad: 0
+                            )
+                            enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
+                            enc.setFragmentTexture(pdfTex, index: 0)
+                            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                        }
+                    }
+                }
+            }
+
+            // 3. Baked static ink tiles intersecting safeRect
+            let tileCount = self.visibleTileScratch.withUnsafeMutableBufferPointer { buf in
+                sf_engine_collect_visible_tiles(
+                    engine, pageIndex, SF_LAYER_STATIC_INK,
+                    Float(safeRect.minX), Float(safeRect.minY),
+                    Float(safeRect.maxX), Float(safeRect.maxY),
+                    targetLod,
+                    buf.baseAddress, UInt32(buf.count)
+                )
+            }
+            for i in 0..<Int(tileCount) {
+                let td = self.visibleTileScratch[i]
+                guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
+                var q = SFGpuDrawQuad(
+                    world_rect: sf_float4_t(x: td.world_origin.0, y: td.world_origin.1, z: td.world_extent, w: td.world_extent),
+                    uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                    tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
+                    texture_id: td.slot_index,
+                    kind: 0,
+                    opacity: 1.0,
+                    _pad: 0
+                )
+                enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
+                enc.setFragmentTexture(tex, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+
+            // 4. Formula textures overlapping safeRect (aspect-fit)
+            for item in pageFormulas where item.worldRect.intersects(safeRect) {
+                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: nil) else { continue }
+                let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
+                var q = SFGpuDrawQuad(
+                    world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
+                                            z: Float(drawRect.width), w: Float(drawRect.height)),
+                    uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                    tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
+                    texture_id: 0,
+                    kind: 1,
+                    opacity: 1.0,
+                    _pad: 0
+                )
+                enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
+                enc.setFragmentTexture(entry.texture, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+
+            enc.endEncoding()
+
+            let bytesPerRow = ((pxW * 4 + 255) / 256) * 256
+            guard let readBuffer = self.context.device.makeBuffer(length: bytesPerRow * pxH, options: .storageModeShared),
+                  let blit = cmdBuffer.makeBlitCommandEncoder() else {
+                self.frameSemaphore.signal()
+                finish(nil)
+                return
+            }
+            blit.copy(from: targetTex, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                      sourceSize: MTLSize(width: pxW, height: pxH, depth: 1),
+                      to: readBuffer, destinationOffset: 0, destinationBytesPerRow: bytesPerRow,
+                      destinationBytesPerImage: bytesPerRow * pxH)
+            blit.endEncoding()
+
+            cmdBuffer.addCompletedHandler { [weak self] cb in
+                self?.frameSemaphore.signal()
+                guard cb.status == .completed else {
+                    finish(nil)
+                    return
+                }
+                let data = Data(bytes: readBuffer.contents(), count: bytesPerRow * pxH) as CFData
+                let cg = CGDataProvider(data: data).flatMap { provider in
+                    CGImage(
+                        width: pxW,
+                        height: pxH,
+                        bitsPerComponent: 8,
+                        bitsPerPixel: 32,
+                        bytesPerRow: bytesPerRow,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                        provider: provider,
+                        decode: nil,
+                        shouldInterpolate: false,
+                        intent: .defaultIntent
+                    )
+                }
+                finish(cg)
+            }
+            cmdBuffer.commit()
+        }
+
+        func waitForBake() {
+            let output = sf_engine_step_frame(engine, req)
+            if output.has_pending_bake != 0 && Date() < deadline {
+                var continued = false
+                let resume = {
+                    guard !continued else { return }
+                    continued = true
+                    waitForBake()
+                }
+                self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: 0) {
+                    DispatchQueue.main.async(execute: resume)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: resume)
+            } else {
+                encodeAndBlit(targetLod: output.target_lod)
+            }
+        }
+
+        waitForBake()
+    }
+
+    private static func aspectFitRect(naturalSize: CGSize, inside box: CGRect) -> CGRect {
+        guard naturalSize.width > 0, naturalSize.height > 0, box.width > 0, box.height > 0 else {
+            return box
+        }
+        let scale = min(box.width / naturalSize.width, box.height / naturalSize.height)
+        let w = naturalSize.width * scale
+        let h = naturalSize.height * scale
+        return CGRect(
+            x: box.midX - w * 0.5,
+            y: box.midY - h * 0.5,
+            width: w,
+            height: h
+        )
     }
 }

@@ -2,30 +2,115 @@ import Foundation
 import SFNetwork
 
 /// OCR recognition mode separating plain handwriting text (Apple Vision)
-/// from mathematical formula recognition (PP-FormulaNet_plus-M ONNX with Vision fallback).
+/// from mathematical formula recognition (on-device ONNX models with Vision fallback).
 public enum SFOCRMode: Int, Sendable {
     case formula = 0
     case text = 1
 }
 
-/// Verified descriptor for a single file belonging to `PP-FormulaNet_plus-M`.
+/// Supported on-demand local ONNX math formula recognition models (zero bundled weights).
+public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
+    case ppFormulaNetPlusM = "PP-FormulaNet_plus-M"
+    case pix2textMFR15 = "Pix2Text-MFR-1.5-Cache"
+
+    public var displayName: String {
+        switch self {
+        case .ppFormulaNetPlusM: return "PP-FormulaNet_plus-M"
+        case .pix2textMFR15: return "Pix2Text-MFR-1.5（KV Cache）"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .ppFormulaNetPlusM: return "PP-FormulaNet (~566 MB)"
+        case .pix2textMFR15: return "Pix2Text 1.5 (~114 MB)"
+        }
+    }
+
+    public var repositoryID: String {
+        switch self {
+        case .ppFormulaNetPlusM: return FormulaModelSpec.repositoryID
+        case .pix2textMFR15: return Pix2TextModelSpec.repositoryID
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .ppFormulaNetPlusM:
+            return "单图端到端 UniMERNet 架构，复杂多行公式与长式精度高，约 566 MB（支持 ModelScope 主源）。"
+        case .pix2textMFR15:
+            return "DeiT 编码器 + KV-Cache 解码器（FP32），体积仅约 114 MB，CPU 推理快（约 2.9× 加速），来源 Hugging Face。"
+        }
+    }
+
+    public var allFiles: [FormulaModelFileSpec] {
+        switch self {
+        case .ppFormulaNetPlusM: return FormulaModelSpec.allFiles
+        case .pix2textMFR15: return Pix2TextModelSpec.allFiles
+        }
+    }
+
+    public var totalExpectedBytes: Int64 {
+        allFiles.reduce(0) { $0 + $1.expectedSize }
+    }
+
+    public var onnxFile: FormulaModelFileSpec {
+        switch self {
+        case .ppFormulaNetPlusM: return FormulaModelSpec.onnxFile
+        case .pix2textMFR15: return Pix2TextModelSpec.encoderFile
+        }
+    }
+
+    public var decoderFile: FormulaModelFileSpec? {
+        switch self {
+        case .ppFormulaNetPlusM: return nil
+        case .pix2textMFR15: return Pix2TextModelSpec.decoderFile
+        }
+    }
+
+    public var tokenizerFile: FormulaModelFileSpec {
+        switch self {
+        case .ppFormulaNetPlusM: return FormulaModelSpec.configFile
+        case .pix2textMFR15: return Pix2TextModelSpec.tokenizerFile
+        }
+    }
+
+    public var hasModelScopeSource: Bool {
+        allFiles.allSatisfy { $0.modelScopeURL != nil }
+    }
+
+    public var defaultSource: FormulaModelSource {
+        hasModelScopeSource ? .modelScopeWithFallback : .huggingFace
+    }
+
+    public var tokenizerEOSID: Int64 {
+        switch self {
+        case .ppFormulaNetPlusM: return FormulaModelSpec.eosTokenID
+        case .pix2textMFR15: return Pix2TextModelSpec.eosTokenID
+        }
+    }
+}
+
+/// Verified descriptor for a single file belonging to a local formula recognition model.
 public struct FormulaModelFileSpec: Equatable, Sendable {
     public let fileName: String
     public let repoRelativePath: String
     public let expectedSize: Int64
     public let expectedSHA256: String
-    public let modelScopeURL: URL
+    public let modelScopeURL: URL?
     public let huggingFaceURL: URL
     public let isTokenizer: Bool
+    public let isDecoder: Bool
 
     public init(
         fileName: String,
         repoRelativePath: String,
         expectedSize: Int64,
         expectedSHA256: String,
-        modelScopeURL: URL,
+        modelScopeURL: URL?,
         huggingFaceURL: URL,
-        isTokenizer: Bool
+        isTokenizer: Bool,
+        isDecoder: Bool = false
     ) {
         self.fileName = fileName
         self.repoRelativePath = repoRelativePath
@@ -34,12 +119,13 @@ public struct FormulaModelFileSpec: Equatable, Sendable {
         self.modelScopeURL = modelScopeURL
         self.huggingFaceURL = huggingFaceURL
         self.isTokenizer = isTokenizer
+        self.isDecoder = isDecoder
     }
 }
 
-/// Download source selector for `PP-FormulaNet_plus-M`.
+/// Download source selector for local formula models.
 public enum FormulaModelSource: Equatable, Sendable {
-    /// ModelScope primary with automatic fallback to Hugging Face.
+    /// ModelScope primary with automatic fallback to Hugging Face (falls back to HF when ModelScope unavailable).
     case modelScopeWithFallback
     /// Hugging Face direct source.
     case huggingFace
@@ -120,7 +206,10 @@ public enum FormulaModelSpec {
     public static func candidateURLs(for file: FormulaModelFileSpec, source: FormulaModelSource) -> [URL] {
         switch source {
         case .modelScopeWithFallback:
-            return [file.modelScopeURL, file.huggingFaceURL]
+            if let ms = file.modelScopeURL {
+                return [ms, file.huggingFaceURL]
+            }
+            return [file.huggingFaceURL]
         case .huggingFace:
             return [file.huggingFaceURL]
         case .customMirror(let baseURL):
@@ -140,12 +229,82 @@ public enum FormulaModelSpec {
     }
 }
 
+/// Verified model specifications for `strangelab/pix2text-mfr-1.5-onnx-cache`
+/// (DeiT encoder + Optimum merged KV-cache TrOCR decoder, MIT license).
+public enum Pix2TextModelSpec {
+    public static let modelID = "Pix2Text-MFR-1.5-Cache"
+    public static let repositoryID = "strangelab/pix2text-mfr-1.5-onnx-cache"
+    public static let minimumONNXRuntimeVersion = "1.20.1"
+
+    // Encoder tensor contract (verified from config.json / preprocessor_config.json / encoder_model.onnx)
+    public static let encoderInputName = "pixel_values"
+    public static let encoderOutputName = "last_hidden_state"
+    public static let inputSize = 384
+    public static let inputShape: [NSNumber] = [1, 3, 384, 384]
+    public static let normalizationMean: Float = 0.5
+    public static let normalizationStd: Float = 0.5
+
+    // Decoder KV-cache contract (verified from config.json / generation_config.json / decoder_model_merged.onnx)
+    public static let decoderLayers = 6
+    public static let decoderAttentionHeads = 8
+    public static let decoderHeadDim = 32 // d_model (256) / heads (8)
+    public static let vocabSize = 1868
+    public static let padTokenID: Int64 = 0
+    public static let bosTokenID: Int64 = 1 // decoder_start_token_id
+    public static let eosTokenID: Int64 = 2
+    public static let unkTokenID: Int64 = 3
+    public static let maskTokenID: Int64 = 4
+    public static let maxNewTokens = 1024
+
+    public static let encoderFile = FormulaModelFileSpec(
+        fileName: "encoder_model.onnx",
+        repoRelativePath: "encoder_model.onnx",
+        expectedSize: 87_510_770,
+        expectedSHA256: "080a3f660f08bc9ebcacdd96e34be6b6400f8c7e62d7cd0dd8251badc37f610b",
+        modelScopeURL: nil,
+        huggingFaceURL: URL(string: "https://huggingface.co/strangelab/pix2text-mfr-1.5-onnx-cache/resolve/main/encoder_model.onnx")!,
+        isTokenizer: false,
+        isDecoder: false
+    )
+
+    public static let decoderFile = FormulaModelFileSpec(
+        fileName: "decoder_model_merged.onnx",
+        repoRelativePath: "decoder_model_merged.onnx",
+        expectedSize: 32_196_694,
+        expectedSHA256: "bdaca28c930e12a3d1149cac5327047fc3e63f32ea62c3cd88f578b74199662f",
+        modelScopeURL: nil,
+        huggingFaceURL: URL(string: "https://huggingface.co/strangelab/pix2text-mfr-1.5-onnx-cache/resolve/main/decoder_model_merged.onnx")!,
+        isTokenizer: false,
+        isDecoder: true
+    )
+
+    public static let tokenizerFile = FormulaModelFileSpec(
+        fileName: "tokenizer.json",
+        repoRelativePath: "tokenizer.json",
+        expectedSize: 113_168,
+        expectedSHA256: "4ffbeb2143e6a38324bb6111b7a8109530d38a076a8439aa5777535f0a32758a",
+        modelScopeURL: nil,
+        huggingFaceURL: URL(string: "https://huggingface.co/strangelab/pix2text-mfr-1.5-onnx-cache/resolve/main/tokenizer.json")!,
+        isTokenizer: true,
+        isDecoder: false
+    )
+
+    public static let allFiles: [FormulaModelFileSpec] = [encoderFile, decoderFile, tokenizerFile]
+
+    public static var totalExpectedBytes: Int64 {
+        allFiles.reduce(0) { $0 + $1.expectedSize }
+    }
+}
+
 /// Persisted metadata describing the currently installed model files.
 public struct FormulaModelMetadata: Codable, Equatable, Sendable {
     public let modelID: String
     public let onnxFileName: String
     public let onnxSizeBytes: Int64
     public let onnxSHA256: String
+    public let decoderFileName: String?
+    public let decoderSizeBytes: Int64?
+    public let decoderSHA256: String?
     public let tokenizerFileName: String
     public let tokenizerSizeBytes: Int64
     public let tokenizerSHA256: String
@@ -153,8 +312,38 @@ public struct FormulaModelMetadata: Codable, Equatable, Sendable {
     public let isOfficialDigestVerified: Bool
     public let installedAt: Date
 
+    public init(
+        modelID: String,
+        onnxFileName: String,
+        onnxSizeBytes: Int64,
+        onnxSHA256: String,
+        decoderFileName: String? = nil,
+        decoderSizeBytes: Int64? = nil,
+        decoderSHA256: String? = nil,
+        tokenizerFileName: String,
+        tokenizerSizeBytes: Int64,
+        tokenizerSHA256: String,
+        sourceLabel: String,
+        isOfficialDigestVerified: Bool,
+        installedAt: Date
+    ) {
+        self.modelID = modelID
+        self.onnxFileName = onnxFileName
+        self.onnxSizeBytes = onnxSizeBytes
+        self.onnxSHA256 = onnxSHA256
+        self.decoderFileName = decoderFileName
+        self.decoderSizeBytes = decoderSizeBytes
+        self.decoderSHA256 = decoderSHA256
+        self.tokenizerFileName = tokenizerFileName
+        self.tokenizerSizeBytes = tokenizerSizeBytes
+        self.tokenizerSHA256 = tokenizerSHA256
+        self.sourceLabel = sourceLabel
+        self.isOfficialDigestVerified = isOfficialDigestVerified
+        self.installedAt = installedAt
+    }
+
     public var totalSizeBytes: Int64 {
-        onnxSizeBytes + tokenizerSizeBytes
+        onnxSizeBytes + (decoderSizeBytes ?? 0) + tokenizerSizeBytes
     }
 }
 
@@ -162,6 +351,7 @@ public struct FormulaDownloadProgress: Equatable, Sendable {
     public enum Phase: String, Sendable {
         case preparing = "准备中"
         case downloadingModel = "下载模型"
+        case downloadingDecoder = "下载解码器"
         case downloadingTokenizer = "下载词表"
         case verifying = "校验 SHA-256"
         case installing = "原子安装"

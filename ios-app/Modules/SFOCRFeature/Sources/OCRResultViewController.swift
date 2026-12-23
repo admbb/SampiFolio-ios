@@ -59,6 +59,8 @@ public final class OCRResultViewController: UIViewController {
         }, for: .valueChanged)
 
         let preview = UIImageView(image: sourceImage)
+        preview.isAccessibilityElement = true
+        preview.accessibilityLabel = "待识别的图片"
         preview.contentMode = .scaleAspectFit
         preview.backgroundColor = SFDesignTokens.surfaceElevated
         preview.layer.cornerRadius = SFDesignTokens.cornerCard
@@ -76,25 +78,28 @@ public final class OCRResultViewController: UIViewController {
         fallbackBanner.layer.borderColor = SFDesignTokens.accentAmber.withAlphaComponent(0.35).cgColor
         fallbackBanner.isHidden = true
 
-        fallbackLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        fallbackLabel.font = .preferredFont(forTextStyle: .footnote)
+        fallbackLabel.adjustsFontForContentSizeCategory = true
         fallbackLabel.textColor = .label
         fallbackLabel.numberOfLines = 0
 
         let getModelBtn = UIButton(type: .system)
         getModelBtn.setTitle("获取模型", for: .normal)
-        getModelBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        getModelBtn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+        getModelBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         getModelBtn.setTitleColor(.white, for: .normal)
         getModelBtn.backgroundColor = SFDesignTokens.accentAmber
         getModelBtn.layer.cornerRadius = 8
         getModelBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        getModelBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         getModelBtn.setContentHuggingPriority(.required, for: .horizontal)
         getModelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         getModelBtn.addAction(UIAction { [weak self] _ in
             self?.openModelManager()
         }, for: .touchUpInside)
 
-        let bannerRow = UIStackView(arrangedSubviews: [fallbackLabel, getModelBtn])
-        bannerRow.alignment = .center
+        let bannerRow = SFAdaptiveActionStack(arrangedSubviews: [fallbackLabel, getModelBtn])
+        bannerRow.minimumHorizontalWidth = 300
         bannerRow.spacing = 10
         bannerRow.translatesAutoresizingMaskIntoConstraints = false
         fallbackBanner.addSubview(bannerRow)
@@ -107,10 +112,13 @@ public final class OCRResultViewController: UIViewController {
 
         statusLabel.text = "正在本地识别…"
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
 
-        textView.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        textView.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
+        textView.adjustsFontForContentSizeCategory = true
+        textView.accessibilityLabel = "识别结果，可编辑"
         textView.layer.cornerRadius = SFDesignTokens.cornerCard
         textView.layer.cornerCurve = .continuous
         textView.layer.borderWidth = 0.6
@@ -128,9 +136,9 @@ public final class OCRResultViewController: UIViewController {
         let btnRow1 = SFAdaptiveActionStack(arrangedSubviews: [
             makeBtn("插入公式", color: SFDesignTokens.accentBlue) { [weak self] in
                 guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let t = SFLatexSanitizer.sanitize(self.textView.text ?? "")
                 guard !t.isEmpty else { return }
-                self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 200, width: 420, height: 72), latex: t))
+                self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 200, width: 420, height: 84), latex: t))
                 self.dismiss(animated: true)
             },
             makeBtn("插入文本卡", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
@@ -217,8 +225,9 @@ public final class OCRResultViewController: UIViewController {
         recognitionGeneration &+= 1
         let gen = recognitionGeneration
         fallbackBanner.isHidden = true
+        let activeName = service.resolvedInstalledModel()?.displayName ?? service.selectedModel.displayName
         statusLabel.text = mode == .formula
-            ? "正在使用 PP-FormulaNet_plus-M 本地识别公式…"
+            ? "正在使用 \(activeName) 本地识别公式…"
             : "正在使用 Apple Vision 识别文字…"
 
         service.recognize(cgImage: cg, mode: mode) { [weak self] outcome in
@@ -229,6 +238,11 @@ public final class OCRResultViewController: UIViewController {
                 self.textView.text = latex
                 let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
                 self.statusLabel.text = "PP-FormulaNet_plus-M 识别完成（\(secs) · 可编辑后再插入）"
+            case .pix2textMFR(let latex, let elapsedMs):
+                self.fallbackBanner.isHidden = true
+                self.textView.text = latex
+                let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
+                self.statusLabel.text = "Pix2Text-MFR-1.5（KV Cache）识别完成（\(secs) · 可编辑后再插入）"
             case .visionFallback(let text, let reason):
                 self.textView.text = text
                 self.fallbackLabel.text = reason.userHint

@@ -7,12 +7,17 @@ import SFUIKitDesign
 public final class FormulaModelManagerViewController: UIViewController, UIDocumentPickerDelegate {
     private static let customMirrorDefaultsKey = "sf.ocr.ppformulanet.customMirrorURL"
 
-    private let store: FormulaModelStore
     private let service: FormulaRecognitionService
+    private var selectedModelID: FormulaModelID
+
+    private var store: FormulaModelStore { service.store(for: selectedModelID) }
 
     public var onModelChanged: (() -> Void)?
 
+    private let modelControl = UISegmentedControl(items: FormulaModelID.allCases.map(\.shortName))
+    private let modelSummaryLabel = UILabel()
     private let statusBadge = UILabel()
+    private let statusTitleLabel = UILabel()
     private let statusDetailLabel = UILabel()
     private let digestLabel = UILabel()
     private let progressCard = UIView()
@@ -29,6 +34,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private let verifyBtn = UIButton(type: .system)
     private let releaseBtn = UIButton(type: .system)
     private let deleteBtn = UIButton(type: .system)
+    private let specLabel = UILabel()
 
     private var lastDownloadSource: FormulaModelSource = .modelScopeWithFallback
 
@@ -36,8 +42,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         store: FormulaModelStore = .shared,
         service: FormulaRecognitionService = .shared
     ) {
-        self.store = store
         self.service = service
+        self.selectedModelID = service.selectedModel
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -58,22 +64,50 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         scroll.addSubview(stack)
         view.addSubview(scroll)
 
+        // 0. Model Selector Card
+        let selectorCard = makeCard()
+        let selHeading = makeSectionLabel("选择本地公式识别模型（零内置权重）")
+        if let idx = FormulaModelID.allCases.firstIndex(of: selectedModelID) {
+            modelControl.selectedSegmentIndex = idx
+        }
+        modelControl.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let idx = self.modelControl.selectedSegmentIndex
+            guard FormulaModelID.allCases.indices.contains(idx) else { return }
+            let next = FormulaModelID.allCases[idx]
+            self.selectedModelID = next
+            self.service.selectedModel = next
+            self.lastDownloadSource = next.defaultSource
+            self.onModelChanged?()
+            self.refreshUI()
+        }, for: .valueChanged)
+        modelSummaryLabel.font = .preferredFont(forTextStyle: .footnote)
+        modelSummaryLabel.adjustsFontForContentSizeCategory = true
+        modelSummaryLabel.textColor = .secondaryLabel
+        modelSummaryLabel.numberOfLines = 0
+        let selStack = UIStackView(arrangedSubviews: [selHeading, modelControl, modelSummaryLabel])
+        selStack.axis = .vertical
+        selStack.spacing = 8
+        selStack.translatesAutoresizingMaskIntoConstraints = false
+        selectorCard.addSubview(selStack)
+        pin(selStack, to: selectorCard, inset: 14)
+        stack.addArrangedSubview(selectorCard)
+
         // 1. Status Card
         let statusCard = makeCard()
         let statusTitleRow = UIStackView()
         statusTitleRow.alignment = .center
         statusTitleRow.spacing = 10
         let icon = SFDesignTokens.makeIconBadge(symbol: "cpu", tint: SFDesignTokens.accentBlue, size: 36)
-        let titleLbl = UILabel()
-        titleLbl.text = FormulaModelSpec.modelID
-        titleLbl.font = .systemFont(ofSize: 16, weight: .bold)
+        statusTitleLabel.text = selectedModelID.displayName
+        statusTitleLabel.font = .systemFont(ofSize: 16, weight: .bold)
         statusBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
         statusBadge.textAlignment = .center
         statusBadge.layer.cornerRadius = 10
         statusBadge.layer.masksToBounds = true
         statusBadge.setContentHuggingPriority(.required, for: .horizontal)
         statusTitleRow.addArrangedSubview(icon)
-        statusTitleRow.addArrangedSubview(titleLbl)
+        statusTitleRow.addArrangedSubview(statusTitleLabel)
         statusTitleRow.addArrangedSubview(UIView())
         statusTitleRow.addArrangedSubview(statusBadge)
 
@@ -180,21 +214,9 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
         // 5. Verified Model Specs Footer
         let specCard = makeCard()
-        let specLabel = UILabel()
         specLabel.numberOfLines = 0
         specLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         specLabel.textColor = .secondaryLabel
-        specLabel.text = """
-        仓库：\(FormulaModelSpec.repositoryID)
-        模型：\(FormulaModelSpec.onnxFile.repoRelativePath)
-        词表：\(FormulaModelSpec.configFile.repoRelativePath)
-        输入：\(FormulaModelSpec.inputTensorName) FLOAT [batch, 1, 384, 384]
-        输出：\(FormulaModelSpec.outputTensorName) INT64 [batch, length]
-        ORT ：v\(PPFormulaNetEngine.runtimeVersion)（最低要求 \(FormulaModelSpec.minimumONNXRuntimeVersion)）
-        存储：Application Support/SampiFolioModels（排除 iCloud 备份）
-        模型 SHA-256：\(FormulaModelSpec.onnxFile.expectedSHA256.prefix(24))…
-        词表 SHA-256：\(FormulaModelSpec.configFile.expectedSHA256.prefix(24))…
-        """
         specLabel.translatesAutoresizingMaskIntoConstraints = false
         specCard.addSubview(specLabel)
         pin(specLabel, to: specCard, inset: 14)
@@ -376,6 +398,50 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func refreshUI() {
+        let model = selectedModelID
+        statusTitleLabel.text = model.displayName
+        modelSummaryLabel.text = model.summary
+        modelScopeBtn.isHidden = !model.hasModelScopeSource
+        if model.hasModelScopeSource {
+            modelScopeBtn.setTitle("从 ModelScope 主源下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
+            huggingFaceBtn.setTitle("从 Hugging Face 备源下载", for: .normal)
+            huggingFaceBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.14)
+            huggingFaceBtn.setTitleColor(SFDesignTokens.accentIndigo, for: .normal)
+        } else {
+            huggingFaceBtn.setTitle("从 Hugging Face 下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
+            huggingFaceBtn.backgroundColor = SFDesignTokens.accentBlue
+            huggingFaceBtn.setTitleColor(.white, for: .normal)
+        }
+
+        switch model {
+        case .ppFormulaNetPlusM:
+            specLabel.text = """
+            仓库：\(FormulaModelSpec.repositoryID)
+            模型：\(FormulaModelSpec.onnxFile.repoRelativePath)
+            词表：\(FormulaModelSpec.configFile.repoRelativePath)
+            输入：\(FormulaModelSpec.inputTensorName) FLOAT [batch, 1, 384, 384]
+            输出：\(FormulaModelSpec.outputTensorName) INT64 [batch, length]
+            ORT ：v\(PPFormulaNetEngine.runtimeVersion)（最低要求 \(FormulaModelSpec.minimumONNXRuntimeVersion)）
+            存储：Application Support/SampiFolioModels/\(model.rawValue)（排除 iCloud 备份）
+            模型 SHA-256：\(FormulaModelSpec.onnxFile.expectedSHA256.prefix(24))…
+            词表 SHA-256：\(FormulaModelSpec.configFile.expectedSHA256.prefix(24))…
+            """
+        case .pix2textMFR15:
+            specLabel.text = """
+            仓库：\(Pix2TextModelSpec.repositoryID)
+            编码器：\(Pix2TextModelSpec.encoderFile.fileName)（\(Self.formatBytes(Pix2TextModelSpec.encoderFile.expectedSize))）
+            解码器：\(Pix2TextModelSpec.decoderFile.fileName)（\(Self.formatBytes(Pix2TextModelSpec.decoderFile.expectedSize))）
+            词表：\(Pix2TextModelSpec.tokenizerFile.fileName)（\(Self.formatBytes(Pix2TextModelSpec.tokenizerFile.expectedSize))）
+            输入：\(Pix2TextModelSpec.encoderInputName) FLOAT [1, 3, 384, 384]
+            解码：6 层 KV-Cache（use_cache_branch BOOL [1]，EOS=2）
+            ORT ：v\(PPFormulaNetEngine.runtimeVersion)（最低要求 \(Pix2TextModelSpec.minimumONNXRuntimeVersion)）
+            存储：Application Support/SampiFolioModels/\(model.rawValue)（排除 iCloud 备份）
+            编码 SHA-256：\(Pix2TextModelSpec.encoderFile.expectedSHA256.prefix(24))…
+            解码 SHA-256：\(Pix2TextModelSpec.decoderFile.expectedSHA256.prefix(24))…
+            词表 SHA-256：\(Pix2TextModelSpec.tokenizerFile.expectedSHA256.prefix(24))…
+            """
+        }
+
         let partial = store.partialDownloadedBytes()
         if let meta = store.readMetadata(), store.hasInstalledFiles {
             if meta.isOfficialDigestVerified {
@@ -388,8 +454,9 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
                 statusBadge.textColor = SFDesignTokens.accentAmber
             }
             let dateStr = ISO8601DateFormatter().string(from: meta.installedAt).prefix(10)
-            statusDetailLabel.text = "来源：\(meta.sourceLabel) · 大小：\(Self.formatBytes(meta.totalSizeBytes)) · 安装日期：\(dateStr)\n未打入 .ipa，已排除 iCloud 备份。"
-            digestLabel.text = "ONNX SHA-256: \(meta.onnxSHA256.prefix(20))…\n词表: \(meta.tokenizerFileName) (\(meta.tokenizerSHA256.prefix(12))…)"
+            statusDetailLabel.text = "来源：\(meta.sourceLabel) · 大小：\(Self.formatBytes(meta.totalSizeBytes)) · 安装日期：\(dateStr)\n当前已设为首选公式识别模型（未打入 .ipa，已排除 iCloud 备份）。"
+            let decLine = meta.decoderSHA256.map { "\nDecoder SHA-256: \($0.prefix(20))…" } ?? ""
+            digestLabel.text = "ONNX SHA-256: \(meta.onnxSHA256.prefix(20))…\(decLine)\n词表: \(meta.tokenizerFileName) (\(meta.tokenizerSHA256.prefix(12))…)"
             verifyBtn.isEnabled = true
             releaseBtn.isEnabled = true
             deleteBtn.isEnabled = true
@@ -397,8 +464,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             statusBadge.text = "  可续传  "
             statusBadge.backgroundColor = SFDesignTokens.accentAmber.withAlphaComponent(0.16)
             statusBadge.textColor = SFDesignTokens.accentAmber
-            statusDetailLabel.text = "已缓存未完成分片 \(Self.formatBytes(partial)) / 约 \(Self.formatBytes(FormulaModelSpec.totalExpectedBytes))。点击下载将自动断点续传。"
-            digestLabel.text = "当前识别将自动降级为 Apple Vision。"
+            statusDetailLabel.text = "已缓存未完成分片 \(Self.formatBytes(partial)) / 约 \(Self.formatBytes(model.totalExpectedBytes))。点击下载将自动断点续传。"
+            digestLabel.text = "当前识别将自动使用已安装的另一模型或降级回 Apple Vision。"
             verifyBtn.isEnabled = false
             releaseBtn.isEnabled = false
             deleteBtn.isEnabled = true
@@ -406,8 +473,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             statusBadge.text = "  未安装  "
             statusBadge.backgroundColor = UIColor.secondarySystemFill
             statusBadge.textColor = .secondaryLabel
-            statusDetailLabel.text = "未安装本地数学公式模型。零内置权重，可从 ModelScope / Hugging Face 按需下载，或从本地文件夹导入。"
-            digestLabel.text = "当前识别将自动降级为 Apple Vision。"
+            statusDetailLabel.text = "未安装 \(model.displayName)。零内置权重，可按需下载或从本地文件夹导入。"
+            digestLabel.text = "当前识别将自动使用已安装的另一模型或降级回 Apple Vision。"
             verifyBtn.isEnabled = false
             releaseBtn.isEnabled = false
             deleteBtn.isEnabled = false
@@ -415,6 +482,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func setDownloadButtonsEnabled(_ enabled: Bool) {
+        modelControl.isEnabled = enabled
         modelScopeBtn.isEnabled = enabled
         huggingFaceBtn.isEnabled = enabled
         customDownloadBtn.isEnabled = enabled

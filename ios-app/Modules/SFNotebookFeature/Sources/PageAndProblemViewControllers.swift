@@ -129,6 +129,9 @@ public final class PageManagerSheetViewController: UIViewController {
             let mark = bookmarkedPages.contains(idx) ? " ★" : ""
             let cur = idx == currentPageIndex ? "（当前）" : ""
             selectBtn.setTitle("第 \(idx + 1) 页\(mark) \(cur)", for: .normal)
+            selectBtn.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            selectBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+            selectBtn.titleLabel?.numberOfLines = 0
             selectBtn.contentHorizontalAlignment = .leading
             selectBtn.backgroundColor = idx == currentPageIndex ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .secondarySystemGroupedBackground
             selectBtn.layer.cornerRadius = 10
@@ -155,35 +158,39 @@ public final class PageManagerSheetViewController: UIViewController {
                 self.reloadPages()
             }, for: .touchUpInside)
 
-            let dupBtn = UIButton(type: .system)
-            dupBtn.setImage(UIImage(systemName: "plus.square.on.square"), for: .normal)
-            dupBtn.accessibilityLabel = "复制第 \(idx + 1) 页"
-            dupBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            dupBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            dupBtn.addAction(UIAction { [weak self] _ in
+            var pageActions: [UIMenuElement] = [UIAction(title: "复制页面", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                 self?.onDuplicatePage?(idx)
                 self?.dismiss(animated: true)
-            }, for: .touchUpInside)
+            }]
+            if pageCount > 1 {
+                pageActions.append(UIAction(title: "删除页面", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                    self?.confirmDeletePage(at: idx)
+                })
+            }
+            let menuButton = UIButton(type: .system)
+            menuButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+            menuButton.accessibilityLabel = "第 \(idx + 1) 页，更多操作"
+            menuButton.showsMenuAsPrimaryAction = true
+            menuButton.menu = UIMenu(children: pageActions)
+            menuButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            menuButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
             row.addArrangedSubview(selectBtn)
             row.addArrangedSubview(starBtn)
-            row.addArrangedSubview(dupBtn)
-
-            if pageCount > 1 {
-                let delBtn = UIButton(type: .system)
-                delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
-                delBtn.tintColor = .systemRed
-                delBtn.accessibilityLabel = "删除第 \(idx + 1) 页"
-                delBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-                delBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-                delBtn.addAction(UIAction { [weak self] _ in
-                    self?.onDeletePage?(idx)
-                    self?.dismiss(animated: true)
-                }, for: .touchUpInside)
-                row.addArrangedSubview(delBtn)
-            }
+            row.addArrangedSubview(menuButton)
             listStack.addArrangedSubview(row)
         }
+    }
+
+    private func confirmDeletePage(at index: Int) {
+        let alert = UIAlertController(title: "删除第 \(index + 1) 页？", message: "此页面及其内容将被删除。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.onDeletePage?(index)
+            self.dismiss(animated: true)
+        })
+        present(alert, animated: true)
     }
 
     private func promptJumpToPage() {

@@ -10,6 +10,7 @@ struct HoverVaryings {
     float4 position [[position]];
     float2 local;
     float4 color;
+    float mode; // < 0: eraser ring, >= 0: ink micro-dot
 };
 
 vertex HoverVaryings hover_reticle_vs(
@@ -18,8 +19,8 @@ vertex HoverVaryings hover_reticle_vs(
     uint vid [[vertex_id]]
 ) {
     float2 corner = float2((vid & 2u) ? 1.0 : -1.0, (vid & 1u) ? 1.0 : -1.0);
-    float r = max(ov.hover_radius, 4.0);
-    float2 world = float2(ov.hover_world_pos) + corner * (r * 1.4);
+    float r = max(ov.hover_radius, 0.5);
+    float2 world = float2(ov.hover_world_pos) + corner * (r * 1.35);
     float2 screen = world * cam.scale + float2(cam.offset);
     float2 vp = max(float2(cam.viewport_size), float2(1.0));
     float2 ndc = float2(
@@ -29,18 +30,40 @@ vertex HoverVaryings hover_reticle_vs(
 
     HoverVaryings out;
     out.position = float4(ndc, 0.0, 1.0);
-    out.local = corner * 1.4;
+    out.local = corner * 1.35;
     out.color = float4(ov.color);
+    out.mode = ov.hover_altitude;
     return out;
 }
 
 fragment float4 hover_reticle_fs(HoverVaryings in [[stage_in]]) {
     float d = length(in.local);
-    float ring = 1.0 - smoothstep(0.06, 0.14, abs(d - 1.0));
-    float center_dot = 1.0 - smoothstep(0.08, 0.16, d);
-    float a = clamp(ring * 0.85 + center_dot * 0.55, 0.0, 1.0) * in.color.a;
+    float aa = max(fwidth(d), 0.06);
+    float a = 0.0;
+    float3 rgb = in.color.rgb;
+
+    if (in.mode < 0.0) {
+        // Eraser: clean, subtle hollow ring matching Apple Notes.
+        float ring = 1.0 - smoothstep(0.055, 0.055 + aa, abs(d - 0.92));
+        a = ring * in.color.a;
+    } else {
+        // Ink preview: faint, tiny dot tinted with current brush color.
+        float fill = 1.0 - smoothstep(0.88 - aa, 0.88 + aa, d);
+        a = fill * in.color.a;
+        // Add a faint neutral rim when the selected ink is very light/white.
+        float luma = dot(rgb, float3(0.299, 0.587, 0.114));
+        if (luma > 0.82) {
+            float rim = 1.0 - smoothstep(0.06, 0.06 + aa, abs(d - 0.92));
+            float rim_a = rim * 0.28;
+            if (rim_a > a) {
+                rgb = float3(0.25);
+                a = rim_a;
+            }
+        }
+    }
+
     if (a <= 0.005) {
         discard_fragment();
     }
-    return float4(in.color.rgb * a, a);
+    return float4(rgb * a, a);
 }

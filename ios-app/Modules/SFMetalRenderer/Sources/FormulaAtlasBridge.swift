@@ -15,6 +15,7 @@ import SFModel
 public final class FormulaAtlasBridge {
     private struct CacheEntry {
         let texture: MTLTexture
+        let naturalSize: CGSize
         let scaleBucket: Int
         let byteSize: Int
         var lastUsedTick: UInt64
@@ -44,16 +45,17 @@ public final class FormulaAtlasBridge {
         self.maxBytes = max(4 * 1024 * 1024, maxBytes)
     }
 
-    /// Returns a cached texture immediately when available.
+    /// Returns a cached texture and its natural KaTeX size immediately when available.
     /// When `onReady` is supplied, missing or lower-LOD textures are rasterized asynchronously
     /// with in-flight deduplication so the frame loop does not wait for KaTeX layout.
-    public func texture(
+    public func textureEntry(
         for item: SFFormulaItem,
         effectiveScale: CGFloat,
         onReady: (() -> Void)? = nil
-    ) -> MTLTexture? {
+    ) -> (texture: MTLTexture, naturalSize: CGSize)? {
         let bucket = max(1, min(4, Int(ceil(effectiveScale))))
-        let cacheKey = "\(item.id)|\(item.latex)|\(item.fontSize)|\(item.tintARGB)|\(item.worldRect.width)|\(item.worldRect.height)"
+        let normalizedLatex = SFLatexSanitizer.sanitize(item.latex)
+        let cacheKey = "\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)"
         let flightKey = "\(cacheKey)@\(bucket)"
 
         lock.lock()
@@ -62,9 +64,9 @@ public final class FormulaAtlasBridge {
         if let hit = existing, hit.scaleBucket >= bucket {
             cache[cacheKey]?.lastUsedTick = tick
             lock.unlock()
-            return hit.texture
+            return (hit.texture, hit.naturalSize)
         }
-        if let hit = existing {
+        if existing != nil {
             cache[cacheKey]?.lastUsedTick = tick
         }
 
@@ -76,15 +78,17 @@ public final class FormulaAtlasBridge {
             if shouldStart {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
-                    let task = KaTeXRenderTask(item: item, bucket: bucket) { [weak self] image in
+                    let task = KaTeXRenderTask(item: item, bucket: bucket) { [weak self] output in
                         guard let self = self else { return }
                         self.renderTasks.removeValue(forKey: taskKey)
-                        let rendered = image.flatMap { self.makeTexture(from: $0) }
+                        let rendered = output.flatMap { out in
+                            self.makeTexture(from: out.image).map { ($0.0, $0.1, out.naturalSize) }
+                        }
                         self.lock.lock()
                         guard self.generation == requestGeneration else { self.lock.unlock(); return }
                         self.inFlightKeys.remove(flightKey)
-                        if let (tex, bytes) = rendered {
-                            self.storeLocked(id: cacheKey, texture: tex, bucket: bucket, byteSize: bytes)
+                        if let (tex, bytes, naturalSize) = rendered {
+                            self.storeLocked(id: cacheKey, texture: tex, naturalSize: naturalSize, bucket: bucket, byteSize: bytes)
                         } else {
                             self.failed.insert(flightKey)
                         }
@@ -96,12 +100,20 @@ public final class FormulaAtlasBridge {
                 }
             }
             // Return existing lower-LOD texture if present (zero blank flash during zoom upgrade).
-            return existing?.texture
+            return existing.map { ($0.texture, $0.naturalSize) }
         }
         lock.unlock()
 
         // Formula rendering requires the asynchronous WebKit callback.
-        return existing?.texture
+        return existing.map { ($0.texture, $0.naturalSize) }
+    }
+
+    public func texture(
+        for item: SFFormulaItem,
+        effectiveScale: CGFloat,
+        onReady: (() -> Void)? = nil
+    ) -> MTLTexture? {
+        textureEntry(for: item, effectiveScale: effectiveScale, onReady: onReady)?.texture
     }
 
     public func clear() {
@@ -114,7 +126,7 @@ public final class FormulaAtlasBridge {
         lock.unlock()
     }
 
-    private func storeLocked(id: String, texture: MTLTexture, bucket: Int, byteSize: Int) {
+    private func storeLocked(id: String, texture: MTLTexture, naturalSize: CGSize, bucket: Int, byteSize: Int) {
         if let old = cache[id] {
             if old.scaleBucket > bucket {
                 return
@@ -124,6 +136,7 @@ public final class FormulaAtlasBridge {
         tick &+= 1
         cache[id] = CacheEntry(
             texture: texture,
+            naturalSize: naturalSize,
             scaleBucket: bucket,
             byteSize: byteSize,
             lastUsedTick: tick
@@ -153,8 +166,8 @@ public final class FormulaAtlasBridge {
                   let ctx = CGContext(data: ptr, width: w, height: h, bitsPerComponent: 8,
                       bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            ctx.translateBy(x: 0, y: CGFloat(h))
-            ctx.scaleBy(x: 1, y: -1)
+            // CGContext.draw places a top-left-origin CGImage upright with row 0 at the top of `buffer`,
+            // matching `tile_quad_vs` uv=(0,0) -> world top-left. Do NOT flip Y here.
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
             return true
         }

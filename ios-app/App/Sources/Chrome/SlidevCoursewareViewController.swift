@@ -21,10 +21,14 @@ final class SlidevCoursewareViewController: UIViewController {
     private let inkLayer = SlidevInkOverlayView()
     private let slideLabel = UILabel()
     private let drawToggleBtn = UIButton(type: .system)
+    private let barScroll = UIScrollView()
     private var urlObserver: NSKeyValueObservation?
+    private var pencilRecognizer: SlidevPencilDrawingGestureRecognizer?
     private var currentSlide: Int = 1
     private var strokesBySlide: [Int: [SlideStroke]] = [:]
-    private var drawingEnabled = true
+    /// Default `false`: Apple Pencil draws automatically via `pencilRecognizer`, while finger touches
+    /// pass straight through to the underlying `WKWebView` for scrolling/tapping/slide clicks.
+    private var fingerDrawingEnabled = false
 
     init(url: URL) {
         self.courseURL = url
@@ -47,12 +51,21 @@ final class SlidevCoursewareViewController: UIViewController {
         view.addSubview(webView)
 
         inkLayer.translatesAutoresizingMaskIntoConstraints = false
+        inkLayer.isUserInteractionEnabled = false
         inkLayer.onStrokesChanged = { [weak self] updated in
             guard let self = self else { return }
             self.strokesBySlide[self.currentSlide] = updated
             self.saveAnnotationsAsync()
         }
         view.addSubview(inkLayer)
+
+        // Automatically capture Apple Pencil strokes while passing all finger touches directly to WKWebView.
+        let pencilGR = SlidevPencilDrawingGestureRecognizer(targetInkLayer: inkLayer, ignoredView: barScroll)
+        pencilGR.cancelsTouchesInView = true
+        pencilGR.delaysTouchesBegan = false
+        pencilGR.delaysTouchesEnded = false
+        view.addGestureRecognizer(pencilGR)
+        self.pencilRecognizer = pencilGR
 
         // Floating frosted control bar at bottom center
         let bar = SFFloatingPillView(axis: .horizontal)
@@ -70,18 +83,19 @@ final class SlidevCoursewareViewController: UIViewController {
 
         drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
         drawToggleBtn.tintColor = SFDesignTokens.accentBlue
-        drawToggleBtn.accessibilityLabel = "切换批注 / 交互模式"
+        drawToggleBtn.accessibilityLabel = "切换自动笔写 / 手指批注"
         drawToggleBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         drawToggleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        drawToggleBtn.accessibilityValue = "批注模式"
+        drawToggleBtn.accessibilityValue = "自动模式：笔批注，指操作"
         drawToggleBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
-            self.drawingEnabled.toggle()
-            self.inkLayer.isUserInteractionEnabled = self.drawingEnabled
-            self.drawToggleBtn.accessibilityValue = self.drawingEnabled ? "批注模式" : "交互模式"
-            self.drawToggleBtn.tintColor = self.drawingEnabled ? SFDesignTokens.accentBlue : .secondaryLabel
+            self.fingerDrawingEnabled.toggle()
+            self.inkLayer.isUserInteractionEnabled = self.fingerDrawingEnabled
+            self.pencilRecognizer?.isEnabled = !self.fingerDrawingEnabled
+            self.drawToggleBtn.accessibilityValue = self.fingerDrawingEnabled ? "手指也可批注" : "自动模式：笔批注，指操作"
+            self.drawToggleBtn.tintColor = self.fingerDrawingEnabled ? SFDesignTokens.accentAmber : SFDesignTokens.accentBlue
             self.drawToggleBtn.setImage(
-                UIImage(systemName: self.drawingEnabled ? "pencil.tip.crop.circle" : "hand.tap"),
+                UIImage(systemName: self.fingerDrawingEnabled ? "hand.draw" : "pencil.tip.crop.circle"),
                 for: .normal
             )
         }, for: .touchUpInside)
@@ -106,7 +120,6 @@ final class SlidevCoursewareViewController: UIViewController {
         [prevBtn, slideLabel, nextBtn, sep, drawToggleBtn, undoBtn, clearBtn, redDot, blueDot, amberDot, whiteDot, sep2, closeBtn].forEach {
             bar.contentStack.addArrangedSubview($0)
         }
-        let barScroll = UIScrollView()
         barScroll.translatesAutoresizingMaskIntoConstraints = false
         barScroll.showsHorizontalScrollIndicator = false
         view.addSubview(barScroll)
@@ -275,9 +288,8 @@ private final class SlidevInkOverlayView: UIView {
         onStrokesChanged?(strokes)
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first, bounds.width > 0, bounds.height > 0 else { return }
-        let p = t.location(in: self)
+    func beginStroke(at p: CGPoint) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
         activeStroke = .init(
             colorHex: strokeColorHex,
             width: 3.5,
@@ -286,14 +298,13 @@ private final class SlidevInkOverlayView: UIView {
         setNeedsDisplay()
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first, bounds.width > 0, bounds.height > 0 else { return }
-        let p = t.location(in: self)
+    func appendPoint(_ p: CGPoint) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
         activeStroke?.points.append(.init(x: p.x / bounds.width, y: p.y / bounds.height))
         setNeedsDisplay()
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    func endStroke() {
         if let done = activeStroke, done.points.count >= 2 {
             strokes.append(done)
             onStrokesChanged?(strokes)
@@ -302,9 +313,27 @@ private final class SlidevInkOverlayView: UIView {
         setNeedsDisplay()
     }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    func cancelStroke() {
         activeStroke = nil
         setNeedsDisplay()
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first else { return }
+        beginStroke(at: t.location(in: self))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first else { return }
+        appendPoint(t.location(in: self))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endStroke()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        cancelStroke()
     }
 
     override func draw(_ rect: CGRect) {
@@ -334,5 +363,65 @@ private final class SlidevInkOverlayView: UIView {
             blue: CGFloat(v & 0xFF) / 255.0,
             alpha: 1.0
         )
+    }
+}
+
+/// Captures ONLY Apple Pencil touches for drawing on `SlidevInkOverlayView` while letting
+/// all finger touches pass straight through to `WKWebView` (zero mode-switching friction).
+private final class SlidevPencilDrawingGestureRecognizer: UIGestureRecognizer {
+    private weak var inkLayer: SlidevInkOverlayView?
+    private weak var ignoredView: UIView?
+    private var activeTouch: UITouch?
+
+    init(targetInkLayer: SlidevInkOverlayView, ignoredView: UIView) {
+        self.inkLayer = targetInkLayer
+        self.ignoredView = ignoredView
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard activeTouch == nil,
+              let touch = touches.first(where: { $0.type == .pencil }),
+              let inkLayer = inkLayer else {
+            state = .failed
+            return
+        }
+        if let ignored = ignoredView, !ignored.isHidden {
+            let ptInIgnored = touch.location(in: ignored)
+            if ignored.bounds.contains(ptInIgnored) {
+                state = .failed
+                return
+            }
+        }
+        activeTouch = touch
+        inkLayer.beginStroke(at: touch.location(in: inkLayer))
+        state = .began
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let active = activeTouch, touches.contains(active), let inkLayer = inkLayer else { return }
+        inkLayer.appendPoint(active.location(in: inkLayer))
+        state = .changed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let active = activeTouch, touches.contains(active), let inkLayer = inkLayer else { return }
+        inkLayer.endStroke()
+        activeTouch = nil
+        state = .ended
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let active = activeTouch, touches.contains(active) {
+            inkLayer?.cancelStroke()
+            activeTouch = nil
+            state = .cancelled
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        activeTouch = nil
     }
 }

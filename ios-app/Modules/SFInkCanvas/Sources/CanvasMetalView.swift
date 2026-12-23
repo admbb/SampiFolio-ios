@@ -43,6 +43,8 @@ public final class CanvasMetalView: UIView {
     public var onPencilDoubleTap: ((UIPencilPreferredAction) -> Void)?
     public var onUndoRedoTriggered: ((Bool) -> Void)?
     public var onStrokeCommitted: (() -> Void)?
+    /// Lightweight callback fired once per presented frame for the optional Performance HUD.
+    public var onFrameRendered: (() -> Void)?
 
     private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
@@ -144,6 +146,7 @@ public final class CanvasMetalView: UIView {
 
     public func applyBrush(_ brush: SFBrushState) {
         activeTool = brush.tool
+        compositor.hoverBrush = brush
         sf_engine_set_brush_ex(
             engine,
             brush.tool.rawValue,
@@ -182,6 +185,18 @@ public final class CanvasMetalView: UIView {
         let p0 = physics.worldToScreen(CGPoint(x: CGFloat(b[0]), y: CGFloat(b[1])))
         let p1 = physics.worldToScreen(CGPoint(x: CGFloat(b[2]), y: CGFloat(b[3])))
         return CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))
+    }
+
+    /// Returns the world-space bounding rect of the current lasso selection, or `nil` if empty.
+    public func querySelectionWorldRect() -> CGRect? {
+        var b: [Float] = [0, 0, 0, 0]
+        guard sf_engine_selection_bounds(engine, &b) > 0 else { return nil }
+        let x0 = CGFloat(min(b[0], b[2]))
+        let y0 = CGFloat(min(b[1], b[3]))
+        let w = CGFloat(abs(b[2] - b[0]))
+        let h = CGFloat(abs(b[3] - b[1]))
+        guard w >= 1, h >= 1 else { return nil }
+        return CGRect(x: x0, y: y0, width: w, height: h)
     }
 
     public func captureSnapshotImage() -> UIImage? {
@@ -333,6 +348,7 @@ public final class CanvasMetalView: UIView {
             selectionPending = false
             onSelectionChanged?(querySelectionScreenRect())
         }
+        onFrameRendered?()
         needsRedraw = clearReticle || keepAwake || inertiaActive || activePencilTouch != nil
     }
 

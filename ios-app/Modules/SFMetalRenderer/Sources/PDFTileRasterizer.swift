@@ -58,6 +58,28 @@ public final class PDFTileRasterizer {
         lock.unlock()
     }
 
+    /// Proactively trims cached PDF tiles for non-active pages before memory-heavy operations
+    /// (e.g., Split Compare second engine or multi-page PDF export) to stay below M1 Jetsam limits.
+    public func trimCache(keepingPage pageIndex: Int, maxRetained: Int = 24) {
+        lock.lock()
+        defer { lock.unlock() }
+        let keepSet = Set(cachedTextures.keys.filter { $0.pageIndex == pageIndex })
+        for key in Array(cachedTextures.keys) where !keepSet.contains(key) {
+            cachedTextures.removeValue(forKey: key)
+        }
+        cacheOrder.removeAll { !keepSet.contains($0) }
+        while cacheOrder.count > maxRetained {
+            let oldest = cacheOrder.removeFirst()
+            cachedTextures.removeValue(forKey: oldest)
+        }
+    }
+
+    public var cachedTileCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedTextures.count
+    }
+
     public func pageSize(at index: Int) -> CGSize {
         lock.lock()
         let doc = document
