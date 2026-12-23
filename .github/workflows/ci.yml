@@ -32,10 +32,17 @@ jobs:
 
   ios-sim-and-metal:
     if: github.server_url == 'https://github.com'
-    runs-on: macos-15
+    runs-on: macos-26
     needs: rust-and-architecture
     steps:
       - uses: actions/checkout@v5
+      - name: Check native Liquid Glass SDK and Metal compiler
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          test "${sdk%%.*}" -ge 26
+          xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios-sim
