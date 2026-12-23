@@ -1,25 +1,32 @@
 import UIKit
 
-/// Centralized interaction thresholds for the three-state floating window system (Brief v1 §04).
+/// Centralized interaction thresholds for the three-state floating window system.
 public enum SFFloatingThresholds {
     public static let bubbleSize: CGFloat = 44
-    public static let tabProtrusion: CGFloat = 28
+    /// Visible width of a PiP 收纳标签 protruding from the left/right edge.
+    public static let tabProtrusion: CGFloat = 36
+    /// Visible height of a PiP 收纳标签.
+    public static let tabHeight: CGFloat = 56
+    /// Monochrome SF Symbol point size inside a PiP 收纳标签.
+    public static let tabIconSize: CGFloat = 19
+    /// Minimum touch hit target width/height.
     public static let minTouchTarget: CGFloat = 44
+    /// Minimum gap between adjacent same-side PiP 收纳标签.
     public static let tabSpacing: CGFloat = 8
     /// Strictly less than 28pt snaps to edge tab (27 -> snap, 28/29 -> remain free).
     public static let snapEdgeDistance: CGFloat = 28
-    /// Strictly greater than 40pt pulls an edge tab out into a free bubble (39/40 -> stay tab, 41 -> bubble).
+    /// Strictly greater than 40pt pulls a PiP 收纳标签 out into a free bubble (39/40 -> stay tab, 41 -> bubble).
     public static let tabPullOutDistance: CGFloat = 40
-    /// Minimum inward horizontal velocity (pt/s) on release to flick-expand an edge tab.
+    /// Minimum inward horizontal velocity (pt/s) on release to flick-expand a PiP 收纳标签.
     public static let tabFlickVelocity: CGFloat = 650
-    /// Movement threshold (pt) to lock an edge-tab pan gesture to horizontal vs vertical.
+    /// Movement threshold (pt) to lock a PiP pan gesture to horizontal vs vertical.
     public static let directionLockDistance: CGFloat = 8
     /// Delay before idle bubble/tab icons soften (glass shell stays alpha = 1.0).
     public static let idleFadeDelay: TimeInterval = 3.0
     public static let idleIconAlpha: CGFloat = 0.55
     public static let minWindowWidth: CGFloat = 280
     public static let minWindowHeight: CGFloat = 220
-    public static let schemaVersion: Int = 2
+    public static let schemaVersion: Int = 3
 }
 
 public enum SFFloatingWindowKind: String, Codable, CaseIterable {
@@ -70,7 +77,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
 
     public var defaultTitle: String {
         switch self {
-        case .scratchpad: return "随堂草稿"
+        case .scratchpad: return "随堂草稿纸"
         case .calculator: return "科学计算器"
         case .graph: return "绘图工作台"
         case .geogebra: return "GeoGebra"
@@ -123,14 +130,20 @@ public enum SFTabPanAxis: Equatable {
 }
 
 /// Versioned layout snapshot persisted per workspace/window without sensitive content.
+/// Collapse memory (`lastCollapsedMode`, `normalizedBubbleCenter`, `dockSide`, `tabEdgeRatio`)
+/// is stored strictly independently from `lastExpandedFrame`.
 public struct SFFloatingWindowRecord: Codable, Equatable {
     public var schemaVersion: Int
     public var mode: SFFloatingWindowMode
     public var dockSide: SFDockSide
     public var isMaximized: Bool
+    /// Last user-chosen collapse target (`.bubble`, `.tab`, or `nil` when never collapsed yet).
+    public var lastCollapsedMode: SFFloatingWindowMode?
     public var normalizedBubbleCenter: CGPoint
+    public var hasCustomBubbleCenter: Bool
     public var lastExpandedFrame: CGRect
     public var preMaximizeFrame: CGRect?
+    /// Normalized center Y within the unified usable edge band (`0...1`).
     public var tabEdgeRatio: CGFloat
     public var orderIndex: Int
     public var resourceKey: String?
@@ -140,7 +153,9 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
         mode: SFFloatingWindowMode = .expanded,
         dockSide: SFDockSide = .right,
         isMaximized: Bool = false,
+        lastCollapsedMode: SFFloatingWindowMode? = nil,
         normalizedBubbleCenter: CGPoint = CGPoint(x: 0.85, y: 0.5),
+        hasCustomBubbleCenter: Bool = false,
         lastExpandedFrame: CGRect = CGRect(x: 120, y: 120, width: 380, height: 420),
         preMaximizeFrame: CGRect? = nil,
         tabEdgeRatio: CGFloat = 0.5,
@@ -151,10 +166,12 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
         self.mode = mode
         self.dockSide = dockSide
         self.isMaximized = isMaximized
+        self.lastCollapsedMode = lastCollapsedMode
         self.normalizedBubbleCenter = normalizedBubbleCenter
+        self.hasCustomBubbleCenter = hasCustomBubbleCenter
         self.lastExpandedFrame = lastExpandedFrame
         self.preMaximizeFrame = preMaximizeFrame
-        self.tabEdgeRatio = tabEdgeRatio
+        self.tabEdgeRatio = tabEdgeRatio.isFinite ? max(0, min(1, tabEdgeRatio)) : 0.5
         self.orderIndex = orderIndex
         self.resourceKey = resourceKey
     }
@@ -165,15 +182,31 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
         mode = (try? c.decode(SFFloatingWindowMode.self, forKey: .mode)) ?? .expanded
         dockSide = (try? c.decode(SFDockSide.self, forKey: .dockSide)) ?? .right
         isMaximized = (try? c.decode(Bool.self, forKey: .isMaximized)) ?? false
-        normalizedBubbleCenter = (try? c.decode(CGPoint.self, forKey: .normalizedBubbleCenter)) ?? CGPoint(x: 0.85, y: 0.5)
+        let rawBubble = (try? c.decode(CGPoint.self, forKey: .normalizedBubbleCenter)) ?? CGPoint(x: 0.85, y: 0.5)
+        normalizedBubbleCenter = CGPoint(
+            x: rawBubble.x.isFinite ? max(0, min(1, rawBubble.x)) : 0.85,
+            y: rawBubble.y.isFinite ? max(0, min(1, rawBubble.y)) : 0.5
+        )
+        let decodedHasCustom = try? c.decodeIfPresent(Bool.self, forKey: .hasCustomBubbleCenter)
+        if let decodedLast = try? c.decodeIfPresent(SFFloatingWindowMode.self, forKey: .lastCollapsedMode) {
+            lastCollapsedMode = (decodedLast == .bubble || decodedLast == .tab) ? decodedLast : nil
+        } else if mode == .bubble {
+            lastCollapsedMode = .bubble
+        } else if mode == .tab {
+            lastCollapsedMode = .tab
+        } else {
+            lastCollapsedMode = nil
+        }
+        hasCustomBubbleCenter = decodedHasCustom ?? (lastCollapsedMode == .bubble || mode == .bubble)
         lastExpandedFrame = (try? c.decode(CGRect.self, forKey: .lastExpandedFrame)) ?? CGRect(x: 120, y: 120, width: 380, height: 420)
         preMaximizeFrame = try? c.decodeIfPresent(CGRect.self, forKey: .preMaximizeFrame)
-        tabEdgeRatio = (try? c.decode(CGFloat.self, forKey: .tabEdgeRatio)) ?? 0.5
+        let rawRatio = (try? c.decode(CGFloat.self, forKey: .tabEdgeRatio)) ?? 0.5
+        tabEdgeRatio = rawRatio.isFinite ? max(0, min(1, rawRatio)) : 0.5
         orderIndex = (try? c.decode(Int.self, forKey: .orderIndex)) ?? 0
         resourceKey = try? c.decodeIfPresent(String.self, forKey: .resourceKey)
     }
 
-    /// Migrates a legacy v1 frame dictionary (`["x","y","w","h"]`) into a safe v2 record.
+    /// Migrates a legacy v1 frame dictionary (`["x","y","w","h"]`) into a safe record.
     public static func migratingLegacy(frame: CGRect, resourceKey: String? = nil) -> SFFloatingWindowRecord {
         let safeFrame = isValidFiniteRect(frame) ? frame : CGRect(x: 120, y: 120, width: 380, height: 420)
         return SFFloatingWindowRecord(
@@ -181,6 +214,7 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
             mode: .expanded,
             dockSide: .right,
             isMaximized: false,
+            lastCollapsedMode: nil,
             lastExpandedFrame: safeFrame,
             preMaximizeFrame: nil,
             tabEdgeRatio: 0.5,
@@ -194,21 +228,24 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
     }
 }
 
-/// Deterministic, side-effect-free state machine enforcing Brief v1 §04 contracts.
+/// Deterministic, side-effect-free state machine enforcing independent collapse memory & PiP contracts.
 public enum SFFloatingStateMachine {
     public enum Event: Equatable {
         case expand
+        case minimize(available: CGRect)
         case minimizeToBubble(center: CGPoint?)
         case minimizeToTab(side: SFDockSide?)
         case toggleMaximize(available: CGRect)
-        case commitExpandedFrame(CGRect, within: CGRect)
-        case commitBubbleRelease(center: CGPoint, within: CGRect)
+        case commitExpandedFrame(CGRect, within: CGRect, tabBand: CGRect?)
+        case commitBubbleRelease(center: CGPoint, within: CGRect, tabBand: CGRect?)
         case tabPanEnded(
             lockedAxis: SFTabPanAxis,
             inwardTranslation: CGFloat,
             inwardVelocity: CGFloat,
+            verticalVelocity: CGFloat,
             verticalCenter: CGFloat,
-            within: CGRect
+            within: CGRect,
+            tabBand: CGRect?
         )
         case cancelGesture
     }
@@ -218,6 +255,48 @@ public enum SFFloatingStateMachine {
         public let snappedToEdge: Bool
         public let changedMode: Bool
     }
+
+    // MARK: - Unified Edge Band Ratio Mapping
+
+    public static func tabCenterYRange(
+        within tabBand: CGRect,
+        itemHeight: CGFloat = SFFloatingThresholds.tabHeight
+    ) -> (minY: CGFloat, maxY: CGFloat) {
+        guard SFFloatingWindowRecord.isValidFiniteRect(tabBand) else {
+            return (itemHeight * 0.5, itemHeight * 0.5)
+        }
+        let half = max(0, itemHeight) * 0.5
+        if tabBand.height <= itemHeight {
+            return (tabBand.midY, tabBand.midY)
+        }
+        return (tabBand.minY + half, tabBand.maxY - half)
+    }
+
+    public static func tabEdgeRatio(
+        forCenterY centerY: CGFloat,
+        within tabBand: CGRect,
+        itemHeight: CGFloat = SFFloatingThresholds.tabHeight
+    ) -> CGFloat {
+        guard centerY.isFinite else { return 0.5 }
+        let range = tabCenterYRange(within: tabBand, itemHeight: itemHeight)
+        let span = range.maxY - range.minY
+        guard span > 0.001 else { return 0.5 }
+        return max(0, min(1, (centerY - range.minY) / span))
+    }
+
+    public static func tabCenterY(
+        forEdgeRatio ratio: CGFloat,
+        within tabBand: CGRect,
+        itemHeight: CGFloat = SFFloatingThresholds.tabHeight
+    ) -> CGFloat {
+        let safeRatio = ratio.isFinite ? max(0, min(1, ratio)) : 0.5
+        let range = tabCenterYRange(within: tabBand, itemHeight: itemHeight)
+        let span = range.maxY - range.minY
+        guard span > 0.001 else { return range.minY }
+        return range.minY + safeRatio * span
+    }
+
+    // MARK: - Threshold Helpers
 
     public static func snapSideIfWithinThreshold(frame: CGRect, within safe: CGRect) -> SFDockSide? {
         let distLeft = frame.minX - safe.minX
@@ -248,14 +327,20 @@ public enum SFFloatingStateMachine {
     }
 
     public static func shouldPullTabToBubble(inwardDelta: CGFloat) -> Bool {
-        inwardDelta > SFFloatingThresholds.tabPullOutDistance
+        inwardDelta.isFinite && inwardDelta > SFFloatingThresholds.tabPullOutDistance
     }
 
     public static func shouldFlickExpandTab(inwardVelocity: CGFloat, verticalVelocity: CGFloat) -> Bool {
-        inwardVelocity >= SFFloatingThresholds.tabFlickVelocity && abs(inwardVelocity) >= abs(verticalVelocity)
+        inwardVelocity.isFinite && verticalVelocity.isFinite
+            && inwardVelocity >= SFFloatingThresholds.tabFlickVelocity
+            && abs(inwardVelocity) >= abs(verticalVelocity)
     }
 
-    public static func clampExpanded(_ rect: CGRect, within bounds: CGRect, minSize: CGSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)) -> CGRect {
+    public static func clampExpanded(
+        _ rect: CGRect,
+        within bounds: CGRect,
+        minSize: CGSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
+    ) -> CGRect {
         let usable = SFFloatingWindowRecord.isValidFiniteRect(bounds)
             ? bounds
             : CGRect(x: 0, y: 0, width: max(320, minSize.width), height: max(240, minSize.height))
@@ -300,6 +385,8 @@ public enum SFFloatingStateMachine {
         )
     }
 
+    // MARK: - Transitions
+
     public static func apply(_ event: Event, to current: SFFloatingWindowRecord) -> Outcome {
         var next = current
         switch event {
@@ -311,6 +398,31 @@ public enum SFFloatingStateMachine {
             next.mode = .expanded
             return Outcome(record: next, snappedToEdge: false, changedMode: changed)
 
+        case .minimize(let available):
+            // Unified minimize: always return to the user's last collapsed form & position.
+            // First-ever minimize defaults to a free bubble near the current window (never auto-docks).
+            switch current.lastCollapsedMode {
+            case .tab:
+                let changed = next.mode != .tab
+                next.mode = .tab
+                return Outcome(record: next, snappedToEdge: false, changedMode: changed)
+            case .bubble:
+                let changed = next.mode != .bubble
+                next.mode = .bubble
+                return Outcome(record: next, snappedToEdge: false, changedMode: changed)
+            default:
+                let changed = next.mode != .bubble
+                if !current.hasCustomBubbleCenter {
+                    let source = current.isMaximized ? (current.preMaximizeFrame ?? current.lastExpandedFrame) : current.lastExpandedFrame
+                    let anchor = CGPoint(x: source.midX, y: source.midY)
+                    next.normalizedBubbleCenter = normalizePoint(anchor, within: available)
+                    next.hasCustomBubbleCenter = true
+                }
+                next.lastCollapsedMode = .bubble
+                next.mode = .bubble
+                return Outcome(record: next, snappedToEdge: false, changedMode: changed)
+            }
+
         case .minimizeToBubble(let center):
             let changed = next.mode != .bubble
             if let center {
@@ -318,13 +430,16 @@ public enum SFFloatingStateMachine {
                     x: center.x.isFinite ? max(0, min(1, center.x)) : next.normalizedBubbleCenter.x,
                     y: center.y.isFinite ? max(0, min(1, center.y)) : next.normalizedBubbleCenter.y
                 )
+                next.hasCustomBubbleCenter = true
             }
+            next.lastCollapsedMode = .bubble
             next.mode = .bubble
             return Outcome(record: next, snappedToEdge: false, changedMode: changed)
 
         case .minimizeToTab(let side):
             let changed = next.mode != .tab
             if let side { next.dockSide = side }
+            next.lastCollapsedMode = .tab
             next.mode = .tab
             return Outcome(record: next, snappedToEdge: true, changedMode: changed)
 
@@ -345,53 +460,67 @@ public enum SFFloatingStateMachine {
             }
             return Outcome(record: next, snappedToEdge: false, changedMode: false)
 
-        case .commitExpandedFrame(let frame, let safe):
+        case .commitExpandedFrame(let frame, let safe, let tabBand):
+            // Normal dragging/resizing is disabled while maximized.
+            guard !next.isMaximized else {
+                return Outcome(record: current, snappedToEdge: false, changedMode: false)
+            }
             let clamped = clampExpanded(frame, within: safe)
             if let side = snapSideIfWithinThreshold(frame: frame, within: safe) {
+                let effectiveBand = tabBand ?? safe
                 next.dockSide = side
                 next.mode = .tab
-                next.tabEdgeRatio = safe.height > 0 ? max(0, min(1, (clamped.midY - safe.minY) / safe.height)) : 0.5
+                next.lastCollapsedMode = .tab
+                next.tabEdgeRatio = tabEdgeRatio(forCenterY: clamped.midY, within: effectiveBand)
                 return Outcome(record: next, snappedToEdge: true, changedMode: current.mode != .tab)
             }
-            if !next.isMaximized {
-                next.lastExpandedFrame = clamped
-            }
-            next.normalizedBubbleCenter = normalizePoint(CGPoint(x: clamped.midX, y: clamped.midY), within: safe)
+            next.lastExpandedFrame = clamped
+            // IMPORTANT: Do NOT overwrite normalizedBubbleCenter when moving/resizing the expanded window!
             return Outcome(record: next, snappedToEdge: false, changedMode: false)
 
-        case .commitBubbleRelease(let center, let safe):
+        case .commitBubbleRelease(let center, let safe, let tabBand):
             let half = SFFloatingThresholds.bubbleSize * 0.5
             let bubbleRect = CGRect(x: center.x - half, y: center.y - half, width: SFFloatingThresholds.bubbleSize, height: SFFloatingThresholds.bubbleSize)
             if let side = snapSideIfWithinThreshold(frame: bubbleRect, within: safe) {
+                let effectiveBand = tabBand ?? safe
                 next.dockSide = side
                 next.mode = .tab
-                next.tabEdgeRatio = safe.height > 0 ? max(0, min(1, (center.y - safe.minY) / safe.height)) : 0.5
+                next.lastCollapsedMode = .tab
+                next.tabEdgeRatio = tabEdgeRatio(forCenterY: center.y, within: effectiveBand)
                 return Outcome(record: next, snappedToEdge: true, changedMode: current.mode != .tab)
             }
             next.mode = .bubble
+            next.lastCollapsedMode = .bubble
+            next.hasCustomBubbleCenter = true
             next.normalizedBubbleCenter = normalizePoint(center, within: safe)
             return Outcome(record: next, snappedToEdge: false, changedMode: current.mode != .bubble)
 
-        case .tabPanEnded(let lockedAxis, let inwardTranslation, let inwardVelocity, let verticalCenter, let safe):
+        case .tabPanEnded(let lockedAxis, let inwardTranslation, let inwardVelocity, let verticalVelocity, let verticalCenter, let safe, let tabBand):
             guard current.mode == .tab else {
                 return Outcome(record: current, snappedToEdge: false, changedMode: false)
             }
+            let effectiveBand = tabBand ?? safe
             if lockedAxis == .verticalReorder {
-                next.tabEdgeRatio = safe.height > 0 ? max(0, min(1, (verticalCenter - safe.minY) / safe.height)) : next.tabEdgeRatio
+                next.tabEdgeRatio = tabEdgeRatio(forCenterY: verticalCenter, within: effectiveBand)
+                next.lastCollapsedMode = .tab
                 return Outcome(record: next, snappedToEdge: false, changedMode: false)
             }
-            // Pull-out locked wins and must NEVER simultaneously expand!
+            // Long pull-out (>40pt) wins exclusively and transitions into a free bubble.
             if shouldPullTabToBubble(inwardDelta: inwardTranslation) {
                 next.mode = .bubble
+                next.lastCollapsedMode = .bubble
+                next.hasCustomBubbleCenter = true
                 let x = current.dockSide == .left
                     ? safe.minX + inwardTranslation + SFFloatingThresholds.bubbleSize * 0.5
                     : safe.maxX - inwardTranslation - SFFloatingThresholds.bubbleSize * 0.5
                 next.normalizedBubbleCenter = normalizePoint(CGPoint(x: x, y: verticalCenter), within: safe)
                 return Outcome(record: next, snappedToEdge: false, changedMode: true)
             }
-            // Fast inward flick on release expands cleanly.
-            if lockedAxis != .horizontalPullOut && shouldFlickExpandTab(inwardVelocity: inwardVelocity, verticalVelocity: 0) {
+            // Short, fast inward flick (<=40pt, reachable even after horizontal lock!) expands cleanly
+            // while preserving the tab collapse target for the next minimize.
+            if shouldFlickExpandTab(inwardVelocity: inwardVelocity, verticalVelocity: verticalVelocity) {
                 next.mode = .expanded
+                next.lastCollapsedMode = .tab
                 return Outcome(record: next, snappedToEdge: false, changedMode: true)
             }
             return Outcome(record: current, snappedToEdge: false, changedMode: false)
@@ -399,8 +528,20 @@ public enum SFFloatingStateMachine {
     }
 }
 
-/// Computes non-overlapping same-side edge tab positions, folding excess tabs into a group pill.
+/// Computes non-overlapping same-side PiP 收纳标签 positions from each tab's desired height ratio.
+/// Non-colliding tabs NEVER move; when collisions occur, the preferred/dragged tab holds its exact
+/// target height and only colliding neighbors shift away temporarily (`>= spacing`).
 public enum SFFloatingTabLayout {
+    public struct TabInput: Equatable {
+        public let desiredRatio: CGFloat
+        public let orderIndex: Int
+
+        public init(desiredRatio: CGFloat, orderIndex: Int = 0) {
+            self.desiredRatio = desiredRatio
+            self.orderIndex = orderIndex
+        }
+    }
+
     public struct TabSlot: Equatable {
         public let index: Int
         public let frame: CGRect
@@ -412,38 +553,156 @@ public enum SFFloatingTabLayout {
         public let overflowIndices: [Int]
     }
 
+    /// Desired-height layout supporting exact single-tab positioning, minimal neighbor push, and reorder.
     public static func layout(
-        count: Int,
+        tabs: [TabInput],
         side: SFDockSide,
         within usableRange: CGRect,
-        itemHeight: CGFloat = SFFloatingThresholds.minTouchTarget,
+        preferredIndex: Int? = nil,
+        itemHeight: CGFloat = SFFloatingThresholds.tabHeight,
         spacing: CGFloat = SFFloatingThresholds.tabSpacing
     ) -> Result {
-        guard count > 0, usableRange.height >= itemHeight else {
+        let count = tabs.count
+        guard count > 0, SFFloatingWindowRecord.isValidFiniteRect(usableRange), usableRange.height >= itemHeight else {
             return Result(slots: [], overflowGroupFrame: nil, overflowIndices: Array(0..<max(0, count)))
         }
         let step = itemHeight + spacing
         let maxVisible = max(1, Int(floor((usableRange.height + spacing) / step)))
         let width = SFFloatingThresholds.minTouchTarget
         let x = side == .left ? usableRange.minX : usableRange.maxX - width
+        let range = SFFloatingStateMachine.tabCenterYRange(within: usableRange, itemHeight: itemHeight)
+
+        let overflowGroupFrame: CGRect?
+        let visibleOriginalIndices: [Int]
+        let overflowIndices: [Int]
 
         if count <= maxVisible {
-            let totalH = CGFloat(count) * itemHeight + CGFloat(count - 1) * spacing
-            let startY = usableRange.midY - totalH * 0.5
-            let slots = (0..<count).map { i in
-                TabSlot(index: i, frame: CGRect(x: x, y: startY + CGFloat(i) * step, width: width, height: itemHeight))
+            visibleOriginalIndices = Array(0..<count)
+            overflowIndices = []
+            overflowGroupFrame = nil
+        } else {
+            let visibleCount = max(0, maxVisible - 1)
+            let byOrder = Array(0..<count).sorted {
+                if tabs[$0].orderIndex != tabs[$1].orderIndex {
+                    return tabs[$0].orderIndex < tabs[$1].orderIndex
+                }
+                return $0 < $1
             }
-            return Result(slots: slots, overflowGroupFrame: nil, overflowIndices: [])
+            var chosen = Array(byOrder.prefix(visibleCount))
+            if let preferredIndex, tabs.indices.contains(preferredIndex), !chosen.contains(preferredIndex) {
+                if !chosen.isEmpty { chosen.removeLast() }
+                chosen.append(preferredIndex)
+            }
+            let chosenSet = Set(chosen)
+            visibleOriginalIndices = chosen
+            overflowIndices = (0..<count).filter { !chosenSet.contains($0) }
+            overflowGroupFrame = CGRect(
+                x: x,
+                y: usableRange.maxY - itemHeight,
+                width: width,
+                height: itemHeight
+            )
         }
 
-        let visibleCount = max(0, maxVisible - 1)
-        let totalSlots = visibleCount + 1
-        let totalH = CGFloat(totalSlots) * itemHeight + CGFloat(max(0, totalSlots - 1)) * spacing
-        let startY = usableRange.midY - totalH * 0.5
-        let slots = (0..<visibleCount).map { i in
-            TabSlot(index: i, frame: CGRect(x: x, y: startY + CGFloat(i) * step, width: width, height: itemHeight))
+        let effectiveMaxCenter: CGFloat = {
+            if let overflowGroupFrame {
+                return max(range.minY, overflowGroupFrame.minY - spacing - itemHeight * 0.5)
+            }
+            return range.maxY
+        }()
+
+        guard !visibleOriginalIndices.isEmpty else {
+            return Result(slots: [], overflowGroupFrame: overflowGroupFrame, overflowIndices: overflowIndices)
         }
-        let overflowFrame = CGRect(x: x, y: startY + CGFloat(visibleCount) * step, width: width, height: itemHeight)
-        return Result(slots: slots, overflowGroupFrame: overflowFrame, overflowIndices: Array(visibleCount..<count))
+
+        struct Working {
+            let originalIndex: Int
+            let desiredY: CGFloat
+            let orderIndex: Int
+        }
+
+        var items: [Working] = visibleOriginalIndices.map { idx in
+            let raw = SFFloatingStateMachine.tabCenterY(forEdgeRatio: tabs[idx].desiredRatio, within: usableRange, itemHeight: itemHeight)
+            let clamped = min(effectiveMaxCenter, max(range.minY, raw))
+            return Working(originalIndex: idx, desiredY: clamped, orderIndex: tabs[idx].orderIndex)
+        }
+        items.sort {
+            if abs($0.desiredY - $1.desiredY) > 0.001 {
+                return $0.desiredY < $1.desiredY
+            }
+            if $0.orderIndex != $1.orderIndex {
+                return $0.orderIndex < $1.orderIndex
+            }
+            return $0.originalIndex < $1.originalIndex
+        }
+
+        var centers = items.map { $0.desiredY }
+        let n = centers.count
+        if let preferredIndex, let p = items.firstIndex(where: { $0.originalIndex == preferredIndex }) {
+            centers[p] = items[p].desiredY
+            if p > 0 {
+                for i in stride(from: p - 1, through: 0, by: -1) {
+                    centers[i] = min(items[i].desiredY, centers[i + 1] - step)
+                }
+            }
+            if p + 1 < n {
+                for i in (p + 1)..<n {
+                    centers[i] = max(items[i].desiredY, centers[i - 1] + step)
+                }
+            }
+            // Clamp against band boundaries only if pushed past top/bottom.
+            if let first = centers.first, first < range.minY {
+                centers[0] = range.minY
+                for i in 1..<n {
+                    centers[i] = max(centers[i], centers[i - 1] + step)
+                }
+            }
+            if let last = centers.last, last > effectiveMaxCenter {
+                centers[n - 1] = effectiveMaxCenter
+                if n > 1 {
+                    for i in stride(from: n - 2, through: 0, by: -1) {
+                        centers[i] = min(centers[i], centers[i + 1] - step)
+                    }
+                }
+            }
+        } else {
+            if n > 1 {
+                for i in 1..<n {
+                    if centers[i] < centers[i - 1] + step {
+                        centers[i] = centers[i - 1] + step
+                    }
+                }
+                if centers[n - 1] > effectiveMaxCenter {
+                    centers[n - 1] = effectiveMaxCenter
+                    for i in stride(from: n - 2, through: 0, by: -1) {
+                        if centers[i] > centers[i + 1] - step {
+                            centers[i] = centers[i + 1] - step
+                        }
+                    }
+                }
+            }
+        }
+
+        let slots = (0..<n).map { i in
+            TabSlot(
+                index: items[i].originalIndex,
+                frame: CGRect(x: x, y: centers[i] - itemHeight * 0.5, width: width, height: itemHeight)
+            )
+        }
+        return Result(slots: slots, overflowGroupFrame: overflowGroupFrame, overflowIndices: overflowIndices)
+    }
+
+    /// Convenience wrapper distributing `count` evenly around the center of `usableRange`.
+    public static func layout(
+        count: Int,
+        side: SFDockSide,
+        within usableRange: CGRect,
+        itemHeight: CGFloat = SFFloatingThresholds.tabHeight,
+        spacing: CGFloat = SFFloatingThresholds.tabSpacing
+    ) -> Result {
+        let tabs = (0..<max(0, count)).map { i in
+            TabInput(desiredRatio: 0.5, orderIndex: i)
+        }
+        return layout(tabs: tabs, side: side, within: usableRange, preferredIndex: nil, itemHeight: itemHeight, spacing: spacing)
     }
 }

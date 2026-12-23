@@ -25,6 +25,7 @@ public enum SFDesignTokens {
     public enum GlassShape {
         case capsule
         case rounded(CGFloat)
+        case leftCorners(CGFloat)
         case rightCorners(CGFloat)
         case topCorners(CGFloat)
     }
@@ -38,6 +39,8 @@ public enum SFDesignTokens {
                 view.cornerConfiguration = .capsule()
             case .rounded(let radius):
                 view.cornerConfiguration = .corners(radius: .fixed(Double(radius)))
+            case .leftCorners(let radius):
+                view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(Double(radius)), rightRadius: .fixed(0))
             case .rightCorners(let radius):
                 view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(0), rightRadius: .fixed(Double(radius)))
             case .topCorners(let radius):
@@ -56,6 +59,9 @@ public enum SFDesignTokens {
         case .rounded(let radius):
             view.layer.cornerRadius = radius
             view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        case .leftCorners(let radius):
+            view.layer.cornerRadius = radius
+            view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
         case .rightCorners(let radius):
             view.layer.cornerRadius = radius
             view.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]

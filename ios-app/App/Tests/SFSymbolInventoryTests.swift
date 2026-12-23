@@ -47,6 +47,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "lasso",
         "line.3.horizontal",
         "line.diagonal",
+        "minus",
         "minus.magnifyingglass",
         "note.text",
         "oval",

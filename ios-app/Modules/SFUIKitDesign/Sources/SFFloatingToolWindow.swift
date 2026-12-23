@@ -1,6 +1,6 @@
 import UIKit
 
-/// Reusable pure-UIKit L2 three-state floating tool window shell (Brief v1 §04).
+/// Reusable pure-UIKit L2 three-state floating tool window shell.
 /// Hosts any `UIView` or child `UIViewController.view` without depending on App/AI/OCR modules.
 @MainActor
 public final class SFFloatingToolWindow: UIView {
@@ -9,9 +9,10 @@ public final class SFFloatingToolWindow: UIView {
     private let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground)
     private let titleBar = UIView()
     private let grabber = UIView()
+    private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let minBtn = UIButton(type: .system)
-    private let moreBtn = UIButton(type: .system)
+    private let maxBtn = UIButton(type: .system)
     private let closeBtn = UIButton(type: .system)
     private let resizeHandle = UIView()
     private let resizeBadge = UIView()
@@ -19,7 +20,7 @@ public final class SFFloatingToolWindow: UIView {
     public private(set) var record: SFFloatingWindowRecord
     public var minSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
     public var usableBoundsProvider: (() -> CGRect)?
-    public var extraMenuItems: [UIMenuElement] = [] { didSet { refreshMenu() } }
+    public var tabBandProvider: (() -> CGRect)?
 
     public var onActivate: ((SFFloatingWindowID) -> Void)?
     public var onRecordChanged: ((SFFloatingWindowID, SFFloatingWindowRecord, Bool) -> Void)?
@@ -38,7 +39,7 @@ public final class SFFloatingToolWindow: UIView {
         }
     }
 
-    public init(id: SFFloatingWindowID, title: String, record: SFFloatingWindowRecord) {
+    public init(id: SFFloatingWindowID, title: String, symbol: String? = nil, record: SFFloatingWindowRecord) {
         self.windowID = id
         self.record = record
         super.init(frame: record.lastExpandedFrame)
@@ -58,6 +59,17 @@ public final class SFFloatingToolWindow: UIView {
         grabber.translatesAutoresizingMaskIntoConstraints = false
         grabber.isUserInteractionEnabled = false
 
+        iconView.image = UIImage(
+            systemName: symbol ?? id.kind.defaultSymbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        )
+        iconView.tintColor = SFDesignTokens.brandAccent
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.isUserInteractionEnabled = false
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
         titleLabel.text = title
         titleLabel.font = .preferredFont(forTextStyle: .subheadline)
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -66,30 +78,33 @@ public final class SFFloatingToolWindow: UIView {
         titleLabel.accessibilityTraits = .header
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.isUserInteractionEnabled = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        configureHeaderBtn(minBtn, symbol: "chevron.down", label: "最小化到侧边") { [weak self] in
-            self?.applyEvent(.minimizeToTab(side: nil))
+        configureHeaderBtn(minBtn, symbol: "minus", label: "最小化") { [weak self] in
+            guard let self else { return }
+            self.applyEvent(.minimize(available: self.usableBounds()))
         }
-        moreBtn.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-        moreBtn.tintColor = .secondaryLabel
-        moreBtn.accessibilityLabel = "窗口操作"
-        moreBtn.showsMenuAsPrimaryAction = true
-        moreBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        moreBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-
+        configureHeaderBtn(maxBtn, symbol: "arrow.up.left.and.arrow.down.right", label: "最大化") { [weak self] in
+            guard let self else { return }
+            self.applyEvent(.toggleMaximize(available: self.usableBounds()))
+        }
         configureHeaderBtn(closeBtn, symbol: "xmark", label: "关闭窗口") { [weak self] in
             guard let self else { return }
             self.onRequestClose?(self.windowID)
         }
 
-        let controls = UIStackView(arrangedSubviews: [minBtn, moreBtn, closeBtn])
+        let controls = UIStackView(arrangedSubviews: [minBtn, maxBtn, closeBtn])
         controls.alignment = .center
         controls.spacing = 0
         controls.translatesAutoresizingMaskIntoConstraints = false
+        controls.setContentCompressionResistancePriority(.required, for: .horizontal)
+        controls.setContentHuggingPriority(.required, for: .horizontal)
 
         titleBar.backgroundColor = .clear
         titleBar.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(grabber)
+        titleBar.addSubview(iconView)
         titleBar.addSubview(titleLabel)
         titleBar.addSubview(controls)
 
@@ -129,11 +144,6 @@ public final class SFFloatingToolWindow: UIView {
 
         resizeBadge.isUserInteractionEnabled = false
         resizeBadge.translatesAutoresizingMaskIntoConstraints = false
-        resizeBadge.backgroundColor = .clear
-        resizeBadge.layer.borderColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
-        resizeBadge.layer.borderWidth = 2
-        resizeBadge.layer.cornerRadius = 4
-        resizeBadge.layer.maskedCorners = [.layerMaxXMaxYCorner]
         let maskLayer = CAShapeLayer()
         let path = UIBezierPath()
         path.move(to: CGPoint(x: 16, y: 2))
@@ -145,7 +155,6 @@ public final class SFFloatingToolWindow: UIView {
         maskLayer.lineWidth = 3
         maskLayer.lineCap = .round
         resizeBadge.layer.mask = maskLayer
-        resizeBadge.layer.borderWidth = 0
         resizeBadge.backgroundColor = UIColor.tertiaryLabel.withAlphaComponent(0.75)
 
         resizeHandle.addSubview(resizeBadge)
@@ -160,19 +169,24 @@ public final class SFFloatingToolWindow: UIView {
             titleBar.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
             titleBar.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
             titleBar.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
-            titleBar.heightAnchor.constraint(equalToConstant: 48),
+            titleBar.heightAnchor.constraint(equalToConstant: 52),
 
             grabber.topAnchor.constraint(equalTo: titleBar.topAnchor, constant: 6),
             grabber.centerXAnchor.constraint(equalTo: titleBar.centerXAnchor),
             grabber.widthAnchor.constraint(equalToConstant: 36),
             grabber.heightAnchor.constraint(equalToConstant: 5),
 
-            titleLabel.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 16),
-            titleLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 3),
+            iconView.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 14),
+            iconView.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -6),
 
             controls.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -4),
-            controls.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 2),
+            controls.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5),
 
             sep.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
             sep.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
@@ -194,7 +208,7 @@ public final class SFFloatingToolWindow: UIView {
             resizeBadge.heightAnchor.constraint(equalToConstant: 18)
         ])
 
-        refreshMenu()
+        syncChromeForState()
     }
 
     @available(*, unavailable)
@@ -219,7 +233,7 @@ public final class SFFloatingToolWindow: UIView {
         } else {
             frame = targetFrame
         }
-        refreshMenu()
+        syncChromeForState()
     }
 
     public func fitInside(_ safe: CGRect) {
@@ -235,32 +249,16 @@ public final class SFFloatingToolWindow: UIView {
         usableBoundsProvider?() ?? superview?.safeAreaLayoutGuide.layoutFrame ?? superview?.bounds ?? frame
     }
 
-    private func refreshMenu() {
-        var actions: [UIMenuElement] = [
-            UIAction(
-                title: record.isMaximized ? "还原窗口" : "最大化窗口",
-                image: UIImage(systemName: record.isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            ) { [weak self] _ in
-                guard let self else { return }
-                self.applyEvent(.toggleMaximize(available: self.usableBounds()))
-            },
-            UIAction(title: "收为自由球", image: UIImage(systemName: "square.on.circle")) { [weak self] _ in
-                guard let self else { return }
-                let safe = self.usableBounds()
-                let norm = SFFloatingStateMachine.normalizePoint(CGPoint(x: self.frame.midX, y: self.frame.midY), within: safe)
-                self.applyEvent(.minimizeToBubble(center: norm))
-            },
-            UIAction(title: "贴到左侧", image: UIImage(systemName: "chevron.left")) { [weak self] _ in
-                self?.applyEvent(.minimizeToTab(side: .left))
-            },
-            UIAction(title: "贴到右侧", image: UIImage(systemName: "chevron.right")) { [weak self] _ in
-                self?.applyEvent(.minimizeToTab(side: .right))
-            }
-        ]
-        if !extraMenuItems.isEmpty {
-            actions.append(UIMenu(options: .displayInline, children: extraMenuItems))
-        }
-        moreBtn.menu = UIMenu(children: actions)
+    private func syncChromeForState() {
+        let maxed = record.isMaximized
+        let sym = maxed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        maxBtn.setImage(
+            UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+            for: .normal
+        )
+        maxBtn.accessibilityLabel = maxed ? "还原窗口" : "最大化"
+        resizeHandle.isHidden = maxed
+        grabber.alpha = maxed ? 0.25 : 0.65
     }
 
     private func applyEvent(_ event: SFFloatingStateMachine.Event) {
@@ -278,8 +276,9 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {
-        guard let host = superview else { return }
+        guard !record.isMaximized, let host = superview else { return }
         let safe = usableBounds()
+        let band = tabBandProvider?() ?? safe
         switch gr.state {
         case .began:
             isInteracting = true
@@ -291,13 +290,13 @@ public final class SFFloatingToolWindow: UIView {
             // Allow slight overhang during drag so edge snap distance (<28pt) feels natural.
             frame = CGRect(
                 x: max(safe.minX - 24, min(safe.maxX - raw.width + 24, raw.origin.x)),
-                y: max(safe.minY, min(safe.maxY - 48, raw.origin.y)),
+                y: max(safe.minY, min(safe.maxY - 52, raw.origin.y)),
                 width: raw.width,
                 height: raw.height
             )
         case .ended:
             isInteracting = false
-            let outcome = SFFloatingStateMachine.apply(.commitExpandedFrame(frame, within: safe), to: record)
+            let outcome = SFFloatingStateMachine.apply(.commitExpandedFrame(frame, within: safe, tabBand: band), to: record)
             record = outcome.record
             if outcome.snappedToEdge {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -315,7 +314,7 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     @objc private func handleResize(_ gr: UIPanGestureRecognizer) {
-        guard let host = superview else { return }
+        guard !record.isMaximized, let host = superview else { return }
         let safe = usableBounds()
         switch gr.state {
         case .began:
@@ -335,7 +334,7 @@ public final class SFFloatingToolWindow: UIView {
             next.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(frame, within: safe, minSize: minSize)
             record = next
             frame = next.lastExpandedFrame
-            refreshMenu()
+            syncChromeForState()
             onRecordChanged?(windowID, next, true)
         default:
             isInteracting = false
@@ -361,7 +360,7 @@ extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
 }
 
 /// 44×44pt L3 free floating bubble with single monochrome SF Symbol, zero text,
-/// 3-second idle icon soften (glass shell stays alpha = 1.0), and UIContextMenuInteraction.
+/// 3-second idle icon soften (glass shell stays alpha = 1.0), and minimal context menu.
 @MainActor
 public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegate {
     public let windowID: SFFloatingWindowID
@@ -381,7 +380,7 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
         super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.bubbleSize, height: SFFloatingThresholds.bubbleSize))
         backgroundColor = .clear
         accessibilityLabel = "\(title)，已收为悬浮球"
-        accessibilityHint = "轻点展开，拖动靠边贴边，长按查看更多操作"
+        accessibilityHint = "轻点展开，拖动靠边贴成 PiP 收纳标签"
         accessibilityTraits = .button
 
         glass.frame = bounds
@@ -400,6 +399,10 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         addGestureRecognizer(tap)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
         addGestureRecognizer(pan)
         tap.require(toFail: pan)
         addInteraction(UIContextMenuInteraction(delegate: self))
@@ -427,16 +430,26 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
 
     private func scheduleIdleFade() {
         idleTimer?.invalidate()
-        guard !dragging, !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isReduceTransparencyEnabled else {
+        guard !dragging,
+              !UIAccessibility.isVoiceOverRunning,
+              !UIAccessibility.isReduceTransparencyEnabled,
+              traitCollection.accessibilityContrast != .high else {
             iconView.alpha = 1.0
             return
         }
         idleTimer = Timer.scheduledTimer(withTimeInterval: SFFloatingThresholds.idleFadeDelay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, !self.dragging, !UIAccessibility.isVoiceOverRunning else { return }
+                guard let self, !self.dragging, !UIAccessibility.isVoiceOverRunning, self.traitCollection.accessibilityContrast != .high else { return }
                 let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.25
                 UIView.animate(withDuration: dur) { self.iconView.alpha = SFFloatingThresholds.idleIconAlpha }
             }
+        }
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.accessibilityContrast == .high {
+            iconView.alpha = 1.0
         }
     }
 
@@ -471,6 +484,7 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
             scheduleIdleFade()
         default:
             dragging = false
+            center = startCenter
             scheduleIdleFade()
         }
     }
@@ -480,7 +494,7 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
         idleTimer?.invalidate()
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
-            return SFFloatingMenuAction.makeMenu(for: self.windowID) { [weak self] action in
+            return SFFloatingMenuAction.makeMenu { [weak self] action in
                 guard let self else { return }
                 self.onMenuAction?(self.windowID, action)
             }
@@ -492,7 +506,7 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
     }
 }
 
-/// ~28pt protruding L3 edge tab with >=44×44pt hit area, direction-locked pan, flick expand, and context menu.
+/// 36×56pt visible PiP 收纳标签 (44×56pt touch area), flat on screen edge and mirrored rounded on canvas side.
 @MainActor
 public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelegate {
     public let windowID: SFFloatingWindowID
@@ -501,50 +515,91 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
     private let iconView = UIImageView()
     private var lockedAxis: SFTabPanAxis = .undecided
     private var startCenter = CGPoint.zero
+    private var grabOffsetY: CGFloat = 0
     private var idleTimer: Timer?
-    private var interacting = false
+    public private(set) var isInteracting = false
 
     public var usableBoundsProvider: (() -> CGRect)?
+    public var tabBandProvider: (() -> CGRect)?
     public var onTapExpand: ((SFFloatingWindowID) -> Void)?
-    public var onPanEnded: ((SFFloatingWindowID, SFTabPanAxis, CGFloat, CGFloat, CGFloat) -> Void)?
+    public var onVerticalDragChanged: ((SFFloatingWindowID, CGFloat) -> Void)?
+    public var onVerticalDragCancelled: ((SFFloatingWindowID) -> Void)?
+    public var onPanEnded: ((SFFloatingWindowID, SFTabPanAxis, CGFloat, CGFloat, CGFloat, CGFloat) -> Void)?
+    public var onAccessibilityNudge: ((SFFloatingWindowID, CGFloat) -> Void)?
     public var onMenuAction: ((SFFloatingWindowID, SFFloatingMenuAction) -> Void)?
 
     public init(id: SFFloatingWindowID, title: String, symbol: String, side: SFDockSide) {
         self.windowID = id
         self.side = side
-        self.glass = SFGlassMaterialView(interactive: true, shape: side == .left ? .rightCorners(18) : .rounded(18))
-        super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.minTouchTarget))
+        let visualRadius = SFFloatingThresholds.tabProtrusion * 0.5
+        self.glass = SFGlassMaterialView(
+            interactive: true,
+            shape: side == .left ? .rightCorners(visualRadius) : .leftCorners(visualRadius)
+        )
+        super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight))
         backgroundColor = .clear
-        accessibilityLabel = "\(title)，贴边收起"
-        accessibilityHint = "轻点或向内轻扫展开，向内慢拖变成悬浮球，长按查看更多操作"
+        accessibilityLabel = "\(title)，PiP 收纳标签"
+        accessibilityHint = "轻点或向内轻扫展开，上下拖动调整高度，向内拖出成为悬浮球"
         accessibilityTraits = .button
 
         let visualW = SFFloatingThresholds.tabProtrusion
         glass.frame = CGRect(
             x: side == .left ? 0 : bounds.width - visualW,
-            y: 2,
+            y: 0,
             width: visualW,
-            height: bounds.height - 4
+            height: bounds.height
         )
+        glass.autoresizingMask = [side == .left ? .flexibleRightMargin : .flexibleLeftMargin, .flexibleHeight]
         glass.isUserInteractionEnabled = false
-        if side == .right {
-            glass.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-        }
         addSubview(glass)
 
-        iconView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        iconView.image = UIImage(
+            systemName: symbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: SFFloatingThresholds.tabIconSize, weight: .semibold)
+        )
         iconView.tintColor = SFDesignTokens.brandAccent
         iconView.contentMode = .scaleAspectFit
-        iconView.frame = glass.bounds.insetBy(dx: 5, dy: 8)
+        iconView.frame = CGRect(
+            x: (visualW - 22) * 0.5,
+            y: (bounds.height - 22) * 0.5,
+            width: 22,
+            height: 22
+        )
+        iconView.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
         iconView.isUserInteractionEnabled = false
         glass.contentView.addSubview(iconView)
+
+        accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "展开") { [weak self] _ in
+                guard let self else { return false }
+                self.onTapExpand?(self.windowID)
+                return true
+            },
+            UIAccessibilityCustomAction(name: "上移") { [weak self] _ in
+                guard let self else { return false }
+                self.onAccessibilityNudge?(self.windowID, -48)
+                return true
+            },
+            UIAccessibilityCustomAction(name: "下移") { [weak self] _ in
+                guard let self else { return false }
+                self.onAccessibilityNudge?(self.windowID, 48)
+                return true
+            }
+        ]
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         addGestureRecognizer(tap)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
         addGestureRecognizer(pan)
         tap.require(toFail: pan)
         addInteraction(UIContextMenuInteraction(delegate: self))
+        if #available(iOS 13.4, *) {
+            addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        }
         scheduleIdleFade()
     }
 
@@ -553,30 +608,56 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
 
     deinit { idleTimer?.invalidate() }
 
+    public func wakeIcon() {
+        idleTimer?.invalidate()
+        let anim = !UIAccessibility.isReduceMotionEnabled
+        if anim {
+            UIView.animate(withDuration: 0.16) { self.iconView.alpha = 1.0 }
+        } else {
+            iconView.alpha = 1.0
+        }
+        scheduleIdleFade()
+    }
+
     private func scheduleIdleFade() {
         idleTimer?.invalidate()
-        guard !interacting, !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isReduceTransparencyEnabled else {
+        guard !isInteracting,
+              !UIAccessibility.isVoiceOverRunning,
+              !UIAccessibility.isReduceTransparencyEnabled,
+              traitCollection.accessibilityContrast != .high else {
             iconView.alpha = 1.0
             return
         }
         idleTimer = Timer.scheduledTimer(withTimeInterval: SFFloatingThresholds.idleFadeDelay, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, !self.interacting, !UIAccessibility.isVoiceOverRunning else { return }
+                guard let self, !self.isInteracting, !UIAccessibility.isVoiceOverRunning, self.traitCollection.accessibilityContrast != .high else { return }
                 let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.25
                 UIView.animate(withDuration: dur) { self.iconView.alpha = SFFloatingThresholds.idleIconAlpha }
             }
         }
     }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.accessibilityContrast == .high {
+            iconView.alpha = 1.0
+        }
+    }
+
+    @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
+        if gr.state == .began || gr.state == .changed { wakeIcon() }
+    }
+
     @objc private func handleTap() {
-        iconView.alpha = 1.0
-        scheduleIdleFade()
+        wakeIcon()
         onTapExpand?(windowID)
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
         guard let host = superview else { return }
         let safe = usableBoundsProvider?() ?? host.safeAreaLayoutGuide.layoutFrame
+        let band = tabBandProvider?() ?? safe
+        let range = SFFloatingStateMachine.tabCenterYRange(within: band, itemHeight: bounds.height)
         let t = gr.translation(in: host)
         let v = gr.velocity(in: host)
         let inwardDelta = side == .left ? t.x : -t.x
@@ -584,10 +665,11 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
 
         switch gr.state {
         case .began:
-            interacting = true
+            isInteracting = true
             lockedAxis = .undecided
             startCenter = center
-            iconView.alpha = 1.0
+            grabOffsetY = gr.location(in: host).y - center.y
+            wakeIcon()
             idleTimer?.invalidate()
         case .changed:
             lockedAxis = SFFloatingStateMachine.resolveTabPanAxis(
@@ -596,33 +678,39 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
                 verticalDelta: t.y
             )
             if lockedAxis == .verticalReorder {
-                center = CGPoint(x: startCenter.x, y: max(safe.minY + 24, min(safe.maxY - 24, startCenter.y + t.y)))
+                let targetY = gr.location(in: host).y - grabOffsetY
+                let clampedY = max(range.minY, min(range.maxY, targetY))
+                center = CGPoint(x: startCenter.x, y: clampedY)
+                onVerticalDragChanged?(windowID, clampedY)
             } else if lockedAxis == .horizontalPullOut {
                 let shift = side == .left ? max(0, inwardDelta) : -max(0, inwardDelta)
                 center = CGPoint(x: startCenter.x + shift, y: startCenter.y)
             }
         case .ended:
-            interacting = false
+            isInteracting = false
             let axis = lockedAxis
-            let finalY = center.y
+            let finalY = axis == .verticalReorder
+                ? max(range.minY, min(range.maxY, gr.location(in: host).y - grabOffsetY))
+                : startCenter.y
             lockedAxis = .undecided
-            onPanEnded?(windowID, axis, inwardDelta, inwardVelocity, finalY)
+            onPanEnded?(windowID, axis, inwardDelta, inwardVelocity, v.y, finalY)
             scheduleIdleFade()
         default:
-            interacting = false
+            isInteracting = false
             lockedAxis = .undecided
             center = startCenter
+            onVerticalDragCancelled?(windowID)
             scheduleIdleFade()
         }
     }
 
     public func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        interacting = true
+        isInteracting = true
         idleTimer?.invalidate()
         iconView.alpha = 1.0
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
-            return SFFloatingMenuAction.makeMenu(for: self.windowID) { [weak self] action in
+            return SFFloatingMenuAction.makeMenu { [weak self] action in
                 guard let self else { return }
                 self.onMenuAction?(self.windowID, action)
             }
@@ -630,42 +718,36 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
     }
 
     public func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
-        interacting = false
+        isInteracting = false
         scheduleIdleFade()
     }
 }
 
 public enum SFFloatingMenuAction {
     case expand
-    case dockLeft
-    case dockRight
-    case dockAll
     case close
 
-    static func makeMenu(for id: SFFloatingWindowID, handler: @escaping (SFFloatingMenuAction) -> Void) -> UIMenu {
+    static func makeMenu(handler: @escaping (SFFloatingMenuAction) -> Void) -> UIMenu {
         UIMenu(children: [
             UIAction(title: "展开窗口", image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { _ in handler(.expand) },
-            UIAction(title: "贴到左侧", image: UIImage(systemName: "chevron.left")) { _ in handler(.dockLeft) },
-            UIAction(title: "贴到右侧", image: UIImage(systemName: "chevron.right")) { _ in handler(.dockRight) },
-            UIAction(title: "全部贴边", image: UIImage(systemName: "rectangle.stack")) { _ in handler(.dockAll) },
             UIAction(title: "关闭窗口", image: UIImage(systemName: "xmark"), attributes: .destructive) { _ in handler(.close) }
         ])
     }
 }
 
-/// Overflow pill shown when a side edge runs out of vertical room for all tabs.
+/// Overflow pill shown when a side edge runs out of vertical room for all PiP 收纳标签.
 @MainActor
 public final class SFFloatingTabGroupView: UIButton {
     public init(count: Int, menu: UIMenu) {
-        super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.minTouchTarget))
+        super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight))
         let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
-        glass.frame = bounds.insetBy(dx: 4, dy: 4)
+        glass.frame = bounds.insetBy(dx: 4, dy: 6)
         glass.isUserInteractionEnabled = false
         addSubview(glass)
         setTitle("+\(count)", for: .normal)
         setTitleColor(SFDesignTokens.brandAccent, for: .normal)
         titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .bold)
-        accessibilityLabel = "还有 \(count) 个折叠窗口"
+        accessibilityLabel = "还有 \(count) 个折叠的 PiP 收纳标签"
         showsMenuAsPrimaryAction = true
         self.menu = menu
     }

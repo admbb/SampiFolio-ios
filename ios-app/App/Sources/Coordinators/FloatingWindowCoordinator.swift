@@ -20,7 +20,8 @@ struct SFAsyncTaskContext: Equatable {
 }
 
 /// Per-workspace `@MainActor` coordinator managing three-state floating tool windows
-/// (`expanded`, `bubble`, `tab`), z-order, focus, obstacle avoidance, and versioned layout persistence.
+/// (`expanded`, `bubble`, `tab` / PiP 收纳标签), z-order, independent collapse memory,
+/// obstacle avoidance, and versioned layout persistence.
 @MainActor
 final class FloatingWindowCoordinator {
     struct Entry {
@@ -43,6 +44,8 @@ final class FloatingWindowCoordinator {
     private(set) var entries: [SFFloatingWindowID: Entry] = [:]
     private var order: [SFFloatingWindowID] = []
     private var overflowGroups: [SFDockSide: SFFloatingTabGroupView] = [:]
+    private var draggingTabID: SFFloatingWindowID?
+    private var draggingTabCenterY: CGFloat?
     private let layoutPrefix = "sf.floating.v2."
 
     var usableBoundsProvider: (() -> CGRect)?
@@ -60,6 +63,12 @@ final class FloatingWindowCoordinator {
         entries[id] != nil
     }
 
+    func saveAllRecords() {
+        for (id, entry) in entries {
+            saveRecord(entry.record, for: id)
+        }
+    }
+
     @discardableResult
     func openOrRecall(
         kind: SFFloatingWindowKind,
@@ -69,7 +78,6 @@ final class FloatingWindowCoordinator {
         defaultFrame: CGRect? = nil,
         minSize: CGSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight),
         resourceKey: String? = nil,
-        extraMenuItems: [UIMenuElement] = [],
         onBeforeClose: ((@escaping (Bool) -> Void) -> Void)? = nil,
         onVisibilityChanged: ((Bool) -> Void)? = nil,
         onCloseCleanup: (() -> Void)? = nil,
@@ -91,10 +99,10 @@ final class FloatingWindowCoordinator {
 
         let winTitle = title ?? kind.defaultTitle
         let winSymbol = symbol ?? kind.defaultSymbol
-        let windowView = SFFloatingToolWindow(id: id, title: winTitle, record: rec)
+        let windowView = SFFloatingToolWindow(id: id, title: winTitle, symbol: winSymbol, record: rec)
         windowView.minSize = minSize
-        windowView.extraMenuItems = extraMenuItems
         windowView.usableBoundsProvider = { [weak self] in self?.usableBounds() ?? .zero }
+        windowView.tabBandProvider = { [weak self] in self?.tabBand() ?? .zero }
         windowView.onActivate = { [weak self] wid in self?.bringToFront(wid) }
         windowView.onRecordChanged = { [weak self] wid, updated, persist in
             guard let self, var entry = self.entries[wid] else { return }
@@ -151,20 +159,11 @@ final class FloatingWindowCoordinator {
         bringToFront(id)
     }
 
-    func minimizeToBubble(_ id: SFFloatingWindowID) {
+    /// Unified minimize returning the window to its last collapsed form & position
+    /// (defaults to free bubble near the window on very first minimize).
+    func minimize(_ id: SFFloatingWindowID) {
         guard let entry = entries[id] else { return }
-        let safe = usableBounds()
-        let norm = SFFloatingStateMachine.normalizePoint(
-            CGPoint(x: entry.windowView.frame.midX, y: entry.windowView.frame.midY),
-            within: safe
-        )
-        let outcome = SFFloatingStateMachine.apply(.minimizeToBubble(center: norm), to: entry.record)
-        applyTransition(id, outcome: outcome)
-    }
-
-    func minimizeToTab(_ id: SFFloatingWindowID, side: SFDockSide? = nil) {
-        guard let entry = entries[id] else { return }
-        let outcome = SFFloatingStateMachine.apply(.minimizeToTab(side: side), to: entry.record)
+        let outcome = SFFloatingStateMachine.apply(.minimize(available: usableBounds()), to: entry.record)
         applyTransition(id, outcome: outcome)
     }
 
@@ -181,6 +180,10 @@ final class FloatingWindowCoordinator {
 
     func forceClose(_ id: SFFloatingWindowID) {
         guard let entry = entries.removeValue(forKey: id) else { return }
+        if draggingTabID == id {
+            draggingTabID = nil
+            draggingTabCenterY = nil
+        }
         order.removeAll { $0 == id }
         entry.bubbleView?.removeFromSuperview()
         entry.tabView?.removeFromSuperview()
@@ -205,11 +208,10 @@ final class FloatingWindowCoordinator {
         }
     }
 
-    // MARK: - Batch Dock Management (Brief v1 §04)
+    // MARK: - Batch Window Management
 
     func expandAll() { order.forEach { expand($0) } }
-    func bubbleAll() { order.forEach { minimizeToBubble($0) } }
-    func dockAll(side: SFDockSide) { order.forEach { minimizeToTab($0, side: side) } }
+    func minimizeAll() { order.forEach { minimize($0) } }
 
     func resetLayouts() {
         let safe = usableBounds()
@@ -219,6 +221,7 @@ final class FloatingWindowCoordinator {
                 mode: .expanded,
                 dockSide: .right,
                 isMaximized: false,
+                lastCollapsedMode: nil,
                 lastExpandedFrame: defaultRect(for: id.kind, within: safe, offsetIndex: idx),
                 orderIndex: idx,
                 resourceKey: entry.record.resourceKey
@@ -243,7 +246,7 @@ final class FloatingWindowCoordinator {
         if !order.isEmpty {
             let recall = order.compactMap { id -> UIAction? in
                 guard let e = entries[id] else { return nil }
-                let stateTag: String = e.record.mode == .expanded ? "展开" : (e.record.mode == .bubble ? "球" : "边舌")
+                let stateTag: String = e.record.mode == .expanded ? "展开" : (e.record.mode == .bubble ? "悬浮球" : "PiP 收纳标签")
                 return UIAction(title: "\(e.title)（\(stateTag)）", image: UIImage(systemName: e.symbol)) { [weak self] _ in
                     self?.expand(id)
                 }
@@ -252,9 +255,7 @@ final class FloatingWindowCoordinator {
         }
         children.append(UIMenu(options: .displayInline, children: [
             UIAction(title: "全部展开", image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { [weak self] _ in self?.expandAll() },
-            UIAction(title: "全部收为自由球", image: UIImage(systemName: "square.on.circle")) { [weak self] _ in self?.bubbleAll() },
-            UIAction(title: "全部贴到左侧", image: UIImage(systemName: "chevron.left")) { [weak self] _ in self?.dockAll(side: .left) },
-            UIAction(title: "全部贴到右侧", image: UIImage(systemName: "chevron.right")) { [weak self] _ in self?.dockAll(side: .right) }
+            UIAction(title: "全部最小化", image: UIImage(systemName: "minus")) { [weak self] _ in self?.minimizeAll() }
         ]))
         children.append(UIMenu(options: .displayInline, children: [
             UIAction(title: "重置布局（保留内容）", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in self?.resetLayouts() },
@@ -271,7 +272,9 @@ final class FloatingWindowCoordinator {
             case .expanded:
                 entry.windowView.fitInside(safe)
             case .bubble:
-                entry.bubbleView?.center = SFFloatingStateMachine.denormalizePoint(entry.record.normalizedBubbleCenter, within: safe)
+                if let b = entry.bubbleView {
+                    b.center = SFFloatingStateMachine.denormalizePoint(entry.record.normalizedBubbleCenter, within: safe)
+                }
             case .tab:
                 break
             }
@@ -338,7 +341,10 @@ final class FloatingWindowCoordinator {
         bubble.onTapExpand = { [weak self] wid in self?.expand(wid) }
         bubble.onRelease = { [weak self] wid, center in
             guard let self, let e = self.entries[wid] else { return }
-            let outcome = SFFloatingStateMachine.apply(.commitBubbleRelease(center: center, within: self.usableBounds()), to: e.record)
+            let outcome = SFFloatingStateMachine.apply(
+                .commitBubbleRelease(center: center, within: self.usableBounds(), tabBand: self.tabBand()),
+                to: e.record
+            )
             if outcome.snappedToEdge { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
             self.applyTransition(wid, outcome: outcome)
         }
@@ -351,17 +357,56 @@ final class FloatingWindowCoordinator {
     private func makeTab(for entry: Entry) -> SFFloatingEdgeTabView {
         let tab = SFFloatingEdgeTabView(id: entry.id, title: entry.title, symbol: entry.symbol, side: entry.record.dockSide)
         tab.usableBoundsProvider = { [weak self] in self?.usableBounds() ?? .zero }
+        tab.tabBandProvider = { [weak self] in self?.tabBand() ?? .zero }
         tab.onTapExpand = { [weak self] wid in self?.expand(wid) }
-        tab.onPanEnded = { [weak self] wid, axis, inwardDelta, inwardVel, y in
+        tab.onVerticalDragChanged = { [weak self] wid, centerY in
+            guard let self else { return }
+            self.draggingTabID = wid
+            self.draggingTabCenterY = centerY
+            self.layoutTabs()
+        }
+        tab.onVerticalDragCancelled = { [weak self] wid in
+            guard let self else { return }
+            if self.draggingTabID == wid {
+                self.draggingTabID = nil
+                self.draggingTabCenterY = nil
+            }
+            self.layoutTabs()
+        }
+        tab.onPanEnded = { [weak self] wid, axis, inwardDelta, inwardVel, verticalVel, y in
             guard let self, let e = self.entries[wid] else { return }
+            if self.draggingTabID == wid {
+                self.draggingTabID = nil
+                self.draggingTabCenterY = nil
+            }
+            let band = self.tabBand()
             let outcome = SFFloatingStateMachine.apply(
-                .tabPanEnded(lockedAxis: axis, inwardTranslation: inwardDelta, inwardVelocity: inwardVel, verticalCenter: y, within: self.usableBounds()),
+                .tabPanEnded(
+                    lockedAxis: axis,
+                    inwardTranslation: inwardDelta,
+                    inwardVelocity: inwardVel,
+                    verticalVelocity: verticalVel,
+                    verticalCenter: y,
+                    within: self.usableBounds(),
+                    tabBand: band
+                ),
                 to: e.record
             )
             if axis == .verticalReorder {
-                self.reorderTab(wid, side: e.record.dockSide, targetY: y)
+                self.reorderTab(wid, side: e.record.dockSide, targetY: y, band: band)
             }
             self.applyTransition(wid, outcome: outcome)
+        }
+        tab.onAccessibilityNudge = { [weak self] wid, deltaY in
+            guard let self, var e = self.entries[wid] else { return }
+            let band = self.tabBand()
+            let currentY = SFFloatingStateMachine.tabCenterY(forEdgeRatio: e.record.tabEdgeRatio, within: band)
+            let newY = currentY + deltaY
+            e.record.tabEdgeRatio = SFFloatingStateMachine.tabEdgeRatio(forCenterY: newY, within: band)
+            self.entries[wid] = e
+            self.reorderTab(wid, side: e.record.dockSide, targetY: newY, band: band)
+            self.saveRecord(e.record, for: wid)
+            self.layoutTabs()
         }
         tab.onMenuAction = { [weak self] wid, action in
             self?.handleMenuAction(wid, action: action)
@@ -369,12 +414,13 @@ final class FloatingWindowCoordinator {
         return tab
     }
 
-    private func reorderTab(_ id: SFFloatingWindowID, side: SFDockSide, targetY: CGFloat) {
+    private func reorderTab(_ id: SFFloatingWindowID, side: SFDockSide, targetY: CGFloat, band: CGRect) {
         let sameSide = order.filter { entries[$0]?.record.mode == .tab && entries[$0]?.record.dockSide == side }
-        let sorted = sameSide.sorted { (a, b) in
-            let ya = a == id ? targetY : (entries[a]?.tabView?.center.y ?? 0)
-            let yb = b == id ? targetY : (entries[b]?.tabView?.center.y ?? 0)
-            return ya < yb
+        let sorted = sameSide.sorted { a, b in
+            let ya = a == id ? targetY : SFFloatingStateMachine.tabCenterY(forEdgeRatio: entries[a]?.record.tabEdgeRatio ?? 0.5, within: band)
+            let yb = b == id ? targetY : SFFloatingStateMachine.tabCenterY(forEdgeRatio: entries[b]?.record.tabEdgeRatio ?? 0.5, within: band)
+            if abs(ya - yb) > 0.5 { return ya < yb }
+            return (entries[a]?.record.orderIndex ?? 0) < (entries[b]?.record.orderIndex ?? 0)
         }
         for (idx, wid) in sorted.enumerated() {
             guard var e = entries[wid] else { continue }
@@ -387,18 +433,13 @@ final class FloatingWindowCoordinator {
     private func handleMenuAction(_ id: SFFloatingWindowID, action: SFFloatingMenuAction) {
         switch action {
         case .expand: expand(id)
-        case .dockLeft: minimizeToTab(id, side: .left)
-        case .dockRight: minimizeToTab(id, side: .right)
-        case .dockAll: dockAll(side: entries[id]?.record.dockSide ?? .right)
         case .close: requestClose(id)
         }
     }
 
     private func layoutTabs() {
         guard let containerView else { return }
-        let safe = usableBounds()
-        // Reserve vertical breathing room for top/bottom corner chrome.
-        let tabBand = safe.inset(by: UIEdgeInsets(top: 68, left: 0, bottom: 72, right: 0))
+        let band = tabBand()
 
         for side in [SFDockSide.left, .right] {
             overflowGroups[side]?.removeFromSuperview()
@@ -407,12 +448,34 @@ final class FloatingWindowCoordinator {
             let ids = order
                 .filter { entries[$0]?.record.mode == .tab && entries[$0]?.record.dockSide == side }
                 .sorted { (entries[$0]?.record.orderIndex ?? 0) < (entries[$1]?.record.orderIndex ?? 0) }
-            let result = SFFloatingTabLayout.layout(count: ids.count, side: side, within: tabBand)
+            guard !ids.isEmpty else { continue }
+
+            let inputs: [SFFloatingTabLayout.TabInput] = ids.map { wid in
+                let rec = entries[wid]?.record
+                let ratio: CGFloat
+                if wid == draggingTabID, let dragY = draggingTabCenterY {
+                    ratio = SFFloatingStateMachine.tabEdgeRatio(forCenterY: dragY, within: band)
+                } else {
+                    ratio = rec?.tabEdgeRatio ?? 0.5
+                }
+                return SFFloatingTabLayout.TabInput(desiredRatio: ratio, orderIndex: rec?.orderIndex ?? 0)
+            }
+            let preferredIndex = draggingTabID.flatMap { ids.firstIndex(of: $0) }
+            let result = SFFloatingTabLayout.layout(
+                tabs: inputs,
+                side: side,
+                within: band,
+                preferredIndex: preferredIndex
+            )
 
             for slot in result.slots {
-                guard let tab = entries[ids[slot.index]]?.tabView else { continue }
+                let wid = ids[slot.index]
+                guard let tab = entries[wid]?.tabView else { continue }
                 tab.isHidden = false
-                tab.frame = slot.frame
+                // Never overwrite the actively dragged tab's live finger position.
+                if wid != draggingTabID {
+                    tab.frame = slot.frame
+                }
                 containerView.bringSubviewToFront(tab)
             }
             for idx in result.overflowIndices {
@@ -438,10 +501,19 @@ final class FloatingWindowCoordinator {
         usableBoundsProvider?() ?? containerView?.safeAreaLayoutGuide.layoutFrame ?? containerView?.bounds ?? .zero
     }
 
+    private func tabBand() -> CGRect {
+        let safe = usableBounds()
+        guard SFFloatingWindowRecord.isValidFiniteRect(safe) else { return .zero }
+        let topPad: CGFloat = min(68, max(0, safe.height * 0.12))
+        let bottomPad: CGFloat = min(72, max(0, safe.height * 0.12))
+        let inset = safe.inset(by: UIEdgeInsets(top: topPad, left: 0, bottom: bottomPad, right: 0))
+        return inset.height > 0 ? inset : safe
+    }
+
     private func defaultRect(for kind: SFFloatingWindowKind, within safe: CGRect, offsetIndex: Int) -> CGRect {
         let size: CGSize
         switch kind {
-        case .scratchpad: size = CGSize(width: 380, height: 340)
+        case .scratchpad: size = CGSize(width: 400, height: 360)
         case .calculator: size = CGSize(width: 360, height: 500)
         case .graph, .geogebra: size = CGSize(width: 500, height: 420)
         case .video, .web, .refPDF: size = CGSize(width: 440, height: 340)

@@ -82,7 +82,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         set { UserDefaults.standard.set(newValue, forKey: "sf.debug.showPerfHUD") }
     }
 
-    private let scratchpad = ScratchpadDrawerView()
     private let timerPill = ClassroomTimerPillView()
     private let spotlight = SpotlightOverlayView()
     private let topLeftPill = WorkspaceTopLeftPill()
@@ -122,8 +121,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .geogebra)
     }
     private var geoExpanded: Bool { floatingWindows.entries[geoWindowID]?.record.mode == .expanded }
+    private var scratchpadWindowID: SFFloatingWindowID {
+        SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .scratchpad)
+    }
+    private var scratchpadExpanded: Bool { floatingWindows.entries[scratchpadWindowID]?.record.mode == .expanded }
     private weak var geoWindowView: GeoGebraWindowView?
-    private weak var calcFloatingWindow: FloatingWindowContainerView?
     private var autoBackupTimer: Timer?
     private var isAutoBackupRunning = false
 
@@ -195,7 +197,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             perfHUD.position(from: anchor, within: safe, avoiding: dock.isHidden ? .null : dock.frame)
         }
 
-        for case let window as FloatingWindowContainerView in view.subviews { window.fitInsideParent() }
         floatingWindows.relayoutAll()
         layoutSplitPanes()
         syncOverlayCards()
@@ -213,6 +214,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             walStore.flush(engine: engine)
         }
         splitCompare.flushWAL(using: walStore)
+        floatingWindows.saveAllRecords()
     }
 
     private func engineConfiguration() -> SFEngineConfig {
@@ -574,15 +576,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.syncTopChrome()
         }
         topRightPill.onToggleScratchpad = { [weak self] in
-            guard let self = self else { return }
-            self.scratchpad.isHidden.toggle()
+            guard let self else { return }
+            if self.scratchpadExpanded {
+                self.floatingWindows.minimize(self.scratchpadWindowID)
+            } else {
+                self.openHandwritingScratchpad()
+            }
             self.syncTopChrome()
         }
         topRightPill.onOpenAI = { [weak self] in self?.presentAITutor(attachCanvas: true) }
         topRightPill.onToggleGeoGebra = { [weak self] in
             guard let self else { return }
             if self.geoExpanded {
-                self.floatingWindows.minimizeToTab(self.geoWindowID)
+                self.floatingWindows.minimize(self.geoWindowID)
             } else {
                 self.openOfflineGeoGebraWindow(initialCommands: nil)
             }
@@ -705,11 +711,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
 
         // Classroom overlays
-        scratchpad.translatesAutoresizingMaskIntoConstraints = false
-        scratchpad.isHidden = true
-        scratchpad.onClose = { [weak self] in self?.syncTopChrome() }
-        view.addSubview(scratchpad)
-
         timerPill.translatesAutoresizingMaskIntoConstraints = false
         timerPill.isHidden = true
         timerPill.onFinish = { [weak self] in self?.report("倒计时结束") }
@@ -800,12 +801,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         hudLeadingConstraint = hudLeading
         brushLeadingConstraint = brushLeading
 
-        let scratchHeight = scratchpad.heightAnchor.constraint(equalToConstant: 240)
-        scratchHeight.priority = .defaultHigh
-        let scratchWidth = scratchpad.widthAnchor.constraint(equalToConstant: 340)
-        scratchWidth.priority = .defaultHigh
-        let scratchBottom = scratchpad.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -72)
-        scratchBottom.priority = UILayoutPriority(700)
         let preferredPanelWidth = sidePanel.widthAnchor.constraint(equalToConstant: 360)
         preferredPanelWidth.priority = UILayoutPriority(999)
         let preferredPanelBottom = sidePanel.bottomAnchor.constraint(equalTo: pagePill.topAnchor, constant: -10)
@@ -849,12 +844,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             timerPill.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
             timerFree,
 
-            scratchpad.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            scratchBottom, scratchWidth, scratchHeight,
-            scratchpad.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
-            scratchpad.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            scratchpad.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-
             spotlight.topAnchor.constraint(equalTo: view.topAnchor),
             spotlight.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             spotlight.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -883,7 +872,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topRightPill.updateClassroomStates(
             timerVisible: !timerPill.isHidden,
             spotlightVisible: !spotlight.isHidden,
-            scratchpadVisible: !scratchpad.isHidden
+            scratchpadVisible: scratchpadExpanded
         )
     }
 
@@ -1218,7 +1207,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func openHandwritingScratchpad() {
         floatingWindows.openOrRecall(
             kind: .scratchpad,
-            title: "随堂草稿",
+            title: "随堂草稿纸",
             minSize: CGSize(width: 300, height: 260),
             onBeforeClose: { [weak self] allow in
                 guard let self else { allow(true); return }
@@ -1229,7 +1218,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 allow(true)
             }
         ) { [weak self] in
-            let vc = HandwritingScratchpadViewController(workspaceKey: self?.floatingWindows.workspaceId ?? "default")
+            let vc = HandwritingScratchpadViewController(
+                workspaceKey: self?.floatingWindows.workspaceId ?? "default",
+                initialPaperStyle: self?.paperStyle ?? .dot,
+                currentCanvasPaperStyleProvider: { [weak self] in self?.paperStyle ?? .dot }
+            )
             vc.onInsertImageToNote = { [weak self] img in
                 guard let self, let data = img.pngData() else { return }
                 let sz = CGSize(width: min(360, max(120, img.size.width * 0.6)), height: min(280, max(80, img.size.height * 0.6)))
@@ -1238,7 +1231,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.showToast("已将草稿插入当前页")
             }
             vc.onSendImageToOCR = { [weak self] img in
-                self?.openOCRWindow(sourceImage: img, mode: .formula, sourceLabel: "随堂草稿")
+                self?.openOCRWindow(sourceImage: img, mode: .formula, sourceLabel: "随堂草稿纸")
             }
             vc.onSendImageToAI = { [weak self] img in
                 guard let self else { return }
@@ -1297,7 +1290,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.isEmbedded = true
             vc.onClosePanel = { [weak self] in
                 guard let self else { return }
-                self.floatingWindows.minimizeToTab(SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .ocrResult))
+                self.floatingWindows.minimize(SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .ocrResult))
             }
             vc.onConfirmInsert = { [weak self] _ in
                 guard let self else { return false }
@@ -1708,7 +1701,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.bringSubviewToFront(quickWheel)
         view.bringSubviewToFront(sidePanel)
         view.bringSubviewToFront(timerPill)
-        view.bringSubviewToFront(scratchpad)
         view.bringSubviewToFront(spotlight)
         view.bringSubviewToFront(bookshelfDrawer)
     }
@@ -1860,7 +1852,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.openFilePicker(types: [.movie])
         })
         sheet.addAction(SFDialogAction(title: "随堂草稿纸", style: .default) { [weak self] _ in
-            self?.scratchpad.isHidden.toggle()
+            self?.openHandwritingScratchpad()
             self?.syncTopChrome()
         })
         sheet.addAction(SFDialogAction(title: "课堂计时器", style: .default) { [weak self] _ in
@@ -2275,20 +2267,26 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let isDirectMedia = (mode == .auto) && ["mp4", "m3u8", "mov", "m4v"].contains(ext)
         let defaultFrame = CGRect(x: 36, y: 90, width: min(640, view.bounds.width - 48), height: 400)
         let savedFrame = WindowLayoutStore.load(key: "video", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
-        let win = FloatingWindowContainerView(title: url.host ?? "视频浮窗", frame: savedFrame)
-        win.onFrameCommitted = { WindowLayoutStore.save($0, key: "video") }
-        if isDirectMedia {
-            let player = VideoPlayerWindowView(url: url, frame: win.contentContainer.bounds)
-            player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            win.contentContainer.addSubview(player)
-        } else {
-            let web = WKWebView(frame: win.contentContainer.bounds)
-            web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            web.load(URLRequest(url: url))
-            win.contentContainer.addSubview(web)
+        let kind: SFFloatingWindowKind = isDirectMedia ? .video : .web
+        floatingWindows.openOrRecall(
+            kind: kind,
+            instanceKey: url.absoluteString,
+            title: url.host ?? (isDirectMedia ? "视频浮窗" : "网页资料"),
+            defaultFrame: savedFrame,
+            minSize: CGSize(width: 320, height: 240),
+            resourceKey: url.absoluteString
+        ) {
+            let hostVC = UIViewController()
+            if isDirectMedia {
+                let player = VideoPlayerWindowView(url: url, frame: .zero)
+                hostVC.view = player
+            } else {
+                let web = WKWebView(frame: .zero)
+                web.load(URLRequest(url: url))
+                hostVC.view = web
+            }
+            return hostVC
         }
-        view.addSubview(win)
-        win.fitInsideParent()
     }
 
     private func presentSlidevLauncher() {
@@ -2388,13 +2386,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         case .video:
             let defaultFrame = CGRect(x: 32, y: 90, width: 580, height: 380)
             let savedFrame = WindowLayoutStore.load(key: "video", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
-            let window = FloatingWindowContainerView(title: url.lastPathComponent, frame: savedFrame)
-            window.onFrameCommitted = { WindowLayoutStore.save($0, key: "video") }
-            let player = VideoPlayerWindowView(url: url, frame: window.contentContainer.bounds)
-            player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            window.contentContainer.addSubview(player)
-            view.addSubview(window)
-            window.fitInsideParent()
+            floatingWindows.openOrRecall(
+                kind: .video,
+                instanceKey: url.lastPathComponent,
+                title: url.lastPathComponent,
+                defaultFrame: savedFrame,
+                minSize: CGSize(width: 320, height: 240),
+                resourceKey: url.path
+            ) {
+                let hostVC = UIViewController()
+                hostVC.view = VideoPlayerWindowView(url: url, frame: .zero)
+                return hostVC
+            }
             return
         case .image:
             let revision = overlayRevision
@@ -2444,13 +2447,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let h = min(640, view.bounds.height - 140)
             let defaultFrame = CGRect(x: 32, y: 84, width: w, height: h)
             let savedFrame = WindowLayoutStore.load(key: "refPDF", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
-            let window = FloatingWindowContainerView(title: "参考 PDF · \(url.lastPathComponent)", frame: savedFrame)
-            window.onFrameCommitted = { WindowLayoutStore.save($0, key: "refPDF") }
-            let pdfView = ReferencePDFWindowView(url: url, frame: window.contentContainer.bounds)
-            pdfView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            window.contentContainer.addSubview(pdfView)
-            view.addSubview(window)
-            window.fitInsideParent()
+            floatingWindows.openOrRecall(
+                kind: .refPDF,
+                instanceKey: url.lastPathComponent,
+                title: "参考 PDF · \(url.lastPathComponent)",
+                defaultFrame: savedFrame,
+                minSize: CGSize(width: 300, height: 320),
+                resourceKey: url.path
+            ) {
+                let hostVC = UIViewController()
+                hostVC.view = ReferencePDFWindowView(url: url, frame: .zero)
+                return hostVC
+            }
             return
         case .pdf: break
         }
@@ -2502,7 +2510,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     @objc private func handleEscapeOverlayCommand() {
         if !spotlight.isHidden { spotlight.isHidden = true; syncTopChrome(); return }
-        if !scratchpad.isHidden { scratchpad.isHidden = true; syncTopChrome(); return }
+        if scratchpadExpanded { floatingWindows.minimize(scratchpadWindowID); return }
         if !timerPill.isHidden { timerPill.pause(); timerPill.isHidden = true; syncTopChrome(); return }
         if sidePanel.isShowing { sidePanel.hide(); return }
         if bookshelfDrawer.isOpen { bookshelfDrawer.dismissDrawer(); return }
@@ -2687,12 +2695,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self = self else { return }
             let w = min(560, self.view.bounds.width - 48)
             let h = min(640, self.view.bounds.height - 140)
-            let window = FloatingWindowContainerView(title: "参考 PDF · \(url.lastPathComponent)", frame: CGRect(x: 32, y: 84, width: w, height: h))
-            let pdfView = ReferencePDFWindowView(url: url, frame: window.contentContainer.bounds)
-            pdfView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            window.contentContainer.addSubview(pdfView)
-            self.view.addSubview(window)
-            window.fitInsideParent()
+            self.floatingWindows.openOrRecall(
+                kind: .refPDF,
+                instanceKey: url.lastPathComponent,
+                title: "参考 PDF · \(url.lastPathComponent)",
+                defaultFrame: CGRect(x: 32, y: 84, width: w, height: h),
+                minSize: CGSize(width: 300, height: 320),
+                resourceKey: url.path
+            ) {
+                let hostVC = UIViewController()
+                hostVC.view = ReferencePDFWindowView(url: url, frame: .zero)
+                return hostVC
+            }
         })
         alert.addAction(SFDialogAction(title: "取消", style: .cancel) { _ in
             try? FileManager.default.removeItem(at: url)

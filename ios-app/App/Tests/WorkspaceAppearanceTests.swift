@@ -18,7 +18,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         brush.setExpanded(true)
         let hosts: [UIView] = [
             quick, brush, WorkspaceTopLeftPill(), WorkspaceTopRightPill(), WorkspacePagePill(),
-            PerformanceHUDView(), ScratchpadDrawerView(), MovableToolDockView(), SideDockedPanelHostView()
+            PerformanceHUDView(), MovableToolDockView(), SideDockedPanelHostView()
         ]
         for host in hosts {
             let material = try XCTUnwrap(descendants(host).compactMap { $0 as? UIVisualEffectView }.first,
@@ -232,31 +232,68 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 let demo = UIViewController()
                 demo.modalPresentationStyle = .overFullScreen
                 demo.view.backgroundColor = .clear
+                // Canvas paper backdrop (grid) contrasting with scratchpad (polar)
+                let canvasPreview = SFPaperPatternView(frame: demo.view.bounds)
+                canvasPreview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                canvasPreview.style = .grid
+                canvasPreview.theme = .warmIvory
+                canvasPreview.cellStep = 28
+                demo.view.addSubview(canvasPreview)
+
                 let win1 = SFFloatingToolWindow(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .calculator),
                     title: "科学计算器",
-                    record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 48, y: 110, width: 320, height: 340))
+                    record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 64, y: 110, width: 320, height: 340))
                 )
                 let win2 = SFFloatingToolWindow(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .scratchpad),
-                    title: "随堂草稿",
-                    record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 420, y: 140, width: 360, height: 300))
+                    title: "随堂草稿纸",
+                    record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 420, y: 140, width: 460, height: 360))
                 )
+                let padVC = HandwritingScratchpadViewController(workspaceKey: "demo-preview", initialPaperStyle: .polar)
+                demo.addChild(padVC)
+                padVC.loadViewIfNeeded()
+                padVC.setPaperStyle(.polar)
+                padVC.view.frame = win2.contentContainer.bounds
+                padVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                win2.contentContainer.addSubview(padVC.view)
+                padVC.didMove(toParent: demo)
+
                 let bubble = SFFloatingBubbleView(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .aiTutor),
                     title: "AI 助教",
                     symbol: "sparkles"
                 )
-                bubble.center = CGPoint(x: 100, y: 540)
-                let tab = SFFloatingEdgeTabView(
+                bubble.center = CGPoint(x: 110, y: 560)
+
+                // Dual-side PiP 收纳标签 at distinct vertical heights (20%, 50%, 80%).
+                let leftTab = SFFloatingEdgeTabView(
+                    id: SFFloatingWindowID(workspaceId: "demo", kind: .geogebra),
+                    title: "GeoGebra",
+                    symbol: "point.3.connected.trianglepath.dotted",
+                    side: .left
+                )
+                leftTab.frame = CGRect(x: 0, y: 180, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight)
+
+                let rightTab1 = SFFloatingEdgeTabView(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .excalidraw),
                     title: "数学元件库",
                     symbol: "square.on.circle",
                     side: .right
                 )
-                tab.frame = CGRect(x: 980, y: 260, width: 44, height: 44)
-                tab.autoresizingMask = [.flexibleLeftMargin]
-                [win1, win2, bubble, tab].forEach { demo.view.addSubview($0) }
+                rightTab1.frame = CGRect(x: demo.view.bounds.width - SFFloatingThresholds.minTouchTarget, y: 240, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight)
+                rightTab1.autoresizingMask = [.flexibleLeftMargin]
+
+                let rightTab2 = SFFloatingEdgeTabView(
+                    id: SFFloatingWindowID(workspaceId: "demo", kind: .formulaLibrary),
+                    title: "公式速查",
+                    symbol: "books.vertical",
+                    side: .right
+                )
+                rightTab2.frame = CGRect(x: demo.view.bounds.width - SFFloatingThresholds.minTouchTarget, y: 500, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight)
+                rightTab2.autoresizingMask = [.flexibleLeftMargin]
+
+                [win1, win2, bubble, leftTab, rightTab1, rightTab2].forEach { demo.view.addSubview($0) }
                 return demo
             })
         ]

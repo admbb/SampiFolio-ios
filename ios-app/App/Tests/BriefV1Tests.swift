@@ -34,38 +34,181 @@ final class BriefV1Tests: XCTestCase {
         XCTAssertEqual(SFDesignTokens.inkPalette.first, 0xFF0F172A)
     }
 
-    // MARK: - AC-05: Legal & Illegal State Machine Transitions
+    // MARK: - AC-05: Legal & Illegal State Machine Transitions + Collapse Memory
     func testStateMachineTransitions() {
         let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)
         let rec = SFFloatingWindowRecord(mode: .expanded, lastExpandedFrame: CGRect(x: 200, y: 120, width: 360, height: 420))
 
-        // Maximize saves preMaximizeFrame.
-        let maxed = SFFloatingStateMachine.apply(.toggleMaximize(available: safe), to: rec).record
-        XCTAssertTrue(maxed.isMaximized)
-        XCTAssertEqual(maxed.preMaximizeFrame, rec.lastExpandedFrame)
+        // First open with no collapse history defaults to free bubble near the window (no auto-dock).
+        let firstMin = SFFloatingStateMachine.apply(.minimize(available: safe), to: rec).record
+        XCTAssertEqual(firstMin.mode, .bubble)
+        XCTAssertEqual(firstMin.lastCollapsedMode, .bubble)
+        let firstBubbleCenter = SFFloatingStateMachine.denormalizePoint(firstMin.normalizedBubbleCenter, within: safe)
+        XCTAssertEqual(firstBubbleCenter.x, rec.lastExpandedFrame.midX, accuracy: 2.0)
+        XCTAssertEqual(firstBubbleCenter.y, rec.lastExpandedFrame.midY, accuracy: 2.0)
 
-        // Minimize while maximized preserves preMaximizeFrame.
-        let tabbed = SFFloatingStateMachine.apply(.minimizeToTab(side: .left), to: maxed).record
-        XCTAssertEqual(tabbed.mode, .tab)
-        XCTAssertEqual(tabbed.dockSide, .left)
-        XCTAssertEqual(tabbed.preMaximizeFrame, rec.lastExpandedFrame)
+        // Bubble A -> expand -> move/resize -> minimize -> returns to Bubble A with resized frame kept.
+        let bubbleCenterA = CGPoint(x: 0.14, y: 0.78)
+        var bubbleA = SFFloatingWindowRecord(
+            mode: .bubble,
+            lastCollapsedMode: .bubble,
+            normalizedBubbleCenter: bubbleCenterA,
+            hasCustomBubbleCenter: true,
+            lastExpandedFrame: rec.lastExpandedFrame
+        )
+        bubbleA = SFFloatingStateMachine.apply(.expand, to: bubbleA).record
+        let movedRect = CGRect(x: 520, y: 180, width: 420, height: 460)
+        bubbleA = SFFloatingStateMachine.apply(.commitExpandedFrame(movedRect, within: safe, tabBand: nil), to: bubbleA).record
+        XCTAssertEqual(bubbleA.lastExpandedFrame, movedRect)
+        let backToA = SFFloatingStateMachine.apply(.minimize(available: safe), to: bubbleA).record
+        XCTAssertEqual(backToA.mode, .bubble)
+        XCTAssertEqual(backToA.normalizedBubbleCenter.x, bubbleCenterA.x, accuracy: 0.001)
+        XCTAssertEqual(backToA.normalizedBubbleCenter.y, bubbleCenterA.y, accuracy: 0.001)
+        XCTAssertEqual(backToA.lastExpandedFrame, movedRect)
 
-        // Illegal maximize while tabbed is a no-op.
-        let illegalMax = SFFloatingStateMachine.apply(.toggleMaximize(available: safe), to: tabbed)
-        XCTAssertFalse(illegalMax.changedMode)
-        XCTAssertEqual(illegalMax.record, tabbed)
+        // Left Tab B -> expand -> move to right half -> minimize -> returns to Left Tab B at same height.
+        let tabBand = safe.inset(by: UIEdgeInsets(top: 68, left: 0, bottom: 72, right: 0))
+        var tabB = SFFloatingWindowRecord(
+            mode: .tab,
+            dockSide: .left,
+            lastCollapsedMode: .tab,
+            lastExpandedFrame: rec.lastExpandedFrame,
+            tabEdgeRatio: 0.2
+        )
+        tabB = SFFloatingStateMachine.apply(.expand, to: tabB).record
+        let rightRect = CGRect(x: 580, y: 200, width: 320, height: 380)
+        tabB = SFFloatingStateMachine.apply(.commitExpandedFrame(rightRect, within: safe, tabBand: nil), to: tabB).record
+        let backToB = SFFloatingStateMachine.apply(.minimize(available: safe), to: tabB).record
+        XCTAssertEqual(backToB.mode, .tab)
+        XCTAssertEqual(backToB.dockSide, .left)
+        XCTAssertEqual(backToB.tabEdgeRatio, 0.2, accuracy: 0.001)
+
+        // Normal -> Maximize -> Minimize -> Expand -> Restore exact preMaximizeFrame.
+        let maxed = SFFloatingStateMachine.apply(.toggleMaximize(available: safe), to: backToB).record
+        let expMax = SFFloatingStateMachine.apply(.expand, to: maxed).record
+        XCTAssertFalse(expMax.isMaximized, "Illegal maximize while tabbed is a no-op")
+
+        let normalMax = SFFloatingStateMachine.apply(.toggleMaximize(available: safe), to: tabB).record
+        XCTAssertTrue(normalMax.isMaximized)
+        XCTAssertEqual(normalMax.preMaximizeFrame, rightRect)
+        // Normal drag/resize while maximized is ignored.
+        let ignoredMove = SFFloatingStateMachine.apply(.commitExpandedFrame(CGRect(x: 100, y: 100, width: 300, height: 300), within: safe, tabBand: nil), to: normalMax).record
+        XCTAssertTrue(ignoredMove.isMaximized)
+        XCTAssertEqual(ignoredMove.preMaximizeFrame, rightRect)
+
+        let minWhileMax = SFFloatingStateMachine.apply(.minimize(available: safe), to: normalMax).record
+        XCTAssertEqual(minWhileMax.mode, .tab)
+        XCTAssertEqual(minWhileMax.dockSide, .left)
+        XCTAssertEqual(minWhileMax.tabEdgeRatio, 0.2, accuracy: 0.001)
+        XCTAssertTrue(minWhileMax.isMaximized)
+        XCTAssertEqual(minWhileMax.preMaximizeFrame, rightRect)
 
         // Cancel gesture leaves record untouched.
-        let cancelled = SFFloatingStateMachine.apply(.cancelGesture, to: tabbed)
+        let cancelled = SFFloatingStateMachine.apply(.cancelGesture, to: minWhileMax)
         XCTAssertFalse(cancelled.changedMode)
-        XCTAssertEqual(cancelled.record, tabbed)
+        XCTAssertEqual(cancelled.record, minWhileMax)
 
-        // Expand then restore recovers preMaximizeFrame.
-        let expanded = SFFloatingStateMachine.apply(.expand, to: tabbed).record
-        XCTAssertEqual(expanded.mode, .expanded)
-        let restored = SFFloatingStateMachine.apply(.toggleMaximize(available: safe), to: expanded).record
+        // Expand then restore recovers exact preMaximizeFrame.
+        let reExpanded = SFFloatingStateMachine.apply(.expand, to: minWhileMax).record
+        XCTAssertEqual(reExpanded.mode, .expanded)
+        XCTAssertTrue(reExpanded.isMaximized)
+        let restored = SFFloatingStateMachine.apply(.toggleMaximize(available: safe), to: reExpanded).record
         XCTAssertFalse(restored.isMaximized)
-        XCTAssertEqual(restored.lastExpandedFrame, rec.lastExpandedFrame)
+        XCTAssertEqual(restored.lastExpandedFrame, rightRect)
+
+        // Pull out to Bubble C or drag Bubble to Right Tab D updates collapse target.
+        let pulledToC = SFFloatingStateMachine.apply(
+            .tabPanEnded(lockedAxis: .horizontalPullOut, inwardTranslation: 60, inwardVelocity: 100, verticalVelocity: 0, verticalCenter: tabBand.midY, within: safe, tabBand: tabBand),
+            to: minWhileMax
+        ).record
+        XCTAssertEqual(pulledToC.mode, .bubble)
+        XCTAssertEqual(pulledToC.lastCollapsedMode, .bubble)
+        let dockedD = SFFloatingStateMachine.apply(
+            .commitBubbleRelease(center: CGPoint(x: safe.maxX - 20, y: 240), within: safe, tabBand: tabBand),
+            to: pulledToC
+        ).record
+        XCTAssertEqual(dockedD.mode, .tab)
+        XCTAssertEqual(dockedD.dockSide, .right)
+        XCTAssertEqual(dockedD.lastCollapsedMode, .tab)
+    }
+
+    // MARK: - Single PiP Tab Stays at 20%, 50%, 80% Without Auto-Centering
+    func testSingleTabPreservesDesiredHeightOnBothSides() {
+        let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        let tabBand = safe.inset(by: UIEdgeInsets(top: 68, left: 0, bottom: 72, right: 0))
+        for side in [SFDockSide.left, .right] {
+            for ratio: CGFloat in [0.2, 0.5, 0.8] {
+                let expectedCenterY = SFFloatingStateMachine.tabCenterY(forEdgeRatio: ratio, within: tabBand)
+                let res = SFFloatingTabLayout.layout(
+                    tabs: [SFFloatingTabLayout.TabInput(desiredRatio: ratio, orderIndex: 0)],
+                    side: side,
+                    within: tabBand
+                )
+                XCTAssertEqual(res.slots.count, 1)
+                let frame = res.slots[0].frame
+                XCTAssertEqual(frame.midY, expectedCenterY, accuracy: 1.0, "\(side) ratio \(ratio) must not auto-center")
+                XCTAssertEqual(frame.height, SFFloatingThresholds.tabHeight, accuracy: 0.1)
+                XCTAssertGreaterThanOrEqual(frame.width, SFFloatingThresholds.minTouchTarget)
+                let roundTrip = SFFloatingStateMachine.tabEdgeRatio(forCenterY: frame.midY, within: tabBand)
+                XCTAssertEqual(roundTrip, ratio, accuracy: 0.005)
+            }
+        }
+    }
+
+    // MARK: - Multi-Tab Collision Push Only Moves Colliding Neighbors & Reorders Cleanly
+    func testMultiTabCollisionPushAndReorder() {
+        let tabBand = CGRect(x: 0, y: 68, width: 1024, height: 628)
+        // Far-apart tabs stay at exact desired positions without moving each other.
+        let spread = SFFloatingTabLayout.layout(
+            tabs: [
+                .init(desiredRatio: 0.15, orderIndex: 0),
+                .init(desiredRatio: 0.5, orderIndex: 1),
+                .init(desiredRatio: 0.85, orderIndex: 2)
+            ],
+            side: .right,
+            within: tabBand
+        )
+        XCTAssertEqual(spread.slots.count, 3)
+        for (i, r) in [CGFloat(0.15), 0.5, 0.85].enumerated() {
+            let slot = spread.slots.first { $0.index == i }!
+            XCTAssertEqual(slot.frame.midY, SFFloatingStateMachine.tabCenterY(forEdgeRatio: r, within: tabBand), accuracy: 1.0)
+        }
+
+        // Dragging tab 2 up to collide with tab 1 keeps tab 2 anchored and pushes tab 1 away by >= 8pt gap.
+        let draggedY = SFFloatingStateMachine.tabCenterY(forEdgeRatio: 0.48, within: tabBand)
+        let pushed = SFFloatingTabLayout.layout(
+            tabs: [
+                .init(desiredRatio: 0.15, orderIndex: 0),
+                .init(desiredRatio: 0.50, orderIndex: 1),
+                .init(desiredRatio: 0.48, orderIndex: 2)
+            ],
+            side: .right,
+            within: tabBand,
+            preferredIndex: 2
+        )
+        let s0 = pushed.slots.first { $0.index == 0 }!
+        let s1 = pushed.slots.first { $0.index == 1 }!
+        let s2 = pushed.slots.first { $0.index == 2 }!
+        XCTAssertEqual(s0.frame.midY, SFFloatingStateMachine.tabCenterY(forEdgeRatio: 0.15, within: tabBand), accuracy: 1.0)
+        XCTAssertEqual(s2.frame.midY, draggedY, accuracy: 1.0)
+        XCTAssertGreaterThanOrEqual(s1.frame.minY - s2.frame.maxY, SFFloatingThresholds.tabSpacing - 0.1)
+
+        // When space returns after overflow, original desired ratio maps right back.
+        let compactBand = CGRect(x: 0, y: 68, width: 320, height: 140)
+        let overflowed = SFFloatingTabLayout.layout(
+            tabs: [.init(desiredRatio: 0.2), .init(desiredRatio: 0.5), .init(desiredRatio: 0.8), .init(desiredRatio: 0.9)],
+            side: .left,
+            within: compactBand
+        )
+        XCTAssertFalse(overflowed.overflowIndices.isEmpty)
+        let restored = SFFloatingTabLayout.layout(
+            tabs: [.init(desiredRatio: 0.2), .init(desiredRatio: 0.5), .init(desiredRatio: 0.8), .init(desiredRatio: 0.9)],
+            side: .left,
+            within: tabBand
+        )
+        XCTAssertTrue(restored.overflowIndices.isEmpty)
+        XCTAssertEqual(restored.slots.first { $0.index == 2 }!.frame.midY,
+                       SFFloatingStateMachine.tabCenterY(forEdgeRatio: 0.8, within: tabBand), accuracy: 1.0)
     }
 
     // MARK: - AC-06: Exact 27/28/29pt Snap & 39/40/41pt Pull-Out Boundaries
@@ -84,33 +227,39 @@ final class BriefV1Tests: XCTestCase {
         XCTAssertTrue(SFFloatingStateMachine.shouldPullTabToBubble(inwardDelta: 41))
     }
 
-    // MARK: - AC-07: Flick vs Slow Pull-Out Mutual Exclusion & Direction Lock
+    // MARK: - AC-07: Flick vs Slow Pull-Out Mutual Exclusion & Diagonal Guard
     func testFlickAndPullOutNeverCollide() {
         let safe = CGRect(x: 0, y: 0, width: 1000, height: 700)
-        let tab = SFFloatingWindowRecord(mode: .tab, dockSide: .right)
+        let tab = SFFloatingWindowRecord(mode: .tab, dockSide: .right, lastCollapsedMode: .tab)
 
         // Vertical dominant movement >= 8pt locks to reorder, never expands.
         XCTAssertEqual(SFFloatingStateMachine.resolveTabPanAxis(current: .undecided, inwardDelta: 3, verticalDelta: 10), .verticalReorder)
-        let reorder = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .verticalReorder, inwardTranslation: 0, inwardVelocity: 900, verticalCenter: 200, within: safe), to: tab)
+        let reorder = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .verticalReorder, inwardTranslation: 0, inwardVelocity: 900, verticalVelocity: 200, verticalCenter: 200, within: safe, tabBand: nil), to: tab)
         XCTAssertEqual(reorder.record.mode, .tab)
 
-        // Once pull-out locked (>40pt), even high velocity goes to bubble, NEVER expand.
-        let pulled = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .horizontalPullOut, inwardTranslation: 45, inwardVelocity: 900, verticalCenter: 200, within: safe), to: tab)
+        // Once dragged past >40pt, even high velocity goes to bubble, NEVER expand.
+        let pulled = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .horizontalPullOut, inwardTranslation: 45, inwardVelocity: 900, verticalVelocity: 0, verticalCenter: 200, within: safe, tabBand: nil), to: tab)
         XCTAssertEqual(pulled.record.mode, .bubble)
+        XCTAssertEqual(pulled.record.lastCollapsedMode, .bubble)
 
-        // Fast inward flick without pull-out expands cleanly.
-        let flicked = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .undecided, inwardTranslation: 18, inwardVelocity: 700, verticalCenter: 200, within: safe), to: tab)
+        // Fast short inward flick (<=40pt, even after horizontal lock!) expands cleanly and keeps tab collapse target.
+        let flicked = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .horizontalPullOut, inwardTranslation: 22, inwardVelocity: 700, verticalVelocity: 120, verticalCenter: 200, within: safe, tabBand: nil), to: tab)
         XCTAssertEqual(flicked.record.mode, .expanded)
+        XCTAssertEqual(flicked.record.lastCollapsedMode, .tab)
+
+        // Diagonal drag dominated by vertical velocity does NOT flick-expand.
+        let diagonal = SFFloatingStateMachine.apply(.tabPanEnded(lockedAxis: .horizontalPullOut, inwardTranslation: 22, inwardVelocity: 700, verticalVelocity: 900, verticalCenter: 200, within: safe, tabBand: nil), to: tab)
+        XCTAssertEqual(diagonal.record.mode, .tab)
     }
 
     // MARK: - AC-08: 100x Minimize / Restore Stability
     func testHundredMinimizeRestoreCycles() {
         let orig = CGRect(x: 160, y: 120, width: 380, height: 440)
-        var rec = SFFloatingWindowRecord(mode: .expanded, lastExpandedFrame: orig)
-        for i in 0..<100 {
-            let minEvent: SFFloatingStateMachine.Event = (i % 2 == 0) ? .minimizeToTab(side: .right) : .minimizeToBubble(center: nil)
-            rec = SFFloatingStateMachine.apply(minEvent, to: rec).record
-            XCTAssertNotEqual(rec.mode, .expanded)
+        var rec = SFFloatingWindowRecord(mode: .expanded, dockSide: .right, lastCollapsedMode: .tab, lastExpandedFrame: orig, tabEdgeRatio: 0.72)
+        for _ in 0..<100 {
+            rec = SFFloatingStateMachine.apply(.minimize(available: CGRect(x: 0, y: 0, width: 1024, height: 768)), to: rec).record
+            XCTAssertEqual(rec.mode, .tab)
+            XCTAssertEqual(rec.tabEdgeRatio, 0.72, accuracy: 0.001)
             rec = SFFloatingStateMachine.apply(.expand, to: rec).record
             XCTAssertEqual(rec.mode, .expanded)
             XCTAssertEqual(rec.lastExpandedFrame, orig)
@@ -118,18 +267,32 @@ final class BriefV1Tests: XCTestCase {
     }
 
     // MARK: - AC-09: Legacy Layout Migration & Extreme Coordinate Recovery
-    func testLegacyMigrationAndNaNRecovery() {
+    func testLegacyMigrationAndNaNRecovery() throws {
         let safe = CGRect(x: 0, y: 0, width: 375, height: 320)
         let bad = SFFloatingWindowRecord.migratingLegacy(frame: CGRect(x: .nan, y: -.infinity, width: 9999, height: -50))
         let clamped = SFFloatingStateMachine.clampExpanded(bad.lastExpandedFrame, within: safe)
         XCTAssertTrue(SFFloatingWindowRecord.isValidFiniteRect(clamped))
         XCTAssertTrue(safe.contains(clamped))
+
+        // Legacy JSON missing lastCollapsedMode infers from existing mode.
+        let legacyBubble = Data(#"{"schemaVersion":2,"mode":"bubble","dockSide":"left","normalizedBubbleCenter":[0.2,0.7],"lastExpandedFrame":[[10,20],[300,300]]}"#.utf8)
+        let decBubble = try JSONDecoder().decode(SFFloatingWindowRecord.self, from: legacyBubble)
+        XCTAssertEqual(decBubble.lastCollapsedMode, .bubble)
+        XCTAssertEqual(decBubble.normalizedBubbleCenter.x, 0.2, accuracy: 0.001)
+
+        let legacyTab = Data(#"{"schemaVersion":2,"mode":"tab","dockSide":"left","tabEdgeRatio":0.3,"lastExpandedFrame":[[10,20],[300,300]]}"#.utf8)
+        let decTab = try JSONDecoder().decode(SFFloatingWindowRecord.self, from: legacyTab)
+        XCTAssertEqual(decTab.lastCollapsedMode, .tab)
+        XCTAssertEqual(decTab.dockSide, .left)
+        XCTAssertEqual(decTab.tabEdgeRatio, 0.3, accuracy: 0.001)
     }
 
     // MARK: - AC-10 / AC-12 / AC-15: Tab Metrics, Overflow Grouping & Scene Isolation
     func testTabLayoutOverflowAndSceneIsolation() {
         XCTAssertEqual(SFFloatingThresholds.bubbleSize, 44)
-        XCTAssertEqual(SFFloatingThresholds.tabProtrusion, 28)
+        XCTAssertEqual(SFFloatingThresholds.tabProtrusion, 36)
+        XCTAssertEqual(SFFloatingThresholds.tabHeight, 56)
+        XCTAssertEqual(SFFloatingThresholds.tabIconSize, 19)
         XCTAssertEqual(SFFloatingThresholds.tabSpacing, 8)
 
         let compactBand = CGRect(x: 0, y: 68, width: 320, height: 150)
@@ -144,6 +307,43 @@ final class BriefV1Tests: XCTestCase {
         let multi1 = SFFloatingWindowID(workspaceId: "scene-A", kind: .refPDF, instanceKey: "a.pdf")
         let multi2 = SFFloatingWindowID(workspaceId: "scene-A", kind: .refPDF, instanceKey: "b.pdf")
         XCTAssertNotEqual(multi1.storageKey, multi2.storageKey)
+    }
+
+    // MARK: - Shared 11 Templates Render Distinctly & Legacy .txt Is Never Modified
+    func testAllElevenPaperTemplatesDistinctAndLegacyTxtPreserved() throws {
+        XCTAssertEqual(SFPaperStyle.allCases.count, 11)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        var hashes: [Data] = []
+        for style in SFPaperStyle.allCases {
+            let preview = SFPaperPatternView(frame: CGRect(x: 0, y: 0, width: 96, height: 72))
+            preview.style = style
+            preview.theme = .pureWhite
+            let img = UIGraphicsImageRenderer(bounds: preview.bounds, format: format).image { _ in
+                preview.layer.render(in: UIGraphicsGetCurrentContext()!)
+            }
+            let data = try XCTUnwrap(img.pngData())
+            hashes.append(data)
+        }
+        XCTAssertEqual(Set(hashes).count, 11, "All 11 paper styles must render visually distinct patterns")
+
+        // Verify pure handwriting scratchpad never deletes or modifies historical .txt file.
+        let ws = "test-preserve-txt-\(UUID().uuidString)"
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("SampiFolioScratchpad", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyTxt = dir.appendingPathComponent("\(ws).txt")
+        let expected = Data("KEEP_HISTORICAL_TEXT_12345".utf8)
+        try expected.write(to: legacyTxt)
+        defer {
+            try? FileManager.default.removeItem(at: legacyTxt)
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(ws).drawing"))
+        }
+
+        let vc = HandwritingScratchpadViewController(workspaceKey: ws, initialPaperStyle: .polar)
+        vc.loadViewIfNeeded()
+        vc.persistNow()
+        XCTAssertEqual(try Data(contentsOf: legacyTxt), expected)
     }
 
     // MARK: - AC-24: Async Task Provenance Guard

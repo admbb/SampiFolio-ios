@@ -262,11 +262,16 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
 }
 
 private final class PaperPreviewCell: UICollectionViewCell {
-    private let preview = PaperPatternPreview()
+    private let preview = SFPaperPatternView()
     private let label = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        preview.cellStep = 12
+        preview.drawsBackgroundFill = true
+        preview.layer.cornerRadius = 10
+        preview.layer.cornerCurve = .continuous
+        preview.clipsToBounds = true
         preview.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = .preferredFont(forTextStyle: .caption1)
@@ -300,68 +305,5 @@ private final class PaperPreviewCell: UICollectionViewCell {
         accessibilityTraits = selected ? [.button, .selected] : .button
         isAccessibilityElement = true
         preview.setNeedsDisplay()
-    }
-}
-
-/// Illustrative preview of the same paper categories rendered by the Metal canvas.
-private final class PaperPatternPreview: UIView {
-    var style: SFPaperStyle = .blank
-    var theme: SFPaperTheme = .warmIvory
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        layer.cornerRadius = 10
-        layer.cornerCurve = .continuous
-        clipsToBounds = true
-        isOpaque = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let page = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
-        let rule = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
-        ctx.setFillColor(UIColor(red: CGFloat(page.0), green: CGFloat(page.1), blue: CGFloat(page.2), alpha: 1).cgColor)
-        ctx.fill(rect)
-        ctx.setStrokeColor(UIColor(red: CGFloat(rule.0), green: CGFloat(rule.1), blue: CGFloat(rule.2), alpha: 1).cgColor)
-        ctx.setFillColor(UIColor(red: CGFloat(rule.0), green: CGFloat(rule.1), blue: CGFloat(rule.2), alpha: 1).cgColor)
-        ctx.setLineWidth(0.7)
-        let step: CGFloat = 12
-        func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
-            ctx.move(to: CGPoint(x: x1, y: y1)); ctx.addLine(to: CGPoint(x: x2, y: y2))
-        }
-        if [.lined, .grid, .cornell, .engineering, .trigonometric, .oblique, .numberLines, .threeColumns].contains(style) {
-            let spacing: CGFloat = style == .numberLines ? step * 2 : step
-            for y in stride(from: step, through: rect.height, by: spacing) { line(0, y, rect.width, y) }
-        }
-        if [.grid, .engineering, .trigonometric].contains(style) {
-            for x in stride(from: step, through: rect.width, by: step) { line(x, 0, x, rect.height) }
-        }
-        if style == .dot {
-            for x in stride(from: step, through: rect.width, by: step) {
-                for y in stride(from: step, through: rect.height, by: step) { ctx.fillEllipse(in: CGRect(x: x, y: y, width: 1.5, height: 1.5)) }
-            }
-        }
-        if style == .cornell { line(rect.width * 0.28, 0, rect.width * 0.28, rect.height); line(0, rect.height * 0.8, rect.width, rect.height * 0.8) }
-        if style == .threeColumns { line(rect.width * 0.1, 0, rect.width * 0.1, rect.height); line(rect.width * 0.55, 0, rect.width * 0.55, rect.height) }
-        if style == .trigonometric { line(rect.midX, 0, rect.midX, rect.height); line(0, rect.midY, rect.width, rect.midY) }
-        if style == .oblique { for x in stride(from: -rect.height, through: rect.width, by: step) { line(x, rect.height, x + rect.height, 0) } }
-        if style == .numberLines {
-            for y in stride(from: step, through: rect.height, by: step * 2) {
-                for x in stride(from: step, through: rect.width, by: step) { line(x, y - 3, x, y + 3) }
-            }
-        }
-        if style == .polar {
-            let c = CGPoint(x: rect.midX, y: rect.midY)
-            for radius in stride(from: step, through: max(rect.width, rect.height), by: step) { ctx.addEllipse(in: CGRect(x: c.x - radius, y: c.y - radius, width: radius * 2, height: radius * 2)) }
-            for angle in stride(from: 0.0, to: Double.pi, by: Double.pi / 6) {
-                let d = max(rect.width, rect.height)
-                let x = CGFloat(cos(angle)) * d, y = CGFloat(sin(angle)) * d
-                line(c.x - x, c.y - y, c.x + x, c.y + y)
-            }
-        }
-        ctx.strokePath()
     }
 }
