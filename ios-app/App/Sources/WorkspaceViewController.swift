@@ -89,6 +89,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private let pagePill = WorkspacePagePill()
     private let focusExitPill = SFFloatingPillView(axis: .horizontal)
     private let brushWheel = BrushQuickWheelView()
+    private lazy var brushBar = BrushFloatingBarView(workspaceId: floatingWindows.workspaceId)
+    private var brushConfigObserver: NSObjectProtocol?
     private let quickWheel = QuickActionWheelView()
     private let sidePanel = SideDockedPanelHostView()
     private let bookshelfDrawer = BookshelfDrawerView()
@@ -150,6 +152,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         // BEFORE flushing and destroying the Rust engine handles.
         autoBackupTimer?.invalidate()
         autoBackupTimer = nil
+        if let brushConfigObserver { NotificationCenter.default.removeObserver(brushConfigObserver) }
         splitCompare.tearDown()
         canvasView?.tearDown()
         if let engine = engine {
@@ -166,12 +169,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topLeftPill.updateCompact(isCompact: isCompact)
         topRightPill.updateCompact(isCompact: isCompact)
 
-        // Reserve corner space so the draggable dock never collides with top pills, BrushWheel, or PagePill.
-        let showBrush = !brushWheel.isHidden && !focusMode
+        // Reserve corner space only for the currently active brush control layout.
+        let useWheel = SFBrushControlPreferences.layout() == .quarterWheel
+        let showWheel = useWheel && !brushWheel.isHidden && !focusMode
+        let showBar = !useWheel && !brushBar.isHidden && !focusMode
         let topLeftReserve: CGFloat = !focusMode ? topLeftPill.bounds.width + 12 : 0
         let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
         let availableWidth = safe.width - sidebarWidth
-        let liftBrush = showBrush && brushWheel.isExpanded && availableWidth < 224 + pagePill.bounds.width
+        let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < SFBrushWheelGeometry.discRadius + pagePill.bounds.width
         let shortWindow = safe.height < 420
         if shortWindow {
             if brushWheel.isExpanded { brushWheel.setExpanded(false) }
@@ -179,9 +184,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         let lift = (liftBrush && !shortWindow) ? view.safeAreaInsets.bottom + 70 : 0
         if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
-        let bottomLeftReserve: CGFloat = showBrush ? (brushWheel.isExpanded ? 210 : 68) : 0
+        let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? SFBrushWheelGeometry.discRadius : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
         let topClearance: CGFloat = 68
+        if showBar {
+            let barArea = CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height)
+            brushBar.fit(in: barArea)
+        }
         dock.fit(
             in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
             avoidTopLeft: topLeftReserve,
@@ -285,6 +294,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onZoomChanged = { [weak self] scale in
             guard let self = self else { return }
+            self.brushWheel.setCanvasScale(scale)
             let pct = Int((scale * 100.0).rounded())
             if pct != self.lastZoomPercent {
                 self.lastZoomPercent = pct
@@ -302,7 +312,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 : (self.brush.tool == .pen ? .highlighter : .pen)
             self.overlayView.editingCards = self.brush.tool == .pointer
             self.dock.syncBrush(self.brush)
-            self.brushWheel.syncBrush(self.brush)
+            self.syncBrushControls()
             self.canvasView?.applyBrush(self.brush)
             self.splitCompare.applyBrush(self.brush)
             self.view.setNeedsLayout()
@@ -629,19 +639,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addSubview(pagePill)
 
-        // Bottom-left true quarter-disc Brush Wheel
-        brushWheel.syncBrush(brush)
-        brushWheel.onBrushChanged = { [weak self] b in
+        // Bottom-left 224pt quarter-disc Brush Wheel & movable capsule Floating Glass Bar (one visible at a time)
+        let handleBrushUpdate: (SFBrushState) -> Void = { [weak self] b in
             guard let self = self else { return }
             self.brush = b
             self.dock.syncBrush(b)
+            self.syncBrushControls()
             self.canvasView?.applyBrush(b)
             self.splitCompare.applyBrush(b)
         }
-        brushWheel.onExpansionChanged = { [weak self] _ in
-            self?.view.setNeedsLayout()
-        }
-        brushWheel.onOpenColorPicker = { [weak self] in
+        let handleOpenColorPicker: () -> Void = { [weak self] in
             guard let self = self else { return }
             let picker = UIColorPickerViewController()
             picker.delegate = self
@@ -650,13 +657,36 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             picker.selectedColor = UIColor(red: CGFloat(rgb.0), green: CGFloat(rgb.1), blue: CGFloat(rgb.2), alpha: 1)
             self.present(picker, animated: true)
         }
-        brushWheel.onOpenPaperSettings = { [weak self] in
-            self?.presentNotebookShelf()
-        }
-        brushWheel.onOpenAppSettings = { [weak self] in
-            self?.presentAppSettings()
-        }
+
+        brushWheel.onBrushChanged = handleBrushUpdate
+        brushWheel.onExpansionChanged = { [weak self] _ in self?.view.setNeedsLayout() }
+        brushWheel.onQuickAction = { [weak self] action in self?.handleBrushQuickAction(action) }
+        brushWheel.onOpenColorPicker = handleOpenColorPicker
+        brushWheel.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
+        brushWheel.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         view.addSubview(brushWheel)
+
+        brushBar.onBrushChanged = handleBrushUpdate
+        brushBar.onExpansionChanged = { [weak self] _ in self?.view.setNeedsLayout() }
+        brushBar.onQuickAction = { [weak self] action in self?.handleBrushQuickAction(action) }
+        brushBar.onOpenColorPicker = handleOpenColorPicker
+        brushBar.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
+        brushBar.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
+        brushBar.onRequestLayout = { [weak self] in self?.view.setNeedsLayout() }
+        view.addSubview(brushBar)
+
+        brushConfigObserver = NotificationCenter.default.addObserver(
+            forName: .sfBrushControlConfigDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.brushWheel.reloadQuickSlots()
+            self.brushBar.reloadPreferences()
+            self.syncBrushControls()
+            self.view.setNeedsLayout()
+        }
+        syncBrushControls()
 
         // Right-edge quick action wheel (9 Android shortcuts + pin toggle)
         quickWheel.onAction = { [weak self] action in
@@ -686,7 +716,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self = self else { return }
             self.overlayView.editingCards = b.tool == .pointer
             self.brush = b
-            self.brushWheel.syncBrush(b)
+            self.syncBrushControls()
             self.canvasView?.applyBrush(b)
             self.splitCompare.applyBrush(b)
             self.view.setNeedsLayout()
@@ -707,6 +737,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         floatingWindows.onRegistryChanged = { [weak self] in
             guard let self else { return }
             self.dock.refreshWindowManagerButton(openCount: self.floatingWindows.activeCount)
+            self.syncBrushQuickActionHighlights()
             self.syncTopChrome()
         }
 
@@ -1061,7 +1092,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.brush.tool = .text
                 self.overlayView.editingCards = false
                 self.dock.syncBrush(self.brush)
-                self.brushWheel.syncBrush(self.brush)
+                self.syncBrushControls()
                 self.canvasView?.applyBrush(self.brush)
                 self.view.setNeedsLayout()
                 self.showToast("轻点画布插入文本卡片")
@@ -1539,8 +1570,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         focusExitPill.isHidden = !focusMode
         if focusMode {
             brushWheel.isHidden = true
+            brushBar.isHidden = true
         } else {
-            brushWheel.syncBrush(brush)
+            syncBrushControls()
         }
         view.setNeedsLayout()
     }
@@ -1575,6 +1607,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
         brushWheel.addCustomColor(viewController.selectedColor)
+        brushBar.addCustomColor(viewController.selectedColor)
     }
 
     private func toggleCurrentPageBookmark() {
@@ -1698,6 +1731,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.bringSubviewToFront(pagePill)
         view.bringSubviewToFront(dock)
         view.bringSubviewToFront(brushWheel)
+        view.bringSubviewToFront(brushBar)
         view.bringSubviewToFront(quickWheel)
         view.bringSubviewToFront(sidePanel)
         view.bringSubviewToFront(timerPill)
@@ -2013,10 +2047,42 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func syncBrushControls() {
+        let layout = SFBrushControlPreferences.layout()
+        let allowWheel = !focusMode && layout == .quarterWheel
+        let allowBar = !focusMode && layout == .floatingBar
+        brushWheel.syncBrush(brush, allowedByLayout: allowWheel)
+        brushBar.syncBrush(brush, allowedByLayout: allowBar)
+        syncBrushQuickActionHighlights()
+    }
+
+    private func syncBrushQuickActionHighlights() {
+        var active = Set<SFFloatingWindowKind>()
+        for (_, entry) in floatingWindows.entries {
+            active.insert(entry.id.kind)
+        }
+        brushWheel.setActiveQuickActionKinds(active)
+        brushBar.setActiveQuickActionKinds(active)
+    }
+
+    private func handleBrushQuickAction(_ action: SFBrushQuickAction) {
+        switch action {
+        case .formulaLibrary: presentFormulaLibrary()
+        case .geogebra: openOfflineGeoGebraWindow(initialCommands: nil)
+        case .calculator: openFloatingScientificCalculator()
+        case .aiTutor: presentAITutor(attachCanvas: true)
+        case .scratchpad: openHandwritingScratchpad()
+        case .excalidraw: presentExcalidrawLibrary()
+        }
+    }
+
     private func presentAppSettings() {
         let vc = AppSettingsViewController(
             state: AppSettingsViewController.State(
                 brushWheelPinned: brushWheel.isPinned,
+                brushLayout: SFBrushControlPreferences.layout(),
+                barShowQuickActions: SFBrushControlPreferences.barShowsQuickActions(),
+                barShowPinAndSettings: SFBrushControlPreferences.barShowsPinAndSettings(),
                 quickWheelPinned: quickWheel.isPinned,
                 quickWheelLabels: quickWheel.showLabels,
                 pencilOnlyMode: canvasView?.pencilOnlyMode ?? UserDefaults.standard.bool(forKey: "sf.input.pencilOnly"),
@@ -2026,7 +2092,31 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.onBrushWheelPinnedChanged = { [weak self] pinned in
             guard let self = self else { return }
             self.brushWheel.setPinned(pinned)
+            self.brushBar.setPinned(pinned)
             self.view.setNeedsLayout()
+        }
+        vc.onBrushLayoutChanged = { [weak self] _ in
+            self?.syncBrushControls()
+            self?.view.setNeedsLayout()
+        }
+        vc.onBarShowQuickChanged = { [weak self] _ in
+            self?.brushBar.reloadPreferences()
+            self?.view.setNeedsLayout()
+        }
+        vc.onBarShowPinSettingsChanged = { [weak self] _ in
+            self?.brushBar.reloadPreferences()
+            self?.view.setNeedsLayout()
+        }
+        vc.onResetBarPosition = { [weak self] in
+            guard let self else { return }
+            SFBrushControlPreferences.resetBarPosition(workspaceId: self.floatingWindows.workspaceId)
+            self.showToast("已恢复悬浮玻璃栏位置")
+            self.view.setNeedsLayout()
+        }
+        vc.onQuickSlotsChanged = { [weak self] in
+            self?.brushWheel.reloadQuickSlots()
+            self?.brushBar.reloadPreferences()
+            self?.syncBrushQuickActionHighlights()
         }
         vc.onQuickWheelPinnedChanged = { [weak self] pinned in
             self?.quickWheel.setPinned(pinned)
@@ -2579,7 +2669,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         overlayView.editingCards = false
         dock.syncBrush(brush)
-        brushWheel.syncBrush(brush)
+        syncBrushControls()
         canvasView?.applyBrush(brush)
         splitCompare.applyBrush(brush)
         view.setNeedsLayout()

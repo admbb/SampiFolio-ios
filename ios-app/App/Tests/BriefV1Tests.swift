@@ -346,6 +346,112 @@ final class BriefV1Tests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacyTxt), expected)
     }
 
+    // MARK: - Brief v2: 224pt 4-Layer Brush Wheel Geometry & Polar Hit Arbitration
+    func testBrushWheelLockedGeometryAndHitArbitration() {
+        XCTAssertEqual(SFBrushWheelGeometry.discRadius, 224, accuracy: 0.1)
+        XCTAssertEqual(SFBrushWheelGeometry.outerRadius, 192, accuracy: 0.1)
+        XCTAssertEqual(SFBrushWheelGeometry.arcRadius, 160, accuracy: 0.1)
+        XCTAssertEqual(SFBrushWheelGeometry.innerRadius, 127, accuracy: 0.1)
+        XCTAssertEqual(SFBrushWheelGeometry.outerDiameter, 30, accuracy: 0.1)
+        XCTAssertEqual(SFBrushWheelGeometry.innerDiameter, 32, accuracy: 0.1)
+        XCTAssertEqual(SFBrushWheelGeometry.outerAnglesDeg.count, 8)
+        XCTAssertEqual(SFBrushWheelGeometry.arcSegments.count, 5)
+
+        let expectedWidths: [CGFloat] = [2.0, 3.2, 4.6, 6.2, 8.0]
+        let expectedStarts: [CGFloat] = [8.0, 23.7, 39.4, 55.1, 70.8]
+        let expectedEnds: [CGFloat] = [19.2, 34.9, 50.6, 66.3, 82.0]
+        let expectedClearances: [CGFloat] = [16.0, 15.4, 14.7, 13.9, 13.0]
+        for (i, seg) in SFBrushWheelGeometry.arcSegments.enumerated() {
+            XCTAssertEqual(seg.strokeWidth, expectedWidths[i], accuracy: 0.1)
+            XCTAssertEqual(seg.startDeg, expectedStarts[i], accuracy: 0.1)
+            XCTAssertEqual(seg.endDeg, expectedEnds[i], accuracy: 0.1)
+            XCTAssertEqual(seg.radialClearance, expectedClearances[i], accuracy: 0.1)
+        }
+
+        // Exact switching midpoints + hysteresis anti-jitter.
+        XCTAssertEqual(SFBrushWheelGeometry.arcStepIndex(forAngleDeg: 21.44, currentStep: nil, hysteresisDeg: 0), 0)
+        XCTAssertEqual(SFBrushWheelGeometry.arcStepIndex(forAngleDeg: 21.46, currentStep: nil, hysteresisDeg: 0), 1)
+        XCTAssertEqual(SFBrushWheelGeometry.arcStepIndex(forAngleDeg: 22.0, currentStep: 0, hysteresisDeg: 1.0), 0)
+        XCTAssertEqual(SFBrushWheelGeometry.arcStepIndex(forAngleDeg: 22.6, currentStep: 0, hysteresisDeg: 1.0), 1)
+
+        let h: CGFloat = 224
+        // Band 145..175 wins thickness arc; outside transparent corner returns nil.
+        XCTAssertEqual(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 160, angleDeg: 45, height: h), height: h, isEraser: false, eraserMode: 0), .thicknessArc)
+        XCTAssertNil(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 230, angleDeg: 45, height: h), height: h, isEraser: false, eraserMode: 0))
+        // Stroke eraser disables thickness arc completely.
+        XCTAssertNil(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 160, angleDeg: 45, height: h), height: h, isEraser: true, eraserMode: 0))
+        XCTAssertEqual(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 160, angleDeg: 45, height: h), height: h, isEraser: true, eraserMode: 1), .thicknessArc)
+        // Precision endpoints.
+        XCTAssertEqual(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 192, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[0], height: h), height: h, isEraser: false, eraserMode: 0), .pin)
+        XCTAssertEqual(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 192, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[7], height: h), height: h, isEraser: false, eraserMode: 0), .settings)
+        XCTAssertEqual(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 127, angleDeg: 12, height: h), height: h, isEraser: false, eraserMode: 0), .quickAction(0))
+        XCTAssertEqual(SFBrushWheelGeometry.hitTarget(at: SFBrushWheelGeometry.polarPoint(radius: 127, angleDeg: 78, height: h), height: h, isEraser: false, eraserMode: 0), .quickAction(3))
+    }
+
+    // MARK: - Brief v2: Shared 4-Slot Swap, Repair & Non-Quantizing Continuous Width
+    func testQuickSlotSwapRepairAndContinuousWidthPreservation() {
+        let suiteName = "sf-brush-v2-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let repaired = SFBrushControlPreferences.sanitizeQuickSlots(["geogebra", "geogebra", "unknown_id"])
+        XCTAssertEqual(repaired.count, 4)
+        XCTAssertEqual(Set(repaired).count, 4)
+        XCTAssertEqual(repaired[0], .geogebra)
+
+        SFBrushControlPreferences.resetQuickSlots(defaults: defaults)
+        XCTAssertEqual(SFBrushControlPreferences.quickSlots(defaults: defaults), SFBrushQuickAction.defaultSlots)
+
+        // Setting slot 0 to slot 2's action swaps them cleanly.
+        let swapped = SFBrushControlPreferences.setQuickSlot(0, to: .calculator, defaults: defaults)
+        XCTAssertEqual(swapped[0], .calculator)
+        XCTAssertEqual(swapped[2], .formulaLibrary)
+
+        // Continuous width 3.2px stays 3.2px across sync & color changes.
+        let wheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
+        var b = SFBrushState()
+        b.tool = .pen
+        b.width = 3.2
+        wheel.syncBrush(b)
+        XCTAssertEqual(SFBrushWidthScale.nearestStepIndex(for: 3.2, tool: .pen), 2)
+        b.colorARGB = 0xFFDC2626
+        wheel.syncBrush(b)
+        XCTAssertEqual(b.width, 3.2, accuracy: 0.001)
+    }
+
+    // MARK: - Brief v2: Movable Capsule Bar Widths, Separators, Border Grab & Normalized Center
+    func testFloatingGlassBarGeometryAndNormalization() {
+        XCTAssertEqual(SFBrushBarGeometry.naturalWidth(showQuick: true, showPinSettings: true), 748, accuracy: 0.1)
+        XCTAssertEqual(SFBrushBarGeometry.separatorCount(showQuick: true, showPinSettings: true), 3)
+        XCTAssertEqual(SFBrushBarGeometry.naturalWidth(showQuick: true, showPinSettings: false), 644, accuracy: 0.1)
+        XCTAssertEqual(SFBrushBarGeometry.separatorCount(showQuick: true, showPinSettings: false), 2)
+        XCTAssertEqual(SFBrushBarGeometry.naturalWidth(showQuick: false, showPinSettings: true), 556, accuracy: 0.1)
+        XCTAssertEqual(SFBrushBarGeometry.separatorCount(showQuick: false, showPinSettings: true), 2)
+        XCTAssertEqual(SFBrushBarGeometry.naturalWidth(showQuick: false, showPinSettings: false), 452, accuracy: 0.1)
+        XCTAssertEqual(SFBrushBarGeometry.separatorCount(showQuick: false, showPinSettings: false), 1)
+
+        let size = CGSize(width: 748, height: 52)
+        // Outer 6pt border triggers drag; interior buttons do not.
+        XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 374, y: 2), size: size))
+        XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 374, y: 50), size: size))
+        XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 3, y: 26), size: size))
+        XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 745, y: 26), size: size))
+        XCTAssertFalse(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 374, y: 26), size: size))
+
+        // Normalized round-trip stays within <= 1pt.
+        let safe = CGRect(x: 0, y: 24, width: 1024, height: 744)
+        let arbitrary = CGPoint(x: 420, y: 280)
+        let norm = SFBrushBarGeometry.normalizeCenter(arbitrary, barSize: size, within: safe)
+        let back = SFBrushBarGeometry.denormalizeCenter(norm, barSize: size, within: safe)
+        XCTAssertEqual(back.x, arbitrary.x, accuracy: 1.0)
+        XCTAssertEqual(back.y, arbitrary.y, accuracy: 1.0)
+
+        // Zero-span fallback centers safely without NaN.
+        let tiny = CGRect(x: 0, y: 0, width: 400, height: 50)
+        let zNorm = SFBrushBarGeometry.normalizeCenter(CGPoint(x: .nan, y: .infinity), barSize: size, within: tiny)
+        XCTAssertEqual(zNorm, CGPoint(x: 0.5, y: 0.5))
+    }
+
     // MARK: - AC-24: Async Task Provenance Guard
     func testAsyncTaskContextRejectsStaleTarget() {
         let rev = UUID()

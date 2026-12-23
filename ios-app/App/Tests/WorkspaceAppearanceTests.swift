@@ -13,11 +13,12 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
     func testNativeMaterialsAndWheelInteraction() throws {
         let quick = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
-        let brush = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let brush = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
         quick.setExpanded(true)
         brush.setExpanded(true)
         let hosts: [UIView] = [
-            quick, brush, WorkspaceTopLeftPill(), WorkspaceTopRightPill(), WorkspacePagePill(),
+            quick, brush, BrushFloatingBarView(workspaceId: "test-mat"),
+            WorkspaceTopLeftPill(), WorkspaceTopRightPill(), WorkspacePagePill(),
             PerformanceHUDView(), MovableToolDockView(), SideDockedPanelHostView()
         ]
         for host in hosts {
@@ -106,11 +107,11 @@ final class WorkspaceAppearanceTests: XCTestCase {
     }
 
     func testBrushTargetsAndCollapsedShortcut() throws {
-        let brush = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let brush = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
         brush.setExpanded(true)
         brush.layoutIfNeeded()
         let swatch = try XCTUnwrap(descendants(brush).first { $0.accessibilityLabel == "蓝色" })
-        let point = swatch.convert(CGPoint(x: swatch.bounds.midX, y: swatch.bounds.midY + 15), to: brush)
+        let point = swatch.convert(CGPoint(x: swatch.bounds.midX, y: swatch.bounds.midY), to: brush)
         XCTAssertTrue(brush.hitTest(point, with: nil) === swatch)
         let wheel = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
         wheel.setExpanded(false)
@@ -294,6 +295,68 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 rightTab2.autoresizingMask = [.flexibleLeftMargin]
 
                 [win1, win2, bubble, leftTab, rightTab1, rightTab2].forEach { demo.view.addSubview($0) }
+                return demo
+            }),
+            ("BrushWheel-light", false, {
+                let demo = UIViewController()
+                demo.modalPresentationStyle = .overFullScreen
+                demo.view.backgroundColor = .clear
+                let canvasPreview = SFPaperPatternView(frame: demo.view.bounds)
+                canvasPreview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                canvasPreview.style = .grid
+                canvasPreview.theme = .warmIvory
+                canvasPreview.cellStep = 28
+                demo.view.addSubview(canvasPreview)
+                let bw = BrushQuickWheelView()
+                bw.setPinned(true)
+                bw.setExpanded(true)
+                var b = SFBrushState()
+                b.tool = .pen
+                b.width = 4.0
+                b.colorARGB = 0xFF1D4ED8
+                bw.syncBrush(b)
+                bw.setActiveQuickActionKinds([.geogebra])
+                demo.view.addSubview(bw)
+                NSLayoutConstraint.activate([
+                    bw.leadingAnchor.constraint(equalTo: demo.view.leadingAnchor),
+                    bw.bottomAnchor.constraint(equalTo: demo.view.bottomAnchor)
+                ])
+                return demo
+            }),
+            ("BrushBar-light", false, {
+                let demo = UIViewController()
+                demo.modalPresentationStyle = .overFullScreen
+                demo.view.backgroundColor = .clear
+                let canvasPreview = SFPaperPatternView(frame: demo.view.bounds)
+                canvasPreview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                canvasPreview.style = .grid
+                canvasPreview.theme = .warmIvory
+                canvasPreview.cellStep = 28
+                demo.view.addSubview(canvasPreview)
+                let bar = BrushFloatingBarView(workspaceId: "demo-bar-light")
+                var b = SFBrushState()
+                b.tool = .pen
+                b.width = 3.2
+                b.colorARGB = 0xFF007AFF
+                bar.syncBrush(b)
+                bar.setActiveQuickActionKinds([.calculator])
+                demo.view.addSubview(bar)
+                bar.fit(in: demo.view.bounds.insetBy(dx: 16, dy: 24))
+                return demo
+            }),
+            ("BrushBar-dark", true, {
+                let demo = UIViewController()
+                demo.modalPresentationStyle = .overFullScreen
+                demo.view.backgroundColor = .clear
+                let bar = BrushFloatingBarView(workspaceId: "demo-bar-dark")
+                var b = SFBrushState()
+                b.tool = .eraser
+                b.eraserMode = SFEraserMode.precision.rawValue
+                b.width = 20
+                bar.syncBrush(b)
+                bar.setActiveQuickActionKinds([.geogebra, .aiTutor])
+                demo.view.addSubview(bar)
+                bar.fit(in: demo.view.bounds.insetBy(dx: 16, dy: 24))
                 return demo
             })
         ]

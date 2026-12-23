@@ -8,6 +8,9 @@ import SFOCRFeature
 final class AppSettingsViewController: UIViewController {
     struct State {
         var brushWheelPinned: Bool
+        var brushLayout: SFBrushControlLayout = SFBrushControlPreferences.layout()
+        var barShowQuickActions: Bool = SFBrushControlPreferences.barShowsQuickActions()
+        var barShowPinAndSettings: Bool = SFBrushControlPreferences.barShowsPinAndSettings()
         var quickWheelPinned: Bool
         var quickWheelLabels: Bool
         var pencilOnlyMode: Bool
@@ -17,6 +20,11 @@ final class AppSettingsViewController: UIViewController {
     var state: State
 
     var onBrushWheelPinnedChanged: ((Bool) -> Void)?
+    var onBrushLayoutChanged: ((SFBrushControlLayout) -> Void)?
+    var onBarShowQuickChanged: ((Bool) -> Void)?
+    var onBarShowPinSettingsChanged: ((Bool) -> Void)?
+    var onResetBarPosition: (() -> Void)?
+    var onQuickSlotsChanged: (() -> Void)?
     var onQuickWheelPinnedChanged: ((Bool) -> Void)?
     var onQuickWheelLabelsChanged: ((Bool) -> Void)?
     var onPencilOnlyChanged: ((Bool) -> Void)?
@@ -32,6 +40,8 @@ final class AppSettingsViewController: UIViewController {
 
     private let memoryLabel = UILabel()
     private let columns = UIStackView()
+    private let barOptionsStack = UIStackView()
+    private let barPreviewView = BrushBarSettingsThumbnailView()
 
     init(state: State) {
         self.state = state
@@ -91,12 +101,97 @@ final class AppSettingsViewController: UIViewController {
         columns.addArrangedSubview(right)
 
         left.addArrangedSubview(section("界面与输入", icon: "slider.horizontal.3"))
-        let inputs = card([
-            toggle("固定画笔圆盘", icon: "pencil.tip.crop.circle", value: state.brushWheelPinned,
-                   hint: "在左下角保持展开，调节颜色和笔粗") { [weak self] on in
+
+        // 画笔控件（双布局 + 共享四槽）
+        let layoutSeg = UISegmentedControl(items: SFBrushControlLayout.allCases.map(\.displayName))
+        layoutSeg.selectedSegmentIndex = state.brushLayout == .quarterWheel ? 0 : 1
+        layoutSeg.selectedSegmentTintColor = SFDesignTokens.brandAccent
+        layoutSeg.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        layoutSeg.accessibilityLabel = "画笔控件布局"
+        layoutSeg.addAction(UIAction { [weak self, weak layoutSeg] _ in
+            guard let self, let layoutSeg else { return }
+            let next: SFBrushControlLayout = layoutSeg.selectedSegmentIndex == 0 ? .quarterWheel : .floatingBar
+            self.state.brushLayout = next
+            self.barOptionsStack.isHidden = (next != .floatingBar)
+            SFBrushControlPreferences.setLayout(next)
+            self.onBrushLayoutChanged?(next)
+        }, for: .valueChanged)
+
+        let layoutWrap = UIStackView(arrangedSubviews: [layoutSeg])
+        layoutWrap.isLayoutMarginsRelativeArrangement = true
+        layoutWrap.directionalLayoutMargins = .init(top: 10, leading: 16, bottom: 10, trailing: 16)
+
+        barOptionsStack.axis = .vertical
+        barOptionsStack.spacing = 0
+        barOptionsStack.isHidden = (state.brushLayout != .floatingBar)
+
+        barPreviewView.showQuick = state.barShowQuickActions
+        barPreviewView.showPinSettings = state.barShowPinAndSettings
+        barPreviewView.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let previewHint = label("长按玻璃栏边缘，拖到顺手的位置", .caption1, color: .secondaryLabel)
+        previewHint.textAlignment = .center
+        barOptionsStack.addArrangedSubview(padded(vertical([barPreviewView, previewHint], gap: 6), inset: 10))
+        barOptionsStack.addArrangedSubview(hairline(leading: 16))
+        barOptionsStack.addArrangedSubview(toggle("显示快捷工具", icon: "sparkles", value: state.barShowQuickActions,
+                                                 hint: "整组显示或隐藏 ∑、GeoGebra、计算器、AI 助教") { [weak self] on in
+            guard let self else { return }
+            self.state.barShowQuickActions = on
+            self.barPreviewView.showQuick = on
+            SFBrushControlPreferences.setBarShowsQuickActions(on)
+            self.onBarShowQuickChanged?(on)
+        })
+        barOptionsStack.addArrangedSubview(hairline(leading: 50))
+        barOptionsStack.addArrangedSubview(toggle("显示固定与设置", icon: "pin", value: state.barShowPinAndSettings,
+                                                 hint: "整组显示或隐藏 Pin 和设置按钮") { [weak self] on in
+            guard let self else { return }
+            self.state.barShowPinAndSettings = on
+            self.barPreviewView.showPinSettings = on
+            SFBrushControlPreferences.setBarShowsPinAndSettings(on)
+            self.onBarShowPinSettingsChanged?(on)
+        })
+        barOptionsStack.addArrangedSubview(hairline(leading: 50))
+        let resetBarBtn = action("恢复玻璃栏位置", icon: "arrow.counterclockwise") { [weak self] in
+            self?.onResetBarPosition?()
+        }
+        barOptionsStack.addArrangedSubview(padded(vertical([resetBarBtn], gap: 0), inset: 10))
+
+        let quickSlotsRow = UIButton(type: .system)
+        quickSlotsRow.accessibilityLabel = "画笔快捷动作"
+        let qsArrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        qsArrow.tintColor = .tertiaryLabel
+        let qsContent = row("画笔快捷动作", icon: "square.grid.2x2", accessory: qsArrow)
+        qsContent.isUserInteractionEnabled = false
+        qsContent.translatesAutoresizingMaskIntoConstraints = false
+        quickSlotsRow.addSubview(qsContent)
+        NSLayoutConstraint.activate([
+            qsContent.topAnchor.constraint(equalTo: quickSlotsRow.topAnchor),
+            qsContent.bottomAnchor.constraint(equalTo: quickSlotsRow.bottomAnchor),
+            qsContent.leadingAnchor.constraint(equalTo: quickSlotsRow.leadingAnchor),
+            qsContent.trailingAnchor.constraint(equalTo: quickSlotsRow.trailingAnchor)
+        ])
+        quickSlotsRow.configurationUpdateHandler = { btn in qsContent.alpha = btn.isHighlighted ? 0.5 : 1 }
+        quickSlotsRow.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let editor = BrushQuickSlotsSettingsViewController()
+            editor.onChanged = { [weak self] in self?.onQuickSlotsChanged?() }
+            let sheet = SFGlassPanelController(root: editor)
+            self.present(sheet, animated: true)
+        }, for: .touchUpInside)
+
+        let brushCard = card([
+            layoutWrap,
+            toggle("固定展开", icon: "pencil.tip.crop.circle", value: state.brushWheelPinned,
+                   hint: "选色或调档后是否保持展开") { [weak self] on in
                 self?.state.brushWheelPinned = on
                 self?.onBrushWheelPinnedChanged?(on)
             },
+            barOptionsStack,
+            quickSlotsRow
+        ])
+        left.addArrangedSubview(brushCard)
+        left.setCustomSpacing(16, after: brushCard)
+
+        let inputs = card([
             toggle("固定快捷转盘", icon: "square.grid.2x2", value: state.quickWheelPinned,
                    hint: "在右侧保持展开") { [weak self] on in
                 self?.state.quickWheelPinned = on
@@ -384,6 +479,22 @@ final class AppSettingsViewController: UIViewController {
         return button
     }
 
+    private func hairline(leading: CGFloat) -> UIView {
+        let inset = UIView()
+        let line = UIView()
+        line.translatesAutoresizingMaskIntoConstraints = false
+        line.backgroundColor = .separator
+        inset.addSubview(line)
+        NSLayoutConstraint.activate([
+            line.leadingAnchor.constraint(equalTo: inset.leadingAnchor, constant: leading),
+            line.trailingAnchor.constraint(equalTo: inset.trailingAnchor, constant: -16),
+            line.topAnchor.constraint(equalTo: inset.topAnchor),
+            line.bottomAnchor.constraint(equalTo: inset.bottomAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale))
+        ])
+        return inset
+    }
+
     private func action(_ text: String, icon: String? = nil, run: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.gray()
         config.cornerStyle = .capsule
@@ -396,5 +507,212 @@ final class AppSettingsViewController: UIViewController {
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in run() })
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return button
+    }
+}
+
+/// Compact live thumbnail preview of the 4-group capsule floating glass bar inside App Settings.
+private final class BrushBarSettingsThumbnailView: UIView {
+    var showQuick: Bool = true { didSet { setNeedsDisplay() } }
+    var showPinSettings: Bool = true { didSet { setNeedsDisplay() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let barH: CGFloat = 30
+        let totalGroups = 2 + (showQuick ? 1 : 0) + (showPinSettings ? 1 : 0)
+        let barW = min(rect.width - 12, CGFloat(totalGroups) * 58 + 20)
+        let barRect = CGRect(x: (rect.width - barW) * 0.5, y: (rect.height - barH) * 0.5, width: barW, height: barH)
+        let pill = UIBezierPath(roundedRect: barRect, cornerRadius: barH * 0.5)
+        ctx.setFillColor(UIColor.tertiarySystemBackground.resolvedColor(with: traitCollection).withAlphaComponent(0.9).cgColor)
+        ctx.addPath(pill.cgPath)
+        ctx.fillPath()
+        ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.addPath(pill.cgPath)
+        ctx.strokePath()
+
+        var x = barRect.minX + 12
+        let midY = barRect.midY
+        // Group A dots
+        let dots: [UIColor] = [.label, SFDesignTokens.brandAccent, .systemRed, .systemGreen]
+        for c in dots {
+            ctx.setFillColor(c.cgColor)
+            ctx.fillEllipse(in: CGRect(x: x, y: midY - 4, width: 8, height: 8))
+            x += 11
+        }
+        func drawSep() {
+            x += 4
+            ctx.setFillColor(UIColor.separator.resolvedColor(with: traitCollection).cgColor)
+            ctx.fill(CGRect(x: x, y: midY - 8, width: 0.75, height: 16))
+            x += 8
+        }
+        drawSep()
+        // Group B tapered lines
+        for i in 0..<4 {
+            let lw = CGFloat(1.2 + Double(i) * 0.9)
+            ctx.setStrokeColor((i <= 1 ? SFDesignTokens.brandAccent : UIColor.tertiaryLabel).cgColor)
+            ctx.setLineWidth(lw)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: x, y: midY))
+            ctx.addLine(to: CGPoint(x: x + 8, y: midY))
+            ctx.strokePath()
+            x += 12
+        }
+        if showQuick {
+            drawSep()
+            for _ in 0..<4 {
+                ctx.setStrokeColor(UIColor.secondaryLabel.cgColor)
+                ctx.setLineWidth(1)
+                ctx.strokeEllipse(in: CGRect(x: x, y: midY - 5, width: 10, height: 10))
+                x += 13
+            }
+        }
+        if showPinSettings {
+            drawSep()
+            for _ in 0..<2 {
+                ctx.setFillColor(UIColor.secondaryLabel.withAlphaComponent(0.55).cgColor)
+                ctx.fillEllipse(in: CGRect(x: x, y: midY - 4, width: 8, height: 8))
+                x += 12
+            }
+        }
+    }
+}
+
+/// Shared 4-slot quick action configurator (`画笔快捷动作`) used by both wheel and floating bar.
+final class BrushQuickSlotsSettingsViewController: UIViewController {
+    var onChanged: (() -> Void)?
+    private let listStack = UIStackView()
+    private let previewStack = UIStackView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "画笔快捷动作"
+        SFDesignTokens.styleForm(view)
+
+        let heading = SFDesignTokens.sectionLabel("画笔快捷动作")
+        let desc = UILabel()
+        desc.text = "圆盘内圈（从右下向左上 12°→78°）与悬浮玻璃栏共用以下四个动作。选择已被占用的动作将自动互换槽位。"
+        desc.font = .preferredFont(forTextStyle: .footnote)
+        desc.adjustsFontForContentSizeCategory = true
+        desc.textColor = .secondaryLabel
+        desc.numberOfLines = 0
+
+        previewStack.axis = .horizontal
+        previewStack.alignment = .center
+        previewStack.distribution = .equalCentering
+        previewStack.isLayoutMarginsRelativeArrangement = true
+        previewStack.directionalLayoutMargins = .init(top: 12, leading: 20, bottom: 12, trailing: 20)
+        SFDesignTokens.styleContentSurface(previewStack)
+
+        listStack.axis = .vertical
+        listStack.spacing = 8
+
+        let resetBtn = UIButton(type: .system)
+        var rcfg = UIButton.Configuration.gray()
+        rcfg.title = "恢复默认排列"
+        rcfg.image = UIImage(systemName: "arrow.counterclockwise")
+        rcfg.imagePadding = 6
+        rcfg.cornerStyle = .capsule
+        rcfg.baseForegroundColor = .label
+        resetBtn.configuration = rcfg
+        resetBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        resetBtn.addAction(UIAction { [weak self] _ in
+            SFBrushControlPreferences.resetQuickSlots()
+            self?.reloadSlots()
+            self?.onChanged?()
+        }, for: .touchUpInside)
+
+        let root = UIStackView(arrangedSubviews: [heading, desc, previewStack, listStack, resetBtn])
+        root.axis = .vertical
+        root.spacing = 14
+        root.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            root.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
+        ])
+        reloadSlots()
+    }
+
+    private func reloadSlots() {
+        let slots = SFBrushControlPreferences.quickSlots()
+        previewStack.arrangedSubviews.forEach { previewStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        listStack.arrangedSubviews.forEach { listStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+
+        for action in slots {
+            let circle = UIView()
+            circle.layer.cornerRadius = 18
+            circle.layer.borderWidth = 1.2
+            circle.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
+            circle.translatesAutoresizingMaskIntoConstraints = false
+            circle.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            circle.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            let icon = UIImageView(image: UIImage(systemName: action.sfSymbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)))
+            icon.tintColor = SFDesignTokens.brandAccent
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            circle.addSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
+                icon.centerYAnchor.constraint(equalTo: circle.centerYAnchor)
+            ])
+            previewStack.addArrangedSubview(circle)
+        }
+
+        let angleLabels = ["槽位 1 · 12°", "槽位 2 · 34°", "槽位 3 · 56°", "槽位 4 · 78°"]
+        for i in 0..<4 {
+            let current = slots[i]
+            let rowBox = UIStackView()
+            rowBox.alignment = .center
+            rowBox.spacing = 12
+            rowBox.isLayoutMarginsRelativeArrangement = true
+            rowBox.directionalLayoutMargins = .init(top: 8, leading: 14, bottom: 8, trailing: 10)
+            SFDesignTokens.styleContentSurface(rowBox)
+            rowBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+
+            let badge = SFDesignTokens.makeIconBadge(symbol: current.sfSymbolName, tint: SFDesignTokens.brandAccent, size: 32)
+            let slotTitle = UILabel()
+            slotTitle.text = angleLabels[i]
+            slotTitle.font = .preferredFont(forTextStyle: .subheadline)
+            slotTitle.adjustsFontForContentSizeCategory = true
+            slotTitle.textColor = .secondaryLabel
+
+            let picker = UIButton(type: .system)
+            var pcfg = UIButton.Configuration.tinted()
+            pcfg.title = current.displayName
+            pcfg.image = UIImage(systemName: "chevron.down")
+            pcfg.imagePlacement = .trailing
+            pcfg.imagePadding = 6
+            pcfg.cornerStyle = .capsule
+            pcfg.baseForegroundColor = SFDesignTokens.brandText
+            pcfg.baseBackgroundColor = SFDesignTokens.selectionFill
+            picker.configuration = pcfg
+            picker.showsMenuAsPrimaryAction = true
+            picker.menu = UIMenu(title: angleLabels[i], children: SFBrushQuickAction.allCases.map { candidate in
+                UIAction(
+                    title: candidate.displayName,
+                    image: UIImage(systemName: candidate.sfSymbolName),
+                    state: candidate == current ? .on : .off
+                ) { [weak self] _ in
+                    SFBrushControlPreferences.setQuickSlot(i, to: candidate)
+                    self?.reloadSlots()
+                    self?.onChanged?()
+                }
+            })
+
+            rowBox.addArrangedSubview(badge)
+            rowBox.addArrangedSubview(slotTitle)
+            rowBox.addArrangedSubview(UIView())
+            rowBox.addArrangedSubview(picker)
+            listStack.addArrangedSubview(rowBox)
+        }
     }
 }
