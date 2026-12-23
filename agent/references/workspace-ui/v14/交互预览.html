@@ -1,0 +1,79 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>插入到画布 · SampiFolio V14</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf2f7;color:#172538;font:14px system-ui;--blue:#0069df;--glass:#ffffffa6;--tile:#ffffffc4;--sub:#596678;--soft:#64748b19}button{background:none;border:0;color:inherit;font:inherit;cursor:pointer;padding:0}button:focus-visible{outline:2px solid var(--blue)}nav,footer{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 22px}nav strong{margin-right:auto}nav button,#edit button{border-radius:16px;padding:6px 12px;color:var(--blue);background:#087bff16}input{accent-color:#007aff}main{position:relative;height:max(630px,calc(100vh - 160px));overflow:hidden;isolation:isolate;background:#e5e3db;margin:0 14px;border-radius:22px;user-select:none;touch-action:none}#paper{position:absolute;left:4%;top:5%;height:90%;width:min(620px,85%);background-color:#fffdf7;background-image:linear-gradient(#859db21c 1px,transparent 1px),linear-gradient(90deg,#859db21c 1px,transparent 1px);background-size:24px 24px;box-shadow:0 5px 26px #29211814;padding:40px 30px;color:#334d65}h1{font-size:22px;margin:0 0 10px}.card{position:absolute;background:white;border:1px solid #d9e1e9;border-radius:10px;padding:15px 20px;font:italic 22px Georgia;box-shadow:0 4px 12px #3451;cursor:move}.selected{outline:2px solid #007aff}#tape{background:#fbc65a;min-width:170px;text-align:center;font:600 15px system-ui}#edit,#open,#panel,#num{position:absolute;background:var(--glass);backdrop-filter:blur(22px) saturate(135%);box-shadow:0 10px 35px #23365316,inset 0 0 0 1px #ffffff70;border-radius:24px}#edit{padding:5px;white-space:nowrap}#num{bottom:12px;right:12px;font:600 12px/32px system-ui;padding:0 14px}#open{right:16px;top:16px;color:var(--blue);font:28px/48px system-ui;width:48px}
+#panel{width:min(360px,calc(100% - 16px));right:16px;top:50%;transform:translateY(-50%);padding:0 10px 10px;max-height:98%;overflow:auto;touch-action:pan-y}header{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 6px;font-size:17px;font-weight:600}#close{border-radius:50%;width:32px;height:32px;background:var(--soft);font:22px/32px system-ui}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}h2{font:500 12px/32px system-ui;color:var(--sub);margin:0 4px}section button,.ghost{display:flex;align-items:center;gap:8px;background:var(--tile);border-radius:14px;height:48px;font-size:14px;padding:0 9px;touch-action:none;-webkit-touch-callout:none}section button:hover{box-shadow:inset 0 0 0 1px #007aff55}#hot{grid-template-columns:repeat(4,minmax(0,1fr))}#hot button,.ghost.hot{flex-direction:column;justify-content:center;gap:4px;height:68px;padding:0;font-size:12px;font-weight:500}i{display:grid;place-items:center;width:28px;height:28px;color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent);border-radius:9px;flex:none}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}#hot i,.hot i{background:none}#hot svg,.hot svg{width:23px;height:23px}.ghost{position:fixed;z-index:20;pointer-events:none;transform:scale(1.04);box-shadow:0 6px 18px #17253825}.target{outline:2px solid #007aff;opacity:.55}footer{font-size:13px;color:var(--sub)}#status{color:var(--blue)}[hidden]{display:none!important}.dark{background:#172334;color:#f1f5fa;--glass:#25334ad9;--tile:#44536aae;--sub:#ccd7e4;--blue:#70beff;--soft:#ffffff19}.dark main{background:#293342}.dark #paper{background-color:#182b3d;color:#e8edf3}.dark .card{color:#264057}@media(max-width:370px){main{margin:0}#panel{right:8px}section button{font-size:12px;gap:4px;padding:0 4px}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<nav><strong>SampiFolio　/　V14</strong><label><input type="checkbox" id="only" checked> 仅 Apple Pencil 书写</label><label><input type="checkbox" id="inf"> 无限画布</label><label><input type="checkbox" id="night"> 深色</label><button id="reset">恢复默认排序</button><button id="center">画布归位</button></nav>
+<main id="stage"><div id="paper"><h1>向量的数量积</h1>例 1　两向量夹角为 60°，求数量积。<div class="card" style="top:145px;left:38px">a · b = |a| |b| cos θ</div><div class="card" id="tape" style="top:260px;left:38px">答案胶带</div></div><div id="edit" hidden><button id="act">编辑</button><button id="done">完成</button></div><div id="num">1/3</div><button id="open" hidden>+</button>
+<aside id="panel"><header>插入到画布<button id="close" aria-label="关闭">×</button></header><section id="hot"></section><h2>数学与科学</h2><section id="math"></section><h2>多媒体与文档</h2><section id="media"></section></aside></main>
+<footer><span id="status" role="status">长按 0.3 秒拖动磁贴，试试用 GeoGebra 替换剪贴板。</span>关闭面板后可用鼠标模拟手指点选、移动、平移与横扫。此页仅演示交互，插入动作、玻璃材质及笔输入以原生工程为准。</footer>
+<script>
+const $=x=>document.getElementById(x),say=x=>$('status').textContent=x
+const items=[
+['tape','答案胶带','答案胶带','#ec8519','M3 7H21V17H3ZM7 8V10M11 8V12M15 8V10M19 8V12'],
+['paste','剪贴板','剪贴板','#087aff','M8 5H4V22H20V5H16M8 3H16V7H8ZM8 12H16M8 16H14'],
+['image','图片','图片','#159c78','M2 4H22V20H2ZM2 17L8 11L13 16L16 13L22 19M16 7a1.5 1.5 0 1 0 .01 0'],
+['text','文本','文本','#5265d7','M4 8V4H20V8M12 4V20M8 20H16'],
+['formula','LaTeX 公式','公式','#087aff','M5 3H19V6M5 3L13 12L5 21H19V18'],
+['geogebra','GeoGebra','几何','#8551db','M4 18Q1 7 12 4Q23 3 20 14Q15 24 4 18ZM5 8a1.5 1.5 0 1 0 .1 0M17 4a1.5 1.5 0 1 0 .1 0M12 18a1.5 1.5 0 1 0 .1 0'],
+['excalidraw','图形元件','元件','#008e99','M3 11L8 3L13 11ZM3 14H10V21H3ZM17 12a4.5 4.5 0 1 0 .1 0'],
+['scientificCalc','科学计算器','科学计算','#e48718','M5 2H19V22H5ZM8 6H16V9H8ZM9 13H10M14 13H15M9 17H10M14 17H15'],
+['formulaLibrary','公式速查库','速查库','#5856d6','M3 4H8V20H3ZM11 4V20M15 5L19 4L22 19L18 20Z'],
+['calculator','计算与绘图','绘图','#148fa4','M3 3V21H22M6 16L11 10L15 13L21 6'],
+['ggbFile','导入 .ggb','导入 ggb','#8950cb','M5 3H15L20 8V21H5ZM12 8V17M8 13L12 17L16 13'],
+['ocrFormula','手写转公式','转公式','#007aff','M4 16H10M6 13L7 20M12 10L18 16M18 10L12 16M3 8V4H7M17 4H21V8'],
+['ocrText','手写转文字','转文字','#087aff','M3 8V3H8M16 3H21V8M3 16V21H8M16 21H21V16M7 9H17M7 13H17M7 17H13'],
+['pdf','导入 PDF','导入 PDF','#e04e46','M5 2H15L20 7V22H5ZM14 2V8H20M8 12H16M8 16H14'],
+['refPDF','参考 PDF','参考 PDF','#5b60d3','M7 4H22V17H7ZM2 8V21H17'],
+['video','视频笔记','视频','#cb447c','M2 6H15V18H2ZM15 10L22 6V18L15 14'],
+['slidev','Slidev 批注','课件','#446edb','M2 4H22V17H2ZM12 17V21M7 21H17M6 13L11 8L14 11L18 7']]
+const groups=['hot','math','media'],ids=items.map(i=>i[0]),key='sf.demo.insert14',defaults=()=>({hot:ids.slice(0,4),math:ids.slice(4,13),media:ids.slice(13),home:{}})
+let state=defaults(),drag
+function valid(s){let a=groups.flatMap(g=>s[g]);return s.hot.length===4&&a.length===17&&ids.every(id=>a.includes(id))}
+try{let s=JSON.parse(localStorage[key]);if(valid(s))state=s}catch{}
+function render(s=state,mark=''){for(let g of groups)$(g).innerHTML=s[g].map(id=>{let [,name,short,c,path]=items.find(x=>x[0]===id);return '<button class="'+(mark===id?'target':'')+'" data-id="'+id+'" title="'+name+'"><i style="--c:'+c+'"><svg viewBox="0 0 24 24"><path d="'+path+'"/></svg></i>'+(g==='hot'?short:name)+'</button>'}).join('')}
+function save(s){if(!valid(s))return;state=s;try{localStorage[key]=JSON.stringify(s)}catch{}render()}
+function move(a,b){
+let s=structuredClone(state),find=id=>groups.find(g=>s[g].includes(id)),x=find(a),y=find(b)
+if(!x||!y||a===b)return state
+if(x===y){let j=s[x].indexOf(b);s[x].splice(s[x].indexOf(a),1);s[x].splice(j,0,a);return s}
+if(y==='hot')return move(b,a)
+if(x!=='hot')return state
+let h=s.hot.indexOf(a),i=s[y].indexOf(b),t=s.home[a]||{g:y,i}
+s.home[b]={g:y,i,after:s[y][i+1],before:s[y][i-1]};s.hot[h]=b;s[y].splice(i,1)
+let r=s[t.g],j=t.g===y?i:r.includes(t.after)?r.indexOf(t.after):r.includes(t.before)?r.indexOf(t.before)+1:Math.min(t.i,r.length)
+r.splice(j,0,a);return s
+}
+render()
+$('reset').onclick=()=>{save(defaults());say('已恢复 17 项默认顺序')}
+$('open').onclick=$('close').onclick=()=>{$('panel').hidden=!$('panel').hidden;$('open').hidden=!$('panel').hidden}
+$('panel').oncontextmenu=e=>e.preventDefault()
+$('panel').onpointerdown=e=>{
+let b=e.target.closest('[data-id]');if(!b||e.pointerType==='pen'||e.button!==0||drag)return
+let r=b.getBoundingClientRect(),d=drag={b,id:b.dataset.id,p:e.pointerId,x:e.clientX,y:e.clientY,r}
+$('panel').setPointerCapture(d.p)
+d.timer=setTimeout(()=>{d.ghost=b.cloneNode(true);d.ghost.className='ghost '+b.parentNode.id;Object.assign(d.ghost.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});document.body.append(d.ghost);b.classList.add('target');say('拖入目标位置，松手保存。按 Esc 取消。')},300)}
+function end(drop){let d=drag;if(!d)return;drag=null;clearTimeout(d.timer);d.ghost?.remove();if(!d.ghost&&drop)say('动作预览 · '+d.b.title);else if(drop&&d.next&&d.next!==state){save(d.next);say('顺序已保存 · 共 17 项')}else{render();say('已取消移动')}}
+$('panel').onpointermove=e=>{let d=drag;if(!d||e.pointerId!==d.p)return;let x=e.clientX-d.x,y=e.clientY-d.y;if(!d.ghost){if(Math.hypot(x,y)>9)end(false);return}
+d.ghost.style.translate=x+'px '+y+'px';let b=document.elementsFromPoint(e.clientX,e.clientY).find(el=>el.dataset.id&&!el.classList.contains('ghost'));let k=b?.parentNode.id+':'+(b?[...b.parentNode.children].indexOf(b):-1);if(k===d.last)return;d.last=k
+let target=b&&state[b.parentNode.id][[...b.parentNode.children].indexOf(b)];d.next=move(d.id,target);render(d.next,d.id)}
+$('panel').onpointerup=e=>{if(e.pointerId===drag?.p)end(true)}
+$('panel').onpointercancel=window.onblur=()=>end(false);window.onkeydown=e=>{if(e.key==='Escape')end(false)}
+$('night').onchange=e=>document.body.classList.toggle('dark',e.target.checked)
+let p=1,ox=0,oy=0,active,sel,anim
+const paper=$('paper'),stage=$('stage')
+function paint(){paper.style.transform='translate('+ox+'px,'+oy+'px)';$('num').textContent=$('inf').checked?'无限':p+'/3';paper.querySelector('h1').textContent=['向量的数量积','向量的夹角','数量积的应用'][p-1]}
+function select(b){sel?.classList.remove('selected');sel=b;$('edit').hidden=!b;if(!b)return;b.classList.add('selected');let r=b.getBoundingClientRect(),s=stage.getBoundingClientRect();$('edit').style.left=Math.max(0,r.x-s.x)+'px';$('edit').style.top=Math.max(0,r.y-s.y-48)+'px';$('act').textContent=b.id==='tape'?(b.textContent==='答案胶带'?'揭晓':'遮盖'):'编辑'}
+$('done').onclick=()=>select(null);$('act').onclick=()=>{if(sel.id==='tape')sel.textContent=sel.textContent==='答案胶带'?'a · b = 6':'答案胶带';else sel.textContent=prompt('编辑公式示意',sel.textContent)||sel.textContent;select(sel)}
+$('center').onclick=()=>{cancelAnimationFrame(anim);ox=oy=0;paint();select(null)}
+$('inf').onchange=$('center').onclick
+stage.onpointerdown=e=>{if(e.target.closest('aside,button,#edit,#num')||!$('only').checked||e.pointerType==='pen'||e.button!==0)return
+cancelAnimationFrame(anim);let b=e.target.closest('.card'),r=paper.getBoundingClientRect(),s=stage.getBoundingClientRect()
+active={b,x:e.clientX,y:e.clientY,l:b?.offsetLeft,t:b?.offsetTop,ox,oy,time:performance.now(),left:r.left>=s.left-12,right:r.right<=s.right+12};stage.setPointerCapture(e.pointerId)}
+stage.onpointermove=e=>{let a=active;if(!a)return;let x=e.clientX-a.x,y=e.clientY-a.y;if(Math.hypot(x,y)<6&&!a.drag)return;a.drag=true;select(null);if(a.b){a.b.style.left=a.l+x+'px';a.b.style.top=a.t+y+'px'}else{ox=a.ox+x;oy=a.oy+y;paint()}}
+stage.onpointerup=e=>{let a=active;active=null;if(!a)return;if(a.b||!a.drag)return select(a.b)
+let x=e.clientX-a.x,y=e.clientY-a.y,t=Math.max(1,performance.now()-a.time),n=p+(x<0?1:-1),w=Math.abs(x)
+if(!$('inf').checked&&n>=1&&n<=3&&(x<0?a.right:a.left)&&w>1.5*Math.abs(y)&&((w>=36&&w/t>.85)||(w>=Math.min(160,Math.max(72,.22*stage.clientWidth))&&t<=450))){p=n;ox=oy=0;paint();say('切换到第 '+p+' 页 · 示例卡片共用');return}
+let vx=x/t,vy=y/t;function step(){vx*=.88;vy*=.88;ox+=vx*10;oy+=vy*10;paint();if(Math.hypot(vx,vy)>.03)anim=requestAnimationFrame(step)}step()}
+stage.onpointercancel=()=>{if(active){let a=active;active=null;ox=a.ox;oy=a.oy;if(a.b){a.b.style.left=a.l+'px';a.b.style.top=a.t+'px'}paint()}}
+</script></html>

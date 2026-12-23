@@ -1,6 +1,6 @@
 # SampiFolio 工作区设计交接
 
-[打开离线导航](index.html) · [会话决策](decisions.md) · [V13 完整任务书](v13/任务书.md) · [最近一次增量](v13/本轮任务.md) · [历史快照](history/README.md)
+[打开离线导航](index.html) · [会话决策](decisions.md) · [V13 完整任务书](v13/任务书.md) · [V14 最新增量](v14/任务书.md) · [历史快照](history/README.md)
 
 本目录保存一次连续设计会话的需求、决策和交互样例。接手开发先读 [UIKit 工作区任务卡](../../tasks/uikit-workspace-chrome.md)，再按下表选读。HTML 需下载整目录后用浏览器打开。在线代码托管页面可直接查看 Markdown 和截图。
 
@@ -8,6 +8,7 @@
 
 | 我要改的部分 | 阅读入口 | 演示与验收 |
 |---|---|---|
+| 插入网格、长按排序、笔手分离和 A4 翻页 | [V14 第 19–21 节](v14/任务书.md) | [插入与手势演示](v14/交互预览.html) · [28 项验收](v14/验收.csv) |
 | 应用设置、品牌蓝、玻璃回退、B1 多窗口 | [基础任务书 01–06](foundation/SampiFolio-brief.md) | [分阶段任务板](foundation/index.html) · [42 项验收](foundation/acceptance.csv) |
 | 玻璃球、PiP 收纳、手写草稿、独立纸张 | [修订任务书](pip-scratchpad.md) | [最终规则](decisions.md) |
 | 素材库、OCR 模型、题库及错题本 | [基础任务书 07–10](foundation/SampiFolio-brief.md) | [检查项](foundation/checks.txt) |
