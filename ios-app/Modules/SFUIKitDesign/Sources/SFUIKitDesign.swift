@@ -31,7 +31,9 @@ public enum SFDesignTokens {
                 glass = UIGlassEffect(style: .clear)
                 glass.tintColor = traitCollection.map { clearGlassTint.resolvedColor(with: $0) } ?? clearGlassTint
             }
-            glass.isInteractive = interactive
+            // Always disable UIGlassEffect's interactive lens on iPadOS 26/27 to prevent
+            // residual hollow glass boxes during press/hover/hide transitions.
+            glass.isInteractive = false
             return glass
         }
         #endif

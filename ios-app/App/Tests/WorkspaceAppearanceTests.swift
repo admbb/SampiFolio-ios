@@ -32,6 +32,11 @@ final class WorkspaceAppearanceTests: XCTestCase {
                     "Missing material on \(type(of: host))"
                 )
                 XCTAssertTrue(material.effect is UIGlassEffect, "\(type(of: host))")
+                for effectView in effectViews {
+                    if let glass = effectView.effect as? UIGlassEffect {
+                        XCTAssertFalse(glass.isInteractive, "Expected non-interactive glass on \(type(of: host)) (\(effectView.accessibilityIdentifier ?? "unnamed"))")
+                    }
+                }
                 if host is MovableToolDockView {
                     let main = try XCTUnwrap(effectViews.first { $0.accessibilityIdentifier == "dock.mainMaterial" })
                     let insert = try XCTUnwrap(effectViews.first { $0.accessibilityIdentifier == "dock.insertMaterial" })
@@ -718,8 +723,10 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertNil(rightWheel.hitTest(CGPoint(x: 2, y: 2), with: nil))
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-            XCTAssertTrue(leftGlass.effect is UIGlassEffect)
-            XCTAssertTrue(rightGlass.effect is UIGlassEffect)
+            let leftEffect = try XCTUnwrap(leftGlass.effect as? UIGlassEffect)
+            let rightEffect = try XCTUnwrap(rightGlass.effect as? UIGlassEffect)
+            XCTAssertFalse(leftEffect.isInteractive)
+            XCTAssertFalse(rightEffect.isInteractive)
         }
         #endif
 
