@@ -1,0 +1,334 @@
+import UIKit
+
+/// A single material for settings, forms, compact palettes and confirmations.
+@MainActor
+public final class SFGlassPanelView: UIVisualEffectView {
+    public init() {
+        super.init(effect: nil)
+        translatesAutoresizingMaskIntoConstraints = false
+        accessibilityIdentifier = "glass.panel"
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshMaterial),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+        refreshMaterial()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func refreshMaterial() {
+        let opaque = UIAccessibility.isReduceTransparencyEnabled
+        effect = opaque ? nil : SFDesignTokens.floatingControlEffect()
+        backgroundColor = opaque ? .systemGroupedBackground : .clear
+        layer.cornerCurve = .continuous
+        SFDesignTokens.configureGlassShape(self, shape: .rounded(34))
+        if opaque { layer.cornerRadius = 34 }
+    }
+}
+
+/// A controller with an optional extra action beside the close button.
+@MainActor
+public protocol SFPanelActionProviding: AnyObject {
+    var panelAction: UIAction { get }
+}
+
+@MainActor
+public class SFGlassPanelController: UIViewController {
+    private let panel = SFGlassPanelView()
+    private let child: UIViewController?
+    private let compactContent: UIView?
+    private let panelWidth: CGFloat
+    private weak var source: UIView?
+    private var horizontal: NSLayoutConstraint?
+    private var vertical: NSLayoutConstraint?
+    private let heading = UILabel()
+    private var titleObservation: NSKeyValueObservation?
+    private let keepBackground: Bool
+
+    public init(root: UIViewController, width: CGFloat = 808, keepBackground: Bool = false) {
+        child = root
+        compactContent = nil
+        panelWidth = width
+        self.keepBackground = keepBackground
+        super.init(nibName: nil, bundle: nil)
+        prepare()
+    }
+
+    public init(title: String, content: UIView, width: CGFloat = 396, source: UIView? = nil) {
+        child = nil
+        compactContent = content
+        panelWidth = width
+        keepBackground = false
+        self.source = source
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+        prepare()
+    }
+
+    private func prepare() {
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        view.accessibilityViewIsModal = true
+        view.tintColor = SFDesignTokens.accent
+        let backdrop = UIControl()
+        backdrop.frame = view.bounds
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.16)
+        backdrop.addAction(UIAction { [weak self] _ in self?.requestClose() }, for: .touchUpInside)
+        view.addSubview(backdrop)
+        view.addSubview(panel)
+
+        let body = panel.contentView
+        let content: UIView
+        if let child {
+            addChild(child)
+            child.loadViewIfNeeded()
+            if !keepBackground { child.view.backgroundColor = .clear }
+            content = child.view
+            heading.text = child.title
+            titleObservation = child.observe(\.title, options: [.new]) { [weak self] _, change in
+                let title = change.newValue ?? nil
+                DispatchQueue.main.async { [weak self] in self?.heading.text = title }
+            }
+        } else if let compactContent {
+            heading.text = title
+            let scroll = UIScrollView()
+            scroll.accessibilityIdentifier = "glass.scroll"
+            scroll.keyboardDismissMode = .interactive
+            scroll.contentInsetAdjustmentBehavior = .never
+            compactContent.translatesAutoresizingMaskIntoConstraints = false
+            scroll.addSubview(compactContent)
+            let fit = scroll.heightAnchor.constraint(equalTo: compactContent.heightAnchor)
+            fit.priority = UILayoutPriority(600)
+            compactContent.setContentCompressionResistancePriority(.required, for: .vertical)
+            NSLayoutConstraint.activate([
+                compactContent.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+                compactContent.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+                compactContent.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+                compactContent.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+                compactContent.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+                fit
+            ])
+            content = scroll
+        } else { return }
+
+        heading.font = .preferredFont(forTextStyle: child == nil ? .title2 : .title1)
+        heading.adjustsFontForContentSizeCategory = true
+        heading.adjustsFontSizeToFitWidth = true
+        heading.minimumScaleFactor = 0.68
+        heading.accessibilityTraits = .header
+        heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [heading])
+        header.alignment = .center
+        header.spacing = 10
+        if let provider = child as? SFPanelActionProviding {
+            let action = provider.panelAction
+            let button = UIButton(type: .system)
+            button.setImage(action.image, for: .normal)
+            button.accessibilityLabel = action.title
+            button.addAction(action, for: .touchUpInside)
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            header.addArrangedSubview(button)
+        }
+        let close = UIButton(type: .close)
+        close.accessibilityLabel = "关闭"
+        close.accessibilityIdentifier = "glass.close"
+        close.addAction(UIAction { [weak self] _ in self?.requestClose() }, for: .touchUpInside)
+        header.addArrangedSubview(close)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(header)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(content)
+
+        let safe = view.safeAreaLayoutGuide
+        let area = UILayoutGuide()
+        view.addLayoutGuide(area)
+        let centerX = panel.centerXAnchor.constraint(equalTo: area.centerXAnchor)
+        let centerY = panel.centerYAnchor.constraint(equalTo: area.centerYAnchor)
+        horizontal = centerX
+        vertical = centerY
+        centerX.priority = .defaultLow
+        centerY.priority = .defaultLow
+        let width = panel.widthAnchor.constraint(equalToConstant: panelWidth)
+        width.priority = UILayoutPriority(999)
+        let height = panel.heightAnchor.constraint(equalToConstant: child == nil ? 120 : 760)
+        height.priority = UILayoutPriority(child == nil ? 100 : 998)
+        let inset: CGFloat = child == nil ? 20 : 6
+        NSLayoutConstraint.activate([
+            area.topAnchor.constraint(equalTo: safe.topAnchor),
+            area.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            area.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            area.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            centerX, centerY, width, height,
+            panel.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 12),
+            panel.trailingAnchor.constraint(lessThanOrEqualTo: area.trailingAnchor, constant: -12),
+            panel.topAnchor.constraint(greaterThanOrEqualTo: area.topAnchor, constant: 12),
+            panel.bottomAnchor.constraint(lessThanOrEqualTo: area.bottomAnchor, constant: -12),
+            close.widthAnchor.constraint(equalToConstant: 44),
+            close.heightAnchor.constraint(equalToConstant: 44),
+            header.topAnchor.constraint(equalTo: body.topAnchor, constant: 14),
+            header.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
+            header.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            content.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: inset),
+            content.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -inset),
+            content.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -20)
+        ])
+        child?.didMove(toParent: self)
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let source, source.window != nil else { return }
+        let rect = source.convert(source.bounds, to: view)
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let dx = rect.midX - safe.midX
+        let dy = rect.midY - safe.midY
+        var x = dx, y = dy
+        if abs(dx) / max(1, safe.width) > abs(dy) / max(1, safe.height) {
+            x += (dx < 0 ? 1 : -1) * ((panel.bounds.width + rect.width) / 2 + 10)
+        } else {
+            y += (dy < 0 ? 1 : -1) * ((panel.bounds.height + rect.height) / 2 + 10)
+        }
+        if horizontal?.constant != x { horizontal?.constant = x }
+        if vertical?.constant != y { vertical?.constant = y }
+    }
+
+    fileprivate func requestClose() {
+        guard !isModalInPresentation else { return }
+        dismiss(animated: true)
+    }
+
+    public override func accessibilityPerformEscape() -> Bool {
+        requestClose()
+        return true
+    }
+
+    public override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))]
+    }
+
+    @objc private func escape() { requestClose() }
+}
+
+public struct SFDialogAction {
+    fileprivate let title: String
+    fileprivate let style: UIAlertAction.Style
+    fileprivate let handler: ((SFDialogAction) -> Void)?
+
+    public init(title: String, style: UIAlertAction.Style, handler: ((SFDialogAction) -> Void)? = nil) {
+        self.title = title
+        self.style = style
+        self.handler = handler
+    }
+}
+
+/// App-owned prompts use the same panel as feature screens. Run callbacks only
+/// after dismissal, so a selection can immediately present the next controller.
+@MainActor
+public final class SFGlassDialog: SFGlassPanelController {
+    public private(set) var textFields: [UITextField]?
+    private let stack = UIStackView()
+    private var actions: [SFDialogAction] = []
+    private var finishing = false
+    private let isList: Bool
+
+    public init(title: String, message: String?, preferredStyle: UIAlertController.Style) {
+        isList = preferredStyle == .actionSheet
+        super.init(title: title, content: stack, width: isList ? 490 : 440)
+        stack.axis = .vertical
+        stack.spacing = 10
+        if let message, !message.isEmpty {
+            let label = UILabel()
+            label.font = .preferredFont(forTextStyle: .body)
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .secondaryLabel
+            label.numberOfLines = 0
+            label.text = message
+            stack.addArrangedSubview(label)
+            stack.setCustomSpacing(18, after: label)
+        }
+    }
+
+    public func addTextField(configurationHandler: (UITextField) -> Void) {
+        let field = UITextField()
+        SFDesignTokens.styleInput(field)
+        configurationHandler(field)
+        field.accessibilityLabel = field.placeholder ?? title
+        field.backgroundColor = SFDesignTokens.surfaceElevated
+        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
+        field.addAction(UIAction { [weak self, weak field] _ in
+            guard let fields = self?.textFields, let field,
+                  let index = fields.firstIndex(of: field) else { return }
+            if index + 1 < fields.count { fields[index + 1].becomeFirstResponder() }
+            else { field.resignFirstResponder() }
+        }, for: .editingDidEndOnExit)
+        if textFields == nil { textFields = [] }
+        textFields?.append(field)
+        stack.addArrangedSubview(field)
+    }
+
+    public func addAction(_ action: SFDialogAction) {
+        actions.append(action)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        let row = SFAdaptiveActionStack()
+        row.minimumHorizontalWidth = 300
+        row.distribution = .fillEqually
+        row.spacing = 10
+        let paired = !isList && actions.count == 2 && actions.allSatisfy { $0.title.count <= 6 }
+        let order = paired ? Array(actions.indices) :
+            actions.indices.filter { actions[$0].style != .cancel } + actions.indices.filter { actions[$0].style == .cancel }
+        for index in order {
+            let item = actions[index]
+            var config = UIButton.Configuration.plain()
+            config.title = item.title
+            config.titleLineBreakMode = .byWordWrapping
+            config.contentInsets = .init(top: 12, leading: 14, bottom: 12, trailing: 14)
+            let primary = !isList && item.style == .default
+            config.baseForegroundColor = primary ? .white : item.style == .destructive ? .systemRed : .label
+            let button = UIButton(configuration: config)
+            button.backgroundColor = primary ? SFDesignTokens.primaryFill :
+                item.style == .cancel ? .tertiarySystemFill : SFDesignTokens.surfaceElevated
+            button.layer.cornerCurve = .continuous
+            button.layer.cornerRadius = 16
+            button.accessibilityLabel = item.title
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+            if isList && item.style != .cancel { button.contentHorizontalAlignment = .leading }
+            button.addAction(UIAction { [weak self] _ in self?.finish(index) }, for: .touchUpInside)
+            (paired ? row : stack).addArrangedSubview(button)
+        }
+        if paired { stack.addArrangedSubview(row) }
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        textFields?.first?.becomeFirstResponder()
+    }
+
+    fileprivate override func requestClose() {
+        finish(actions.firstIndex { $0.style == .cancel })
+    }
+
+    private func finish(_ index: Int?) {
+        guard !finishing else { return }
+        finishing = true
+        let selected = index.map { actions[$0] }
+        actions.removeAll()
+        view.endEditing(true)
+        dismiss(animated: true) { [self] in
+            withExtendedLifetime(self) {
+                if let selected { selected.handler?(selected) }
+            }
+        }
+    }
+}

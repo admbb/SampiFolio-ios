@@ -1,5 +1,7 @@
 import UIKit
 import XCTest
+import SFUIKitDesign
+import SFModel
 @testable import SampiFolioApp
 
 @MainActor
@@ -113,6 +115,87 @@ final class WorkspaceAppearanceTests: XCTestCase {
         wheel.setExpanded(false)
         wheel.layoutIfNeeded()
         XCTAssertEqual(wheel.hitTest(CGPoint(x: 155, y: 196), with: nil)?.accessibilityLabel, "展开快捷转盘")
+    }
+
+    func testGlassSheetsAndScrollablePalettes() throws {
+        let list = SFGlassDialog(title: "课堂辅助工具", message: nil, preferredStyle: .actionSheet)
+        for i in 1...24 {
+            list.addAction(SFDialogAction(title: "课堂工具 \(i)", style: .default))
+        }
+        list.addAction(SFDialogAction(title: "取消", style: .cancel))
+        let prompt = SFGlassDialog(title: "新建笔记", message: "填写笔记名称和学科", preferredStyle: .alert)
+        prompt.addTextField { $0.placeholder = "标题" }
+        prompt.addTextField { $0.placeholder = "学科" }
+        prompt.addAction(SFDialogAction(title: "取消", style: .cancel))
+        prompt.addAction(SFDialogAction(title: "创建", style: .default))
+        let geometry = ToolOptionsBubbleView(tool: .line, brush: SFBrushState())
+        let panels: [(String, SFGlassPanelController)] = [
+            ("InsertPanel", SFGlassPanelController(root: InsertHubViewController())),
+            ("MorePanel", SFGlassPanelController(root: MoreHubViewController())),
+            ("Geometry", SFGlassPanelController(title: "几何图形选项", content: geometry, width: 384)),
+            ("NewNote", prompt), ("List", list)
+        ]
+        for (name, controller) in panels {
+            XCTAssertEqual(controller.modalPresentationStyle, .overFullScreen)
+            let root = try XCTUnwrap(controller.view)
+            let panel = try XCTUnwrap(root.subviews.compactMap { $0 as? SFGlassPanelView }.first)
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+                XCTAssertTrue(panel.effect is UIGlassEffect)
+            }
+            #endif
+            for size in [CGSize(width: 375, height: 320), CGSize(width: 1024, height: 820)] {
+                root.frame = CGRect(origin: .zero, size: size)
+                root.setNeedsLayout()
+                root.layoutIfNeeded()
+                root.layoutIfNeeded()
+                XCTAssertTrue(root.bounds.contains(panel.frame), name)
+                XCTAssertGreaterThan(panel.frame.height, 130, name)
+                if controller === list {
+                    let scroll = try XCTUnwrap(descendants(root).first { $0.accessibilityIdentifier == "glass.scroll" } as? UIScrollView)
+                    XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+                }
+            }
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                controller.overrideUserInterfaceStyle = style
+                root.backgroundColor = style == .light ? SFDesignTokens.workspace : .darkGray
+                root.layoutIfNeeded()
+                attachPreview(root, name: name + (style == .light ? "-light" : "-dark"))
+            }
+        }
+    }
+
+    func testDialogDispatchesOnlySelectedAction() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for confirm in [false, true] {
+            let dialog = SFGlassDialog(title: "新建笔记", message: nil, preferredStyle: .alert)
+            dialog.addTextField { $0.text = "数学讲义" }
+            var events: [String] = []
+            let done = expectation(description: "Dismissed before callback")
+            dialog.addAction(SFDialogAction(title: "取消", style: .cancel) { _ in
+                events.append("cancel")
+                done.fulfill()
+            })
+            dialog.addAction(SFDialogAction(title: "创建", style: .default) { [weak dialog] _ in
+                events.append(dialog?.textFields?.first?.text ?? "")
+                done.fulfill()
+            })
+            let ready = expectation(description: "Presented")
+            host.present(dialog, animated: false) { ready.fulfill() }
+            await fulfillment(of: [ready], timeout: 5)
+            let button = try XCTUnwrap(descendants(dialog.view).compactMap { $0 as? UIButton }.first {
+                confirm ? $0.accessibilityLabel == "创建" : $0.accessibilityIdentifier == "glass.close"
+            })
+            button.sendActions(for: .touchUpInside)
+            await fulfillment(of: [done], timeout: 5)
+            XCTAssertNil(host.presentedViewController)
+            XCTAssertEqual(events, [confirm ? "数学讲义" : "cancel"])
+        }
     }
 
     private func attachPreview(_ view: UIView, name: String) {

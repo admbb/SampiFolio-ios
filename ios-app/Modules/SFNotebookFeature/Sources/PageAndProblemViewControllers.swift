@@ -193,9 +193,9 @@ public final class PageManagerSheetViewController: UIViewController {
     }
 
     private func confirmDeletePage(at index: Int) {
-        let alert = UIAlertController(title: "删除第 \(index + 1) 页？", message: "此页面及其内容将被删除。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+        let alert = SFGlassDialog(title: "删除第 \(index + 1) 页？", message: "此页面及其内容将被删除。", preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             self.onDeletePage?(index)
             self.dismiss(animated: true)
@@ -204,10 +204,10 @@ public final class PageManagerSheetViewController: UIViewController {
     }
 
     private func promptJumpToPage() {
-        let alert = UIAlertController(title: "跳转到页面", message: "输入页码（1–\(pageCount)）", preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "跳转到页面", message: "输入页码（1–\(pageCount)）", preferredStyle: .alert)
         alert.addTextField { $0.keyboardType = .numberPad; $0.placeholder = "\(self.currentPageIndex + 1)" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
             guard let self = self,
                   let text = alert?.textFields?.first?.text,
                   let num = Int(text.trimmingCharacters(in: .whitespaces)),
@@ -374,18 +374,20 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func promptAddProblem() {
-        let alert = UIAlertController(title: "录入题目", message: "关联第 \(currentPageIndex + 1) 页", preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "录入题目", message: "关联第 \(currentPageIndex + 1) 页", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "题目标题（如：含参单调性讨论）" }
         alert.addTextField { $0.placeholder = "知识点（如：导数 / 解析几何）" }
         alert.addTextField { $0.placeholder = "难度 1–5（默认 3）"; $0.keyboardType = .numberPad }
         alert.addTextField { $0.placeholder = "答案提示 / 易错要点（可选）" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存为普通题", style: .default) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "保存为普通题", style: .default) { [weak self, weak alert] _ in
+            guard let alert else { return }
             let diff = Int(alert.textFields?[2].text ?? "") ?? 3
             let hint = alert.textFields?[3].text ?? ""
             self?.saveProblem(title: alert.textFields?[0].text ?? "未命名题目", tag: alert.textFields?[1].text ?? "数学", difficulty: diff, answerHint: hint, mistake: false)
         })
-        alert.addAction(UIAlertAction(title: "标记为错题", style: .destructive) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "标记为错题", style: .destructive) { [weak self, weak alert] _ in
+            guard let alert else { return }
             let diff = Int(alert.textFields?[2].text ?? "") ?? 3
             let hint = alert.textFields?[3].text ?? ""
             self?.saveProblem(title: alert.textFields?[0].text ?? "未命名错题", tag: alert.textFields?[1].text ?? "易错", difficulty: diff, answerHint: hint, mistake: true)
@@ -409,13 +411,13 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func editProblem(_ item: SFProblemMeta) {
-        let alert = UIAlertController(title: "编辑题目", message: nil, preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "编辑题目", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.text = item.title; $0.placeholder = "题目标题" }
         alert.addTextField { $0.text = item.knowledgeTag; $0.placeholder = "知识点" }
         alert.addTextField { $0.text = "\(item.difficulty)"; $0.placeholder = "难度 1–5"; $0.keyboardType = .numberPad }
         alert.addTextField { $0.text = item.answerHint; $0.placeholder = "答案提示 / 易错要点" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self] _ in
             guard let self = self, let index = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
             self.problems[index].title = alert.textFields?[0].text ?? item.title
             self.problems[index].knowledgeTag = alert.textFields?[1].text ?? item.knowledgeTag
@@ -430,9 +432,9 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func deleteProblem(_ item: SFProblemMeta) {
-        let alert = UIAlertController(title: "删除题目？", message: item.title, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+        let alert = SFGlassDialog(title: "删除题目？", message: item.title, preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             self.problems.removeAll { $0.id == item.id }
             self.library.saveProblems(self.problems, notebookId: self.notebookId)
@@ -638,10 +640,10 @@ public final class WebDavSettingsViewController: UIViewController {
                     return
                 }
                 self.statusLabel.text = "共发现 \(devices.count) 台设备备份。"
-                let sheet = UIAlertController(title: "选择要合并的远端设备", message: "点选设备日志下载并 CRDT 合并到当前笔记本", preferredStyle: .actionSheet)
+                let sheet = SFGlassDialog(title: "选择要合并的远端设备", message: "点选设备日志下载并 CRDT 合并到当前笔记本", preferredStyle: .actionSheet)
                 for id in devices {
                     let tag = (id == self.currentDeviceID) ? "（本机）" : ""
-                    sheet.addAction(UIAlertAction(title: "\(id)\(tag)", style: .default) { [weak self] _ in
+                    sheet.addAction(SFDialogAction(title: "\(id)\(tag)", style: .default) { [weak self] _ in
                         guard let self = self, let mergeHandler = self.onMergeRequested else { return }
                         self.statusLabel.text = "正在下载并合并 \(id)…"
                         Task { @MainActor in
@@ -649,22 +651,18 @@ public final class WebDavSettingsViewController: UIViewController {
                         }
                     })
                 }
-                sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-                if let pop = sheet.popoverPresentationController {
-                    pop.sourceView = self.view
-                    pop.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
-                    pop.permittedArrowDirections = []
-                }
+                sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
                 self.present(sheet, animated: true)
             }
         }
     }
 
     private func promptMerge() {
-        let alert = UIAlertController(title: "合并设备日志", message: "输入来源设备 UUID", preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "合并设备日志", message: "输入来源设备 UUID", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "设备 UUID"; $0.autocapitalizationType = .none }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "合并", style: .default) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "合并", style: .default) { [weak self, weak alert] _ in
+            guard let alert else { return }
             guard let self = self, let id = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), UUID(uuidString: id) != nil,
                   let (url, user, pass) = self.saveCredentials(), let handler = self.onMergeRequested else {
                 self?.statusLabel.text = "请输入有效的设备 UUID，并配置合并回调"

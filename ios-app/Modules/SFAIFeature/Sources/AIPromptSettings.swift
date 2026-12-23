@@ -349,11 +349,12 @@ public final class AIPromptSettingsViewController: UIViewController {
     }
 
     private func promptAddTemplate() {
-        let alert = UIAlertController(title: "新增快捷提问", message: nil, preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "新增快捷提问", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "标题（如：压轴拆解）" }
         alert.addTextField { $0.placeholder = "提问内容" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "添加", style: .default) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "添加", style: .default) { [weak self, weak alert] _ in
+            guard let alert else { return }
             let title = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let prompt = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !title.isEmpty, !prompt.isEmpty else { return }

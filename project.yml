@@ -330,6 +330,8 @@ targets:
       - path: ios-app/App/Tests
     dependencies:
       - target: SampiFolioApp
+      - target: SFUIKitDesign
+        embed: false
       - target: SFModel
         embed: false
       - target: SFMetalRenderer

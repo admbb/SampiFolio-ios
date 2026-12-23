@@ -17,11 +17,6 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
         title = "扫码加入协作房间"
         view.backgroundColor = .black
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            systemItem: .cancel,
-            primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) }
-        )
-
         hintLabel.text = "将相机对准房主 iPad 上的协作二维码"
         hintLabel.textColor = .white
         hintLabel.font = .preferredFont(forTextStyle: .headline)

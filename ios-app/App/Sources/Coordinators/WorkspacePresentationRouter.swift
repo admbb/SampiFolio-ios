@@ -18,16 +18,7 @@ final class WorkspacePresentationRouter {
 
     func presentSheet(_ vc: UIViewController) {
         beforePresentSheet?()
-        let nav = UINavigationController(rootViewController: vc)
-        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(
-            systemItem: .close,
-            primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) }
-        )
-        nav.modalPresentationStyle = .pageSheet
-        nav.navigationBar.tintColor = SFDesignTokens.accent
-        nav.sheetPresentationController?.prefersGrabberVisible = true
-        nav.sheetPresentationController?.preferredCornerRadius = 34
-        host.present(nav, animated: true)
+        host.present(SFGlassPanelController(root: vc), animated: true)
     }
 
     func presentDockedOrSheet(_ vc: UIViewController, title: String) {
@@ -45,8 +36,8 @@ final class WorkspacePresentationRouter {
     }
 
     func report(_ message: String) {
-        let alert = UIAlertController(title: "SampiFolio", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好", style: .default))
+        let alert = SFGlassDialog(title: "SampiFolio", message: message, preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "好", style: .default))
         (host.presentedViewController ?? host).present(alert, animated: true)
     }
 

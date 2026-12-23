@@ -486,16 +486,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard pageOverlay.cards.indices.contains(index) else { return }
         let revision = overlayRevision
         let card = pageOverlay.cards[index]
-        let alert = UIAlertController(title: "编辑卡片", message: "拖动可移动，双指捏合可缩放。多条函数用英文分号分隔。", preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "编辑卡片", message: "拖动可移动，双指捏合可缩放。多条函数用英文分号分隔。", preferredStyle: .alert)
         alert.addTextField { $0.text = card.content }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self, self.overlayRevision == revision else { return }
             var page = self.pageOverlay
             page.cards.remove(at: index)
             self.store(page)
         })
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             guard let self, self.overlayRevision == revision, let value = alert?.textFields?.first?.text else { return }
             var page = self.pageOverlay
             page.cards[index].content = value
@@ -754,6 +754,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         hudLeadingConstraint = hudLeading
         brushLeadingConstraint = brushLeading
 
+        let scratchHeight = scratchpad.heightAnchor.constraint(equalToConstant: 240)
+        scratchHeight.priority = .defaultHigh
+        let scratchWidth = scratchpad.widthAnchor.constraint(equalToConstant: 340)
+        scratchWidth.priority = .defaultHigh
+        let scratchBottom = scratchpad.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -72)
+        scratchBottom.priority = UILayoutPriority(700)
         let preferredPanelWidth = sidePanel.widthAnchor.constraint(equalToConstant: 360)
         preferredPanelWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
@@ -790,9 +796,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             timerPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
 
             scratchpad.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            scratchpad.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -72),
-            scratchpad.widthAnchor.constraint(equalToConstant: 290),
-            scratchpad.heightAnchor.constraint(equalToConstant: 220),
+            scratchBottom, scratchWidth, scratchHeight,
+            scratchpad.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            scratchpad.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            scratchpad.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
 
             spotlight.topAnchor.constraint(equalTo: view.topAnchor),
             spotlight.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -1504,26 +1511,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             return
         }
         let candidates = library.loadNotebooks().filter { $0.id != activeNotebookId && !Self.isOpen($0.id) }
-        let sheet = UIAlertController(
+        let sheet = SFGlassDialog(
             title: "左右双引擎分屏对照",
             message: "选择右侧对照笔记本（可独立翻页、缩放、书写并一键复制卡片到主笔记）",
             preferredStyle: .actionSheet
         )
         for meta in candidates.prefix(12) {
-            sheet.addAction(UIAlertAction(title: "\(meta.title)（\(meta.subject)）", style: .default) { [weak self] _ in
+            sheet.addAction(SFDialogAction(title: "\(meta.title)（\(meta.subject)）", style: .default) { [weak self] _ in
                 self?.openSplitCompare(notebook: meta)
             })
         }
-        sheet.addAction(UIAlertAction(title: "新建对照草稿笔记", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "新建对照草稿笔记", style: .default) { [weak self] _ in
             guard let self = self else { return }
             let meta = self.library.createNotebook(title: "对照草稿", subject: "草稿", style: self.paperStyle, theme: self.paperTheme)
             self.openSplitCompare(notebook: meta)
         })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = topRightPill
-            pop.sourceRect = topRightPill.bounds
-        }
+        sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
         present(sheet, animated: true)
     }
 
@@ -1609,11 +1612,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func promptRenameNotebook(_ meta: SFNotebookMeta) {
-        let alert = UIAlertController(title: "编辑笔记本信息", message: nil, preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "编辑笔记本信息", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.text = meta.title; $0.placeholder = "标题" }
         alert.addTextField { $0.text = meta.subject; $0.placeholder = "学科" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let newTitle = alert?.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let newSubject = alert?.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1696,36 +1699,32 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func showQuickMenu() {
-        let sheet = UIAlertController(title: "课堂辅助工具", message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "插入图片", style: .default) { [weak self] _ in
+        let sheet = SFGlassDialog(title: "课堂辅助工具", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(SFDialogAction(title: "插入图片", style: .default) { [weak self] _ in
             self?.picking = .image
             self?.openFilePicker(types: [.image])
         })
-        sheet.addAction(UIAlertAction(title: "打开视频浮窗", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "打开视频浮窗", style: .default) { [weak self] _ in
             self?.picking = .video
             self?.openFilePicker(types: [.movie])
         })
-        sheet.addAction(UIAlertAction(title: "随堂草稿纸", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "随堂草稿纸", style: .default) { [weak self] _ in
             self?.scratchpad.isHidden.toggle()
         })
-        sheet.addAction(UIAlertAction(title: "课堂计时器", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "课堂计时器", style: .default) { [weak self] _ in
             self?.timerPill.isHidden.toggle()
             if self?.timerPill.isHidden == true { self?.timerPill.pause() }
         })
-        sheet.addAction(UIAlertAction(title: "聚光灯演示", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "聚光灯演示", style: .default) { [weak self] _ in
             self?.spotlight.isHidden.toggle()
         })
-        sheet.addAction(UIAlertAction(title: "放置记忆遮挡胶带", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "放置记忆遮挡胶带", style: .default) { [weak self] _ in
             self?.insert(.tape(SFTapeMask(worldRect: CGRect(x: 0, y: 0, width: 220, height: 56))))
         })
-        sheet.addAction(UIAlertAction(title: "切换仅 Pencil 书写", style: .default) { [weak self] _ in
+        sheet.addAction(SFDialogAction(title: "切换仅 Pencil 书写", style: .default) { [weak self] _ in
             self?.canvasView?.pencilOnlyMode.toggle()
         })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = dock
-            pop.sourceRect = dock.bounds
-        }
+        sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
         present(sheet, animated: true)
     }
 
@@ -2090,10 +2089,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func promptTextCard(at worldPt: CGPoint) {
         let revision = overlayRevision
-        let alert = UIAlertController(title: "插入文本卡片", message: nil, preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "插入文本卡片", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "输入笔记要点或批注" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "插入", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "插入", style: .default) { [weak self, weak alert] _ in
             guard self?.overlayRevision == revision else { return }
             let txt = alert?.textFields?.first?.text ?? ""
             guard !txt.isEmpty else { return }
@@ -2152,7 +2151,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentSlidevLauncher() {
-        let alert = UIAlertController(
+        let alert = SFGlassDialog(
             title: "打开 Slidev 课件",
             message: "输入 HTTPS Slidev 课件链接，每一页将自动绑定独立手写批注层",
             preferredStyle: .alert
@@ -2163,8 +2162,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "打开", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "打开", style: .default) { [weak self, weak alert] _ in
             guard let self = self,
                   let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
                   let url = URL(string: raw),
@@ -2514,12 +2513,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func promptDroppedPDF(url: URL) {
-        let alert = UIAlertController(
+        let alert = SFGlassDialog(
             title: "导入拖入的 PDF",
             message: url.lastPathComponent,
             preferredStyle: .actionSheet
         )
-        alert.addAction(UIAlertAction(title: "作为底图瓦片加载", style: .default) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "作为底图瓦片加载", style: .default) { [weak self] _ in
             guard let self = self, let canvas = self.canvasView else { return }
             let pages = canvas.compositor.pdfRasterizer.loadPDF(url: url)
             if pages > 0 {
@@ -2530,7 +2529,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.report("无法读取拖入的 PDF 文件。")
             }
         })
-        alert.addAction(UIAlertAction(title: "在参考 PDF 浮窗打开", style: .default) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "在参考 PDF 浮窗打开", style: .default) { [weak self] _ in
             guard let self = self else { return }
             let w = min(560, self.view.bounds.width - 48)
             let h = min(640, self.view.bounds.height - 140)
@@ -2541,14 +2540,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.view.addSubview(window)
             window.fitInsideParent()
         })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel) { _ in
             try? FileManager.default.removeItem(at: url)
         })
-        if let pop = alert.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            pop.permittedArrowDirections = []
-        }
         present(alert, animated: true)
     }
 }

@@ -415,9 +415,7 @@ public final class CollabRoomViewController: UIViewController {
         scanner.onCodeScanned = { [weak self] payload in
             self?.applyJoinPayload(payload, autoConnect: true)
         }
-        let nav = UINavigationController(rootViewController: scanner)
-        nav.modalPresentationStyle = .pageSheet
-        present(nav, animated: true)
+        present(SFGlassPanelController(root: scanner, width: 540, keepBackground: true), animated: true)
     }
 
     private func pasteJoinPayload() {

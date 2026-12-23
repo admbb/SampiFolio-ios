@@ -315,9 +315,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
                 iv.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor, constant: 16),
                 iv.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor, constant: -16)
             ])
-            let nav = UINavigationController(rootViewController: vc)
-            vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) })
-            self.present(nav, animated: true)
+            self.present(SFGlassPanelController(root: vc), animated: true)
         }
     }
 

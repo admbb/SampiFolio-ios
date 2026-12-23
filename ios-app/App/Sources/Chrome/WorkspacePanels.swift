@@ -27,7 +27,7 @@ final class BookshelfDrawerView: UIView {
     var onOpenWebDav: (() -> Void)?
     var onOpenPaperSettings: (() -> Void)?
     var onOpenAppSettings: (() -> Void)?
-    var onRequestAlert: ((UIAlertController) -> Void)?
+    var onRequestAlert: ((SFGlassDialog) -> Void)?
     var onDockedWidthChanged: ((CGFloat) -> Void)?
 
     private(set) var isOpen = false
@@ -285,17 +285,17 @@ final class BookshelfDrawerView: UIView {
                 UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                     guard let self = self else { return }
                     if meta.id == self.activeNotebookId || self.isOpenInWorkspace?(meta.id) == true {
-                        let a = UIAlertController(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
-                        a.addAction(UIAlertAction(title: "好", style: .default))
+                        let a = SFGlassDialog(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
+                        a.addAction(SFDialogAction(title: "好", style: .default))
                         self.onRequestAlert?(a)
                     } else {
-                        let alert = UIAlertController(title: "删除笔记本？", message: "将删除“\(meta.title)”的本地笔记和相关数据。", preferredStyle: .alert)
-                        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-                        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+                        let alert = SFGlassDialog(title: "删除笔记本？", message: "将删除“\(meta.title)”的本地笔记和相关数据。", preferredStyle: .alert)
+                        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+                        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
                             guard let self = self else { return }
                             guard meta.id != self.activeNotebookId, self.isOpenInWorkspace?(meta.id) != true else {
-                                let warning = UIAlertController(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
-                                warning.addAction(UIAlertAction(title: "好", style: .default))
+                                let warning = SFGlassDialog(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
+                                warning.addAction(SFDialogAction(title: "好", style: .default))
                                 self.onRequestAlert?(warning)
                                 return
                             }
@@ -325,11 +325,11 @@ final class BookshelfDrawerView: UIView {
     }
 
     private func promptNewNotebook() {
-        let alert = UIAlertController(title: "新建笔记", message: nil, preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "新建笔记", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "标题（如：导数专题）" }
         alert.addTextField { $0.placeholder = "学科（如：高等数学）" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "创建", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "创建", style: .default) { [weak self, weak alert] _ in
             let title = alert?.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let subject = alert?.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self?.dismissDrawer()
@@ -819,7 +819,7 @@ final class MoreHubViewController: UIViewController {
 /// Non-modal right-edge docked panel host aligned with Android `sideSheet` on wide landscape iPads.
 /// Keeps the Metal canvas interactive beside it and supports pinning while inserting multiple items.
 final class SideDockedPanelHostView: UIView {
-    private let glass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
+    private let glass = SFGlassPanelView()
     private let titleLabel = UILabel()
     private let pinBtn = UIButton(type: .system)
     private let contentContainer = UIView()
@@ -839,16 +839,16 @@ final class SideDockedPanelHostView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
         backgroundColor = .clear
-        layer.cornerRadius = SFDesignTokens.cornerPanel
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 24, offsetY: 8)
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        SFDesignTokens.configureGlassShape(glass, shape: .rounded(SFDesignTokens.cornerPanel))
+        if !SFDesignTokens.usesNativeGlass {
+            layer.cornerRadius = 34
+            layer.cornerCurve = .continuous
+            SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.10, radius: 18, offsetY: 6)
+        }
         addSubview(glass)
 
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.font = .preferredFont(forTextStyle: .title3)
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.72
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
 
@@ -861,8 +861,7 @@ final class SideDockedPanelHostView: UIView {
             self?.isPinned.toggle()
         }, for: .touchUpInside)
 
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        let closeBtn = UIButton(type: .close)
         closeBtn.tintColor = .secondaryLabel
         closeBtn.accessibilityLabel = "关闭侧边面板"
         closeBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
@@ -905,17 +904,12 @@ final class SideDockedPanelHostView: UIView {
             contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
+            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-    }
 
     func show(_ vc: UIViewController, title: String, in parent: UIViewController) {
         clearEmbedded()

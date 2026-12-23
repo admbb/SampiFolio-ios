@@ -337,26 +337,8 @@ public final class MovableToolDockView: UIView {
             self.onSelectTool?(updated.tool)
             self.onBrushChanged?(updated)
         }
-        bubble.onClose = { [weak self] in
-            self?.dismissOptionsBubble()
-        }
-        let controller = UIViewController()
-        controller.modalPresentationStyle = .popover
-        controller.view.backgroundColor = .clear
-        bubble.translatesAutoresizingMaskIntoConstraints = false
-        controller.view.addSubview(bubble)
-        NSLayoutConstraint.activate([
-            bubble.topAnchor.constraint(equalTo: controller.view.topAnchor),
-            bubble.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
-            bubble.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
-            bubble.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor)
-        ])
-        let width: CGFloat = 320
-        let fitting = bubble.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-        controller.preferredContentSize = CGSize(width: width, height: max(180, fitting.height))
-        controller.popoverPresentationController?.sourceView = anchor
-        controller.popoverPresentationController?.sourceRect = anchor.bounds
-        controller.popoverPresentationController?.permittedArrowDirections = [.up, .down, .left, .right]
+        let title = tool.isGeometry ? "几何图形选项" : "\(tool.displayName)设置"
+        let controller = SFGlassPanelController(title: title, content: bubble, width: 384, source: anchor)
         optionsBubble = bubble
         optionsController = controller
         optionsAnchorTool = tool
@@ -504,10 +486,9 @@ public final class MovableToolDockView: UIView {
     }
 }
 
-/// Pure UIKit popover bubble shown when re-tapping an active dock tool (aligned with Android `ToolSettingsSheet`).
+/// Controls inside the shared glass palette.
 final class ToolOptionsBubbleView: UIView {
     var onBrushChanged: ((SFBrushState) -> Void)?
-    var onClose: (() -> Void)?
 
     private var brush: SFBrushState
     private let tool: SFToolType
@@ -527,17 +508,6 @@ final class ToolOptionsBubbleView: UIView {
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-
-        let title = UILabel()
-        title.text = tool.isGeometry ? "几何图形选项" : "\(tool.displayName)设置"
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        let close = UIButton(type: .system)
-        close.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-        close.tintColor = .secondaryLabel
-        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [title, UIView(), close])
-        header.alignment = .center
-        stack.addArrangedSubview(header)
 
         // Tool-specific mode selector
         if tool == .pen {
@@ -577,7 +547,7 @@ final class ToolOptionsBubbleView: UIView {
                 b.setImage(UIImage(systemName: shape.sfSymbolName), for: .normal)
                 b.accessibilityLabel = shape.displayName
                 b.layer.cornerRadius = 8
-                b.heightAnchor.constraint(equalToConstant: 34).isActive = true
+                b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 b.tag = Int(shape.rawValue)
                 b.addAction(UIAction { [weak self] _ in
                     guard let self = self else { return }
@@ -617,9 +587,10 @@ final class ToolOptionsBubbleView: UIView {
         }
 
         // Width slider
-        widthLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        widthLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
         widthLabel.textColor = .secondaryLabel
         let widthSlider = UISlider()
+        widthSlider.accessibilityLabel = "粗细"
         if tool == .eraser {
             widthSlider.minimumValue = 6; widthSlider.maximumValue = 48
         } else if tool == .highlighter {
@@ -640,9 +611,10 @@ final class ToolOptionsBubbleView: UIView {
 
         // Opacity slider for ink tools
         if tool != .eraser {
-            alphaLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            alphaLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
             alphaLabel.textColor = .secondaryLabel
             let alphaSlider = UISlider()
+            alphaSlider.accessibilityLabel = "不透明度"
             alphaSlider.minimumValue = 0.15
             alphaSlider.maximumValue = 1.0
             alphaSlider.value = max(0.15, min(1.0, brush.alpha))
@@ -660,8 +632,8 @@ final class ToolOptionsBubbleView: UIView {
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
     }
 
@@ -681,7 +653,7 @@ final class ToolOptionsBubbleView: UIView {
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         b.layer.cornerRadius = 8
-        b.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         styleToggleChip(b, active: active)
         b.addAction(UIAction { _ in onTap(b) }, for: .touchUpInside)
         return b

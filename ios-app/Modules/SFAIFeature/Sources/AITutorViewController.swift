@@ -188,9 +188,7 @@ public final class AITutorViewController: UIViewController {
             guard let self = self else { return }
             let vc = AIPromptSettingsViewController()
             vc.onChanged = { [weak self] in self?.rebuildQuickPrompts() }
-            let nav = UINavigationController(rootViewController: vc)
-            vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) })
-            self.present(nav, animated: true)
+            self.present(SFGlassPanelController(root: vc), animated: true)
         }, for: .touchUpInside)
 
         let clearConvBtn = UIButton(type: .system)

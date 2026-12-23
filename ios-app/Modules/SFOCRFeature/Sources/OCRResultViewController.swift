@@ -5,7 +5,7 @@ import SFUIKitDesign
 /// On-device OCR review & dispatch sheet separating:
 /// - `.text`: Apple Vision handwriting-to-text
 /// - `.formula`: `PP-FormulaNet_plus-M` ONNX with seamless Vision fallback & model management prompt
-public final class OCRResultViewController: UIViewController {
+public final class OCRResultViewController: UIViewController, SFPanelActionProviding {
     private let service = FormulaRecognitionService.shared
     private let sourceImage: UIImage
     private var mode: SFOCRMode
@@ -37,19 +37,6 @@ public final class OCRResultViewController: UIViewController {
         super.viewDidLoad()
         SFDesignTokens.styleForm(view)
         updateTitle()
-
-        let manageItem = UIBarButtonItem(
-            image: UIImage(systemName: "arrow.down.circle"),
-            style: .plain,
-            target: self,
-            action: #selector(openModelManager)
-        )
-        manageItem.accessibilityLabel = "公式模型管理"
-        if let existing = navigationItem.rightBarButtonItem {
-            navigationItem.rightBarButtonItems = [existing, manageItem]
-        } else {
-            navigationItem.rightBarButtonItem = manageItem
-        }
 
         modeControl.selectedSegmentIndex = mode.rawValue
         modeControl.addAction(UIAction { [weak self] _ in
@@ -249,9 +236,7 @@ public final class OCRResultViewController: UIViewController {
 
     private func openOnlineOCRSettings() {
         let vc = OnlineOcrSettingsViewController()
-        let nav = UINavigationController(rootViewController: vc)
-        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) })
-        present(nav, animated: true)
+        present(SFGlassPanelController(root: vc, width: 580), animated: true)
     }
 
     private func runRecognition() {
@@ -298,19 +283,19 @@ public final class OCRResultViewController: UIViewController {
         }
     }
 
-    @objc private func openModelManager() {
+    public var panelAction: UIAction {
+        UIAction(title: "公式模型管理", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
+            self?.openModelManager()
+        }
+    }
+
+    private func openModelManager() {
         let vc = FormulaModelManagerViewController()
         vc.onModelChanged = { [weak self] in
             guard let self = self, self.mode == .formula else { return }
             self.runRecognition()
         }
-        let nav = UINavigationController(rootViewController: vc)
-        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(
-            systemItem: .close,
-            primaryAction: UIAction { [weak nav] _ in nav?.dismiss(animated: true) }
-        )
-        nav.modalPresentationStyle = .pageSheet
-        present(nav, animated: true)
+        present(SFGlassPanelController(root: vc), animated: true)
     }
 
     @objc private func dismissKeyboard() { view.endEditing(true) }

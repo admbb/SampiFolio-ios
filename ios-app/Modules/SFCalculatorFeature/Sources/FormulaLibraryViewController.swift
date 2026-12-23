@@ -226,21 +226,16 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
     }
 
     private func presentSheetRows(_ sheet: SFFormulaSheetTable) {
-        let alert = UIAlertController(title: sheet.title, message: "点击条目插入单条公式", preferredStyle: .actionSheet)
+        let alert = SFGlassDialog(title: sheet.title, message: "点击条目插入单条公式", preferredStyle: .actionSheet)
         for row in sheet.rows {
-            alert.addAction(UIAlertAction(title: row.label, style: .default) { [weak self] _ in
+            alert.addAction(SFDialogAction(title: row.label, style: .default) { [weak self] _ in
                 guard let self = self else { return }
                 let clean = SFLatexSanitizer.sanitize(row.latex)
                 self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 460, height: 84), latex: clean))
                 if !self.isEmbedded { self.dismiss(animated: true) }
             })
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = alert.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            pop.permittedArrowDirections = []
-        }
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         present(alert, animated: true)
     }
 

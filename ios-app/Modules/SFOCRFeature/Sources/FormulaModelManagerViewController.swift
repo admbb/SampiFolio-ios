@@ -407,13 +407,13 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func confirmDelete() {
-        let alert = UIAlertController(
+        let alert = SFGlassDialog(
             title: "删除本地公式模型？",
             message: "将卸载内存会话并删除已安装权重与未完成缓存（识别将自动降级回 Apple Vision）。",
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             do {
                 try self.store.deleteModel()
@@ -619,8 +619,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func showAlert(title: String, message: String) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好", style: .default))
+        let alert = SFGlassDialog(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "好", style: .default))
         present(alert, animated: true)
     }
 

@@ -456,7 +456,14 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        SFDesignTokens.addGlass(to: self, shape: .rounded(SFDesignTokens.cornerPanel))
+        let glass = SFGlassPanelView()
+        addSubview(glass)
+        NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
 
         let title = UILabel()
         title.text = "随堂草稿纸"
@@ -466,8 +473,10 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
         clear.setTitle("清空", for: .normal)
         clear.addAction(UIAction { [weak self] _ in self?.textView.text = "" }, for: .touchUpInside)
 
-        let close = UIButton(type: .system)
-        close.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        let close = UIButton(type: .close)
+        close.accessibilityLabel = "关闭草稿纸"
+        close.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        close.heightAnchor.constraint(equalToConstant: 44).isActive = true
         close.addAction(UIAction { [weak self] _ in self?.endEditing(true); self?.onClose?(); self?.isHidden = true }, for: .touchUpInside)
 
         let header = UIStackView(arrangedSubviews: [title, clear, close])
@@ -481,16 +490,16 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
         textViewDidEndEditing(textView)
         textView.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(header)
-        addSubview(textView)
+        glass.contentView.addSubview(header)
+        glass.contentView.addSubview(textView)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             textView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             textView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             textView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            textView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)
+            textView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18)
         ])
     }
 

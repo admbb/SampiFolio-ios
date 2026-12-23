@@ -41,7 +41,7 @@ final class AppSettingsViewController: UIViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    private let panel = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
+    private let panel = SFGlassPanelView()
     private let modelName = UILabel()
     private let modelStatus = UILabel()
     private let sessionStatus = UILabel()
@@ -59,10 +59,6 @@ final class AppSettingsViewController: UIViewController {
         view.addSubview(backdrop)
         panel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(panel)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateMaterial),
-                                               name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
-        updateMaterial()
-
         let heading = label("应用设置", .title1, weight: .bold)
         heading.accessibilityTraits = .header
         heading.numberOfLines = 1
@@ -190,15 +186,6 @@ final class AppSettingsViewController: UIViewController {
             columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
             columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -16)
         ])
-    }
-
-    @objc private func updateMaterial() {
-        let opaque = UIAccessibility.isReduceTransparencyEnabled
-        panel.effect = opaque ? nil : SFDesignTokens.floatingControlEffect()
-        panel.backgroundColor = opaque ? .systemGroupedBackground : .clear
-        panel.layer.cornerCurve = .continuous
-        SFDesignTokens.configureGlassShape(panel, shape: .rounded(34))
-        if opaque { panel.layer.cornerRadius = 34 }
     }
 
     override func viewDidLayoutSubviews() {

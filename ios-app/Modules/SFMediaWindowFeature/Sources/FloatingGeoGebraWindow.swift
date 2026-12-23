@@ -30,30 +30,15 @@ public final class FloatingWindowContainerView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         contentContainer.backgroundColor = SFDesignTokens.surfaceElevated
-        layer.cornerRadius = SFDesignTokens.cornerPanel
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0
-        layer.borderColor = UIColor.separator.cgColor
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.12
-        layer.shadowRadius = 18
-        layer.shadowOffset = CGSize(width: 0, height: 6)
-        clipsToBounds = false
-
-        headerBar.backgroundColor = .clear
-        headerBar.layer.cornerRadius = SFDesignTokens.cornerPanel
-        headerBar.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        headerBar.translatesAutoresizingMaskIntoConstraints = false
-        let headerGlass = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
-        headerGlass.translatesAutoresizingMaskIntoConstraints = false
-        SFDesignTokens.configureGlassShape(headerGlass, shape: .topCorners(SFDesignTokens.cornerPanel))
-        headerBar.addSubview(headerGlass)
+        let glass = SFGlassPanelView()
+        addSubview(glass)
         NSLayoutConstraint.activate([
-            headerGlass.topAnchor.constraint(equalTo: headerBar.topAnchor),
-            headerGlass.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
-            headerGlass.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
-            headerGlass.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor)
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
 
         titleLabel.text = title
         titleLabel.font = .preferredFont(forTextStyle: .headline)
@@ -71,8 +56,7 @@ public final class FloatingWindowContainerView: UIView {
         expandBtn.translatesAutoresizingMaskIntoConstraints = false
         expandBtn.addAction(UIAction { [weak self] _ in self?.toggleMaximize() }, for: .touchUpInside)
 
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        let closeBtn = UIButton(type: .close)
         closeBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         closeBtn.accessibilityLabel = "关闭窗口"
         closeBtn.tintColor = .secondaryLabel
@@ -97,20 +81,20 @@ public final class FloatingWindowContainerView: UIView {
         resizeHandle.isUserInteractionEnabled = true
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
 
-        headerGlass.contentView.addSubview(titleLabel)
-        headerGlass.contentView.addSubview(expandBtn)
-        headerGlass.contentView.addSubview(closeBtn)
-        addSubview(headerBar)
-        addSubview(contentContainer)
+        headerBar.addSubview(titleLabel)
+        headerBar.addSubview(expandBtn)
+        headerBar.addSubview(closeBtn)
+        glass.contentView.addSubview(headerBar)
+        glass.contentView.addSubview(contentContainer)
         addSubview(resizeHandle)
 
         NSLayoutConstraint.activate([
             headerBar.topAnchor.constraint(equalTo: topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            headerBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            headerBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
             headerBar.heightAnchor.constraint(equalTo: titleLabel.heightAnchor, constant: 14),
-            titleLabel.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 20),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: expandBtn.leadingAnchor, constant: -8),
             titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             expandBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -4),
@@ -122,9 +106,9 @@ public final class FloatingWindowContainerView: UIView {
             closeBtn.widthAnchor.constraint(equalToConstant: 44),
             closeBtn.heightAnchor.constraint(equalToConstant: 44),
             contentContainer.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
-            contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
-            contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             resizeHandle.widthAnchor.constraint(equalToConstant: 22),
             resizeHandle.heightAnchor.constraint(equalToConstant: 22),
             resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
@@ -425,10 +409,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             statusLabel.text = "无法弹出命名对话框"
             return
         }
-        let alert = UIAlertController(title: "保存为自定义模板", message: "将当前 GeoGebra 构造保存在本机离线模板库", preferredStyle: .alert)
+        let alert = SFGlassDialog(title: "保存为自定义模板", message: "将当前 GeoGebra 构造保存在本机离线模板库", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "模板名称（如：极值与切线）" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let rawName = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let name = rawName.isEmpty ? "未命名构造" : rawName
