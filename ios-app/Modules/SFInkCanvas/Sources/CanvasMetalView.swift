@@ -795,7 +795,7 @@ public final class CanvasMetalView: UIView {
         if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
            let liveCB = onLiveStrokeEvent,
            activeTool == .pen || activeTool == .pencil || activeTool == .highlighter || activeTool == .eraser || activeTool == .laser {
-            liveCB(phase, activeTool, w, strokeSeq)
+            liveCB(phase, activeTool, w, UInt64(strokeSeq))
         }
     }
 }
