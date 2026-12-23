@@ -60,10 +60,10 @@ final class BookshelfDrawerView: UIView {
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), closeBtn])
         header.alignment = .center
 
-        let newBtn = makePrimaryBtn("新建笔记", symbol: "plus", color: SFDesignTokens.accentBlue) { [weak self] in
+        let newBtn = makePrimaryBtn("新建笔记", symbol: "plus", color: SFDesignTokens.accentBlue, fg: .white) { [weak self] in
             self?.promptNewNotebook()
         }
-        let importBtn = makePrimaryBtn("导入", symbol: "square.and.arrow.down", color: .systemIndigo) { [weak self] in
+        let importBtn = makePrimaryBtn("导入", symbol: "square.and.arrow.down", color: SFDesignTokens.subtleFill, fg: .label) { [weak self] in
             self?.dismissDrawer()
             self?.onImportMathnote?()
         }
@@ -230,15 +230,15 @@ final class BookshelfDrawerView: UIView {
         onRequestAlert?(alert)
     }
 
-    private func makePrimaryBtn(_ title: String, symbol: String, color: UIColor, action: @escaping () -> Void) -> UIButton {
+    private func makePrimaryBtn(_ title: String, symbol: String, color: UIColor, fg: UIColor, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         var config = UIButton.Configuration.filled()
         config.title = title
-        config.image = UIImage(systemName: symbol)
+        config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         config.imagePadding = 6
         config.baseBackgroundColor = color
-        config.baseForegroundColor = .white
-        config.cornerStyle = .medium
+        config.baseForegroundColor = fg
+        config.cornerStyle = .large
         b.configuration = config
         b.heightAnchor.constraint(equalToConstant: 42).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -280,9 +280,10 @@ final class BookshelfDrawerView: UIView {
 /// Right-edge Insert Hub matching Android `InsertHubSheet` layout & sections.
 final class InsertHubViewController: UIViewController {
     enum Item {
-        case tape, image, text, excalidraw, formula, calculator, geogebra, pdf, video, ocrFormula, ocrText
+        case tape, paste, image, text, excalidraw, formula, calculator, geogebra, ggbFile, pdf, refPDF, video, slidev, ocrFormula, ocrText
     }
 
+    var isEmbedded = false
     var onSelect: ((Item) -> Void)?
 
     override func viewDidLoad() {
@@ -301,6 +302,7 @@ final class InsertHubViewController: UIViewController {
 
         addSection("常用快捷", to: stack)
         addRow(icon: "rectangle.fill", tint: .systemOrange, title: "答案胶带", subtitle: "点击揭晓 / 遮盖答案", item: .tape, to: stack)
+        addRow(icon: "doc.on.clipboard", tint: SFDesignTokens.accentBlue, title: "剪贴板粘贴", subtitle: "自动识别图片 / LaTeX 公式 / 文本", item: .paste, to: stack)
         addRow(icon: "photo", tint: .systemBlue, title: "插入图片", subtitle: "从文件选取并缩放", item: .image, to: stack)
         addRow(icon: "textformat", tint: .label, title: "文本注释", subtitle: "点击画布位置插入文本卡", item: .text, to: stack)
 
@@ -309,10 +311,13 @@ final class InsertHubViewController: UIViewController {
         addRow(icon: "sum", tint: SFDesignTokens.accentBlue, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
         addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentBlue, title: "Rust 计算绘图", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
         addRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra, to: stack)
+        addRow(icon: "doc.badge.arrow.up", tint: .systemPurple, title: "导入 .ggb 构造文件", subtitle: "直接加载至离线 GeoGebra 浮窗", item: .ggbFile, to: stack)
 
         addSection("多媒体与文档", to: stack)
         addRow(icon: "doc.richtext", tint: .systemRed, title: "导入 PDF 讲义", subtitle: "作为底图瓦片异步渲染", item: .pdf, to: stack)
+        addRow(icon: "rectangle.stack", tint: SFDesignTokens.accentIndigo, title: "参考 PDF 浮窗", subtitle: "可拖拽缩放独立阅读窗口", item: .refPDF, to: stack)
         addRow(icon: "play.circle", tint: .systemIndigo, title: "视频笔记卡片", subtitle: "浮动视频播放窗口", item: .video, to: stack)
+        addRow(icon: "rectangle.on.rectangle.angled", tint: .systemPurple, title: "Slidev 课件批注", subtitle: "逐页独立手写批注层", item: .slidev, to: stack)
 
         addSection("AI 智能转换", to: stack)
         addRow(icon: "function", tint: .systemIndigo, title: "手写转公式", subtitle: "识别当前画布内容为 LaTeX", item: .ocrFormula, to: stack)
@@ -345,33 +350,55 @@ final class InsertHubViewController: UIViewController {
 
     private func addRow(icon: String, tint: UIColor, title: String, subtitle: String, item: Item, to stack: UIStackView) {
         let btn = UIButton(type: .system)
-        btn.backgroundColor = .secondarySystemGroupedBackground
-        btn.layer.cornerRadius = 12
-        btn.contentHorizontalAlignment = .leading
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: icon)
-        config.imagePadding = 12
-        config.baseForegroundColor = tint
-        config.title = title
-        config.subtitle = subtitle
-        config.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.foregroundColor = UIColor.label
-            out.font = .systemFont(ofSize: 15, weight: .medium)
-            return out
-        }
-        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.foregroundColor = UIColor.secondaryLabel
-            out.font = .systemFont(ofSize: 12)
-            return out
-        }
-        btn.configuration = config
+        btn.backgroundColor = SFDesignTokens.surfaceElevated
+        btn.layer.cornerRadius = SFDesignTokens.cornerCard
+        btn.layer.cornerCurve = .continuous
+        btn.layer.borderWidth = 0.6
+        btn.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        btn.heightAnchor.constraint(equalToConstant: 58).isActive = true
+
+        let badge = SFDesignTokens.makeIconBadge(symbol: icon, tint: tint, size: 34)
+        badge.isUserInteractionEnabled = false
+
+        let textStack = UIStackView()
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        textStack.isUserInteractionEnabled = false
+        let tLabel = UILabel()
+        tLabel.text = title
+        tLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
+        tLabel.textColor = .label
+        let sLabel = UILabel()
+        sLabel.text = subtitle
+        sLabel.font = .systemFont(ofSize: 11.5)
+        sLabel.textColor = .secondaryLabel
+        textStack.addArrangedSubview(tLabel)
+        textStack.addArrangedSubview(sLabel)
+
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+        chevron.tintColor = .tertiaryLabel
+        chevron.isUserInteractionEnabled = false
+
+        let row = UIStackView(arrangedSubviews: [badge, textStack, UIView(), chevron])
+        row.alignment = .center
+        row.spacing = 12
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -14),
+            row.centerYAnchor.constraint(equalTo: btn.centerYAnchor)
+        ])
+
         btn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let callback = self.onSelect
-            self.dismiss(animated: true) { callback?(item) }
+            if self.isEmbedded {
+                callback?(item)
+            } else {
+                self.dismiss(animated: true) { callback?(item) }
+            }
         }, for: .touchUpInside)
         stack.addArrangedSubview(btn)
     }
@@ -383,7 +410,9 @@ final class InsertHubViewController: UIViewController {
 final class MoreHubViewController: UIViewController {
     enum Action {
         case exportPDF
+        case exportAllPDF
         case exportPNG
+        case toggleCompare
         case toggleFocusMode
         case exportMathnote
         case importMathnote
@@ -401,6 +430,7 @@ final class MoreHubViewController: UIViewController {
         case togglePencilOnly(Bool)
     }
 
+    var isEmbedded = false
     var pencilOnlyMode = false
     var tapeCount = 0
     var onAction: ((Action) -> Void)?
@@ -421,36 +451,39 @@ final class MoreHubViewController: UIViewController {
 
         // Grid row 1
         stack.addArrangedSubview(makeCardRow([
-            ("doc.richtext", "导出批注 PDF", .systemRed, .exportPDF),
-            ("photo.on.rectangle", "导出当前页 PNG", .systemBlue, .exportPNG),
-            ("arrow.up.left.and.arrow.down.right", "专注全屏书写", .systemIndigo, .toggleFocusMode)
+            ("doc.richtext", "导出当前页 PDF", .systemRed, .exportPDF),
+            ("doc.on.doc", "导出整本 PDF", .systemPink, .exportAllPDF),
+            ("photo.on.rectangle", "导出当前页 PNG", .systemBlue, .exportPNG)
         ]))
 
         // Grid row 2
         stack.addArrangedSubview(makeCardRow([
-            ("square.and.arrow.up", "备份 .mathnote", .systemGreen, .exportMathnote),
-            ("square.and.arrow.down", "恢复 .mathnote", .systemOrange, .importMathnote),
+            ("rectangle.split.2x1", "左右分屏对照", SFDesignTokens.accentBlue, .toggleCompare),
+            ("arrow.up.left.and.arrow.down.right", "专注全屏书写", .systemIndigo, .toggleFocusMode),
             ("person.2", "局域网协作", .systemTeal, .openCollab)
         ]))
 
         // Grid row 3
         stack.addArrangedSubview(makeCardRow([
-            ("icloud", "WebDAV 同步", .systemCyan, .openWebDav),
-            ("checklist", "题库与错题本", .systemOrange, .openProblemBank),
-            ("pencil.and.list.clipboard", "重命名笔记", .label, .renameNotebook)
+            ("square.and.arrow.up", "备份 .mathnote", .systemGreen, .exportMathnote),
+            ("square.and.arrow.down", "恢复 .mathnote", .systemOrange, .importMathnote),
+            ("icloud", "WebDAV 同步", .systemCyan, .openWebDav)
         ]))
 
-        // Paper & classroom helpers
-        stack.addArrangedSubview(makeSectionHeader("底纸与课堂辅助"))
+        // Grid row 4
         stack.addArrangedSubview(makeCardRow([
-            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings),
-            ("note.text", "随堂草稿纸", .label, .openScratchpad),
-            ("timer", "课堂计时器", .label, .openTimer)
+            ("checklist", "题库与错题本", .systemOrange, .openProblemBank),
+            ("pencil.and.list.clipboard", "重命名笔记", .label, .renameNotebook),
+            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings)
         ]))
-        let spotRow = UIStackView(arrangedSubviews: [
-            makeTextPill("聚光灯演示", color: .label, action: .openSpotlight)
-        ])
-        stack.addArrangedSubview(spotRow)
+
+        // Classroom helpers
+        stack.addArrangedSubview(makeSectionHeader("课堂辅助"))
+        stack.addArrangedSubview(makeCardRow([
+            ("note.text", "随堂草稿纸", .label, .openScratchpad),
+            ("timer", "课堂计时器", .label, .openTimer),
+            ("flashlight.on.fill", "聚光灯演示", .label, .openSpotlight)
+        ]))
 
         // Tape bulk controls if present on page
         if tapeCount > 0 {
@@ -530,26 +563,45 @@ final class MoreHubViewController: UIViewController {
         row.distribution = .fillEqually
         for (symbol, title, tint, action) in items {
             let b = UIButton(type: .system)
-            var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: symbol)
-            config.title = title
-            config.imagePlacement = .top
-            config.imagePadding = 6
-            config.baseForegroundColor = tint
-            config.background.backgroundColor = .secondarySystemGroupedBackground
-            config.background.cornerRadius = 14
-            config.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 8, bottom: 14, trailing: 8)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.foregroundColor = UIColor.label
-                out.font = .systemFont(ofSize: 12, weight: .medium)
-                return out
-            }
-            b.configuration = config
+            b.backgroundColor = SFDesignTokens.surfaceElevated
+            b.layer.cornerRadius = SFDesignTokens.cornerCard
+            b.layer.cornerCurve = .continuous
+            b.layer.borderWidth = 0.6
+            b.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+            b.heightAnchor.constraint(equalToConstant: 82).isActive = true
+
+            let badge = SFDesignTokens.makeIconBadge(symbol: symbol, tint: tint, size: 32)
+            badge.isUserInteractionEnabled = false
+            let lbl = UILabel()
+            lbl.text = title
+            lbl.font = .systemFont(ofSize: 11.5, weight: .medium)
+            lbl.textColor = .label
+            lbl.textAlignment = .center
+            lbl.numberOfLines = 1
+            lbl.isUserInteractionEnabled = false
+
+            let vStack = UIStackView(arrangedSubviews: [badge, lbl])
+            vStack.axis = .vertical
+            vStack.alignment = .center
+            vStack.spacing = 7
+            vStack.isUserInteractionEnabled = false
+            vStack.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(vStack)
+            NSLayoutConstraint.activate([
+                vStack.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                vStack.centerYAnchor.constraint(equalTo: b.centerYAnchor),
+                vStack.leadingAnchor.constraint(greaterThanOrEqualTo: b.leadingAnchor, constant: 4),
+                vStack.trailingAnchor.constraint(lessThanOrEqualTo: b.trailingAnchor, constant: -4)
+            ])
+
             b.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 let callback = self.onAction
-                self.dismiss(animated: true) { callback?(action) }
+                if self.isEmbedded {
+                    callback?(action)
+                } else {
+                    self.dismiss(animated: true) { callback?(action) }
+                }
             }, for: .touchUpInside)
             row.addArrangedSubview(b)
         }
@@ -567,8 +619,138 @@ final class MoreHubViewController: UIViewController {
         b.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let callback = self.onAction
-            self.dismiss(animated: true) { callback?(action) }
+            if self.isEmbedded {
+                callback?(action)
+            } else {
+                self.dismiss(animated: true) { callback?(action) }
+            }
         }, for: .touchUpInside)
         return b
+    }
+}
+
+/// Non-modal right-edge docked panel host aligned with Android `sideSheet` on wide landscape iPads.
+/// Keeps the Metal canvas interactive beside it and supports pinning while inserting multiple items.
+final class SideDockedPanelHostView: UIView {
+    private let titleLabel = UILabel()
+    private let pinBtn = UIButton(type: .system)
+    private let contentContainer = UIView()
+    private weak var embeddedVC: UIViewController?
+
+    private(set) var isPinned = false {
+        didSet {
+            pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin"), for: .normal)
+            pinBtn.tintColor = isPinned ? SFDesignTokens.accentBlue : .secondaryLabel
+        }
+    }
+    var isShowing: Bool { !isHidden }
+    var onVisibilityChanged: ((Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+        backgroundColor = SFDesignTokens.surfaceElevated
+        layer.cornerRadius = SFDesignTokens.cornerPanel
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.6
+        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 24, offsetY: 8)
+
+        titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.textColor = .label
+
+        pinBtn.setImage(UIImage(systemName: "pin"), for: .normal)
+        pinBtn.tintColor = .secondaryLabel
+        pinBtn.accessibilityLabel = "固定侧边面板"
+        pinBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        pinBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        pinBtn.addAction(UIAction { [weak self] _ in
+            self?.isPinned.toggle()
+        }, for: .touchUpInside)
+
+        let closeBtn = UIButton(type: .system)
+        closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        closeBtn.tintColor = .secondaryLabel
+        closeBtn.accessibilityLabel = "关闭侧边面板"
+        closeBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        closeBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        closeBtn.addAction(UIAction { [weak self] _ in self?.hide() }, for: .touchUpInside)
+
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), pinBtn, closeBtn])
+        header.alignment = .center
+        header.spacing = 4
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        let sep = UIView()
+        sep.backgroundColor = UIColor.separator.withAlphaComponent(0.4)
+        sep.translatesAutoresizingMaskIntoConstraints = false
+
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.layer.cornerRadius = 22
+        contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        contentContainer.clipsToBounds = true
+
+        addSubview(header)
+        addSubview(sep)
+        addSubview(contentContainer)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            header.heightAnchor.constraint(equalToConstant: 34),
+
+            sep.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            sep.leadingAnchor.constraint(equalTo: leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor),
+            contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func show(_ vc: UIViewController, title: String, in parent: UIViewController) {
+        clearEmbedded()
+        titleLabel.text = title
+        parent.addChild(vc)
+        vc.view.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(vc.view)
+        NSLayoutConstraint.activate([
+            vc.view.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            vc.view.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+            vc.view.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            vc.view.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor)
+        ])
+        vc.didMove(toParent: parent)
+        embeddedVC = vc
+        isHidden = false
+        onVisibilityChanged?(true)
+    }
+
+    func hide() {
+        guard !isHidden else { return }
+        clearEmbedded()
+        isHidden = true
+        onVisibilityChanged?(false)
+    }
+
+    func hideIfUnpinned() {
+        if !isPinned { hide() }
+    }
+
+    private func clearEmbedded() {
+        if let vc = embeddedVC {
+            vc.willMove(toParent: nil)
+            vc.view.removeFromSuperview()
+            vc.removeFromParent()
+            embeddedVC = nil
+        }
     }
 }

@@ -1,0 +1,314 @@
+import UIKit
+import WebKit
+import CryptoKit
+import SFUIKitDesign
+
+/// Full-screen pure UIKit Slidev courseware presenter with independent per-slide vector ink annotation layers.
+/// Each Slidev slide index keeps its own persistent ink strokes saved in Application Support.
+final class SlidevCoursewareViewController: UIViewController {
+    struct SlideStroke: Codable {
+        struct Pt: Codable {
+            let x: CGFloat
+            let y: CGFloat
+        }
+        let colorHex: String
+        let width: CGFloat
+        var points: [Pt]
+    }
+
+    private let courseURL: URL
+    private let webView = WKWebView(frame: .zero)
+    private let inkLayer = SlidevInkOverlayView()
+    private let slideLabel = UILabel()
+    private let drawToggleBtn = UIButton(type: .system)
+    private var urlObserver: NSKeyValueObservation?
+    private var currentSlide: Int = 1
+    private var strokesBySlide: [Int: [SlideStroke]] = [:]
+    private var drawingEnabled = true
+
+    init(url: URL) {
+        self.courseURL = url
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        title = "Slidev 课件批注"
+
+        loadAnnotations()
+
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.allowsBackForwardNavigationGestures = false
+        webView.load(URLRequest(url: courseURL))
+        view.addSubview(webView)
+
+        inkLayer.translatesAutoresizingMaskIntoConstraints = false
+        inkLayer.onStrokesChanged = { [weak self] updated in
+            guard let self = self else { return }
+            self.strokesBySlide[self.currentSlide] = updated
+            self.saveAnnotationsAsync()
+        }
+        view.addSubview(inkLayer)
+
+        // Floating frosted control bar at bottom center
+        let bar = SFFloatingPillView(axis: .horizontal)
+        bar.contentStack.spacing = 6
+
+        let prevBtn = makeIconBtn("chevron.left", label: "上一页") { [weak self] in self?.stepSlide(-1) }
+        slideLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        slideLabel.textColor = .label
+        slideLabel.text = "第 1 页"
+        slideLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+        slideLabel.textAlignment = .center
+        let nextBtn = makeIconBtn("chevron.right", label: "下一页") { [weak self] in self?.stepSlide(1) }
+
+        let sep = makeDivider()
+
+        drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle.fill"), for: .normal)
+        drawToggleBtn.tintColor = SFDesignTokens.accentBlue
+        drawToggleBtn.accessibilityLabel = "切换批注 / 交互模式"
+        drawToggleBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        drawToggleBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        drawToggleBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.drawingEnabled.toggle()
+            self.inkLayer.isUserInteractionEnabled = self.drawingEnabled
+            self.drawToggleBtn.tintColor = self.drawingEnabled ? SFDesignTokens.accentBlue : .secondaryLabel
+            self.drawToggleBtn.setImage(
+                UIImage(systemName: self.drawingEnabled ? "pencil.tip.crop.circle.fill" : "hand.tap"),
+                for: .normal
+            )
+        }, for: .touchUpInside)
+
+        let undoBtn = makeIconBtn("arrow.uturn.backward", label: "撤销批注") { [weak self] in
+            self?.inkLayer.undoLastStroke()
+        }
+        let clearBtn = makeIconBtn("trash", label: "清空当前页批注", tint: SFDesignTokens.accentRose) { [weak self] in
+            self?.inkLayer.clearAll()
+        }
+
+        let redDot = makeColorBtn("#DC2626") { [weak self] in self?.inkLayer.strokeColorHex = "#DC2626" }
+        let blueDot = makeColorBtn("#2563EB") { [weak self] in self?.inkLayer.strokeColorHex = "#2563EB" }
+        let amberDot = makeColorBtn("#D97706") { [weak self] in self?.inkLayer.strokeColorHex = "#D97706" }
+        let whiteDot = makeColorBtn("#FFFFFF") { [weak self] in self?.inkLayer.strokeColorHex = "#FFFFFF" }
+
+        let sep2 = makeDivider()
+        let closeBtn = makeIconBtn("xmark", label: "关闭课件") { [weak self] in
+            self?.dismiss(animated: true)
+        }
+
+        [prevBtn, slideLabel, nextBtn, sep, drawToggleBtn, undoBtn, clearBtn, redDot, blueDot, amberDot, whiteDot, sep2, closeBtn].forEach {
+            bar.contentStack.addArrangedSubview($0)
+        }
+        view.addSubview(bar)
+
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            inkLayer.topAnchor.constraint(equalTo: view.topAnchor),
+            inkLayer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            inkLayer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            inkLayer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14)
+        ])
+
+        // Observe Slidev URL changes (e.g. /1, /2, /3) to keep per-slide annotations isolated automatically.
+        urlObserver = webView.observe(\.url, options: [.new]) { [weak self] _, change in
+            guard let self = self, let newURL = change.newValue ?? nil else { return }
+            let idx = Self.extractSlideIndex(from: newURL)
+            if idx != self.currentSlide {
+                DispatchQueue.main.async {
+                    self.switchToSlide(idx)
+                }
+            }
+        }
+        switchToSlide(Self.extractSlideIndex(from: courseURL))
+    }
+
+    deinit {
+        urlObserver?.invalidate()
+    }
+
+    private func stepSlide(_ delta: Int) {
+        let next = max(1, currentSlide + delta)
+        let keyCode = delta > 0 ? "ArrowRight" : "ArrowLeft"
+        let js = "document.dispatchEvent(new KeyboardEvent('keydown', { key: '\(keyCode)', bubbles: true }));"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+        switchToSlide(next)
+    }
+
+    private func switchToSlide(_ index: Int) {
+        currentSlide = max(1, index)
+        slideLabel.text = "第 \(currentSlide) 页"
+        inkLayer.strokes = strokesBySlide[currentSlide] ?? []
+    }
+
+    private static func extractSlideIndex(from url: URL) -> Int {
+        if let last = Int(url.lastPathComponent), last > 0 { return last }
+        if let frag = url.fragment?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), let n = Int(frag), n > 0 {
+            return n
+        }
+        return 1
+    }
+
+    private func storageURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("SampiFolioSlidev", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let hash = SHA256.hash(data: Data(courseURL.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent("\(hash).json")
+    }
+
+    private func loadAnnotations() {
+        guard let url = storageURL(),
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: [SlideStroke]].self, from: data) else { return }
+        strokesBySlide = Dictionary(uniqueKeysWithValues: decoded.compactMap { k, v in
+            Int(k).map { ($0, v) }
+        })
+    }
+
+    private func saveAnnotationsAsync() {
+        guard let url = storageURL() else { return }
+        let payload = Dictionary(uniqueKeysWithValues: strokesBySlide.map { (String($0.key), $0.value) })
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(payload) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    private func makeIconBtn(_ symbol: String, label: String, tint: UIColor = .label, action: @escaping () -> Void) -> UIButton {
+        let b = UIButton(type: .system)
+        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+        b.tintColor = tint
+        b.accessibilityLabel = label
+        b.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+
+    private func makeColorBtn(_ hex: String, action: @escaping () -> Void) -> UIButton {
+        let b = UIButton(type: .system)
+        b.backgroundColor = SlidevInkOverlayView.color(hex: hex)
+        b.layer.cornerRadius = 11
+        b.layer.borderWidth = 1.5
+        b.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
+        b.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+
+    private func makeDivider() -> UIView {
+        let v = UIView()
+        v.backgroundColor = UIColor.separator.withAlphaComponent(0.5)
+        v.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            v.widthAnchor.constraint(equalToConstant: 1),
+            v.heightAnchor.constraint(equalToConstant: 18)
+        ])
+        return v
+    }
+}
+
+private final class SlidevInkOverlayView: UIView {
+    var strokes: [SlidevCoursewareViewController.SlideStroke] = [] {
+        didSet { setNeedsDisplay() }
+    }
+    var strokeColorHex: String = "#DC2626"
+    var onStrokesChanged: (([SlidevCoursewareViewController.SlideStroke]) -> Void)?
+    private var activeStroke: SlidevCoursewareViewController.SlideStroke?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func undoLastStroke() {
+        guard !strokes.isEmpty else { return }
+        strokes.removeLast()
+        onStrokesChanged?(strokes)
+    }
+
+    func clearAll() {
+        guard !strokes.isEmpty else { return }
+        strokes.removeAll()
+        onStrokesChanged?(strokes)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first, bounds.width > 0, bounds.height > 0 else { return }
+        let p = t.location(in: self)
+        activeStroke = .init(
+            colorHex: strokeColorHex,
+            width: 3.5,
+            points: [.init(x: p.x / bounds.width, y: p.y / bounds.height)]
+        )
+        setNeedsDisplay()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first, bounds.width > 0, bounds.height > 0 else { return }
+        let p = t.location(in: self)
+        activeStroke?.points.append(.init(x: p.x / bounds.width, y: p.y / bounds.height))
+        setNeedsDisplay()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let done = activeStroke, done.points.count >= 2 {
+            strokes.append(done)
+            onStrokesChanged?(strokes)
+        }
+        activeStroke = nil
+        setNeedsDisplay()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeStroke = nil
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        let list = activeStroke.map { strokes + [$0] } ?? strokes
+        for s in list where s.points.count >= 2 {
+            ctx.setStrokeColor(Self.color(hex: s.colorHex).cgColor)
+            ctx.setLineWidth(s.width)
+            ctx.beginPath()
+            let p0 = s.points[0]
+            ctx.move(to: CGPoint(x: p0.x * rect.width, y: p0.y * rect.height))
+            for pt in s.points.dropFirst() {
+                ctx.addLine(to: CGPoint(x: pt.x * rect.width, y: pt.y * rect.height))
+            }
+            ctx.strokePath()
+        }
+    }
+
+    static func color(hex: String) -> UIColor {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard cleaned.count == 6, let v = UInt32(cleaned, radix: 16) else { return .systemRed }
+        return UIColor(
+            red: CGFloat((v >> 16) & 0xFF) / 255.0,
+            green: CGFloat((v >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(v & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+    }
+}

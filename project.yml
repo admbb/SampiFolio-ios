@@ -6,6 +6,16 @@ options:
   xcodeVersion: "16.0"
   generateEmptyDirectories: false
 
+packages:
+  # Temporary pinned mirror while official microsoft/onnxruntime-swift-package-manager
+  # returns HTTP 404 (Nov-Dec 2026). Commit 92eb129e6d preserves unmodified Microsoft 1.24.2
+  # history (b7fb7f7); pod-archive-onnxruntime-c-1.24.2.zip SHA-256 matches upstream:
+  # f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54.
+  # Switch URL back to https://github.com/microsoft/onnxruntime-swift-package-manager once restored.
+  OnnxRuntimeSPM:
+    url: https://github.com/Ixznixh/onnxruntime-swift-package-manager
+    revision: 92eb129e6dda3c89a6194acceb42ce84d0ae52a8
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -158,6 +168,8 @@ targets:
       - target: SFStorage
       - target: SFUIKitDesign
       - sdk: UIKit.framework
+      - sdk: Network.framework
+      - sdk: CoreImage.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.collab
@@ -172,8 +184,12 @@ targets:
       - target: SFModel
       - target: SFNetwork
       - target: SFUIKitDesign
+      - package: OnnxRuntimeSPM
+        product: onnxruntime
       - sdk: UIKit.framework
       - sdk: Vision.framework
+      - sdk: CryptoKit.framework
+      - sdk: CoreGraphics.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ocr
@@ -265,6 +281,7 @@ targets:
         embed: false
       - framework: ios-app/Frameworks/SampiFolioCore.xcframework
         embed: false
+      - sdk: WebKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad

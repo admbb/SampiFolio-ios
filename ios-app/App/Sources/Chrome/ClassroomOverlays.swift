@@ -25,13 +25,18 @@ final class CanvasOverlayLayerView: UIView {
 
     var onDeleteSelection: (() -> Void)?
     var onMoveSelection: ((CGFloat, CGFloat) -> Void)?
+    var onScaleSelection: ((CGFloat) -> Void)?
+    var onDuplicateSelection: (() -> Void)?
     var onClearSelection: (() -> Void)?
     var onOcrTextSelection: (() -> Void)?
     var onOcrFormulaSelection: (() -> Void)?
     var onAskAISelection: (() -> Void)?
+    var onMaskSelection: (() -> Void)?
 
     private let lassoBox = UIView()
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
+    private let lassoResizeHandle = UIView()
+    private var lassoResizeStartFrame = CGRect.zero
     private let cardBar = SFFloatingPillView(axis: .horizontal)
     private var selectedCardIndex: Int? {
         didSet { updateCardBar() }
@@ -44,13 +49,25 @@ final class CanvasOverlayLayerView: UIView {
         backgroundColor = .clear
         isUserInteractionEnabled = true
 
-        lassoBox.layer.borderColor = SFDesignTokens.accentBlue.cgColor
-        lassoBox.layer.borderWidth = 1.8
-        lassoBox.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.08)
+        lassoBox.layer.borderColor = SFDesignTokens.accentBlue.withAlphaComponent(0.8).cgColor
+        lassoBox.layer.borderWidth = 1.4
+        lassoBox.layer.cornerRadius = 8
+        lassoBox.layer.cornerCurve = .continuous
+        lassoBox.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.055)
         lassoBox.isHidden = true
         lassoBox.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(moveLasso(_:))))
         lassoBar.translatesAutoresizingMaskIntoConstraints = true
         addSubview(lassoBox)
+
+        lassoResizeHandle.backgroundColor = .white
+        lassoResizeHandle.layer.cornerRadius = 11
+        lassoResizeHandle.layer.borderWidth = 3
+        lassoResizeHandle.layer.borderColor = SFDesignTokens.accentBlue.cgColor
+        SFDesignTokens.applyFloatingShadow(to: lassoResizeHandle, opacity: 0.18, radius: 6, offsetY: 2)
+        lassoResizeHandle.isHidden = true
+        lassoResizeHandle.accessibilityLabel = "拖动缩放选区"
+        lassoResizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(resizeLasso(_:))))
+        addSubview(lassoResizeHandle)
 
         let toText = UIButton(type: .system)
         toText.setTitle("转文字", for: .normal)
@@ -67,6 +84,27 @@ final class CanvasOverlayLayerView: UIView {
         askAI.tintColor = .systemOrange
         askAI.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
         askAI.addAction(UIAction { [weak self] _ in self?.onAskAISelection?() }, for: .touchUpInside)
+
+        let maskBtn = UIButton(type: .system)
+        maskBtn.setTitle("加胶带", for: .normal)
+        maskBtn.tintColor = .systemBrown
+        maskBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        maskBtn.addAction(UIAction { [weak self] _ in self?.onMaskSelection?() }, for: .touchUpInside)
+
+        let dupBtn = UIButton(type: .system)
+        dupBtn.setTitle("复制", for: .normal)
+        dupBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        dupBtn.addAction(UIAction { [weak self] _ in self?.onDuplicateSelection?() }, for: .touchUpInside)
+
+        let scaleUpBtn = UIButton(type: .system)
+        scaleUpBtn.setImage(UIImage(systemName: "plus.magnifyingglass"), for: .normal)
+        scaleUpBtn.accessibilityLabel = "放大选区"
+        scaleUpBtn.addAction(UIAction { [weak self] _ in self?.onScaleSelection?(1.16) }, for: .touchUpInside)
+
+        let scaleDownBtn = UIButton(type: .system)
+        scaleDownBtn.setImage(UIImage(systemName: "minus.magnifyingglass"), for: .normal)
+        scaleDownBtn.accessibilityLabel = "缩小选区"
+        scaleDownBtn.addAction(UIAction { [weak self] _ in self?.onScaleSelection?(0.86) }, for: .touchUpInside)
 
         let moveRight = UIButton(type: .system)
         moveRight.setTitle("右移", for: .normal)
@@ -90,7 +128,7 @@ final class CanvasOverlayLayerView: UIView {
         closeBtn.addAction(UIAction { [weak self] _ in self?.onClearSelection?() }, for: .touchUpInside)
 
         lassoBar.contentStack.spacing = 8
-        [toText, toFormula, askAI, moveRight, moveDown, delBtn, closeBtn].forEach { lassoBar.contentStack.addArrangedSubview($0) }
+        [toText, toFormula, askAI, maskBtn, dupBtn, scaleUpBtn, scaleDownBtn, moveRight, moveDown, delBtn, closeBtn].forEach { lassoBar.contentStack.addArrangedSubview($0) }
         lassoBar.isHidden = true
         addSubview(lassoBar)
 
@@ -165,9 +203,46 @@ final class CanvasOverlayLayerView: UIView {
         let t = gesture.translation(in: self)
         if gesture.state == .changed {
             lassoBox.frame = rect.offsetBy(dx: t.x, dy: t.y)
+            lassoResizeHandle.center = CGPoint(x: lassoBox.frame.maxX, y: lassoBox.frame.maxY)
         } else if gesture.state == .ended {
             onMoveSelection?(t.x / lastScale, t.y / lastScale)
-        } else { lassoBox.frame = rect }
+        } else {
+            lassoBox.frame = rect
+            lassoResizeHandle.center = CGPoint(x: rect.maxX, y: rect.maxY)
+        }
+    }
+
+    @objc private func resizeLasso(_ gesture: UIPanGestureRecognizer) {
+        guard let rect = lassoScreenRect else { return }
+        switch gesture.state {
+        case .began:
+            lassoResizeStartFrame = rect
+        case .changed:
+            let p = gesture.location(in: self)
+            let w = max(24, p.x - lassoResizeStartFrame.minX)
+            let h = max(24, p.y - lassoResizeStartFrame.minY)
+            let scaleX = w / max(1, lassoResizeStartFrame.width)
+            let scaleY = h / max(1, lassoResizeStartFrame.height)
+            let factor = max(0.25, min(4.0, (scaleX + scaleY) * 0.5))
+            let nw = lassoResizeStartFrame.width * factor
+            let nh = lassoResizeStartFrame.height * factor
+            lassoBox.frame = CGRect(
+                x: lassoResizeStartFrame.midX - nw * 0.5,
+                y: lassoResizeStartFrame.midY - nh * 0.5,
+                width: nw,
+                height: nh
+            )
+            lassoResizeHandle.center = CGPoint(x: lassoBox.frame.maxX, y: lassoBox.frame.maxY)
+        case .ended:
+            let factor = max(0.25, min(4.0, lassoBox.frame.width / max(1, lassoResizeStartFrame.width)))
+            if abs(factor - 1.0) > 0.02 {
+                onScaleSelection?(factor)
+            } else {
+                updateLassoBar()
+            }
+        default:
+            updateLassoBar()
+        }
     }
 
     private func updateInteractions() {
@@ -188,8 +263,9 @@ final class CanvasOverlayLayerView: UIView {
                 let label = UILabel()
                 label.text = t.text
                 label.numberOfLines = 0
-                label.font = .systemFont(ofSize: t.fontSize)
-                label.backgroundColor = .secondarySystemBackground
+                label.font = .systemFont(ofSize: t.fontSize, weight: .regular)
+                label.textColor = .label
+                label.backgroundColor = SFDesignTokens.surfaceElevated
                 v = label
             case .image(let item, let data):
                 let image = UIImageView(image: UIImage(data: data))
@@ -203,15 +279,20 @@ final class CanvasOverlayLayerView: UIView {
             case .tape(let t):
                 let label = UILabel()
                 label.textAlignment = .center
-                label.text = t.revealed ? "点击遮盖" : t.label
-                label.backgroundColor = UIColor.systemOrange.withAlphaComponent(t.revealed ? 0.12 : 0.96)
+                label.font = .systemFont(ofSize: 13, weight: .semibold)
+                label.textColor = t.revealed ? SFDesignTokens.accentAmber : UIColor(red: 0.45, green: 0.28, blue: 0.04, alpha: 1)
+                label.text = t.revealed ? "轻触重新遮盖" : t.label
+                label.backgroundColor = t.revealed
+                    ? SFDesignTokens.accentAmber.withAlphaComponent(0.12)
+                    : UIColor(red: 0.996, green: 0.875, blue: 0.560, alpha: 0.96)
                 v = label
             case .formula:
                 // The actual formula is drawn by Metal. This view is a transparent hit target.
                 v = UIView()
             }
             v.tag = index
-            v.layer.cornerRadius = 8
+            v.layer.cornerRadius = 10
+            v.layer.cornerCurve = .continuous
             v.clipsToBounds = true
             v.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapCard(_:))))
             let pan = UIPanGestureRecognizer(target: self, action: #selector(transformCard(_:)))
@@ -223,6 +304,7 @@ final class CanvasOverlayLayerView: UIView {
         }
         updateInteractions()
         bringSubviewToFront(lassoBox)
+        bringSubviewToFront(lassoResizeHandle)
         bringSubviewToFront(lassoBar)
         bringSubviewToFront(cardBar)
         if let idx = selectedCardIndex, !cards.indices.contains(idx) {
@@ -317,11 +399,15 @@ final class CanvasOverlayLayerView: UIView {
     private func updateLassoBar() {
         guard let rect = lassoScreenRect else {
             lassoBox.isHidden = true
+            lassoResizeHandle.isHidden = true
             lassoBar.isHidden = true
             return
         }
         lassoBox.isHidden = false
         lassoBox.frame = rect
+        lassoResizeHandle.isHidden = false
+        lassoResizeHandle.bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
+        lassoResizeHandle.center = CGPoint(x: rect.maxX, y: rect.maxY)
         lassoBar.isHidden = false
         let fitted = lassoBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let width = max(240, min(bounds.width - 24, fitted.width + 8))
@@ -350,7 +436,12 @@ final class ScratchpadDrawerView: UIView, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
+        backgroundColor = SFDesignTokens.surfaceElevated
+        layer.cornerRadius = 18
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.6
+        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 18, offsetY: 6)
         layer.cornerRadius = 18
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.75

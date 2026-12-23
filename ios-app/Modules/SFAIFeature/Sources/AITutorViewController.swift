@@ -17,6 +17,7 @@ public final class AITutorViewController: UIViewController {
     private var requestID = UUID()
     private var selectedStage: SFTeachingStage = .example
 
+    public var isEmbedded: Bool = false
     public var attachedSnapshot: UIImage?
     public var onInsertAnswerCard: ((SFTextCard) -> Void)?
 
@@ -50,16 +51,24 @@ public final class AITutorViewController: UIViewController {
             apiKeyField.text = saved
         }
 
-        promptField.font = .systemFont(ofSize: 15)
+        promptField.font = .systemFont(ofSize: 14.5)
         promptField.text = "请分步讲解这道题的思路与易错点。"
-        promptField.layer.cornerRadius = 10
-        promptField.backgroundColor = .secondarySystemGroupedBackground
+        promptField.layer.cornerRadius = SFDesignTokens.cornerCard
+        promptField.layer.cornerCurve = .continuous
+        promptField.layer.borderWidth = 0.6
+        promptField.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        promptField.backgroundColor = SFDesignTokens.surfaceElevated
+        promptField.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         promptField.heightAnchor.constraint(equalToConstant: 72).isActive = true
 
         responseView.isEditable = false
-        responseView.font = .systemFont(ofSize: 15)
-        responseView.layer.cornerRadius = 10
-        responseView.backgroundColor = .secondarySystemGroupedBackground
+        responseView.font = .systemFont(ofSize: 14.5)
+        responseView.layer.cornerRadius = SFDesignTokens.cornerCard
+        responseView.layer.cornerCurve = .continuous
+        responseView.layer.borderWidth = 0.6
+        responseView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        responseView.backgroundColor = SFDesignTokens.surfaceElevated
+        responseView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         responseView.text = "等待提问…"
         let snapshotLabel = UILabel()
         snapshotLabel.text = attachedSnapshot == nil ? "未提供画布截图" : "发送画布截图（需多模态模型）"
@@ -80,26 +89,27 @@ public final class AITutorViewController: UIViewController {
         let sendBtn = makeBtn("开始解答", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.sendPrompt()
         }
-        let stopBtn = makeBtn("停止", color: .systemRed.withAlphaComponent(0.16)) { [weak self] in
+        let stopBtn = makeBtn("停止", color: SFDesignTokens.accentRose.withAlphaComponent(0.14)) { [weak self] in
             guard let self = self else { return }
             self.streamTask?.cancel()
             self.requestID = UUID()
         }
-        stopBtn.setTitleColor(.systemRed, for: .normal)
-        let copyBtn = makeBtn("复制", color: .secondarySystemGroupedBackground) { [weak self] in
+        stopBtn.setTitleColor(SFDesignTokens.accentRose, for: .normal)
+        let copyBtn = makeBtn("复制", color: SFDesignTokens.subtleFill) { [weak self] in
             guard let self = self else { return }
             let txt = self.responseView.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             UIPasteboard.general.string = txt
         }
         copyBtn.setTitleColor(.label, for: .normal)
-        let insertBtn = makeBtn("插入卡片", color: .systemGreen) { [weak self] in
+        let insertBtn = makeBtn("插入卡片", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15)) { [weak self] in
             guard let self = self else { return }
             let txt = self.responseView.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt))
-            self.dismiss(animated: true)
+            if !self.isEmbedded { self.dismiss(animated: true) }
         }
+        insertBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
         let btnRow = UIStackView(arrangedSubviews: [sendBtn, stopBtn, copyBtn, insertBtn])
         btnRow.spacing = 6
         btnRow.distribution = .fillEqually
@@ -211,7 +221,8 @@ public final class AITutorViewController: UIViewController {
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         b.backgroundColor = color
         b.setTitleColor(.white, for: .normal)
-        b.layer.cornerRadius = 10
+        b.layer.cornerRadius = SFDesignTokens.cornerCard
+        b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(equalToConstant: 42).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

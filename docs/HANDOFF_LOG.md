@@ -59,6 +59,36 @@
 - **工具坞高亮 & 空闲冷却**：`MovableToolDockView` 补齐几何按钮（动态图标+高亮边框）与颜色色点（2.5pt 蓝环 + 1.22× 放大）选中态，Apple Pencil 双击通过 `dock.syncBrush` 自动同步；`CanvasMetalView` 空闲暂停阈值由 `0.6s` 提升至 `1.8s`。
 - **橡皮擦复核**：确认 `ToolType::Eraser`（整笔擦 + 像素分割擦）与 `pinch.allowedTouchTypes = [.direct]` 在基线已就绪，并补充端到端 `ffi_eraser_stroke_and_precision_wal_undo_redo` 回归测试。
 
+## 2026-12-23 — Android 截图全量布局对齐、选区进阶 FFI 与 `v0.1.0` 发布
+- **已提交并验证通过（GitHub Actions `macos-15` 全绿）**：
+  - `359a0cb`：修复 `sf-wal/src/format.rs` `clippy::chunks_exact_to_as_chunks`。
+  - `70adb88`：移除 `ci.yml` 在 `main` 的重复 `push` 触发；`.gitattributes` 补充 `*.woff` / `*.woff2` / `*.gif` 二进制标记；发布正式版 **`v0.1.0`** Release（run `51219570599`，未签名 IPA 约 11.0 MiB）。
+  - `5f55b89`（含 `7e0880b` 双指缩放跳动 4 项根因修复）：重构顶部双浮岛、右下分页缩放胶囊、精简工具坞、二次轻点工具气泡、Excalidraw 数学元件库、卡片操作条、导出 PNG/PDF、PDF 缩略图 API、题库筛选、OCR/计算器多图/AI 助教/公式编辑器/浮窗最大化；run `51224889052` 全绿（`ios-sim-and-metal` 一次编过并通过测试）。
+- **本轮本地新增（待用户确认提交后由 `macos-15` 验证）**：
+  - 精确按 Android `WheelLayout.kt` 极坐标实现 **左下双层四分之一圆画笔盘**（外弧 6 色/橡皮模式 + `📌`/`⚙` 自定义色板，内弧拖动调节笔粗 + 正弦笔触预览）与 **右边缘双层半圆弧形快捷转盘**（外弧 5 项 / 内弧 4 项 + `📌`/`⚙` + 右缘收起耳朵）。
+  - 工具坞默认停靠**顶部居中**与左右胶囊齐平；A4 横屏完整居中适配；外接投屏支持实时/冻结/黑屏。
+  - Rust FFI 新增 `sf_engine_can_undo` / `sf_engine_can_redo`（工具坞实时启用/置灰）、`sf_engine_scale_selection` / `sf_engine_duplicate_selection`（含 `UndoEntry::Scale` 与回归单测 `ffi_can_undo_redo_and_scale_duplicate_selection`，本地 **54/54** Rust 单测通过）。
+  - 套索浮条新增 **加胶带 / 复制 / 放大 / 缩小** + 右下角拖拽缩放手柄；套索触发 OCR/AI 自动按选区裁剪截图；新增 **剪贴板智能粘贴**、**外部 `.ggb` 导入**、**宽屏右侧非模态停靠面板**、**资料预览侧栏（`ReferenceShelfViewController`）**、**在线视频/课件 HTTPS 链接浮窗**。
+  - **iPad 端自建 TCP 8787 协作 Host + 二维码**：新增 `EmbeddedCollabHostServer.swift`（`Network.framework` + Bonjour `_sampifolio._tcp` + 6 位房号 + `CoreImage` 二维码），`CollabRoomViewController.swift` 升级为「加入房间 / 本机开房 (8787)」双页签并支持房主 loopback 自动入会。
+  - **单窗口左右双引擎分屏对照（Split Compare）**：新增 `SplitCompareViews.swift`（可拖拽分隔条 + 右侧分页/复制卡片/关闭顶栏），接入 `WorkspaceTopRightPill`、`MoreHubViewController` 与 `WorkspaceViewController`（独立 `compareEngine` / `compareCanvasView`、`isOpen(_:)` 防双开、`deinit` 安全先停 `CADisplayLink` 再销毁引擎）。
+  - **多页整本离屏 Metal PDF 导出**：`FrameCompositor.swift` 新增 `renderOffscreenPageImageAsync`（全程主线程回调避开 `ComputeBakeScheduler` 死锁与竞态，渲染至独立 `bgra8Unorm` `.shared` `MTLTexture`），`CanvasMetalView` 新增 `isSuspendedForExport`；`WorkspaceViewController.exportAllPagesPDF()` 按页流式写入 `CGContext` PDF（逐页绘制离屏底纸/PDF/笔迹/公式 + 叠加文本/图片/函数图/胶带卡，内存按单页封顶）。
+  - **Slidev 课件逐页独立批注层**：新增 `SlidevCoursewareViewController.swift`（`WKWebView` + 透明矢量批注层，按 Slidev 页码隔离并持久化至 `Application Support/SampiFolioSlidev/<sha256>.json`，支持翻页/批注与交互切换/撤销/清空/4 色笔迹），接入 `InsertHubViewController` 与视频浮窗入口。
+- **仍待后续迭代项**：摄像头扫码入房权限、真机 10 万笔 Instruments 压测。
+
+## 2026-12-23 — `SFOCRFeature` 接入 `PP-FormulaNet_plus-M`（ONNX）本地数学公式识别
+- **核实官方仓库与张量契约**（`OpenDataLab/MinerU-4_models_onnx/manifest.json`）：
+  - 模型：`MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx`（`591,263,297` 字节，SHA-256 `20a32595c2b30282dcd069e6295e9fad96115697beb66acb9b681b814006d193`，`ir_version: 8`, `opset: 17`, `minimum_onnxruntime: 1.20.1`）。
+  - 词表与配置：`MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml`（`2,244,564` 字节，SHA-256 `87b5f3d7f2b2fe553627d77b37f496608ca150ebd0ef62d362591edca47b5538`，50,000 词表 + 23 special `added_tokens`）。
+  - 单图端到端推理（自回归循环已 bake 进图）：输入 `"encoder/image"` `FLOAT [batch, 1, 384, 384]`（灰度，`crop_margin` + 等比缩放黑底居中 + `(x/255 - 0.7931)/0.1738`），输出 `"token_ids"` `INT64 [batch, length]`（EOS `2`）。
+- **零内置权重 + 门禁**：模型存放在 `Application Support/SampiFolioModels/PP-FormulaNet_plus-M/` 并设置 `isExcludedFromBackup = true`；`.github/workflows/build-ipa.yml` 新增断言确保 `.ipa` 内 `.onnx` 数量为 `0`。
+- **ONNX Runtime SPM 依赖说明**：实施时（2026-12-23）官方 `microsoft/onnxruntime-swift-package-manager` 返回 HTTP 404（自 11 月下线后仍未恢复），且 `download.onnxruntime.ai` 在本地网络触发 TLS 主机名校验失败。经用户确认，`project.yml` 暂固定引用保留微软原提交历史的镜像 `Ixznixh/onnxruntime-swift-package-manager`（`revision: 92eb129e6dda3c89a6194acceb42ce84d0ae52a8`，`1.24.2`，二进制 zip SHA-256 `f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54` 与微软原包一致）；待官方仓库恢复后切回。
+- **新增 / 更新模块（纯 UIKit，零 SwiftUI）**：
+  - `FormulaModelSpec.swift`：双源 URL（ModelScope 主源 + HF 备源）、自定义镜像/局域网 URL 校验（公网强制 HTTPS，LAN 允许 HTTP，`Info.plist` 仅开启 `NSAllowsLocalNetworking`）、张量/哈希常量、错误与降级原因模型。
+  - `FormulaModelStore.swift`：`URLSessionDataDelegate` 流式 `Range` 断点续传（含 `Content-Range` 偏移校验、416 恢复与旧 task 竞态守卫）、流式 1 MiB SHA-256 校验、暂存区原子安装与回滚、本地文件夹导入（支持 `.yml` 与 `tokenizer.json`）、一键删除（先同步释放会话）。
+  - `UniMERNetProcessor.swift`：对齐 MinerU `processors.py` / `post_process.py` / `utils.py` 的预处理（暗色底自动反色、紧裁边、384 黑底居中、灰度归一化）、纯 Swift YAML/JSON 分词加载器（本地实测 50,000/50,000 词表行通过）、GPT-2 ByteLevel 解码与 LaTeX 后处理。
+  - `PPFormulaNetEngine.swift`：串行队列懒加载 `ORTSession`、`unloadSessionSync()` 原子替换防竞态、`UIApplication.didReceiveMemoryWarningNotification` 自动卸载会话、统一 `FormulaRecognitionService` 分流 `.text`（Vision）与 `.formula`（PP-FormulaNet 优先，缺失/损坏/异常自动降级 Vision）。
+  - `FormulaModelManagerViewController.swift` & `OCRResultViewController.swift`：下载/暂停/继续/取消、自定义镜像输入、文件夹导入、完整性校验、释放内存、删除模型 UI，以及识别页模式切换与降级提示横幅；`WorkspaceViewController.swift` 区分 `.ocrFormula`/`.ocrText` 入口并转发内存告警。
+
 
 
 

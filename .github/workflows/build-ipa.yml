@@ -59,6 +59,9 @@ jobs:
           test -f "$APP/geogebra/geogebra_host.html"
           test -f "$APP/geogebra/runtime/deployggb.js"
           test -f "$APP/excalidraw_libs/math.excalidrawlib"
+          ONNX_COUNT=$(find "$APP" -name "*.onnx" | wc -l | tr -d ' ')
+          echo "Bundled ONNX weights (must be 0): $ONNX_COUNT"
+          test "$ONNX_COUNT" -eq 0
           rm -rf build/Payload && mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           (cd build && zip -qry ../dist/SampiFolio-iPad-unsigned.ipa Payload)

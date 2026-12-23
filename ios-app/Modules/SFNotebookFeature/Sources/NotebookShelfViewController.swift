@@ -44,9 +44,9 @@ public final class NotebookShelfViewController: UIViewController {
         // Quick actions row
         let actions = UIStackView(arrangedSubviews: [
             makeBtn("新建笔记", color: SFDesignTokens.accentBlue) { [weak self] in self?.promptNewNotebook() },
-            makeBtn("导入 PDF", color: .systemIndigo) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onImportPDF) },
-            makeBtn("题库", color: .systemOrange) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onOpenProblemBank) },
-            makeBtn("WebDAV", color: .systemTeal) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onOpenWebDav) }
+            makeBtn("导入 PDF", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onImportPDF) },
+            makeBtn("题库", color: SFDesignTokens.accentAmber.withAlphaComponent(0.14), textColor: SFDesignTokens.accentAmber) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onOpenProblemBank) },
+            makeBtn("WebDAV", color: SFDesignTokens.accentTeal.withAlphaComponent(0.14), textColor: SFDesignTokens.accentTeal) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onOpenWebDav) }
         ])
         actions.spacing = 8
         actions.distribution = .fillEqually
@@ -154,8 +154,11 @@ public final class NotebookShelfViewController: UIViewController {
             let btn = UIButton(type: .system)
             btn.setTitle(style.displayName + (style == currentStyle ? "  ✓" : ""), for: .normal)
             btn.contentHorizontalAlignment = .leading
-            btn.backgroundColor = .secondarySystemGroupedBackground
-            btn.layer.cornerRadius = 10
+            btn.backgroundColor = style == currentStyle ? SFDesignTokens.accentSoft : SFDesignTokens.surfaceElevated
+            btn.layer.cornerRadius = SFDesignTokens.cornerCard
+            btn.layer.cornerCurve = .continuous
+            btn.layer.borderWidth = style == currentStyle ? 1.2 : 0.6
+            btn.layer.borderColor = (style == currentStyle ? SFDesignTokens.accentBlue.withAlphaComponent(0.5) : SFDesignTokens.hairlineBorder).cgColor
             btn.contentEdgeInsets = UIEdgeInsets(top: 11, left: 16, bottom: 11, right: 16)
             btn.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
@@ -193,7 +196,8 @@ public final class NotebookShelfViewController: UIViewController {
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         b.backgroundColor = color
         b.setTitleColor(textColor, for: .normal)
-        b.layer.cornerRadius = 10
+        b.layer.cornerRadius = SFDesignTokens.cornerCard
+        b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(equalToConstant: 42).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

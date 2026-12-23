@@ -326,8 +326,11 @@ public final class ProblemBankViewController: UIViewController {
             card.setTitle("\(item.title)\(flag)\n\(item.stage.rawValue) · \(item.knowledgeTag) · \(stars) · 第\(item.pageIndex + 1)页\(hintSuffix)", for: .normal)
             card.titleLabel?.numberOfLines = 3
             card.contentHorizontalAlignment = .leading
-            card.backgroundColor = .secondarySystemGroupedBackground
-            card.layer.cornerRadius = 10
+            card.backgroundColor = SFDesignTokens.surfaceElevated
+            card.layer.cornerRadius = SFDesignTokens.cornerCard
+            card.layer.cornerCurve = .continuous
+            card.layer.borderWidth = 0.6
+            card.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
             card.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
             card.addAction(UIAction { [weak self] _ in
                 self?.onJumpToPage?(item.pageIndex)
@@ -462,10 +465,10 @@ public final class WebDavSettingsViewController: UIViewController {
         let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.testConnection()
         }
-        let backupBtn = makeBtn("立即上传备份当前笔记本", color: .systemGreen) { [weak self] in
+        let backupBtn = makeBtn("立即上传备份当前笔记本", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15), textColor: SFDesignTokens.accentTeal) { [weak self] in
             self?.triggerBackup()
         }
-        let mergeBtn = makeBtn("下载并合并设备日志", color: .systemIndigo) { [weak self] in
+        let mergeBtn = makeBtn("下载并合并设备日志", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.15), textColor: SFDesignTokens.accentIndigo) { [weak self] in
             self?.promptMerge()
         }
 
@@ -551,13 +554,14 @@ public final class WebDavSettingsViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    private func makeBtn(_ title: String, color: UIColor, action: @escaping () -> Void) -> UIButton {
+    private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         b.backgroundColor = color
-        b.setTitleColor(.white, for: .normal)
-        b.layer.cornerRadius = 10
+        b.setTitleColor(textColor, for: .normal)
+        b.layer.cornerRadius = SFDesignTokens.cornerCard
+        b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

@@ -1326,6 +1326,152 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor: f32) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if eng.selected_stroke_ids.is_empty() || !factor.is_finite() || factor <= 0.0 {
+        return 0;
+    }
+    let clamped = factor.clamp(0.1, 10.0);
+    if (clamped - 1.0).abs() < 1e-4 {
+        return 0;
+    }
+    let page_idx = eng.current_page_index;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for st in &eng.doc.pages[page_idx].strokes {
+        if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
+            continue;
+        }
+        if let Some([ax0, ay0, ax1, ay1]) = st.aabb() {
+            min_x = min_x.min(ax0);
+            min_y = min_y.min(ay0);
+            max_x = max_x.max(ax1);
+            max_y = max_y.max(ay1);
+        }
+    }
+    if !min_x.is_finite() || !max_x.is_finite() {
+        return 0;
+    }
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let page_id_str = eng.current_page_mut().id.clone();
+    let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
+    struct ScaledStroke {
+        old: Option<[f32; 4]>,
+        new: Option<[f32; 4]>,
+        stroke: InkStroke,
+    }
+    let mut scaled: Vec<ScaledStroke> = Vec::new();
+    for st in &mut eng.doc.pages[page_idx].strokes {
+        if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
+            continue;
+        }
+        let old = st.aabb();
+        for p in &mut st.points {
+            p.x = cx + (p.x - cx) * clamped;
+            p.y = cy + (p.y - cy) * clamped;
+            if p.half_width > 0.0 {
+                p.half_width = (p.half_width * clamped).clamp(0.1, 200_000.0);
+            }
+        }
+        st.width = (st.width * clamped).clamp(0.2, 200.0);
+        scaled.push(ScaledStroke {
+            old,
+            new: st.aabb(),
+            stroke: st.clone(),
+        });
+    }
+    let count = scaled.len() as u32;
+    let ids: Vec<String> = scaled.iter().map(|s| s.stroke.id.clone()).collect();
+    for mut item in scaled {
+        for b in [item.old, item.new].into_iter().flatten() {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
+    }
+    if count > 0 {
+        eng.undo_stack.push(UndoEntry::Scale {
+            page_id: page_id_str,
+            ids,
+            cx_bits: cx.to_bits(),
+            cy_bits: cy.to_bits(),
+            factor_bits: clamped.to_bits(),
+        });
+        eng.rebuild_spatial_index();
+    }
+    count
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_duplicate_selection(
+    engine: *mut SFEngine,
+    dx: f32,
+    dy: f32,
+) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if eng.selected_stroke_ids.is_empty() || !dx.is_finite() || !dy.is_finite() {
+        return 0;
+    }
+    let page_idx = eng.current_page_index;
+    let page_id_str = eng.current_page_mut().id.clone();
+    let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
+    let originals: Vec<InkStroke> = eng.doc.pages[page_idx]
+        .strokes
+        .iter()
+        .filter(|st| !st.is_deleted && eng.selected_stroke_ids.contains(&st.id))
+        .cloned()
+        .collect();
+    if originals.is_empty() {
+        return 0;
+    }
+    let mut new_ids = HashSet::with_capacity(originals.len());
+    eng.undo_stack.begin_group();
+    for mut st in originals {
+        let op = eng.lamport.tick();
+        let (version, nonce) = op.to_collab_stamp();
+        let mut new_id = String::with_capacity(32);
+        let _ = write!(
+            &mut new_id,
+            "st-{}-{}-{}",
+            op.device_id.to_hex(),
+            op.clock,
+            op.seq
+        );
+        st.id = new_id.clone();
+        st.version = version;
+        st.version_nonce = nonce;
+        st.is_deleted = false;
+        for p in &mut st.points {
+            p.x += dx;
+            p.y += dy;
+        }
+        let aabb = st.aabb();
+        eng.record_stroke_op(&page_id_str, &mut st, ts_ms);
+        eng.doc.pages[page_idx].strokes.push(st);
+        eng.live_stroke_count = eng.live_stroke_count.saturating_add(1);
+        if let Some(b) = aabb {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        eng.undo_stack.push(UndoEntry::AddStroke {
+            page_id: page_id_str.clone(),
+            stroke_id: new_id.clone(),
+        });
+        new_ids.insert(new_id);
+    }
+    eng.undo_stack.finish_group();
+    let count = new_ids.len() as u32;
+    eng.selected_stroke_ids = new_ids;
+    eng.rebuild_spatial_index();
+    count
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u32 {
     let Some(eng) = engine.as_mut() else {
         return 0;
@@ -1406,6 +1552,55 @@ fn apply_translation_history(
     true
 }
 
+fn apply_scale_history(
+    eng: &mut SFEngine,
+    page_id: &str,
+    ids: &[String],
+    cx: f32,
+    cy: f32,
+    factor: f32,
+) -> bool {
+    let Some(idx) = eng.page_index_by_id(page_id) else {
+        return false;
+    };
+    if !factor.is_finite() || factor <= 0.0 {
+        return false;
+    }
+    let mut changes = Vec::new();
+    for st in &mut eng.doc.pages[idx].strokes {
+        if !st.is_deleted && ids.contains(&st.id) {
+            let old = st.aabb();
+            for p in &mut st.points {
+                p.x = cx + (p.x - cx) * factor;
+                p.y = cy + (p.y - cy) * factor;
+                if p.half_width > 0.0 {
+                    p.half_width = (p.half_width * factor).clamp(0.1, 200_000.0);
+                }
+            }
+            st.width = (st.width * factor).clamp(0.2, 200.0);
+            changes.push((old, st.aabb(), st.clone()));
+        }
+    }
+    for (old, new, mut st) in changes {
+        for b in [old, new].into_iter().flatten() {
+            eng.tile_manager.invalidate_world_rect(idx as u32, b);
+        }
+        eng.record_stroke_op(page_id, &mut st, 0);
+    }
+    eng.rebuild_spatial_index();
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_can_undo(engine: *const SFEngine) -> bool {
+    engine.as_ref().is_some_and(|eng| eng.undo_stack.can_undo())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_can_redo(engine: *const SFEngine) -> bool {
+    engine.as_ref().is_some_and(|eng| eng.undo_stack.can_redo())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
     let Some(eng) = engine.as_mut() else {
@@ -1437,6 +1632,20 @@ fn apply_undo_entry(eng: &mut SFEngine, entry: UndoEntry) -> bool {
             &ids,
             -f32::from_bits(dx_bits),
             -f32::from_bits(dy_bits),
+        ),
+        UndoEntry::Scale {
+            page_id,
+            ids,
+            cx_bits,
+            cy_bits,
+            factor_bits,
+        } => apply_scale_history(
+            eng,
+            &page_id,
+            &ids,
+            f32::from_bits(cx_bits),
+            f32::from_bits(cy_bits),
+            1.0 / f32::from_bits(factor_bits),
         ),
 
         UndoEntry::AddStroke { page_id, stroke_id } => {
@@ -1532,6 +1741,20 @@ fn apply_redo_entry(eng: &mut SFEngine, entry: UndoEntry) -> bool {
             &ids,
             f32::from_bits(dx_bits),
             f32::from_bits(dy_bits),
+        ),
+        UndoEntry::Scale {
+            page_id,
+            ids,
+            cx_bits,
+            cy_bits,
+            factor_bits,
+        } => apply_scale_history(
+            eng,
+            &page_id,
+            &ids,
+            f32::from_bits(cx_bits),
+            f32::from_bits(cy_bits),
+            f32::from_bits(factor_bits),
         ),
 
         UndoEntry::AddStroke { page_id, stroke_id } => {
@@ -3863,6 +4086,107 @@ mod tests {
             assert!(sf_wal_open(eng2, wal_c.as_ptr(), c"nb-eraser".as_ptr()));
             assert_eq!((&*eng2).live_stroke_count, 2);
             sf_engine_destroy(eng2);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_can_undo_redo_and_scale_duplicate_selection() {
+        let dir = std::env::temp_dir().join(format!(
+            "sf_sel_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let wal_path = dir.join("sel.sfwal");
+        let wal_c = CString::new(wal_path.to_str().unwrap()).unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [0x22; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 8192,
+            max_compute_cubics: 4096,
+            max_compute_styles: 256,
+        };
+
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng, wal_c.as_ptr(), c"nb-sel".as_ptr()));
+            assert!(!sf_engine_can_undo(eng));
+            assert!(!sf_engine_can_redo(eng));
+
+            // Draw one stroke from (100, 100) to (200, 100)
+            sf_engine_set_brush(eng, 0, 0, 0xFF000000, 4.0, 1.0);
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 100.0,
+                    y: 100.0,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 1_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 200.0,
+                    y: 100.0,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 10_000_000,
+                    ..Default::default()
+                }
+            ));
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 15_000_000,
+                    ..Default::default()
+                },
+            );
+            assert!(sf_engine_can_undo(eng));
+            assert!(!sf_engine_can_redo(eng));
+
+            // Select stroke and verify scale + duplicate + undo/redo round-trip
+            let id = (&*eng).doc.pages[0].strokes[0].id.clone();
+            (&mut *eng).selected_stroke_ids.insert(id);
+            let mut b0 = [0.0f32; 4];
+            assert_eq!(sf_engine_selection_bounds(eng, b0.as_mut_ptr()), 1);
+            let w0 = b0[2] - b0[0];
+
+            assert_eq!(sf_engine_scale_selection(eng, 2.0), 1);
+            let mut b1 = [0.0f32; 4];
+            assert_eq!(sf_engine_selection_bounds(eng, b1.as_mut_ptr()), 1);
+            let w1 = b1[2] - b1[0];
+            assert!(w1 > w0 * 1.8);
+
+            // Undo scale -> width returns near original
+            assert!(sf_engine_undo(eng));
+            assert!(sf_engine_can_redo(eng));
+            let mut b2 = [0.0f32; 4];
+            assert_eq!(sf_engine_selection_bounds(eng, b2.as_mut_ptr()), 1);
+            assert!((b2[2] - b2[0] - w0).abs() < 1.0);
+
+            // Redo scale
+            assert!(sf_engine_redo(eng));
+            assert!(!sf_engine_can_redo(eng));
+
+            // Duplicate selection -> 2 live strokes, undo -> 1, redo -> 2
+            assert_eq!(sf_engine_duplicate_selection(eng, 24.0, 24.0), 1);
+            assert_eq!((&*eng).live_stroke_count, 2);
+            assert!(sf_engine_undo(eng));
+            assert_eq!((&*eng).live_stroke_count, 1);
+            assert!(sf_engine_redo(eng));
+            assert_eq!((&*eng).live_stroke_count, 2);
+
+            sf_engine_destroy(eng);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -1,0 +1,1024 @@
+import Foundation
+import CryptoKit
+
+/// Manages on-demand download, resumable Range transfer, streaming SHA-256 verification,
+/// atomic installation, local folder import, backup exclusion, and deletion of
+/// `PP-FormulaNet_plus-M` in `Application Support`.
+///
+/// Strictly zero bundled weights: nothing under this store is packaged in `.ipa`.
+public final class FormulaModelStore: NSObject {
+    public static let shared = FormulaModelStore()
+
+    /// Posted or invoked before deleting/replacing files so any live `ORTSession` is torn down first.
+    public var onWillModifyInstalledModel: (() -> Void)?
+
+    private let fileManager = FileManager.default
+    private let workQueue = DispatchQueue(label: "com.sampifolio.ocr.modelstore", qos: .utility)
+    private let stateLock = NSLock()
+
+    private var activeDownloader: ResumableFileDownloader?
+    private var downloadCancelled = false
+    private var downloadPaused = false
+
+    public var isDownloading: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return activeDownloader != nil
+    }
+
+    // MARK: - Paths (Application Support, Excluded from iCloud Backup)
+
+    public var modelsRootURL: URL {
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return base.appendingPathComponent("SampiFolioModels", isDirectory: true)
+    }
+
+    public var modelDirectoryURL: URL {
+        modelsRootURL.appendingPathComponent(FormulaModelSpec.modelID, isDirectory: true)
+    }
+
+    public var activeDirectoryURL: URL {
+        modelDirectoryURL.appendingPathComponent("active", isDirectory: true)
+    }
+
+    private var stagingRootURL: URL {
+        modelDirectoryURL.appendingPathComponent("staging", isDirectory: true)
+    }
+
+    private var downloadsDirectoryURL: URL {
+        modelDirectoryURL.appendingPathComponent("downloads", isDirectory: true)
+    }
+
+    private var metadataURL: URL {
+        activeDirectoryURL.appendingPathComponent("metadata.json")
+    }
+
+    public var installedONNXURL: URL? {
+        guard let meta = readMetadata() else { return nil }
+        let url = activeDirectoryURL.appendingPathComponent(meta.onnxFileName)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public var installedTokenizerURL: URL? {
+        guard let meta = readMetadata() else { return nil }
+        let url = activeDirectoryURL.appendingPathComponent(meta.tokenizerFileName)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public var hasInstalledFiles: Bool {
+        installedONNXURL != nil && installedTokenizerURL != nil
+    }
+
+    public override init() {
+        super.init()
+        ensureBaseDirectories()
+    }
+
+    public func readMetadata() -> FormulaModelMetadata? {
+        guard let data = try? Data(contentsOf: metadataURL) else { return nil }
+        return try? JSONDecoder().decode(FormulaModelMetadata.self, from: data)
+    }
+
+    /// Bytes currently cached in `downloads/` for resumable transfer.
+    public func partialDownloadedBytes() -> Int64 {
+        let urls = FormulaModelSpec.allFiles.map { downloadsDirectoryURL.appendingPathComponent("\($0.fileName).part") }
+        return urls.reduce(0) { sum, url in
+            sum + (Self.fileSize(at: url) ?? 0)
+        }
+    }
+
+    /// Ensures directories exist and strictly marks them excluded from iCloud / iTunes backup.
+    @discardableResult
+    public func ensureBaseDirectories() -> Bool {
+        let dirs = [modelsRootURL, modelDirectoryURL, stagingRootURL, downloadsDirectoryURL]
+        for dir in dirs {
+            do {
+                try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+                Self.excludeFromBackup(dir)
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
+
+    public static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    // MARK: - Streaming SHA-256
+
+    public static func computeStreamingSHA256(
+        fileURL: URL,
+        chunkSize: Int = 1024 * 1024,
+        onProgress: ((Int64, Int64) -> Void)? = nil
+    ) throws -> (sha256Hex: String, byteCount: Int64) {
+        let total = fileSize(at: fileURL) ?? 0
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        var processed: Int64 = 0
+        var lastReportTime = CFAbsoluteTimeGetCurrent()
+
+        while true {
+            let chunk = try autoreleasepool { () -> Data? in
+                try handle.read(upToCount: chunkSize)
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            hasher.update(data: data)
+            processed += Int64(data.count)
+            let now = CFAbsoluteTimeGetCurrent()
+            if let onProgress = onProgress, now - lastReportTime >= 0.1 {
+                onProgress(processed, total)
+                lastReportTime = now
+            }
+        }
+        onProgress?(processed, total)
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest, processed)
+    }
+
+    /// Streams a copy from `sourceURL` to `destinationURL` while computing SHA-256 in a single pass.
+    private static func copyWithStreamingSHA256(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        chunkSize: Int = 1024 * 1024,
+        onProgress: ((Int64, Int64) -> Void)? = nil
+    ) throws -> (sha256Hex: String, byteCount: Int64) {
+        let total = fileSize(at: sourceURL) ?? 0
+        let reader = try FileHandle(forReadingFrom: sourceURL)
+        defer { try? reader.close() }
+
+        FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
+        let writer = try FileHandle(forWritingTo: destinationURL)
+        defer { try? writer.close() }
+
+        var hasher = SHA256()
+        var copied: Int64 = 0
+        var lastReportTime = CFAbsoluteTimeGetCurrent()
+
+        while true {
+            let chunk = try autoreleasepool { () -> Data? in
+                try reader.read(upToCount: chunkSize)
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            hasher.update(data: data)
+            try writer.write(contentsOf: data)
+            copied += Int64(data.count)
+            let now = CFAbsoluteTimeGetCurrent()
+            if let onProgress = onProgress, now - lastReportTime >= 0.1 {
+                onProgress(copied, total)
+                lastReportTime = now
+            }
+        }
+        try writer.synchronize()
+        onProgress?(copied, total)
+        excludeFromBackup(destinationURL)
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest, copied)
+    }
+
+    // MARK: - Verification
+
+    public func verifyInstalledModel(
+        progress: ((FormulaDownloadProgress) -> Void)? = nil,
+        completion: @escaping (Result<FormulaModelMetadata, Error>) -> Void
+    ) {
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard let meta = self.readMetadata(),
+                  let onnxURL = self.installedONNXURL,
+                  let tokURL = self.installedTokenizerURL else {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.missingFilesInFolder("尚未安装模型")))
+                }
+                return
+            }
+            do {
+                let onnxRes = try Self.computeStreamingSHA256(fileURL: onnxURL) { done, total in
+                    DispatchQueue.main.async {
+                        progress?(FormulaDownloadProgress(
+                            phase: .verifying,
+                            fileName: meta.onnxFileName,
+                            bytesCompleted: done,
+                            bytesTotal: total,
+                            bytesPerSecond: 0,
+                            sourceHost: nil
+                        ))
+                    }
+                }
+                guard onnxRes.sha256Hex == meta.onnxSHA256 else {
+                    throw FormulaModelError.checksumMismatch(
+                        fileName: meta.onnxFileName,
+                        expected: meta.onnxSHA256,
+                        actual: onnxRes.sha256Hex
+                    )
+                }
+                let tokRes = try Self.computeStreamingSHA256(fileURL: tokURL)
+                guard tokRes.sha256Hex == meta.tokenizerSHA256 else {
+                    throw FormulaModelError.checksumMismatch(
+                        fileName: meta.tokenizerFileName,
+                        expected: meta.tokenizerSHA256,
+                        actual: tokRes.sha256Hex
+                    )
+                }
+                // Also verify tokenizer parses cleanly.
+                _ = try UniMERNetTokenizer.load(from: tokURL)
+                DispatchQueue.main.async {
+                    completion(.success(meta))
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    // MARK: - Resumable Download + Fallback Source Chain
+
+    public func startDownload(
+        source: FormulaModelSource,
+        progress: @escaping (FormulaDownloadProgress) -> Void,
+        completion: @escaping (Result<FormulaModelMetadata, Error>) -> Void
+    ) {
+        if case .customMirror(let url) = source, !FormulaModelSpec.isAllowedDownloadURL(url) {
+            completion(.failure(FormulaModelError.invalidMirrorURL(
+                "仅支持 HTTPS 公网镜像或局域网 HTTP 地址（localhost / *.local / 10.* / 172.16-31.* / 192.168.*）。"
+            )))
+            return
+        }
+        guard !isDownloading else { return }
+
+        stateLock.lock()
+        downloadCancelled = false
+        downloadPaused = false
+        stateLock.unlock()
+
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard self.ensureBaseDirectories() else {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.installFailed("无法创建 Application Support 模型目录。")))
+                }
+                return
+            }
+
+            let existingPartial = self.partialDownloadedBytes()
+            let needed = max(0, FormulaModelSpec.totalExpectedBytes - existingPartial) + 128 * 1024 * 1024
+            if let avail = self.availableDiskBytes(), avail < needed {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.insufficientDiskSpace(requiredBytes: needed, availableBytes: avail)))
+                }
+                return
+            }
+
+            let stagingDir = self.stagingRootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                try self.fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                Self.excludeFromBackup(stagingDir)
+            } catch {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.installFailed(error.localizedDescription)))
+                }
+                return
+            }
+
+            var verifiedDigests: [String: (sha: String, size: Int64)] = [:]
+            var usedSourceHost = source.displayName
+
+            do {
+                for spec in FormulaModelSpec.allFiles {
+                    try self.checkInterrupt()
+                    let candidates = FormulaModelSpec.candidateURLs(for: spec, source: source)
+                    let partURL = self.downloadsDirectoryURL.appendingPathComponent("\(spec.fileName).part")
+                    let metaURL = self.downloadsDirectoryURL.appendingPathComponent("\(spec.fileName).meta.json")
+                    let stagedURL = stagingDir.appendingPathComponent(spec.fileName)
+
+                    var lastError: Error = FormulaModelError.downloadFailed("无可用下载源")
+                    var succeeded = false
+
+                    for url in candidates {
+                        try self.checkInterrupt()
+                        usedSourceHost = url.host ?? source.displayName
+                        let phase: FormulaDownloadProgress.Phase = spec.isTokenizer ? .downloadingTokenizer : .downloadingModel
+                        DispatchQueue.main.async {
+                            progress(FormulaDownloadProgress(
+                                phase: phase,
+                                fileName: spec.fileName,
+                                bytesCompleted: Self.fileSize(at: partURL) ?? 0,
+                                bytesTotal: spec.expectedSize,
+                                bytesPerSecond: 0,
+                                sourceHost: usedSourceHost
+                            ))
+                        }
+
+                        do {
+                            let downloader = ResumableFileDownloader(
+                                remoteURL: url,
+                                partFileURL: partURL,
+                                sidecarMetaURL: metaURL,
+                                expectedSize: spec.expectedSize,
+                                fileName: spec.fileName,
+                                phase: phase,
+                                onProgress: { p in
+                                    DispatchQueue.main.async { progress(p) }
+                                }
+                            )
+                            self.stateLock.lock()
+                            if self.downloadCancelled || self.downloadPaused {
+                                let err: FormulaModelError = self.downloadCancelled ? .cancelled : .paused
+                                self.stateLock.unlock()
+                                throw err
+                            }
+                            self.activeDownloader = downloader
+                            self.stateLock.unlock()
+
+                            let dlResult = downloader.downloadSync()
+                            self.stateLock.lock()
+                            self.activeDownloader = nil
+                            let interruptedErr: FormulaModelError? = self.downloadCancelled ? .cancelled : (self.downloadPaused ? .paused : nil)
+                            self.stateLock.unlock()
+                            if let interruptedErr = interruptedErr {
+                                throw interruptedErr
+                            }
+                            try dlResult.get()
+
+                            // Streaming SHA-256 verification before moving into staging
+                            let hashRes = try Self.computeStreamingSHA256(fileURL: partURL) { done, total in
+                                DispatchQueue.main.async {
+                                    progress(FormulaDownloadProgress(
+                                        phase: .verifying,
+                                        fileName: spec.fileName,
+                                        bytesCompleted: done,
+                                        bytesTotal: total,
+                                        bytesPerSecond: 0,
+                                        sourceHost: usedSourceHost
+                                    ))
+                                }
+                            }
+
+                            if hashRes.sha256Hex != spec.expectedSHA256 {
+                                // Corrupted partial cache — remove so fallback source downloads fresh.
+                                try? self.fileManager.removeItem(at: partURL)
+                                try? self.fileManager.removeItem(at: metaURL)
+                                throw FormulaModelError.checksumMismatch(
+                                    fileName: spec.fileName,
+                                    expected: spec.expectedSHA256,
+                                    actual: hashRes.sha256Hex
+                                )
+                            }
+
+                            if spec.isTokenizer {
+                                _ = try UniMERNetTokenizer.load(from: partURL)
+                            }
+
+                            if self.fileManager.fileExists(atPath: stagedURL.path) {
+                                try self.fileManager.removeItem(at: stagedURL)
+                            }
+                            try self.fileManager.moveItem(at: partURL, to: stagedURL)
+                            try? self.fileManager.removeItem(at: metaURL)
+                            Self.excludeFromBackup(stagedURL)
+                            verifiedDigests[spec.fileName] = (hashRes.sha256Hex, hashRes.byteCount)
+                            succeeded = true
+                            break
+                        } catch let err as FormulaModelError {
+                            switch err {
+                            case .cancelled, .paused:
+                                throw err
+                            default:
+                                lastError = err
+                            }
+                        } catch {
+                            lastError = error
+                        }
+                    }
+
+                    if !succeeded {
+                        throw lastError
+                    }
+                }
+
+                // Atomic installation
+                DispatchQueue.main.async {
+                    progress(FormulaDownloadProgress(
+                        phase: .installing,
+                        fileName: FormulaModelSpec.modelID,
+                        bytesCompleted: FormulaModelSpec.totalExpectedBytes,
+                        bytesTotal: FormulaModelSpec.totalExpectedBytes,
+                        bytesPerSecond: 0,
+                        sourceHost: usedSourceHost
+                    ))
+                }
+
+                let onnxInfo = verifiedDigests[FormulaModelSpec.onnxFile.fileName]!
+                let tokInfo = verifiedDigests[FormulaModelSpec.configFile.fileName]!
+                let metadata = FormulaModelMetadata(
+                    modelID: FormulaModelSpec.modelID,
+                    onnxFileName: FormulaModelSpec.onnxFile.fileName,
+                    onnxSizeBytes: onnxInfo.size,
+                    onnxSHA256: onnxInfo.sha,
+                    tokenizerFileName: FormulaModelSpec.configFile.fileName,
+                    tokenizerSizeBytes: tokInfo.size,
+                    tokenizerSHA256: tokInfo.sha,
+                    sourceLabel: usedSourceHost,
+                    isOfficialDigestVerified: true,
+                    installedAt: Date()
+                )
+                try self.installAtomically(from: stagingDir, metadata: metadata)
+                DispatchQueue.main.async {
+                    completion(.success(metadata))
+                }
+            } catch {
+                try? self.fileManager.removeItem(at: stagingDir)
+                self.stateLock.lock()
+                self.activeDownloader = nil
+                self.stateLock.unlock()
+                DispatchQueue.main.async {
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    public func pauseDownload() {
+        stateLock.lock()
+        downloadPaused = true
+        let dl = activeDownloader
+        stateLock.unlock()
+        dl?.cancel()
+    }
+
+    public func cancelDownload(deletePartial: Bool = true) {
+        stateLock.lock()
+        downloadCancelled = true
+        let dl = activeDownloader
+        stateLock.unlock()
+        dl?.cancel()
+        if deletePartial {
+            workQueue.async { [weak self] in
+                guard let self = self else { return }
+                try? self.fileManager.removeItem(at: self.downloadsDirectoryURL)
+                self.ensureBaseDirectories()
+            }
+        }
+    }
+
+    // MARK: - Local Folder Import
+
+    /// Imports `PP-FormulaNet_plus-M.onnx` and its companion `PP-FormulaNet_plus-M_inference.yml`
+    /// (or `inference.yml` / `tokenizer.json`) from a user-selected folder.
+    /// Computes streaming SHA-256 in a single pass during copy into staging before atomic swap.
+    public func importFromFolder(
+        url folderURL: URL,
+        progress: @escaping (FormulaDownloadProgress) -> Void,
+        completion: @escaping (Result<FormulaModelMetadata, Error>) -> Void
+    ) {
+        guard !isDownloading else {
+            completion(.failure(FormulaModelError.installFailed("请先等待或暂停当前下载任务。")))
+            return
+        }
+
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            let scoped = folderURL.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { folderURL.stopAccessingSecurityScopedResource() }
+            }
+
+            guard self.ensureBaseDirectories() else {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.installFailed("无法创建模型目录。")))
+                }
+                return
+            }
+
+            guard let onnxSource = Self.locateFile(
+                in: folderURL,
+                candidates: [
+                    FormulaModelSpec.onnxFile.fileName,
+                    FormulaModelSpec.onnxFile.repoRelativePath
+                ]
+            ) else {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.missingFilesInFolder("未找到 \(FormulaModelSpec.onnxFile.fileName)")))
+                }
+                return
+            }
+
+            guard let tokSource = Self.locateFile(
+                in: folderURL,
+                candidates: [
+                    FormulaModelSpec.configFile.fileName,
+                    FormulaModelSpec.configFile.repoRelativePath,
+                    "inference.yml",
+                    "MFR/pp_formulanet_plus_m/inference.yml",
+                    "tokenizer.json",
+                    "MFR/pp_formulanet_plus_m/tokenizer.json"
+                ]
+            ) else {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.missingFilesInFolder(
+                        "未找到 \(FormulaModelSpec.configFile.fileName)（或 inference.yml / tokenizer.json）"
+                    )))
+                }
+                return
+            }
+
+            let onnxSize = Self.fileSize(at: onnxSource) ?? 0
+            let tokSize = Self.fileSize(at: tokSource) ?? 0
+            guard onnxSize > 1024 * 1024, tokSize > 1024 else {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.missingFilesInFolder("所选文件过小，可能不完整。")))
+                }
+                return
+            }
+
+            let needed = onnxSize + tokSize + 64 * 1024 * 1024
+            if let avail = self.availableDiskBytes(), avail < needed {
+                DispatchQueue.main.async {
+                    completion(.failure(FormulaModelError.insufficientDiskSpace(requiredBytes: needed, availableBytes: avail)))
+                }
+                return
+            }
+
+            let stagingDir = self.stagingRootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                try self.fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                Self.excludeFromBackup(stagingDir)
+
+                let stagedONNX = stagingDir.appendingPathComponent(FormulaModelSpec.onnxFile.fileName)
+                let stagedTokName = tokSource.pathExtension.lowercased() == "json"
+                    ? "tokenizer.json"
+                    : FormulaModelSpec.configFile.fileName
+                let stagedTok = stagingDir.appendingPathComponent(stagedTokName)
+
+                let onnxCopy = try Self.copyWithStreamingSHA256(from: onnxSource, to: stagedONNX) { done, total in
+                    DispatchQueue.main.async {
+                        progress(FormulaDownloadProgress(
+                            phase: .importing,
+                            fileName: FormulaModelSpec.onnxFile.fileName,
+                            bytesCompleted: done,
+                            bytesTotal: total,
+                            bytesPerSecond: 0,
+                            sourceHost: folderURL.lastPathComponent
+                        ))
+                    }
+                }
+                let tokCopy = try Self.copyWithStreamingSHA256(from: tokSource, to: stagedTok) { done, total in
+                    DispatchQueue.main.async {
+                        progress(FormulaDownloadProgress(
+                            phase: .verifying,
+                            fileName: stagedTokName,
+                            bytesCompleted: done,
+                            bytesTotal: total,
+                            bytesPerSecond: 0,
+                            sourceHost: folderURL.lastPathComponent
+                        ))
+                    }
+                }
+
+                // Validate tokenizer parses cleanly before committing.
+                _ = try UniMERNetTokenizer.load(from: stagedTok)
+
+                let officialVerified = (onnxCopy.sha256Hex == FormulaModelSpec.onnxFile.expectedSHA256)
+                    && (tokCopy.sha256Hex == FormulaModelSpec.configFile.expectedSHA256)
+
+                let metadata = FormulaModelMetadata(
+                    modelID: FormulaModelSpec.modelID,
+                    onnxFileName: FormulaModelSpec.onnxFile.fileName,
+                    onnxSizeBytes: onnxCopy.byteCount,
+                    onnxSHA256: onnxCopy.sha256Hex,
+                    tokenizerFileName: stagedTokName,
+                    tokenizerSizeBytes: tokCopy.byteCount,
+                    tokenizerSHA256: tokCopy.sha256Hex,
+                    sourceLabel: "本地导入（\(folderURL.lastPathComponent)）",
+                    isOfficialDigestVerified: officialVerified,
+                    installedAt: Date()
+                )
+                try self.installAtomically(from: stagingDir, metadata: metadata)
+                DispatchQueue.main.async {
+                    completion(.success(metadata))
+                }
+            } catch {
+                try? self.fileManager.removeItem(at: stagingDir)
+                DispatchQueue.main.async {
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    // MARK: - Delete
+
+    public func deleteModel() throws {
+        cancelDownload(deletePartial: true)
+        onWillModifyInstalledModel?()
+        if fileManager.fileExists(atPath: modelDirectoryURL.path) {
+            try fileManager.removeItem(at: modelDirectoryURL)
+        }
+        ensureBaseDirectories()
+    }
+
+    // MARK: - Helpers
+
+    private func installAtomically(from stagingDir: URL, metadata: FormulaModelMetadata) throws {
+        let metaData = try JSONEncoder().encode(metadata)
+        let stagedMeta = stagingDir.appendingPathComponent("metadata.json")
+        try metaData.write(to: stagedMeta, options: .atomic)
+        Self.excludeFromBackup(stagedMeta)
+
+        // Ensure no inference session holds open file handles during swap.
+        if Thread.isMainThread {
+            onWillModifyInstalledModel?()
+        } else {
+            DispatchQueue.main.sync {
+                onWillModifyInstalledModel?()
+            }
+        }
+
+        let backupDir = stagingRootURL.appendingPathComponent("backup-\(UUID().uuidString)", isDirectory: true)
+        var movedOldToBackup = false
+        do {
+            if fileManager.fileExists(atPath: activeDirectoryURL.path) {
+                try fileManager.moveItem(at: activeDirectoryURL, to: backupDir)
+                movedOldToBackup = true
+            }
+            try fileManager.moveItem(at: stagingDir, to: activeDirectoryURL)
+            Self.excludeFromBackup(activeDirectoryURL)
+            Self.excludeFromBackup(modelDirectoryURL)
+            Self.excludeFromBackup(modelsRootURL)
+            if movedOldToBackup {
+                try? fileManager.removeItem(at: backupDir)
+            }
+            // Also clean stale partial downloads after successful install.
+            try? fileManager.removeItem(at: downloadsDirectoryURL)
+            try? fileManager.createDirectory(at: downloadsDirectoryURL, withIntermediateDirectories: true)
+            Self.excludeFromBackup(downloadsDirectoryURL)
+        } catch {
+            // Roll back previous installation if swap fails.
+            if movedOldToBackup && !fileManager.fileExists(atPath: activeDirectoryURL.path) {
+                try? fileManager.moveItem(at: backupDir, to: activeDirectoryURL)
+            }
+            throw FormulaModelError.installFailed(error.localizedDescription)
+        }
+    }
+
+    private func checkInterrupt() throws {
+        stateLock.lock()
+        let cancelled = downloadCancelled
+        let paused = downloadPaused
+        stateLock.unlock()
+        if cancelled { throw FormulaModelError.cancelled }
+        if paused { throw FormulaModelError.paused }
+    }
+
+    private static func locateFile(in root: URL, candidates: [String]) -> URL? {
+        let fm = FileManager.default
+        for rel in candidates {
+            let url = root.appendingPathComponent(rel)
+            if fm.fileExists(atPath: url.path) { return url }
+        }
+        // Fallback: shallow recursive search matching exact leaf filename.
+        let targets = Set(candidates.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() })
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        for case let fileURL as URL in enumerator {
+            if targets.contains(fileURL.lastPathComponent.lowercased()) {
+                return fileURL
+            }
+        }
+        return nil
+    }
+
+    private func availableDiskBytes() -> Int64? {
+        let values = try? modelsRootURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let basic = values?.volumeAvailableCapacity {
+            return Int64(basic)
+        }
+        return nil
+    }
+
+    private static func fileSize(at url: URL) -> Int64? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let num = attrs[.size] as? NSNumber else {
+            return nil
+        }
+        return num.int64Value
+    }
+}
+
+// MARK: - Streaming Range Resumable Downloader
+
+private struct DownloadSidecarMeta: Codable {
+    let url: String
+    let etag: String?
+    let lastModified: String?
+    let totalBytes: Int64?
+}
+
+private final class ResumableFileDownloader: NSObject, URLSessionDataDelegate {
+    private let remoteURL: URL
+    private let partFileURL: URL
+    private let sidecarMetaURL: URL
+    private let expectedSize: Int64
+    private let fileName: String
+    private let phase: FormulaDownloadProgress.Phase
+    private let onProgress: (FormulaDownloadProgress) -> Void
+
+    private let doneSemaphore = DispatchSemaphore(value: 0)
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var fileHandle: FileHandle?
+    private var bytesReceived: Int64 = 0
+    private var totalBytes: Int64
+    private var startOffset: Int64 = 0
+    private var result: Result<Void, Error> = .failure(FormulaModelError.downloadFailed("未启动"))
+    private var didFinish = false
+    private var speedWindowStart = CFAbsoluteTimeGetCurrent()
+    private var speedWindowBytes: Int64 = 0
+    private var lastReportedTime: CFAbsoluteTime = 0
+    private var lastSpeed: Double = 0
+    private var retriedFromZero = false
+    private let lock = NSLock()
+
+    init(
+        remoteURL: URL,
+        partFileURL: URL,
+        sidecarMetaURL: URL,
+        expectedSize: Int64,
+        fileName: String,
+        phase: FormulaDownloadProgress.Phase,
+        onProgress: @escaping (FormulaDownloadProgress) -> Void
+    ) {
+        self.remoteURL = remoteURL
+        self.partFileURL = partFileURL
+        self.sidecarMetaURL = sidecarMetaURL
+        self.expectedSize = expectedSize
+        self.totalBytes = expectedSize
+        self.fileName = fileName
+        self.phase = phase
+        self.onProgress = onProgress
+        super.init()
+    }
+
+    func downloadSync() -> Result<Void, Error> {
+        startAttempt()
+        doneSemaphore.wait()
+        cleanup()
+        return result
+    }
+
+    func cancel() {
+        lock.lock()
+        let activeTask = task
+        lock.unlock()
+        activeTask?.cancel()
+    }
+
+    private func startAttempt() {
+        let fm = FileManager.default
+        if let metaData = try? Data(contentsOf: sidecarMetaURL),
+           let meta = try? JSONDecoder().decode(DownloadSidecarMeta.self, from: metaData),
+           meta.url != remoteURL.absoluteString {
+            // Different source URL — restart cleanly to prevent splicing mismatched bytes.
+            try? fm.removeItem(at: partFileURL)
+            try? fm.removeItem(at: sidecarMetaURL)
+        }
+
+        var existingSize: Int64 = 0
+        if let attrs = try? fm.attributesOfItem(atPath: partFileURL.path),
+           let n = attrs[.size] as? NSNumber {
+            existingSize = n.int64Value
+        }
+        // If partial file already matches expected size, skip network transfer and verify directly.
+        if existingSize > 0 && existingSize == expectedSize {
+            finish(with: .success(()))
+            return
+        }
+        if existingSize > expectedSize {
+            try? fm.removeItem(at: partFileURL)
+            existingSize = 0
+        }
+
+        startOffset = existingSize
+        bytesReceived = existingSize
+        speedWindowStart = CFAbsoluteTimeGetCurrent()
+        speedWindowBytes = 0
+
+        var req = URLRequest(url: remoteURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        if startOffset > 0 {
+            req.setValue("bytes=\(startOffset)-", forHTTPHeaderField: "Range")
+        }
+
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 45
+        cfg.timeoutIntervalForResource = 3600
+        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        let t = s.dataTask(with: req)
+        lock.lock()
+        session = s
+        task = t
+        lock.unlock()
+        t.resume()
+    }
+
+    private func finish(with outcome: Result<Void, Error>) {
+        lock.lock()
+        guard !didFinish else {
+            lock.unlock()
+            return
+        }
+        didFinish = true
+        result = outcome
+        lock.unlock()
+        doneSemaphore.signal()
+    }
+
+    private func cleanup() {
+        try? fileHandle?.synchronize()
+        try? fileHandle?.close()
+        fileHandle = nil
+        session?.invalidateAndCancel()
+        session = nil
+        task = nil
+    }
+
+    private func saveSidecar(response: HTTPURLResponse, total: Int64?) {
+        let meta = DownloadSidecarMeta(
+            url: remoteURL.absoluteString,
+            etag: response.value(forHTTPHeaderField: "ETag"),
+            lastModified: response.value(forHTTPHeaderField: "Last-Modified"),
+            totalBytes: total
+        )
+        if let data = try? JSONEncoder().encode(meta) {
+            try? data.write(to: sidecarMetaURL, options: .atomic)
+            FormulaModelStore.excludeFromBackup(sidecarMetaURL)
+        }
+    }
+
+    private static func parseContentRange(_ value: String?) -> (start: Int64, total: Int64?)? {
+        guard let value = value?.trimmingCharacters(in: .whitespaces),
+              value.lowercased().hasPrefix("bytes ") else { return nil }
+        let rest = value.dropFirst(6)
+        let slashParts = rest.split(separator: "/", maxSplits: 1)
+        guard slashParts.count == 2 else { return nil }
+        let dashParts = slashParts[0].split(separator: "-", maxSplits: 1)
+        guard dashParts.count == 2, let start = Int64(dashParts[0].trimmingCharacters(in: .whitespaces)) else {
+            return nil
+        }
+        let totalStr = slashParts[1].trimmingCharacters(in: .whitespaces)
+        let total = totalStr == "*" ? nil : Int64(totalStr)
+        return (start, total)
+    }
+
+    // MARK: URLSessionDataDelegate
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let isCurrent = (dataTask === task)
+        lock.unlock()
+        guard isCurrent else {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(with: .failure(FormulaModelError.downloadFailed("服务器未返回有效的 HTTP 响应。")))
+            return
+        }
+
+        let fm = FileManager.default
+        if http.statusCode == 416 {
+            completionHandler(.cancel)
+            if startOffset == expectedSize {
+                finish(with: .success(()))
+            } else if !retriedFromZero {
+                retriedFromZero = true
+                try? fm.removeItem(at: partFileURL)
+                try? fm.removeItem(at: sidecarMetaURL)
+                session.invalidateAndCancel()
+                startAttempt()
+            } else {
+                finish(with: .failure(FormulaModelError.downloadFailed("HTTP 416 续传范围无效。")))
+            }
+            return
+        }
+
+        guard http.statusCode == 200 || http.statusCode == 206 else {
+            completionHandler(.cancel)
+            finish(with: .failure(FormulaModelError.downloadFailed("HTTP \(http.statusCode)")))
+            return
+        }
+
+        var appendMode = false
+        if http.statusCode == 206, let cr = Self.parseContentRange(http.value(forHTTPHeaderField: "Content-Range")) {
+            if cr.start == startOffset {
+                appendMode = true
+                totalBytes = cr.total ?? (http.expectedContentLength > 0 ? startOffset + http.expectedContentLength : expectedSize)
+            }
+        }
+
+        if !appendMode {
+            // Server ignored Range or returned mismatched offset — truncate and restart from 0.
+            startOffset = 0
+            bytesReceived = 0
+            totalBytes = http.expectedContentLength > 0 ? http.expectedContentLength : expectedSize
+            fm.createFile(atPath: partFileURL.path, contents: nil)
+        } else if !fm.fileExists(atPath: partFileURL.path) {
+            fm.createFile(atPath: partFileURL.path, contents: nil)
+        }
+
+        FormulaModelStore.excludeFromBackup(partFileURL)
+        saveSidecar(response: http, total: totalBytes)
+
+        do {
+            let handle = try FileHandle(forWritingTo: partFileURL)
+            if appendMode {
+                try handle.seekToEnd()
+            } else {
+                try handle.truncate(atOffset: 0)
+            }
+            self.fileHandle = handle
+            completionHandler(.allow)
+        } catch {
+            completionHandler(.cancel)
+            finish(with: .failure(FormulaModelError.downloadFailed("写入临时文件失败：\(error.localizedDescription)")))
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let isCurrent = (dataTask === task)
+        lock.unlock()
+        guard isCurrent, let handle = fileHandle else { return }
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            dataTask.cancel()
+            finish(with: .failure(FormulaModelError.downloadFailed("写入磁盘失败：\(error.localizedDescription)")))
+            return
+        }
+        bytesReceived += Int64(data.count)
+        speedWindowBytes += Int64(data.count)
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let windowDt = now - speedWindowStart
+        if windowDt >= 0.4 {
+            lastSpeed = Double(speedWindowBytes) / windowDt
+            speedWindowStart = now
+            speedWindowBytes = 0
+        }
+        if now - lastReportedTime >= 0.1 || bytesReceived >= totalBytes {
+            lastReportedTime = now
+            onProgress(FormulaDownloadProgress(
+                phase: phase,
+                fileName: fileName,
+                bytesCompleted: bytesReceived,
+                bytesTotal: max(totalBytes, bytesReceived),
+                bytesPerSecond: lastSpeed,
+                sourceHost: remoteURL.host
+            ))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let isCurrent = (task === self.task)
+        lock.unlock()
+        guard isCurrent else { return }
+        if let error = error {
+            if (error as NSError).code == NSURLErrorCancelled {
+                finish(with: .failure(FormulaModelError.cancelled))
+            } else {
+                finish(with: .failure(FormulaModelError.downloadFailed(error.localizedDescription)))
+            }
+            return
+        }
+        do {
+            try fileHandle?.synchronize()
+            try fileHandle?.close()
+            fileHandle = nil
+            finish(with: .success(()))
+        } catch {
+            finish(with: .failure(FormulaModelError.downloadFailed("同步文件失败：\(error.localizedDescription)")))
+        }
+    }
+}

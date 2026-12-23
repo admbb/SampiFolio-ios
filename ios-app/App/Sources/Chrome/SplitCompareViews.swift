@@ -1,0 +1,108 @@
+import UIKit
+import SFUIKitDesign
+
+/// Draggable center divider separating left primary notebook and right comparison notebook.
+final class CompareDividerView: UIView {
+    var onDragDelta: ((CGFloat) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor.separator.withAlphaComponent(0.28)
+        isUserInteractionEnabled = true
+
+        let grip = UIView()
+        grip.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.65)
+        grip.layer.cornerRadius = 2.5
+        grip.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(grip)
+        NSLayoutConstraint.activate([
+            grip.centerXAnchor.constraint(equalTo: centerXAnchor),
+            grip.centerYAnchor.constraint(equalTo: centerYAnchor),
+            grip.widthAnchor.constraint(equalToConstant: 5),
+            grip.heightAnchor.constraint(equalToConstant: 44)
+        ])
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
+        guard gr.state == .changed, let host = superview else { return }
+        let dx = gr.translation(in: host).x
+        gr.setTranslation(.zero, in: host)
+        onDragDelta?(dx)
+    }
+}
+
+/// Frosted compact header bar for the right-side Split Compare pane.
+final class CompareHeaderBar: UIView {
+    private let pill = SFFloatingPillView(axis: .horizontal)
+    private let titleLabel = UILabel()
+    private let pageLabel = UILabel()
+
+    var onPrevPage: (() -> Void)?
+    var onNextPage: (() -> Void)?
+    var onCopyCardsToMain: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        addSubview(pill)
+        pill.contentStack.spacing = 4
+
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 120).isActive = true
+
+        let prevBtn = makeIconBtn("chevron.left", label: "对照上一页") { [weak self] in self?.onPrevPage?() }
+        pageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        pageLabel.textColor = .secondaryLabel
+        let nextBtn = makeIconBtn("chevron.right", label: "对照下一页") { [weak self] in self?.onNextPage?() }
+
+        let copyBtn = UIButton(type: .system)
+        copyBtn.setTitle("← 复制卡片", for: .normal)
+        copyBtn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        copyBtn.setTitleColor(SFDesignTokens.accentBlue, for: .normal)
+        copyBtn.backgroundColor = SFDesignTokens.accentSoft
+        copyBtn.layer.cornerRadius = 11
+        copyBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+        copyBtn.addAction(UIAction { [weak self] _ in self?.onCopyCardsToMain?() }, for: .touchUpInside)
+
+        let closeBtn = makeIconBtn("xmark.circle.fill", label: "退出对照", tint: .secondaryLabel) { [weak self] in self?.onClose?() }
+
+        [titleLabel, prevBtn, pageLabel, nextBtn, copyBtn, closeBtn].forEach {
+            pill.contentStack.addArrangedSubview($0)
+        }
+
+        NSLayoutConstraint.activate([
+            pill.topAnchor.constraint(equalTo: topAnchor),
+            pill.bottomAnchor.constraint(equalTo: bottomAnchor),
+            pill.leadingAnchor.constraint(equalTo: leadingAnchor),
+            pill.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func update(title: String, pageIndex: Int, pageCount: Int) {
+        titleLabel.text = title
+        pageLabel.text = "\(pageIndex + 1)/\(max(1, pageCount))"
+    }
+
+    private func makeIconBtn(_ symbol: String, label: String, tint: UIColor = .label, action: @escaping () -> Void) -> UIButton {
+        let b = UIButton(type: .system)
+        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        b.tintColor = tint
+        b.accessibilityLabel = label
+        b.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+}

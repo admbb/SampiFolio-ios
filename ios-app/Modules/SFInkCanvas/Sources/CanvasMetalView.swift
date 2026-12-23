@@ -42,6 +42,7 @@ public final class CanvasMetalView: UIView {
     public var onCameraChanged: (() -> Void)?
     public var onPencilDoubleTap: ((UIPencilPreferredAction) -> Void)?
     public var onUndoRedoTriggered: ((Bool) -> Void)?
+    public var onStrokeCommitted: (() -> Void)?
 
     private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
@@ -58,6 +59,8 @@ public final class CanvasMetalView: UIView {
     public var onTextTapRequested: ((CGPoint) -> Void)?
     public var activeTool: SFToolType = .pen
     public var pencilOnlyMode: Bool = false
+    /// When true, `CADisplayLink` ticks skip rendering so async offscreen PDF export has exclusive access to `engine`.
+    public var isSuspendedForExport: Bool = false
 
     public init?(frame: CGRect, engine: OpaquePointer, context: MetalContext) {
         guard let compositor = FrameCompositor(context: context, tileCapacity: 256) else {
@@ -285,7 +288,7 @@ public final class CanvasMetalView: UIView {
     }
 
     fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
-        guard bounds.width > 0 && bounds.height > 0 else { return }
+        guard !isSuspendedForExport, bounds.width > 0 && bounds.height > 0 else { return }
         let now = link.timestamp
         let dt = lastFrameTime == 0 ? (1.0 / 120.0) : min(0.05, now - lastFrameTime)
         lastFrameTime = now
@@ -397,6 +400,7 @@ public final class CanvasMetalView: UIView {
         if touch === activePencilTouch { activePencilTouch = nil }
         wakeDisplayLink()
         selectionPending = activeTool == .lasso || activeTool == .pointer
+        onStrokeCommitted?()
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

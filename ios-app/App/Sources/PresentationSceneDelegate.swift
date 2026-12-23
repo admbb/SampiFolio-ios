@@ -51,8 +51,22 @@ private final class ProjectionController: UIViewController {
     deinit { timer?.invalidate() }
 
     private func render() {
-        guard let workspace = WorkspaceViewController.presentationSource,
-              let canvas = workspace.presentationCanvas,
+        guard let workspace = WorkspaceViewController.presentationSource else {
+            projection.isHidden = true
+            cards.isHidden = true
+            return
+        }
+        switch workspace.presentationMode {
+        case .black:
+            projection.isHidden = true
+            cards.isHidden = true
+            return
+        case .frozen:
+            return
+        case .live:
+            break
+        }
+        guard let canvas = workspace.presentationCanvas,
               let layer = projection.layer as? CAMetalLayer,
               canvas.bounds.width > 0, canvas.bounds.height > 0,
               view.bounds.width > 0, view.bounds.height > 0 else {

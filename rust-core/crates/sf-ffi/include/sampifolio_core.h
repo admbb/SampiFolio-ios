@@ -213,8 +213,12 @@ bool sf_engine_page_paper_info(const SFEngine *engine, uint32_t page_index,
                                uint8_t *out_style, uint8_t *out_opacity);
 uint32_t sf_engine_selection_bounds(const SFEngine *engine, float out_bounds[4]);
 uint32_t sf_engine_translate_selection(SFEngine *engine, float dx, float dy);
+uint32_t sf_engine_scale_selection(SFEngine *engine, float factor);
+uint32_t sf_engine_duplicate_selection(SFEngine *engine, float dx, float dy);
 uint32_t sf_engine_delete_selection(SFEngine *engine);
 void sf_engine_clear_selection(SFEngine *engine);
+bool sf_engine_can_undo(const SFEngine *engine);
+bool sf_engine_can_redo(const SFEngine *engine);
 bool sf_engine_undo(SFEngine *engine);
 bool sf_engine_redo(SFEngine *engine);
 void sf_engine_invalidate_all_tiles(SFEngine *engine);

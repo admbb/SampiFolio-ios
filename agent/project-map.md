@@ -43,7 +43,7 @@ SampiFolio-ios/
 | `Modules/SFNotebookFeature/` | `SFStorage`, `SFUIKitDesign`, `SFModel` | 书架、分屏对照、题库标签、版本历史 UI |
 | `Modules/SFCalculatorFeature/` | `SFMath`, `SFUIKitDesign`, `SFModel` | 科学/教学计算器、方程/矩阵/微积分面板 |
 | `Modules/SFCollabFeature/` | `SFNetwork`, `SFStorage`, `SFUIKitDesign`, `SFModel` | 局域网协作房间 UI 与同步会话控制器 |
-| `Modules/SFOCRFeature/` | `SFNetwork`, `SFUIKitDesign`, `SFModel` | Apple Vision 本地识别 + 在线多模态 OCR 接口 |
+| `Modules/SFOCRFeature/` | `SFNetwork`, `SFUIKitDesign`, `SFModel`, `OnnxRuntimeSPM` | `PP-FormulaNet_plus-M`（ONNX 按需下载/校验/推理）+ Apple Vision 文字识别与降级 + 模型管理 UI |
 | `Modules/SFAIFeature/` | `SFNetwork`, `SFMath`, `SFUIKitDesign`, `SFModel` | SSE 流式数学助教（Gemini/OpenAI/Orca LAN） |
 | `Modules/SFMediaWindowFeature/` | `SFUIKitDesign`, `SFModel` | 离线 GeoGebra / Slidev / 视频 / 参考浮动窗壳 |
 | `App/` | 全部模块 | `AppDelegate`、`SceneDelegate`、`PresentationSceneDelegate`、`WorkspaceViewController`、`WorkspaceCoordinator`、KaTeX 字体、Unit Tests |

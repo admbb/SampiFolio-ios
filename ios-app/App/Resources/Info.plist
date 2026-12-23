@@ -86,6 +86,11 @@
             </array>
         </dict>
     </dict>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>SampiFolio 需要本地网络权限以发现并连接局域网协作白板（_sampifolio._tcp）。</string>
     <key>NSBonjourServices</key>

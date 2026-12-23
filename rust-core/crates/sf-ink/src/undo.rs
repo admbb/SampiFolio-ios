@@ -18,6 +18,13 @@ pub enum UndoEntry {
         dx_bits: u32,
         dy_bits: u32,
     },
+    Scale {
+        page_id: String,
+        ids: Vec<String>,
+        cx_bits: u32,
+        cy_bits: u32,
+        factor_bits: u32,
+    },
 }
 
 #[derive(Default, Debug)]

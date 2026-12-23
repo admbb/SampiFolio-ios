@@ -5,6 +5,7 @@ import SFUIKitDesign
 
 /// Pure UIKit LaTeX formula editor with live preview, symbol bar, and HS/University presets.
 public final class FormulaEditorViewController: UIViewController {
+    public var isEmbedded: Bool = false
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
 
@@ -18,10 +19,14 @@ public final class FormulaEditorViewController: UIViewController {
         title = "公式编辑器（LaTeX）"
         view.backgroundColor = .systemGroupedBackground
 
-        latexView.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
+        latexView.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
         latexView.text = "\\int_a^b f(x)\\,dx = F(b) - F(a)"
-        latexView.layer.cornerRadius = 12
-        latexView.backgroundColor = .secondarySystemGroupedBackground
+        latexView.layer.cornerRadius = SFDesignTokens.cornerCard
+        latexView.layer.cornerCurve = .continuous
+        latexView.layer.borderWidth = 0.6
+        latexView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        latexView.backgroundColor = SFDesignTokens.surfaceElevated
+        latexView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         latexView.autocapitalizationType = .none
         latexView.autocorrectionType = .no
         let keyboardBar = UIToolbar()
@@ -33,8 +38,11 @@ public final class FormulaEditorViewController: UIViewController {
         previewLabel.numberOfLines = 0
         previewLabel.textAlignment = .center
         previewLabel.font = UIFont(name: "KaTeX_Math-Italic", size: 28) ?? .italicSystemFont(ofSize: 28)
-        previewLabel.backgroundColor = .secondarySystemGroupedBackground
-        previewLabel.layer.cornerRadius = 12
+        previewLabel.backgroundColor = SFDesignTokens.surfaceElevated
+        previewLabel.layer.cornerRadius = SFDesignTokens.cornerCard
+        previewLabel.layer.cornerCurve = .continuous
+        previewLabel.layer.borderWidth = 0.6
+        previewLabel.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
         previewLabel.layer.masksToBounds = true
         previewLabel.heightAnchor.constraint(equalToConstant: 90).isActive = true
         updatePreview()
@@ -100,11 +108,12 @@ public final class FormulaEditorViewController: UIViewController {
         let clearBtn = UIButton(type: .system)
         clearBtn.setTitle("清空", for: .normal)
         clearBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        clearBtn.backgroundColor = .secondarySystemGroupedBackground
+        clearBtn.backgroundColor = SFDesignTokens.subtleFill
         clearBtn.setTitleColor(.label, for: .normal)
-        clearBtn.layer.cornerRadius = 12
-        clearBtn.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        clearBtn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        clearBtn.layer.cornerRadius = SFDesignTokens.cornerCard
+        clearBtn.layer.cornerCurve = .continuous
+        clearBtn.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        clearBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         clearBtn.addAction(UIAction { [weak self] _ in
             self?.latexView.text = ""
             self?.updatePreview()
@@ -113,11 +122,12 @@ public final class FormulaEditorViewController: UIViewController {
         let ggbBtn = UIButton(type: .system)
         ggbBtn.setTitle("发 GGB", for: .normal)
         ggbBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        ggbBtn.backgroundColor = .systemPurple
-        ggbBtn.setTitleColor(.white, for: .normal)
-        ggbBtn.layer.cornerRadius = 12
-        ggbBtn.widthAnchor.constraint(equalToConstant: 84).isActive = true
-        ggbBtn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        ggbBtn.backgroundColor = SFDesignTokens.accentViolet.withAlphaComponent(0.14)
+        ggbBtn.setTitleColor(SFDesignTokens.accentViolet, for: .normal)
+        ggbBtn.layer.cornerRadius = SFDesignTokens.cornerCard
+        ggbBtn.layer.cornerCurve = .continuous
+        ggbBtn.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        ggbBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         ggbBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let raw = self.latexView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,16 +138,21 @@ public final class FormulaEditorViewController: UIViewController {
             default: cmd = raw
             }
             let callback = self.onSendToGeoGebra
-            self.dismiss(animated: true) { callback?(cmd) }
+            if self.isEmbedded {
+                callback?(cmd)
+            } else {
+                self.dismiss(animated: true) { callback?(cmd) }
+            }
         }, for: .touchUpInside)
 
         let insertBtn = UIButton(type: .system)
-        insertBtn.setTitle("插入公式到画布", for: .normal)
-        insertBtn.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        insertBtn.setTitle("插入公式", for: .normal)
+        insertBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         insertBtn.backgroundColor = SFDesignTokens.accentBlue
         insertBtn.setTitleColor(.white, for: .normal)
-        insertBtn.layer.cornerRadius = 12
-        insertBtn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        insertBtn.layer.cornerRadius = SFDesignTokens.cornerCard
+        insertBtn.layer.cornerCurve = .continuous
+        insertBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let raw = self.latexView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,7 +164,9 @@ public final class FormulaEditorViewController: UIViewController {
                 tintARGB: 0xFF0F172A
             )
             self.onInsertFormula?(item)
-            self.dismiss(animated: true)
+            if !self.isEmbedded {
+                self.dismiss(animated: true)
+            }
         }, for: .touchUpInside)
 
         let btnRow = UIStackView(arrangedSubviews: [clearBtn, ggbBtn, insertBtn])

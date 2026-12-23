@@ -15,14 +15,24 @@ public final class ViewportPhysicsController {
     public init() {}
 
     public func fitPageWidth(viewportSize: CGSize, pageSize: CGSize = CGSize(width: 1190, height: 1684)) {
-        guard viewportSize.width > 0 else { return }
+        guard viewportSize.width > 0, viewportSize.height > 0 else { return }
         lastViewportSize = viewportSize
-        let margin: CGFloat = 48.0
-        let fitScale = max(minScale, min(maxScale, (viewportSize.width - margin * 2) / pageSize.width))
+        let marginX: CGFloat = 48.0
+        let topMargin: CGFloat = 76.0
+        let bottomMargin: CGFloat = 68.0
+        let availW = max(120, viewportSize.width - marginX * 2)
+        let availH = max(120, viewportSize.height - topMargin - bottomMargin)
+        let fitW = availW / pageSize.width
+        let fitH = availH / pageSize.height
+        // Match Android screenshot: fit full A4 page cleanly centered in landscape, or width-fit in narrow portrait.
+        let chosen = viewportSize.width >= viewportSize.height ? min(fitW, fitH) : fitW
+        let fitScale = max(minScale, min(maxScale, chosen))
         scale = fitScale
         offset = CGPoint(
             x: (viewportSize.width - pageSize.width * fitScale) * 0.5,
-            y: 36.0
+            y: viewportSize.width >= viewportSize.height
+                ? topMargin + (availH - pageSize.height * fitScale) * 0.5
+                : topMargin
         )
         velocity = .zero
     }

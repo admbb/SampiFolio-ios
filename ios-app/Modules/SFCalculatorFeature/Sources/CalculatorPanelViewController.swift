@@ -102,6 +102,7 @@ public final class CalculatorPanelViewController: UIViewController {
     private let graphView = GraphViewportView()
     private var lastResultText: String?
 
+    public var isEmbedded: Bool = false
     public var initialExpression: String?
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
     public var onInsertGraphCard: ((SFGraphCard) -> Void)?
@@ -155,9 +156,10 @@ public final class CalculatorPanelViewController: UIViewController {
                 let btn = UIButton(type: .system)
                 btn.setTitle(label, for: .normal)
                 btn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-                btn.backgroundColor = op == -1 ? .systemIndigo : SFDesignTokens.accentBlue
-                btn.setTitleColor(.white, for: .normal)
-                btn.layer.cornerRadius = 10
+                btn.backgroundColor = op == -1 ? SFDesignTokens.accentIndigo : SFDesignTokens.accentBlue.withAlphaComponent(0.12)
+                btn.setTitleColor(op == -1 ? .white : SFDesignTokens.accentBlue, for: .normal)
+                btn.layer.cornerRadius = SFDesignTokens.cornerControl
+                btn.layer.cornerCurve = .continuous
                 btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
                 btn.addAction(UIAction { [weak self] _ in
                     if op == -1 {
@@ -176,27 +178,26 @@ public final class CalculatorPanelViewController: UIViewController {
 
         graphView.heightAnchor.constraint(equalToConstant: 190).isActive = true
 
-        let copyBtn = makeActionButton("复制结果", color: .secondarySystemGroupedBackground) { [weak self] in
+        let copyBtn = makeActionButton("复制", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
             guard let self = self, let txt = self.lastResultText, !txt.isEmpty else { return }
             UIPasteboard.general.string = txt
             self.outputLabel.text = "= \(txt)（已复制）"
         }
-        copyBtn.setTitleColor(.label, for: .normal)
-        let insertFormulaBtn = makeActionButton("插入公式", color: .systemBlue) { [weak self] in
+        let insertFormulaBtn = makeActionButton("插公式", color: SFDesignTokens.accentBlue, textColor: .white) { [weak self] in
             guard let self = self else { return }
             let expr = (self.lastResultText?.isEmpty == false ? self.lastResultText : self.inputField.text) ?? ""
             guard !expr.isEmpty else { return }
             self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 220, width: 380, height: 68), latex: expr, fontSize: 32))
-            self.dismiss(animated: true)
+            if !self.isEmbedded { self.dismiss(animated: true) }
         }
-        let insertGraphBtn = makeActionButton("插入图像卡", color: .systemTeal) { [weak self] in
+        let insertGraphBtn = makeActionButton("插图像", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15), textColor: SFDesignTokens.accentTeal) { [weak self] in
             guard let self = self else { return }
             let exprs = self.plotExpressions()
             guard !exprs.isEmpty else { return }
             self.onInsertGraphCard?(SFGraphCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240), title: exprs.joined(separator: "; "), expressions: exprs))
-            self.dismiss(animated: true)
+            if !self.isEmbedded { self.dismiss(animated: true) }
         }
-        let ggbBtn = makeActionButton("发 GeoGebra", color: .systemPurple) { [weak self] in
+        let ggbBtn = makeActionButton("发 GGB", color: SFDesignTokens.accentViolet.withAlphaComponent(0.15), textColor: SFDesignTokens.accentViolet) { [weak self] in
             guard let self = self else { return }
             let expr = self.inputField.text ?? ""
             let cmd: String
@@ -205,7 +206,11 @@ public final class CalculatorPanelViewController: UIViewController {
             default: cmd = "f(x)=\(expr)"
             }
             let callback = self.onSendToGeoGebra
-            self.dismiss(animated: true) { callback?(cmd) }
+            if self.isEmbedded {
+                callback?(cmd)
+            } else {
+                self.dismiss(animated: true) { callback?(cmd) }
+            }
         }
         let exportRow = UIStackView(arrangedSubviews: [copyBtn, insertFormulaBtn, insertGraphBtn, ggbBtn])
         exportRow.spacing = 6
@@ -234,13 +239,14 @@ public final class CalculatorPanelViewController: UIViewController {
         ])
     }
 
-    private func makeActionButton(_ title: String, color: UIColor, handler: @escaping () -> Void) -> UIButton {
+    private func makeActionButton(_ title: String, color: UIColor, textColor: UIColor = .white, handler: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         b.backgroundColor = color
-        b.setTitleColor(.white, for: .normal)
-        b.layer.cornerRadius = 10
+        b.setTitleColor(textColor, for: .normal)
+        b.layer.cornerRadius = SFDesignTokens.cornerCard
+        b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(equalToConstant: 42).isActive = true
         b.addAction(UIAction { _ in handler() }, for: .touchUpInside)
         return b
