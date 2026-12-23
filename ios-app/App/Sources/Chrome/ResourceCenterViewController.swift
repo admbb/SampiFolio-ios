@@ -83,6 +83,8 @@ final class ResourceCenterViewController: UIViewController {
             b.setTitle(cat.title, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
             b.layer.cornerRadius = 10
+            b.layer.cornerCurve = .continuous
+            b.clipsToBounds = true
             SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
             b.addAction(UIAction { [weak self] _ in
                 self?.selectedCategory = cat
@@ -124,9 +126,32 @@ final class ResourceCenterViewController: UIViewController {
     private func updateCategoryChips() {
         for case let b as UIButton in catStack.arrangedSubviews {
             let active = b.tag == selectedCategory.rawValue
-            b.backgroundColor = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
-            b.setTitleColor(active ? .white : .label, for: .normal)
+            let fill = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
+            let fg: UIColor = active ? .white : .label
+            b.backgroundColor = fill
+            b.setTitleColor(fg, for: .normal)
             b.accessibilityTraits = active ? [.button, .selected] : .button
+            if var cfg = b.configuration {
+                cfg.baseForegroundColor = fg
+                cfg.background.backgroundColor = fill
+                cfg.background.cornerRadius = 10
+                b.configuration = cfg
+            }
+            b.configurationUpdateHandler = { button in
+                let targetFill: UIColor = active
+                    ? (button.isHighlighted ? SFDesignTokens.primaryFillPressed : SFDesignTokens.primaryFill)
+                    : UIColor.tertiarySystemFill
+                let targetAlpha: CGFloat = (!active && button.isHighlighted) ? 0.65 : 1.0
+                if button.backgroundColor != targetFill {
+                    button.backgroundColor = targetFill
+                }
+                if button.configuration?.background.backgroundColor != targetFill {
+                    button.configuration?.background.backgroundColor = targetFill
+                }
+                if button.alpha != targetAlpha {
+                    button.alpha = targetAlpha
+                }
+            }
         }
     }
 
@@ -157,9 +182,8 @@ final class ResourceCenterViewController: UIViewController {
                 addEmpty(selectedCategory == .favorites ? "暂无收藏笔记，点击任意笔记右侧星标即可收藏。" : "没有匹配的笔记。")
                 return
             }
-            for meta in books {
-                listStack.addArrangedSubview(makeNotebookRow(meta))
-            }
+            let rows = books.map { makeNotebookRow($0) }
+            listStack.addArrangedSubview(SFGlassComponents.card(rows, separatorLeading: 16, displayScale: traitCollection.displayScale))
 
         case .problems:
             addShortcutCard(title: "打开题型与错题库", subtitle: "按教学阶段、知识点筛选错题并跳转页面", icon: "star.fill", tint: .systemOrange) { [weak self] in
@@ -172,12 +196,12 @@ final class ResourceCenterViewController: UIViewController {
                 self?.dismiss(animated: true) { cb?() }
             }
         case .pdf:
-            addShortcutCard(title: "导入 PDF 讲义作为底纸", subtitle: "流式瓦片光栅化，保持 120Hz 流畅书写", icon: "doc.richtext", tint: SFDesignTokens.accent) { [weak self] in
+            addShortcutCard(title: "导入 PDF 讲义作为底纸", subtitle: "流式瓦片光栅化，保持 120Hz 流畅书写", icon: "doc.richtext", tint: SFDesignTokens.brandAccent) { [weak self] in
                 let cb = self?.onImportPDF
                 self?.dismiss(animated: true) { cb?() }
             }
         case .geogebra:
-            addShortcutCard(title: "打开 100% 离线 GeoGebra", subtitle: "函数 / 几何 / 3D / 经典模式 + 自定义模板库", icon: "point.3.connected.trianglepath.dotted", tint: SFDesignTokens.accentTeal) { [weak self] in
+            addShortcutCard(title: "打开 100% 离线 GeoGebra", subtitle: "函数 / 几何 / 3D / 经典模式 + 自定义模板库", icon: "point.3.connected.trianglepath.dotted", tint: SFDesignTokens.brandAccent) { [weak self] in
                 let cb = self?.onOpenGeoGebra
                 self?.dismiss(animated: true) { cb?() }
             }
@@ -187,35 +211,34 @@ final class ResourceCenterViewController: UIViewController {
                 self?.dismiss(animated: true) { cb?() }
             }
         case .video:
-            addShortcutCard(title: "打开视频 / 网页 / 抖音链接浮窗", subtitle: "自动提取链接与封面预览 + 历史记录", icon: "play.circle", tint: .systemBlue) { [weak self] in
+            addShortcutCard(title: "打开视频 / 网页 / 抖音链接浮窗", subtitle: "自动提取链接与封面预览 + 历史记录", icon: "play.circle", tint: SFDesignTokens.brandAccent) { [weak self] in
                 let cb = self?.onOpenVideo
                 self?.dismiss(animated: true) { cb?() }
             }
             if let data = UserDefaults.standard.data(forKey: "sf.video.history"),
                let items = try? JSONDecoder().decode([VideoLauncherViewController.HistoryItem].self, from: data),
                !items.isEmpty {
-                listStack.addArrangedSubview(SFDesignTokens.sectionLabel("最近视频与网页链接"))
-                for item in items.prefix(8) {
-                    let lbl = UILabel()
-                    lbl.text = "• \(item.urlString)"
-                    lbl.font = .systemFont(ofSize: 13)
-                    lbl.textColor = .secondaryLabel
+                listStack.addArrangedSubview(SFGlassComponents.section("最近视频与网页链接", icon: "play.circle", tint: SFDesignTokens.brandAccent))
+                let historyRows = items.prefix(8).map { item -> UIView in
+                    let lbl = SFGlassComponents.label("• \(item.urlString)", .footnote, color: .secondaryLabel)
+                    lbl.numberOfLines = 1
                     lbl.lineBreakMode = .byTruncatingMiddle
-                    listStack.addArrangedSubview(lbl)
+                    return SFGlassComponents.padded(lbl, top: 10, leading: 16, bottom: 10, trailing: 16)
                 }
+                listStack.addArrangedSubview(SFGlassComponents.card(historyRows, separatorLeading: 16, displayScale: traitCollection.displayScale))
             }
         }
     }
 
     private func makeNotebookRow(_ meta: SFNotebookMeta) -> UIView {
         let row = UIView()
-        SFDesignTokens.styleContentSurface(row)
 
         let openBtn = UIButton(type: .system)
         openBtn.setTitle("\(meta.title)  ·  \(meta.subject)", for: .normal)
         openBtn.setTitleColor(.label, for: .normal)
         openBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         openBtn.contentHorizontalAlignment = .leading
+        openBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         openBtn.addAction(UIAction { [weak self] _ in
             let cb = self?.onSelectNotebook
             self?.dismiss(animated: true) { cb?(meta) }
@@ -238,35 +261,21 @@ final class ResourceCenterViewController: UIViewController {
         h.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(h)
         NSLayoutConstraint.activate([
-            h.topAnchor.constraint(equalTo: row.topAnchor, constant: 10),
-            h.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -10),
-            h.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
+            h.topAnchor.constraint(equalTo: row.topAnchor, constant: 6),
+            h.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -6),
+            h.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
             h.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -8)
         ])
         return row
     }
 
     private func addShortcutCard(title: String, subtitle: String, icon: String, tint: UIColor, action: @escaping () -> Void) {
-        let card = UIButton(type: .system)
-        SFDesignTokens.styleContentSurface(card)
-        card.setImage(UIImage(systemName: icon), for: .normal)
-        card.tintColor = tint
-        card.setTitle("  \(title)\n  \(subtitle)", for: .normal)
-        card.setTitleColor(.label, for: .normal)
-        card.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        card.titleLabel?.numberOfLines = 2
-        card.contentHorizontalAlignment = .leading
-        SFDesignTokens.padButton(card, vertical: 14, horizontal: 14)
-        card.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        listStack.addArrangedSubview(card)
+        let navRow = SFGlassComponents.navigation(title, icon: icon, iconTint: tint, subtitle: subtitle, onTap: action)
+        listStack.addArrangedSubview(SFGlassComponents.card([navRow], displayScale: traitCollection.displayScale))
     }
 
     private func addEmpty(_ text: String) {
-        let l = UILabel()
-        l.text = text
-        l.font = .preferredFont(forTextStyle: .footnote)
-        l.textColor = .secondaryLabel
-        l.numberOfLines = 0
-        listStack.addArrangedSubview(l)
+        let l = SFGlassComponents.label(text, .footnote, color: .secondaryLabel)
+        listStack.addArrangedSubview(SFGlassComponents.padded(l, top: 8, leading: 4, bottom: 8, trailing: 4))
     }
 }

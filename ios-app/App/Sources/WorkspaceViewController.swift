@@ -70,6 +70,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private let splitCompare = WorkspaceSplitCompareController()
     private let exportCoordinator = WorkspaceExportCoordinator()
     private lazy var router = WorkspacePresentationRouter(host: self, sidePanel: sidePanel)
+    private lazy var floatingWindows = FloatingWindowCoordinator(
+        workspaceId: view.window?.windowScene?.session.persistentIdentifier ?? "workspace-\(activeNotebookId)",
+        host: self,
+        containerView: view
+    )
+    private let floatingHostLayer = UIView()
     private let perfHUD = PerformanceHUDView()
     private var showPerfHUD: Bool {
         get { UserDefaults.standard.bool(forKey: "sf.debug.showPerfHUD") }
@@ -187,6 +193,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
 
         for case let window as FloatingWindowContainerView in view.subviews { window.fitInsideParent() }
+        floatingWindows.relayoutAll()
         layoutSplitPanes()
         syncOverlayCards()
     }
@@ -673,6 +680,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addSubview(dock)
 
+        dock.windowManagerMenuProvider = { [weak self] in
+            self?.floatingWindows.makeManagerMenu() ?? UIMenu()
+        }
+        floatingWindows.usableBoundsProvider = { [weak self] in
+            guard let self else { return .zero }
+            let safe = self.view.safeAreaLayoutGuide.layoutFrame
+            return CGRect(x: safe.minX + self.sidebarWidth, y: safe.minY, width: max(0, safe.width - self.sidebarWidth), height: safe.height)
+        }
+        floatingWindows.onRegistryChanged = { [weak self] in
+            guard let self else { return }
+            self.dock.refreshWindowManagerButton(openCount: self.floatingWindows.activeCount)
+            self.syncTopChrome()
+        }
+
         // Classroom overlays
         scratchpad.translatesAutoresizingMaskIntoConstraints = false
         scratchpad.isHidden = true
@@ -686,6 +707,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         spotlight.translatesAutoresizingMaskIntoConstraints = false
         spotlight.isHidden = true
+        spotlight.onClose = { [weak self] in self?.syncTopChrome() }
         view.addSubview(spotlight)
 
         router.beforePresentSheetAsync = { [weak self] done in
@@ -1140,7 +1162,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     self.promptRenameNotebook(meta)
                 }
             case .openScratchpad:
-                self.scratchpad.isHidden.toggle()
+                self.openHandwritingScratchpad()
                 self.syncTopChrome()
             case .openScientificCalc:
                 self.openFloatingScientificCalculator()
@@ -1172,93 +1194,106 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         router.presentDockedOrSheet(vc, title: "更多")
     }
 
-    private func presentFormulaLibrary() {
-        let vc = FormulaLibraryViewController()
-        let useSideDock = router.usesSideDock
-        vc.isEmbedded = useSideDock
-        vc.onInsertFormula = { [weak self] item in
-            guard let self = self else { return }
-            self.insert(.formula(item))
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.showToast("已插入公式")
-        }
-        router.presentDockedOrSheet(vc, title: "公式速查库")
+    private func currentTaskContext() -> SFAsyncTaskContext {
+        let pageIdx = Int(canvasView?.currentPageIndex ?? 0)
+        return SFAsyncTaskContext(
+            workspaceId: floatingWindows.workspaceId,
+            notebookId: activeNotebookId,
+            pageId: "\(activeNotebookId)#p\(pageIdx)",
+            requestId: UUID(),
+            revision: overlayRevision
+        )
     }
 
-    private func presentResourceCenter() {
-        let vc = ResourceCenterViewController()
-        vc.library = library
-        vc.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
-        vc.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
-        vc.onOpenSlidev = { [weak self] in self?.presentSlidevLauncher() }
-        vc.onImportPDF = { [weak self] in
-            self?.picking = .pdf
-            self?.openFilePicker(types: [.pdf])
+    private func openHandwritingScratchpad() {
+        floatingWindows.openOrRecall(
+            kind: .scratchpad,
+            title: "随堂草稿",
+            minSize: CGSize(width: 300, height: 260),
+            onBeforeClose: { [weak self] allow in
+                guard let self else { allow(true); return }
+                let id = SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .scratchpad)
+                if let vc = self.floatingWindows.entries[id]?.controller as? HandwritingScratchpadViewController {
+                    vc.persistNow()
+                }
+                allow(true)
+            }
+        ) { [weak self] in
+            let vc = HandwritingScratchpadViewController(workspaceKey: self?.floatingWindows.workspaceId ?? "default")
+            vc.onInsertImageToNote = { [weak self] img in
+                guard let self, let data = img.pngData() else { return }
+                let sz = CGSize(width: min(360, max(120, img.size.width * 0.6)), height: min(280, max(80, img.size.height * 0.6)))
+                let card = SFImageCard(worldRect: CGRect(origin: CGPoint(x: 40, y: 40), size: sz), fileName: "scratchpad-\(UUID().uuidString.prefix(6)).png", caption: "草稿")
+                self.insert(.image(card, data))
+                self.showToast("已将草稿插入当前页")
+            }
+            vc.onSendImageToOCR = { [weak self] img in
+                self?.openOCRWindow(sourceImage: img, mode: .formula, sourceLabel: "随堂草稿")
+            }
+            vc.onSendImageToAI = { [weak self] img in
+                guard let self else { return }
+                self.floatingWindows.openOrRecall(kind: .aiTutor, title: "AI 数学助教") {
+                    let ai = AITutorViewController()
+                    ai.isEmbedded = true
+                    ai.attachedSnapshot = img
+                    ai.onInsertAnswerCard = { [weak self] card in
+                        self?.insert(.text(card))
+                        self?.showToast("已插入解答卡片")
+                    }
+                    ai.onInsertFormula = { [weak self] latex in
+                        let cleaned = SFLatexSanitizer.sanitize(latex)
+                        self?.insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 84), latex: cleaned)))
+                        self?.showToast("已插入 AI 公式")
+                    }
+                    return ai
+                }
+            }
+            return vc
         }
-        vc.onOpenGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: nil) }
-        vc.onOpenLibrary = { [weak self] in self?.presentExcalidrawLibrary() }
-        vc.onOpenVideo = { [weak self] in self?.presentVideoLauncher() }
-        presentSheet(vc)
     }
 
-    private func presentFormulaEditor() {
-        let vc = FormulaEditorViewController()
-        let useSideDock = view.safeAreaLayoutGuide.layoutFrame.width >= 900
-        vc.isEmbedded = useSideDock
-        vc.onInsertFormula = { [weak self] item in
-            guard let self = self else { return }
-            self.insert(.formula(item))
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.showToast("已插入公式")
-        }
-        vc.onSendToGeoGebra = { [weak self] cmds in
-            guard let self = self else { return }
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.openOfflineGeoGebraWindow(initialCommands: cmds)
-        }
-        if useSideDock {
-            sidePanel.show(vc, title: "公式编辑器（LaTeX）", in: self)
+    private func insertProblemToCurrentPage(_ problem: SFProblemMeta) {
+        if let fileName = problem.imageFileName,
+           let data = library.loadProblemImage(fileName: fileName),
+           let img = UIImage(data: data) {
+            let maxW: CGFloat = 360
+            let scale = img.size.width > 0 ? min(1, maxW / img.size.width) : 1
+            let size = CGSize(width: max(120, img.size.width * scale), height: max(80, img.size.height * scale))
+            let card = SFImageCard(worldRect: CGRect(origin: CGPoint(x: 36, y: 48), size: size), fileName: fileName, caption: problem.title)
+            insert(.image(card, data))
+        } else if !problem.latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let cleaned = SFLatexSanitizer.sanitize(problem.latex)
+            insert(.formula(SFFormulaItem(worldRect: CGRect(x: 36, y: 48, width: 420, height: 96), latex: cleaned)))
         } else {
-            presentSheet(vc)
+            let tags = problem.effectiveTags.joined(separator: " / ")
+            let body = [problem.title, tags.isEmpty ? nil : "标签：\(tags)", problem.stage.displayName].compactMap { $0 }.joined(separator: "\n")
+            insert(.text(SFTextCard(worldRect: CGRect(x: 36, y: 48, width: 380, height: 110), text: body)))
         }
+        showToast("已插入题目：\(problem.title)")
     }
 
-    private func presentCalculator(initialExpression: String? = nil) {
-        let vc = CalculatorPanelViewController()
-        let useSideDock = view.safeAreaLayoutGuide.layoutFrame.width >= 900
-        vc.isEmbedded = useSideDock
-        vc.initialExpression = initialExpression
-        vc.onInsertFormula = { [weak self] item in
-            guard let self = self else { return }
-            self.insert(.formula(item))
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.showToast("已插入公式")
-        }
-        vc.onInsertGraphCard = { [weak self] card in
-            guard let self = self else { return }
-            self.insert(.graph(card))
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.showToast("已插入图像卡")
-        }
-        vc.onSendToGeoGebra = { [weak self] cmds in
-            guard let self = self else { return }
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.openOfflineGeoGebraWindow(initialCommands: cmds)
-        }
-        if useSideDock {
-            sidePanel.show(vc, title: "Rust 数学工作台", in: self)
-        } else {
-            presentSheet(vc)
-        }
-    }
-
-    private func presentOCR(mode: SFOCRMode = .formula, preferSelection: Bool = false) {
-        captureCleanForOCR(preferSelection: preferSelection) { [weak self] img in
-            guard let self = self, let img = img else { return }
-            let vc = OCRResultViewController(sourceImage: img, mode: mode)
-            let useSideDock = self.view.safeAreaLayoutGuide.layoutFrame.width >= 900
-            vc.isEmbedded = useSideDock
-            vc.onClosePanel = { [weak self] in self?.sidePanel.hideIfUnpinned() }
+    private func openOCRWindow(sourceImage: UIImage, mode: SFOCRMode, sourceLabel: String) {
+        let origin = currentTaskContext()
+        let noteTitle = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? activeNotebookId
+        let pageNum = Int(canvasView?.currentPageIndex ?? 0) + 1
+        let tag = "\(sourceLabel) · \(noteTitle) 第 \(pageNum) 页"
+        floatingWindows.forceClose(SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .ocrResult))
+        floatingWindows.openOrRecall(
+            kind: .ocrResult,
+            title: mode == .formula ? "公式识别" : "文字识别",
+            minSize: CGSize(width: 320, height: 320)
+        ) { [weak self] in
+            let vc = OCRResultViewController(sourceImage: sourceImage, mode: mode, sourceTag: tag)
+            vc.isEmbedded = true
+            vc.onClosePanel = { [weak self] in
+                guard let self else { return }
+                self.floatingWindows.minimizeToTab(SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .ocrResult))
+            }
+            vc.onConfirmInsert = { [weak self] _ in
+                guard let self else { return false }
+                let pageIdx = Int(self.canvasView?.currentPageIndex ?? 0)
+                return origin.matches(workspaceId: self.floatingWindows.workspaceId, notebookId: self.activeNotebookId, pageId: "\(self.activeNotebookId)#p\(pageIdx)")
+            }
             vc.onInsertFormula = { [weak self] item in
                 self?.insert(.formula(item))
                 self?.showToast("已插入公式")
@@ -1273,37 +1308,107 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.onSendToCalculator = { [weak self] expr in
                 self?.presentCalculator(initialExpression: expr)
             }
-            if useSideDock {
-                self.sidePanel.show(vc, title: mode == .formula ? "公式识别" : "文字识别", in: self)
-            } else {
-                self.presentSheet(vc)
+            return vc
+        }
+    }
+
+    private func presentFormulaLibrary() {
+        floatingWindows.openOrRecall(kind: .formulaLibrary, title: "公式速查库") { [weak self] in
+            let vc = FormulaLibraryViewController()
+            vc.isEmbedded = true
+            vc.onInsertFormula = { [weak self] item in
+                self?.insert(.formula(item))
+                self?.showToast("已插入公式")
             }
+            return vc
+        }
+    }
+
+    private func presentResourceCenter() {
+        floatingWindows.openOrRecall(kind: .resourceCenter, title: "资源中心") { [weak self] in
+            let vc = ResourceCenterViewController()
+            if let lib = self?.library { vc.library = lib }
+            vc.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
+            vc.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
+            vc.onOpenSlidev = { [weak self] in self?.presentSlidevLauncher() }
+            vc.onImportPDF = { [weak self] in
+                self?.picking = .pdf
+                self?.openFilePicker(types: [.pdf])
+            }
+            vc.onOpenGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: nil) }
+            vc.onOpenLibrary = { [weak self] in self?.presentExcalidrawLibrary() }
+            vc.onOpenVideo = { [weak self] in self?.presentVideoLauncher() }
+            return vc
+        }
+    }
+
+    private func presentFormulaEditor() {
+        floatingWindows.openOrRecall(kind: .formulaEditor, title: "公式编辑器（LaTeX）") { [weak self] in
+            let vc = FormulaEditorViewController()
+            vc.isEmbedded = true
+            vc.onInsertFormula = { [weak self] item in
+                self?.insert(.formula(item))
+                self?.showToast("已插入公式")
+            }
+            vc.onSendToGeoGebra = { [weak self] cmds in
+                self?.openOfflineGeoGebraWindow(initialCommands: cmds)
+            }
+            return vc
+        }
+    }
+
+    private func presentCalculator(initialExpression: String? = nil) {
+        let id = floatingWindows.openOrRecall(kind: .graph, title: "Rust 数学工作台") { [weak self] in
+            let vc = CalculatorPanelViewController()
+            vc.isEmbedded = true
+            vc.initialExpression = initialExpression
+            vc.onInsertFormula = { [weak self] item in
+                self?.insert(.formula(item))
+                self?.showToast("已插入公式")
+            }
+            vc.onInsertGraphCard = { [weak self] card in
+                self?.insert(.graph(card))
+                self?.showToast("已插入图像卡")
+            }
+            vc.onSendToGeoGebra = { [weak self] cmds in
+                self?.openOfflineGeoGebraWindow(initialCommands: cmds)
+            }
+            return vc
+        }
+        if let expr = initialExpression,
+           let vc = floatingWindows.entries[id]?.controller as? CalculatorPanelViewController {
+            vc.initialExpression = expr
+        }
+    }
+
+    private func presentOCR(mode: SFOCRMode = .formula, preferSelection: Bool = false) {
+        captureCleanForOCR(preferSelection: preferSelection) { [weak self] img in
+            guard let self = self, let img = img else { return }
+            self.openOCRWindow(sourceImage: img, mode: mode, sourceLabel: preferSelection ? "套索选区" : "当前画布")
         }
     }
 
     private func presentAITutor(attachCanvas: Bool, preferSelection: Bool = false) {
-        let vc = AITutorViewController()
-        let useSideDock = view.safeAreaLayoutGuide.layoutFrame.width >= 900
-        vc.isEmbedded = useSideDock
-        if attachCanvas {
-            vc.attachedSnapshot = captureSelectionOrCanvas(preferSelection: preferSelection)
+        let snapshot = attachCanvas ? captureSelectionOrCanvas(preferSelection: preferSelection) : nil
+        let id = floatingWindows.openOrRecall(kind: .aiTutor, title: "AI 数学助教") { [weak self] in
+            let vc = AITutorViewController()
+            vc.isEmbedded = true
+            vc.attachedSnapshot = snapshot
+            vc.onInsertAnswerCard = { [weak self] card in
+                self?.insert(.text(card))
+                self?.showToast("已插入解答卡片")
+            }
+            vc.onInsertFormula = { [weak self] latex in
+                guard let self = self else { return }
+                let cleaned = SFLatexSanitizer.sanitize(latex)
+                self.insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 84), latex: cleaned)))
+                self.showToast("已插入 AI 公式")
+            }
+            return vc
         }
-        vc.onInsertAnswerCard = { [weak self] card in
-            guard let self = self else { return }
-            self.insert(.text(card))
-            if useSideDock { self.sidePanel.hideIfUnpinned() }
-            self.showToast("已插入解答卡片")
-        }
-        vc.onInsertFormula = { [weak self] latex in
-            guard let self = self else { return }
-            let cleaned = SFLatexSanitizer.sanitize(latex)
-            self.insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 84), latex: cleaned)))
-            self.showToast("已插入 AI 公式")
-        }
-        if useSideDock {
-            sidePanel.show(vc, title: "AI 数学助教", in: self)
-        } else {
-            presentSheet(vc)
+        if let snapshot,
+           let vc = floatingWindows.entries[id]?.controller as? AITutorViewController {
+            vc.attachedSnapshot = snapshot
         }
     }
 
@@ -1351,11 +1456,21 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentProblemBank() {
-        let pb = ProblemBankViewController()
-        pb.notebookId = activeNotebookId
-        pb.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
-        pb.onJumpToPage = { [weak self] idx in self?.switchPage(to: idx) }
-        presentSheet(pb)
+        floatingWindows.openOrRecall(kind: .problemBank, title: "题库与错题") { [weak self] in
+            let pb = ProblemBankViewController()
+            if let self {
+                pb.library = self.library
+                pb.notebookId = self.activeNotebookId
+                pb.currentPageIndex = Int(self.canvasView?.currentPageIndex ?? 0)
+                pb.notebookTitles = Dictionary(uniqueKeysWithValues: self.library.loadNotebooks().map { ($0.id, $0.title) })
+                pb.onJumpToPage = { [weak self] idx in self?.switchPage(to: idx) }
+                pb.onInsertProblem = { [weak self] problem in self?.insertProblemToCurrentPage(problem) }
+                pb.onSwitchTab = { [weak self] tab in
+                    if tab == 0 { self?.presentPageManager() }
+                }
+            }
+            return pb
+        }
     }
 
     private func presentWebDav() {
@@ -1487,14 +1602,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentExcalidrawLibrary() {
-        let vc = ExcalidrawLibraryViewController()
-        vc.onInsertStencil = { [weak self] name, size, png in
-            guard let self = self else { return }
-            let card = SFImageCard(worldRect: CGRect(origin: .zero, size: size), fileName: "\(name).png", caption: name)
-            self.insert(.image(card, png))
-            self.showToast("已插入元件：\(name)")
+        floatingWindows.openOrRecall(kind: .excalidraw, title: "数学元件库") { [weak self] in
+            let vc = ExcalidrawLibraryViewController()
+            vc.isEmbedded = true
+            vc.onInsertStencil = { [weak self] name, size, png in
+                guard let self = self else { return }
+                let card = SFImageCard(worldRect: CGRect(origin: .zero, size: size), fileName: "\(name).png", caption: name)
+                self.insert(.image(card, png))
+                self.showToast("已插入元件：\(name)")
+            }
+            return vc
         }
-        presentSheet(vc)
     }
 
     private func exportAllPagesPDF() {
@@ -1832,42 +1950,30 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func openFloatingScientificCalculator() {
-        if let existing = calcFloatingWindow, existing.superview != nil {
-            existing.isHidden.toggle()
-            if !existing.isHidden { view.bringSubviewToFront(existing) }
-            return
-        }
-        let w = min(390, max(320, view.bounds.width - 36))
-        let h = min(500, max(420, view.bounds.height - 130))
-        let defaultFrame = CGRect(x: max(20, view.bounds.midX - w * 0.5), y: 100, width: w, height: h)
-        let savedFrame = WindowLayoutStore.load(key: "scientificCalc", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
-        let win = FloatingWindowContainerView(
+        floatingWindows.openOrRecall(
+            kind: .calculator,
             title: "科学计算器",
-            frame: savedFrame
-        )
-        win.onFrameCommitted = { WindowLayoutStore.save($0, key: "scientificCalc") }
-        let calcView = ScientificCalculatorView(frame: .zero)
-        calcView.translatesAutoresizingMaskIntoConstraints = false
-        calcView.onInsertFormula = { [weak self] item in
-            self?.insert(.formula(item))
-            self?.showToast("已插入公式")
+            minSize: CGSize(width: 310, height: 380)
+        ) { [weak self] in
+            let hostVC = UIViewController()
+            let calcView = ScientificCalculatorView(frame: .zero)
+            calcView.translatesAutoresizingMaskIntoConstraints = false
+            calcView.onInsertFormula = { [weak self] item in
+                self?.insert(.formula(item))
+                self?.showToast("已插入公式")
+            }
+            calcView.onOpenWorkbench = { [weak self] expr in
+                self?.presentCalculator(initialExpression: expr)
+            }
+            hostVC.view.addSubview(calcView)
+            NSLayoutConstraint.activate([
+                calcView.topAnchor.constraint(equalTo: hostVC.view.topAnchor),
+                calcView.bottomAnchor.constraint(equalTo: hostVC.view.bottomAnchor),
+                calcView.leadingAnchor.constraint(equalTo: hostVC.view.leadingAnchor),
+                calcView.trailingAnchor.constraint(equalTo: hostVC.view.trailingAnchor)
+            ])
+            return hostVC
         }
-        calcView.onOpenWorkbench = { [weak self] expr in
-            self?.presentCalculator(initialExpression: expr)
-        }
-        win.contentContainer.addSubview(calcView)
-        NSLayoutConstraint.activate([
-            calcView.topAnchor.constraint(equalTo: win.contentContainer.topAnchor),
-            calcView.bottomAnchor.constraint(equalTo: win.contentContainer.bottomAnchor),
-            calcView.leadingAnchor.constraint(equalTo: win.contentContainer.leadingAnchor),
-            calcView.trailingAnchor.constraint(equalTo: win.contentContainer.trailingAnchor)
-        ])
-        win.onClose = { [weak self] in
-            self?.calcFloatingWindow = nil
-        }
-        view.addSubview(win)
-        win.fitInsideParent()
-        calcFloatingWindow = win
     }
 
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
@@ -1967,9 +2073,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.promptRenameNotebook(meta)
         }
         vc.onOpenFormulaModels = { [weak self] mirrors in
-            let mgr = FormulaModelManagerViewController()
-            mgr.opensDownloadSources = mirrors
-            self?.presentSheet(mgr)
+            guard let self else { return }
+            self.floatingWindows.openOrRecall(kind: .modelManager, title: "公式识别模型") {
+                let mgr = FormulaModelManagerViewController()
+                mgr.opensDownloadSources = mirrors
+                return mgr
+            }
         }
         vc.onOpenAITutor = { [weak self] in self?.presentAITutor(attachCanvas: false) }
         vc.onOpenWebDav = { [weak self] in self?.presentWebDav() }
@@ -2025,9 +2134,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard let eng = engine else { return }
         let count = Int(sf_engine_page_count(eng))
         let vc = PageManagerSheetViewController()
+        vc.notebookId = activeNotebookId
         vc.pageCount = max(1, count)
         vc.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
         vc.bookmarkedPages = Set((0..<count).filter { sf_engine_page_bookmarked(eng, UInt32($0)) })
+        vc.onSwitchTab = { [weak self] tab in
+            if tab == 1 { self?.presentProblemBank() }
+        }
+        vc.onInsertProblem = { [weak self] problem in
+            self?.insertProblemToCurrentPage(problem)
+        }
         if let rasterizer = canvasView?.compositor.pdfRasterizer, canvasView?.compositor.hasPDF == true {
             vc.thumbnailProvider = { pageIndex, done in
                 rasterizer.renderThumbnail(pageIndex: pageIndex, maxDimension: 140) { cg in

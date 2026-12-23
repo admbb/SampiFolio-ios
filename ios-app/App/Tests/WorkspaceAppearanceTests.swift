@@ -191,6 +191,14 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 return dialog
             }),
             ("Insert-light", false, { SFGlassPanelController(root: InsertHubViewController()) }),
+            ("Settings-light", false, {
+                let settings = AppSettingsViewController(state: .init(
+                    brushWheelPinned: true, quickWheelPinned: false, quickWheelLabels: true,
+                    pencilOnlyMode: false, showPerfHUD: false
+                ))
+                settings.modalPresentationStyle = .overFullScreen
+                return settings
+            }),
             ("More-dark", true, { SFGlassPanelController(root: MoreHubViewController()) }),
             ("Settings-dark", true, {
                 let settings = AppSettingsViewController(state: .init(
@@ -199,6 +207,37 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 ))
                 settings.modalPresentationStyle = .overFullScreen
                 return settings
+            }),
+            ("MultiWindow-light", false, {
+                let demo = UIViewController()
+                demo.modalPresentationStyle = .overFullScreen
+                demo.view.backgroundColor = .clear
+                let win1 = SFFloatingToolWindow(
+                    id: SFFloatingWindowID(workspaceId: "demo", kind: .calculator),
+                    title: "科学计算器",
+                    record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 48, y: 110, width: 320, height: 340))
+                )
+                let win2 = SFFloatingToolWindow(
+                    id: SFFloatingWindowID(workspaceId: "demo", kind: .scratchpad),
+                    title: "随堂草稿",
+                    record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 420, y: 140, width: 360, height: 300))
+                )
+                let bubble = SFFloatingBubbleView(
+                    id: SFFloatingWindowID(workspaceId: "demo", kind: .aiTutor),
+                    title: "AI 助教",
+                    symbol: "sparkles"
+                )
+                bubble.center = CGPoint(x: 100, y: 540)
+                let tab = SFFloatingEdgeTabView(
+                    id: SFFloatingWindowID(workspaceId: "demo", kind: .excalidraw),
+                    title: "数学元件库",
+                    symbol: "square.on.circle",
+                    side: .right
+                )
+                tab.frame = CGRect(x: 980, y: 260, width: 44, height: 44)
+                tab.autoresizingMask = [.flexibleLeftMargin]
+                [win1, win2, bubble, tab].forEach { demo.view.addSubview($0) }
+                return demo
             })
         ]
         for (name, dark, makeController) in captures {

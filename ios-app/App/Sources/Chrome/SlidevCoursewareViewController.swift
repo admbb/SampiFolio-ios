@@ -100,7 +100,7 @@ final class SlidevCoursewareViewController: UIViewController {
         let sep = makeDivider()
 
         drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
-        drawToggleBtn.tintColor = SFDesignTokens.accent
+        drawToggleBtn.tintColor = SFDesignTokens.brandAccent
         drawToggleBtn.accessibilityLabel = "切换自动笔写 / 手指批注"
         drawToggleBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         drawToggleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -111,7 +111,7 @@ final class SlidevCoursewareViewController: UIViewController {
             self.inkLayer.isUserInteractionEnabled = self.fingerDrawingEnabled
             self.pencilRecognizer?.isEnabled = !self.fingerDrawingEnabled
             self.drawToggleBtn.accessibilityValue = self.fingerDrawingEnabled ? "手指也可批注" : "自动模式：笔批注，指操作"
-            self.drawToggleBtn.tintColor = self.fingerDrawingEnabled ? SFDesignTokens.accentAmber : SFDesignTokens.accent
+            self.drawToggleBtn.tintColor = self.fingerDrawingEnabled ? SFDesignTokens.accentAmber : SFDesignTokens.brandAccent
             self.drawToggleBtn.setImage(
                 UIImage(systemName: self.fingerDrawingEnabled ? "hand.draw" : "pencil.tip.crop.circle"),
                 for: .normal
@@ -130,7 +130,7 @@ final class SlidevCoursewareViewController: UIViewController {
         let amberDot = makeColorBtn("#D97706") { [weak self] in self?.inkLayer.strokeColorHex = "#D97706" }
         let whiteDot = makeColorBtn("#FFFFFF") { [weak self] in self?.inkLayer.strokeColorHex = "#FFFFFF" }
 
-        let captureBtn = makeIconBtn("photo", label: "截图插入画布", tint: SFDesignTokens.accentTeal) { [weak self] in
+        let captureBtn = makeIconBtn("photo", label: "截图插入画布", tint: SFDesignTokens.brandAccent) { [weak self] in
             self?.captureSlideToCanvas()
         }
         let sep2 = makeDivider()

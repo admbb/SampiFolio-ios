@@ -53,7 +53,7 @@ final class VideoLauncherViewController: UIViewController {
         SFDesignTokens.styleActionButton(pasteBtn)
         pasteBtn.backgroundColor = SFDesignTokens.subtleFill
         pasteBtn.setTitleColor(.label, for: .normal)
-        pasteBtn.tintColor = SFDesignTokens.accent
+        pasteBtn.tintColor = SFDesignTokens.brandAccent
         pasteBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         pasteBtn.addAction(UIAction { [weak self] _ in self?.extractFromClipboard() }, for: .touchUpInside)
 
@@ -63,7 +63,7 @@ final class VideoLauncherViewController: UIViewController {
         SFDesignTokens.styleActionButton(localBtn)
         localBtn.backgroundColor = SFDesignTokens.subtleFill
         localBtn.setTitleColor(.label, for: .normal)
-        localBtn.tintColor = SFDesignTokens.accentTeal
+        localBtn.tintColor = SFDesignTokens.brandAccent
         localBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         localBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -83,12 +83,43 @@ final class VideoLauncherViewController: UIViewController {
         modeHint.numberOfLines = 0
 
         let openBtn = UIButton(type: .system)
-        openBtn.setTitle("打开浮窗", for: .normal)
-        openBtn.setImage(UIImage(systemName: "play.fill"), for: .normal)
-        SFDesignTokens.styleActionButton(openBtn)
-        openBtn.backgroundColor = SFDesignTokens.primaryFill
-        openBtn.setTitleColor(.white, for: .normal)
-        openBtn.tintColor = .white
+        var openConfig = UIButton.Configuration.filled()
+        openConfig.title = "打开浮窗"
+        openConfig.image = UIImage(systemName: "play.fill")
+        openConfig.imagePadding = 6
+        openConfig.baseBackgroundColor = SFDesignTokens.primaryFill
+        openConfig.baseForegroundColor = .white
+        openConfig.cornerStyle = .fixed
+        openConfig.background.cornerRadius = SFDesignTokens.cornerControl
+        openConfig.titleLineBreakMode = .byWordWrapping
+        openConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var result = incoming
+            result.font = .preferredFont(forTextStyle: .subheadline)
+            return result
+        }
+        openBtn.configuration = openConfig
+        openBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+        openBtn.titleLabel?.numberOfLines = 0
+        openBtn.configurationUpdateHandler = { button in
+            let targetBg: UIColor
+            let targetFg: UIColor
+            if !button.isEnabled {
+                targetBg = SFDesignTokens.primaryFill.withAlphaComponent(0.38)
+                targetFg = UIColor.white.withAlphaComponent(0.75)
+            } else if button.isHighlighted {
+                targetBg = SFDesignTokens.primaryFillPressed
+                targetFg = .white
+            } else {
+                targetBg = SFDesignTokens.primaryFill
+                targetFg = .white
+            }
+            if button.configuration?.baseBackgroundColor != targetBg {
+                button.configuration?.baseBackgroundColor = targetBg
+            }
+            if button.configuration?.baseForegroundColor != targetFg {
+                button.configuration?.baseForegroundColor = targetFg
+            }
+        }
         openBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         openBtn.addAction(UIAction { [weak self] _ in self?.launchCurrentInput() }, for: .touchUpInside)
 
@@ -99,7 +130,7 @@ final class VideoLauncherViewController: UIViewController {
 
         let historyHeader = UIStackView()
         historyHeader.alignment = .center
-        let hLabel = SFDesignTokens.sectionLabel("最近打开")
+        let hLabel = SFGlassComponents.section("最近打开")
         let clearBtn = UIButton(type: .system)
         clearBtn.setTitle("清空历史", for: .normal)
         clearBtn.setImage(UIImage(systemName: "trash"), for: .normal)
@@ -120,7 +151,13 @@ final class VideoLauncherViewController: UIViewController {
         historyStack.spacing = 8
 
         coverCard.isHidden = true
-        SFDesignTokens.styleContentSurface(coverCard)
+        coverCard.layer.cornerRadius = 20
+        coverCard.layer.cornerCurve = .continuous
+        coverCard.clipsToBounds = true
+        coverCard.backgroundColor = UIColor { traits in
+            let color = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+            return color.withAlphaComponent(traits.accessibilityContrast == .high || UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.83)
+        }
         coverImageView.contentMode = .scaleAspectFill
         coverImageView.clipsToBounds = true
         coverImageView.layer.cornerRadius = 8
@@ -141,11 +178,11 @@ final class VideoLauncherViewController: UIViewController {
         ])
 
         let stack = UIStackView(arrangedSubviews: [
-            SFDesignTokens.sectionLabel("链接地址"),
+            SFGlassComponents.section("链接地址", icon: "globe", tint: SFDesignTokens.brandAccent),
             urlField,
             quickRow,
             coverCard,
-            SFDesignTokens.sectionLabel("打开方式"),
+            SFGlassComponents.section("打开方式", icon: "play.circle", tint: SFDesignTokens.brandAccent),
             modeSeg,
             modeHint,
             openBtn,
@@ -243,6 +280,7 @@ final class VideoLauncherViewController: UIViewController {
 
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
+        var rows: [UIView] = []
         for (idx, item) in history.enumerated() {
             let mode = LaunchMode(rawValue: item.modeRaw) ?? .auto
             let iconName: String
@@ -261,23 +299,17 @@ final class VideoLauncherViewController: UIViewController {
                 badge = isMedia ? "直链视频" : "自动"
             }
 
-            let row = UIButton(type: .system)
-            SFDesignTokens.styleContentSurface(row)
-            row.contentHorizontalAlignment = .leading
-            row.setImage(UIImage(systemName: iconName), for: .normal)
-            row.tintColor = SFDesignTokens.accent
             let host = URL(string: item.urlString)?.host ?? item.urlString
             let ago = formatter.localizedString(for: item.addedAt, relativeTo: Date())
-            row.setTitle("  \(host)  ·  \(badge) · \(ago)\n  \(item.urlString)", for: .normal)
-            row.setTitleColor(.label, for: .normal)
-            row.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
-            row.titleLabel?.numberOfLines = 2
-            SFDesignTokens.padButton(row, vertical: 10, horizontal: 12)
-            row.titleLabel?.lineBreakMode = .byTruncatingMiddle
-            row.addAction(UIAction { [weak self] _ in
+            let row = SFGlassComponents.navigation(
+                "\(host) · \(badge) · \(ago)",
+                icon: iconName,
+                iconTint: SFDesignTokens.brandAccent,
+                subtitle: item.urlString
+            ) { [weak self] in
                 guard let url = Self.validatedHTTPSURL(from: item.urlString) else { return }
                 self?.launch(url: url, mode: mode)
-            }, for: .touchUpInside)
+            }
             row.menu = UIMenu(children: [
                 UIAction(title: "填入输入框", image: UIImage(systemName: "arrow.up.right")) { [weak self] _ in
                     self?.urlField.text = item.urlString
@@ -290,8 +322,9 @@ final class VideoLauncherViewController: UIViewController {
                     self.reloadHistory()
                 }
             ])
-            historyStack.addArrangedSubview(row)
+            rows.append(row)
         }
+        historyStack.addArrangedSubview(SFGlassComponents.card(rows, displayScale: traitCollection.displayScale))
     }
 
     static func validatedHTTPSURL(from raw: String) -> URL? {

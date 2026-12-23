@@ -647,8 +647,11 @@ final class ClassroomTimerPillView: UIView {
     }
 }
 
-/// Interactive classroom presentation spotlight mask with circle/rectangle mode & pinch resize.
-final class SpotlightOverlayView: UIView {
+/// Interactive classroom presentation spotlight mask (Brief v1 §05 / B3).
+/// Normal state shows ONLY a single dark-glass exit capsule at top:
+/// tap exits, long-press / accessibility action opens advanced menu, Esc exits.
+/// Finger drag moves spotlight, pinch resizes, double-tap toggles circle/rectangle.
+final class SpotlightOverlayView: UIView, UIContextMenuInteractionDelegate {
     enum MaskShape: Int {
         case circle = 0
         case rectangle = 1
@@ -656,62 +659,169 @@ final class SpotlightOverlayView: UIView {
 
     private var centerPt = CGPoint(x: 400, y: 300)
     private var holeRadius: CGFloat = 140
+    private var maskAlpha: CGFloat = 0.72
+    private var softEdge: Bool = true
+    private var isPinned: Bool = false
+    private var followPencil: Bool = false
+    private var allowWritingThrough: Bool = true
+    var syncToExternalDisplay: Bool = false
     private var shape: MaskShape = .circle
-    private let shapeSeg = UISegmentedControl(items: ["圆形聚光灯", "矩形幕布"])
+    private let exitPill = UIButton(type: .system)
+    private let exitGlass = SFGlassMaterialView(interactive: true, shape: .capsule, fallbackColor: UIColor(white: 0.12, alpha: 0.92))
+    var onClose: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        shapeSeg.selectedSegmentIndex = 0
-        shapeSeg.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
-        shapeSeg.translatesAutoresizingMaskIntoConstraints = false
-        shapeSeg.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.shape = MaskShape(rawValue: self.shapeSeg.selectedSegmentIndex) ?? .circle
-            self.setNeedsDisplay()
-        }, for: .valueChanged)
-        addSubview(shapeSeg)
+        overrideUserInterfaceStyle = .dark
+
+        exitGlass.isUserInteractionEnabled = false
+        exitGlass.translatesAutoresizingMaskIntoConstraints = false
+
+        exitPill.translatesAutoresizingMaskIntoConstraints = false
+        exitPill.backgroundColor = .clear
+        var config = UIButton.Configuration.plain()
+        config.title = "退出聚光灯"
+        config.image = UIImage(systemName: "flashlight.on.fill")
+        config.imagePadding = 6
+        config.baseForegroundColor = .white
+        config.contentInsets = .init(top: 10, leading: 16, bottom: 10, trailing: 16)
+        exitPill.configuration = config
+        exitPill.accessibilityLabel = "退出聚光灯"
+        exitPill.accessibilityHint = "轻点退出，长按打开聚光灯高级选项"
+        exitPill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        exitPill.insertSubview(exitGlass, at: 0)
+        exitPill.addAction(UIAction { [weak self] _ in
+            self?.closeSpotlight()
+        }, for: .touchUpInside)
+        exitPill.addInteraction(UIContextMenuInteraction(delegate: self))
+        exitPill.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "切换圆形与矩形") { [weak self] _ in
+                self?.toggleShape(); return true
+            }
+        ]
+        addSubview(exitPill)
+
         NSLayoutConstraint.activate([
-            shapeSeg.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 18),
-            shapeSeg.centerXAnchor.constraint(equalTo: centerXAnchor)
+            exitGlass.topAnchor.constraint(equalTo: exitPill.topAnchor),
+            exitGlass.bottomAnchor.constraint(equalTo: exitPill.bottomAnchor),
+            exitGlass.leadingAnchor.constraint(equalTo: exitPill.leadingAnchor),
+            exitGlass.trailingAnchor.constraint(equalTo: exitPill.trailingAnchor),
+            exitPill.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
+            exitPill.centerXAnchor.constraint(equalTo: centerXAnchor)
         ])
 
-        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:))))
-        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:))))
-        let close = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
-        close.numberOfTapsRequired = 2
-        addGestureRecognizer(close)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        addGestureRecognizer(pan)
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addGestureRecognizer(pinch)
+
+        let dbl = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+        dbl.numberOfTapsRequired = 2
+        dbl.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        addGestureRecognizer(dbl)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    // Allow Apple Pencil touches to pass straight through to the Metal canvas when enabled.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01 else { return nil }
+        let exitLocal = convert(point, to: exitPill)
+        if exitPill.bounds.contains(exitLocal) {
+            return exitPill
+        }
+        if let touches = event?.allTouches, !touches.isEmpty, allowWritingThrough,
+           touches.allSatisfy({ $0.type == .pencil }) {
+            return nil
+        }
+        return self
+    }
+
+    func updatePencilLocation(_ pt: CGPoint) {
+        guard !isHidden, followPencil, !isPinned else { return }
+        centerPt = pt
+        setNeedsDisplay()
+    }
+
+    func closeSpotlight() {
+        isHidden = true
+        onClose?()
+    }
+
+    private func toggleShape() {
+        shape = shape == .circle ? .rectangle : .circle
+        setNeedsDisplay()
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        closeSpotlight()
+        return true
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        ctx.setFillColor(UIColor.black.withAlphaComponent(0.70).cgColor)
+        ctx.setFillColor(UIColor.black.withAlphaComponent(maskAlpha).cgColor)
         ctx.fill(rect)
+
+        if softEdge {
+            // Subtle multi-ring feather transition around aperture without expensive CoreImage filters.
+            for (expand, alphaScale) in [(CGFloat(18), CGFloat(0.28)), (CGFloat(10), CGFloat(0.55)), (CGFloat(4), CGFloat(0.80))] {
+                ctx.setBlendMode(.clear)
+                fillAperture(in: ctx, expand: expand)
+                ctx.setBlendMode(.normal)
+                ctx.setFillColor(UIColor.black.withAlphaComponent(maskAlpha * (1.0 - alphaScale)).cgColor)
+                fillAperture(in: ctx, expand: expand)
+            }
+        }
+
         ctx.setBlendMode(.clear)
+        fillAperture(in: ctx, expand: 0)
+        ctx.setBlendMode(.normal)
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.75).cgColor)
+        ctx.setLineWidth(1.5)
+        strokeAperture(in: ctx)
+    }
+
+    private func fillAperture(in ctx: CGContext, expand: CGFloat) {
         if shape == .circle {
-            let r = CGRect(x: centerPt.x - holeRadius, y: centerPt.y - holeRadius, width: holeRadius * 2, height: holeRadius * 2)
-            ctx.fillEllipse(in: r)
-            ctx.setBlendMode(.normal)
-            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.8).cgColor)
-            ctx.setLineWidth(2)
-            ctx.strokeEllipse(in: r)
+            let r = holeRadius + expand
+            ctx.fillEllipse(in: CGRect(x: centerPt.x - r, y: centerPt.y - r, width: r * 2, height: r * 2))
         } else {
-            let r = CGRect(x: centerPt.x - holeRadius * 1.45, y: centerPt.y - holeRadius * 0.72, width: holeRadius * 2.9, height: holeRadius * 1.44)
-            let path = UIBezierPath(roundedRect: r, cornerRadius: 12)
+            let rx = holeRadius * 1.45 + expand
+            let ry = holeRadius * 0.72 + expand
+            let path = UIBezierPath(roundedRect: CGRect(x: centerPt.x - rx, y: centerPt.y - ry, width: rx * 2, height: ry * 2), cornerRadius: 14)
             ctx.addPath(path.cgPath)
             ctx.fillPath()
-            ctx.setBlendMode(.normal)
-            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.8).cgColor)
-            ctx.setLineWidth(2)
+        }
+    }
+
+    private func strokeAperture(in ctx: CGContext) {
+        if shape == .circle {
+            let r = holeRadius
+            ctx.strokeEllipse(in: CGRect(x: centerPt.x - r, y: centerPt.y - r, width: r * 2, height: r * 2))
+        } else {
+            let rx = holeRadius * 1.45
+            let ry = holeRadius * 0.72
+            let path = UIBezierPath(roundedRect: CGRect(x: centerPt.x - rx, y: centerPt.y - ry, width: rx * 2, height: ry * 2), cornerRadius: 14)
             ctx.addPath(path.cgPath)
             ctx.strokePath()
         }
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
+        guard !isPinned else { return }
+        followPencil = false
         centerPt = gr.location(in: self)
         setNeedsDisplay()
     }
@@ -725,6 +835,46 @@ final class SpotlightOverlayView: UIView {
     }
 
     @objc private func handleDoubleTap() {
-        isHidden = true
+        toggleShape()
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return nil }
+            let shapeMenu = UIMenu(title: "形状", options: .displayInline, children: [
+                UIAction(title: "圆形聚光灯", state: self.shape == .circle ? .on : .off) { [weak self] _ in self?.shape = .circle; self?.setNeedsDisplay() },
+                UIAction(title: "矩形幕布", state: self.shape == .rectangle ? .on : .off) { [weak self] _ in self?.shape = .rectangle; self?.setNeedsDisplay() }
+            ])
+            let alphaMenu = UIMenu(title: "遮罩强度", options: .displayInline, children: [
+                UIAction(title: "柔和 55%", state: abs(self.maskAlpha - 0.55) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.55; self?.setNeedsDisplay() },
+                UIAction(title: "标准 72%", state: abs(self.maskAlpha - 0.72) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.72; self?.setNeedsDisplay() },
+                UIAction(title: "深邃 88%", state: abs(self.maskAlpha - 0.88) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.88; self?.setNeedsDisplay() }
+            ])
+            let sizeMenu = UIMenu(title: "聚光范围", options: .displayInline, children: [
+                UIAction(title: "小 (100pt)") { [weak self] _ in self?.holeRadius = 100; self?.setNeedsDisplay() },
+                UIAction(title: "中 (150pt)") { [weak self] _ in self?.holeRadius = 150; self?.setNeedsDisplay() },
+                UIAction(title: "大 (240pt)") { [weak self] _ in self?.holeRadius = 240; self?.setNeedsDisplay() }
+            ])
+            let behaviorMenu = UIMenu(title: "控制模式", options: .displayInline, children: [
+                UIAction(title: "柔边过渡", state: self.softEdge ? .on : .off) { [weak self] _ in self?.softEdge.toggle(); self?.setNeedsDisplay() },
+                UIAction(title: "固定位置", state: self.isPinned ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    self.isPinned.toggle()
+                    if self.isPinned { self.followPencil = false }
+                },
+                UIAction(title: "跟随笔尖", state: self.followPencil ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    self.followPencil.toggle()
+                    if self.followPencil { self.isPinned = false }
+                },
+                UIAction(title: "允许继续板书", state: self.allowWritingThrough ? .on : .off) { [weak self] _ in
+                    self?.allowWritingThrough.toggle()
+                },
+                UIAction(title: "同步外接投影（仅正式内容）", state: self.syncToExternalDisplay ? .on : .off) { [weak self] _ in
+                    self?.syncToExternalDisplay.toggle()
+                }
+            ])
+            return UIMenu(title: "聚光灯设置", children: [shapeMenu, alphaMenu, sizeMenu, behaviorMenu])
+        }
     }
 }

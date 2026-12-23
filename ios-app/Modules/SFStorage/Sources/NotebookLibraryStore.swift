@@ -4,17 +4,27 @@ import SFModel
 /// Persistent multi-notebook library catalog backed by JSON inside Documents/SampiFolioNotebooks.
 public final class NotebookLibraryStore {
     public let rootURL: URL
+    public let problemImagesRootURL: URL
     private let catalogURL: URL
     private let problemsURL: URL
 
-    public init(rootURL: URL? = nil) {
+    public init(rootURL: URL? = nil, problemImagesURL: URL? = nil) {
         if let r = rootURL {
             self.rootURL = r
         } else {
             let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
             self.rootURL = base.appendingPathComponent("SampiFolioNotebooks", isDirectory: true)
         }
+        if let customImages = problemImagesURL {
+            self.problemImagesRootURL = customImages
+        } else if let r = rootURL {
+            self.problemImagesRootURL = r.appendingPathComponent("SampiFolioProblems/images", isDirectory: true)
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            self.problemImagesRootURL = appSupport.appendingPathComponent("SampiFolioProblems/images", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: self.rootURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.problemImagesRootURL, withIntermediateDirectories: true)
         self.catalogURL = self.rootURL.appendingPathComponent("catalog.json")
         self.problemsURL = self.rootURL.appendingPathComponent("problems.json")
     }
@@ -106,23 +116,182 @@ public final class NotebookLibraryStore {
     }
 
     public func loadProblems(notebookId: String = "default-ipad-notebook") -> [SFProblemMeta] {
-        guard let url = problemURL(notebookId: notebookId), let data = try? Data(contentsOf: url),
-              let list = try? JSONDecoder().decode([SFProblemMeta].self, from: data) else {
+        guard let url = problemURL(notebookId: notebookId) else { return [] }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        } catch {
+            NSLog("NotebookLibraryStore: failed to read problems for %@: %@", notebookId, error.localizedDescription)
             return []
         }
-        return list
+
+        let decoded: [SFProblemMeta]
+        do {
+            decoded = try JSONDecoder().decode([SFProblemMeta].self, from: data)
+        } catch {
+            // Never overwrite existing file if decoding or migration fails.
+            NSLog("NotebookLibraryStore: failed to decode problems for %@ (preserving original file): %@", notebookId, error.localizedDescription)
+            return []
+        }
+
+        let needsMigration = decoded.contains { $0.schemaVersion < 2 }
+        var normalized = decoded.map { item -> SFProblemMeta in
+            var copy = item
+            if copy.notebookId.isEmpty || (copy.schemaVersion < 2 && notebookId != "default-ipad-notebook") {
+                copy.notebookId = notebookId
+            }
+            if copy.topic.isEmpty {
+                copy.topic = copy.knowledgeTag
+            }
+            if copy.tags.isEmpty && !copy.knowledgeTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                copy.tags = [copy.knowledgeTag]
+            }
+            copy.difficulty = max(1, min(5, copy.difficulty))
+            if !SFProblemMeta.validSourceStatuses.contains(copy.sourceStatus) {
+                copy.sourceStatus = "linked"
+            }
+            copy.schemaVersion = max(2, copy.schemaVersion)
+            return copy
+        }
+
+        if needsMigration {
+            let backupURL = URL(fileURLWithPath: url.path + ".v1.bak")
+            if !FileManager.default.fileExists(atPath: backupURL.path) {
+                do {
+                    try data.write(to: backupURL, options: [.atomic])
+                } catch {
+                    NSLog("NotebookLibraryStore: failed to create .v1.bak for %@ (skipping migration write): %@", notebookId, error.localizedDescription)
+                    return normalized
+                }
+            }
+            // Persist migrated v2 records idempotently only after backup exists.
+            _ = saveProblems(normalized, notebookId: notebookId)
+        }
+
+        // Ensure notebookId is consistently populated for cross-notebook queries.
+        for idx in normalized.indices where normalized[idx].notebookId.isEmpty {
+            normalized[idx].notebookId = notebookId
+        }
+        return normalized
+    }
+
+    /// Scans all known notebooks (catalog + any `problems-*.json` files on disk) for cross-notebook search.
+    public func loadAllProblems() -> [SFProblemMeta] {
+        var orderedNotebookIds: [String] = []
+        var seen: Set<String> = []
+
+        func appendNotebookId(_ id: String) {
+            guard WALNotebookStore.isSafeIdentifier(id), !seen.contains(id) else { return }
+            seen.insert(id)
+            orderedNotebookIds.append(id)
+        }
+
+        for nb in loadNotebooks() {
+            appendNotebookId(nb.id)
+        }
+        appendNotebookId("default-ipad-notebook")
+
+        if let files = try? FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
+            for file in files {
+                let name = file.lastPathComponent
+                if name.hasPrefix("problems-"), name.hasSuffix(".json") {
+                    let start = name.index(name.startIndex, offsetBy: "problems-".count)
+                    let end = name.index(name.endIndex, offsetBy: -".json".count)
+                    let nbId = String(name[start..<end])
+                    appendNotebookId(nbId)
+                }
+            }
+        }
+
+        var all: [SFProblemMeta] = []
+        for nbId in orderedNotebookIds {
+            let items = loadProblems(notebookId: nbId).map { item -> SFProblemMeta in
+                var copy = item
+                if copy.notebookId.isEmpty {
+                    copy.notebookId = nbId
+                }
+                return copy
+            }
+            all.append(contentsOf: items)
+        }
+        return all.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     @discardableResult
     public func saveProblems(_ list: [SFProblemMeta], notebookId: String = "default-ipad-notebook") -> Bool {
         guard let url = problemURL(notebookId: notebookId) else { return false }
+        let normalized = list.map { item -> SFProblemMeta in
+            var copy = item
+            if copy.notebookId.isEmpty {
+                copy.notebookId = notebookId
+            }
+            copy.difficulty = max(1, min(5, copy.difficulty))
+            copy.pageIndex = max(0, copy.pageIndex)
+            if !SFProblemMeta.validSourceStatuses.contains(copy.sourceStatus) {
+                copy.sourceStatus = "linked"
+            }
+            copy.schemaVersion = max(2, copy.schemaVersion)
+            return copy
+        }
         do {
-            let data = try JSONEncoder().encode(list)
+            let data = try JSONEncoder().encode(normalized)
             try data.write(to: url, options: [.atomic])
             return true
         } catch {
             NSLog("NotebookLibraryStore: failed to save problems for %@: %@", notebookId, error.localizedDescription)
             return false
         }
+    }
+
+    private static func isSafeImageFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty, fileName.utf8.count <= 140 else { return false }
+        guard !fileName.contains("/"), !fileName.contains("\\"), !fileName.contains("..") else { return false }
+        let allowedExtensions: Set<String> = ["png", "jpg", "jpeg"]
+        let ns = fileName as NSString
+        let ext = ns.pathExtension.lowercased()
+        let base = ext.isEmpty ? fileName : ns.deletingPathExtension
+        if !ext.isEmpty && !allowedExtensions.contains(ext) {
+            return false
+        }
+        return WALNotebookStore.isSafeIdentifier(base)
+    }
+
+    private func validatedProblemImageURL(fileName: String) -> URL? {
+        guard Self.isSafeImageFileName(fileName) else { return nil }
+        let root = problemImagesRootURL.standardizedFileURL
+        let candidate = root.appendingPathComponent(fileName).standardizedFileURL
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
+        return candidate
+    }
+
+    /// Saves a problem image under `Application Support/SampiFolioProblems/images/` and returns its safe fileName.
+    @discardableResult
+    public func saveProblemImage(_ data: Data, id: String) -> String? {
+        guard !data.isEmpty, WALNotebookStore.isSafeIdentifier(id) else { return nil }
+        let ext: String
+        if data.count >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+            ext = "jpg"
+        } else {
+            ext = "png"
+        }
+        let fileName = "\(id).\(ext)"
+        guard let url = validatedProblemImageURL(fileName: fileName) else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: problemImagesRootURL, withIntermediateDirectories: true)
+            try data.write(to: url, options: [.atomic])
+            return fileName
+        } catch {
+            NSLog("NotebookLibraryStore: failed to save problem image %@: %@", fileName, error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// Loads a previously saved problem image by safe fileName.
+    public func loadProblemImage(fileName: String) -> Data? {
+        guard let url = validatedProblemImageURL(fileName: fileName) else { return nil }
+        return try? Data(contentsOf: url)
     }
 }

@@ -101,16 +101,38 @@ public enum SFDesignTokens {
     public static let cornerCard: CGFloat = 19
     public static let cornerControl: CGFloat = 13
 
-    // Primary & harmonious muted teaching accents
-    // Keep primary fills dark enough for white text. Use the lighter tint for text on dark surfaces.
-    public static let primaryFill = UIColor(red: 0.015, green: 0.43, blue: 0.47, alpha: 1)
-    public static let accent = UIColor { traits in
+    // Global Brand Blue palette (Brief v1 §02, sRGB).
+    // Light #007AFF brandAccent; #0059C7/#80BEFF brandText; #005FCC primaryFill for >= 4.5:1 white text.
+    public static let brandAccent = UIColor { traits in
         if traits.userInterfaceStyle == .dark {
-            return UIColor(red: 0.38, green: 0.86, blue: 0.85, alpha: 1)
+            return traits.accessibilityContrast == .high
+                ? UIColor(red: 0xAE / 255.0, green: 0xD6 / 255.0, blue: 1.0, alpha: 1.0) // #AED6FF
+                : UIColor(red: 0x40 / 255.0, green: 0x9C / 255.0, blue: 1.0, alpha: 1.0) // #409CFF
         }
-        return traits.accessibilityContrast == .high ? UIColor(red: 0, green: 0.31, blue: 0.34, alpha: 1) : SFDesignTokens.primaryFill
+        return traits.accessibilityContrast == .high
+            ? UIColor(red: 0x00 / 255.0, green: 0x47 / 255.0, blue: 0x9E / 255.0, alpha: 1.0) // #00479E
+            : UIColor(red: 0x00 / 255.0, green: 0x7A / 255.0, blue: 1.0, alpha: 1.0) // #007AFF
     }
-    public static let switchTint = UIColor { $0.userInterfaceStyle == .dark ? .systemTeal : UIColor(red: 0.08, green: 0.62, blue: 0.65, alpha: 1) }
+    public static let brandText = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return traits.accessibilityContrast == .high
+                ? UIColor(red: 0xAE / 255.0, green: 0xD6 / 255.0, blue: 1.0, alpha: 1.0) // #AED6FF
+                : UIColor(red: 0x80 / 255.0, green: 0xBE / 255.0, blue: 1.0, alpha: 1.0) // #80BEFF
+        }
+        return traits.accessibilityContrast == .high
+            ? UIColor(red: 0x00 / 255.0, green: 0x47 / 255.0, blue: 0x9E / 255.0, alpha: 1.0) // #00479E
+            : UIColor(red: 0x00 / 255.0, green: 0x59 / 255.0, blue: 0xC7 / 255.0, alpha: 1.0) // #0059C7
+    }
+    public static let primaryFill = UIColor(red: 0x00 / 255.0, green: 0x5F / 255.0, blue: 0xCC / 255.0, alpha: 1.0) // #005FCC
+    public static let primaryFillPressed = UIColor(red: 0x00 / 255.0, green: 0x49 / 255.0, blue: 0x9E / 255.0, alpha: 1.0)
+    public static let selectionFill = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(red: 0x40 / 255.0, green: 0x9C / 255.0, blue: 1.0, alpha: 0.20)
+        }
+        return UIColor(red: 0x00 / 255.0, green: 0x7A / 255.0, blue: 1.0, alpha: 0.11)
+    }
+    public static let accent = brandAccent
+    public static let switchTint = brandAccent
     public static let workspace = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.105, green: 0.115, blue: 0.125, alpha: 1)
@@ -197,7 +219,7 @@ public enum SFDesignTokens {
     public static let accentViolet = UIColor.systemPurple
     public static let accentRose = UIColor.systemPink
 
-    public static let accentSoft = accent.withAlphaComponent(0.11)
+    public static let accentSoft = selectionFill
 
     /// Dynamic adaptive frosted surface (pure warm white in Light, deep slate in Dark).
     public static let surfaceLight = UIColor.secondarySystemBackground

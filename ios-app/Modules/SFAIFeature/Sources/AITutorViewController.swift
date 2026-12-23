@@ -96,10 +96,19 @@ public final class AITutorViewController: UIViewController {
         }, for: .valueChanged)
         markdownView.isHidden = true
         markdownView.onCopyLatex = { [weak self] _ in
-            self?.responseStatusLabel.text = "已复制公式 LaTeX。"
+            self?.setStatus("已复制公式 LaTeX。", isSuccess: true)
         }
         markdownView.onInsertFormula = { [weak self] latex in
-            self?.onInsertFormula?(latex)
+            guard let self = self else { return }
+            guard let handler = self.onInsertFormula else {
+                self.setStatus("当前视图暂不支持插入公式。")
+                return
+            }
+            handler(latex)
+            let msg = "已插入公式到画布（面板保持打开，可继续插入）。"
+            self.setStatus(msg, isSuccess: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            UIAccessibility.post(notification: .announcement, argument: msg)
         }
         katexPreviewView.isHidden = true
         katexPreviewView.onFallbackNeeded = { [weak self] in
@@ -110,7 +119,7 @@ public final class AITutorViewController: UIViewController {
                 self.applyResponseDisplayMode()
             }
         }
-        responseStatusLabel.text = "输入问题后开始解答。"
+        setStatus("输入问题后开始解答。")
         responseStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         responseStatusLabel.adjustsFontForContentSizeCategory = true
         responseStatusLabel.textColor = .secondaryLabel
@@ -154,42 +163,44 @@ public final class AITutorViewController: UIViewController {
             answerText = AssistantConversation.shared.latestAnswer
             responseView.text = answerText
             let turns = AssistantConversation.shared.messages.count / 2
-            responseStatusLabel.text = "已保留最近对话上下文（共 \(turns) 轮）。"
+            setStatus("已保留最近对话上下文（共 \(turns) 轮）。")
         }
 
         let sendBtn = makeBtn("开始解答", color: SFDesignTokens.primaryFill) { [weak self] in
             self?.sendPrompt()
         }
-        let stopBtn = makeBtn("停止", color: SFDesignTokens.subtleFill) { [weak self] in
+        let stopBtn = makeBtn("停止", color: SFDesignTokens.subtleFill, titleColor: .label) { [weak self] in
             guard let self = self else { return }
             self.streamTask?.cancel()
             self.requestID = UUID()
             self.isStreaming = false
-            self.responseStatusLabel.text = self.answerText.isEmpty ? "已停止解答。" : "已停止解答，可使用已生成的内容。"
+            self.setStatus(self.answerText.isEmpty ? "已停止解答。" : "已停止解答，可使用已生成的内容。")
             self.updateAnswerActions()
         }
-        stopBtn.setTitleColor(.label, for: .normal)
-        let copyBtn = makeBtn("复制", color: SFDesignTokens.subtleFill) { [weak self] in
+        let copyBtn = makeBtn("复制", color: SFDesignTokens.subtleFill, titleColor: .label) { [weak self] in
             guard let self = self else { return }
             let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             UIPasteboard.general.string = txt
-            self.responseStatusLabel.text = self.isStreaming ? "正在生成回答；已复制当前内容。" : "已复制回答。"
+            self.setStatus(self.isStreaming ? "正在生成回答；已复制当前内容。" : "已复制回答。", isSuccess: true)
         }
-        copyBtn.setTitleColor(.label, for: .normal)
-        let insertBtn = makeBtn("插入卡片", color: SFDesignTokens.subtleFill) { [weak self] in
+        let insertBtn = makeBtn("插入卡片", color: SFDesignTokens.subtleFill, titleColor: .label) { [weak self] in
             guard let self = self else { return }
             let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !txt.isEmpty else { return }
+            guard !txt.isEmpty, let handler = self.onInsertAnswerCard else { return }
             let bg = SFAIPromptSettingsStore.noteBackgroundARGB()
-            self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt, bgColorARGB: bg))
-            if !self.isEmbedded { self.dismiss(animated: true) }
+            handler(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt, bgColorARGB: bg))
+            let msg = "已插入回答卡片到画布（面板保持打开，可继续插入）。"
+            self.setStatus(msg, isSuccess: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            UIAccessibility.post(notification: .announcement, argument: msg)
         }
-        insertBtn.setTitleColor(.label, for: .normal)
         let promptSettingsBtn = UIButton(type: .system)
         promptSettingsBtn.setTitle("提示词与模板", for: .normal)
         promptSettingsBtn.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
         SFDesignTokens.styleActionButton(promptSettingsBtn)
+        promptSettingsBtn.tintColor = SFDesignTokens.brandText
+        promptSettingsBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
         promptSettingsBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         promptSettingsBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -211,7 +222,7 @@ public final class AITutorViewController: UIViewController {
             self.responseView.text = ""
             self.responseModeSeg.selectedSegmentIndex = 0
             self.applyResponseDisplayMode()
-            self.responseStatusLabel.text = "已开启新对话，上下文已清空。"
+            self.setStatus("已开启新对话，上下文已清空。")
             self.updateAnswerActions()
         }, for: .touchUpInside)
         let metaRow = UIStackView(arrangedSubviews: [promptSettingsBtn, UIView(), clearConvBtn])
@@ -232,7 +243,8 @@ public final class AITutorViewController: UIViewController {
         settingsButton.setTitle("服务设置", for: .normal)
         settingsButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
         SFDesignTokens.styleActionButton(settingsButton)
-        settingsButton.tintColor = SFDesignTokens.accent
+        settingsButton.tintColor = SFDesignTokens.brandText
+        settingsButton.setTitleColor(SFDesignTokens.brandText, for: .normal)
         settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         settingsButton.accessibilityValue = "已收起"
         settingsButton.addAction(UIAction { [weak settings, weak settingsButton] _ in
@@ -311,7 +323,7 @@ public final class AITutorViewController: UIViewController {
         updateAnswerActions()
         let rawURL = endpointField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let url = URL(string: rawURL), url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            responseStatusLabel.text = "API 地址无效，请在服务设置中检查地址。"
+            setStatus("API 地址无效，请在服务设置中检查地址。")
             return
         }
         let key = apiKeyField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -324,14 +336,14 @@ public final class AITutorViewController: UIViewController {
         }
 
         let model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !model.isEmpty else { responseStatusLabel.text = "请在服务设置中输入模型名称。"; return }
+        guard !model.isEmpty else { setStatus("请在服务设置中输入模型名称。"); return }
         UserDefaults.standard.set(model, forKey: "sf.ai.model")
         UserDefaults.standard.set(model, forKey: "sf.ai.model." + rawURL)
         let userText = promptField.text ?? ""
         var userContent: Any = userText
         if snapshotSwitch.isOn {
             guard let image = attachedSnapshot, let jpeg = image.jpegData(compressionQuality: 0.8) else {
-                responseStatusLabel.text = "无法处理画布截图，请重试或关闭截图后再发送。"
+                setStatus("无法处理画布截图，请重试或关闭截图后再发送。")
                 return
             }
             userContent = [["type": "text", "text": userText],
@@ -353,7 +365,7 @@ public final class AITutorViewController: UIViewController {
             "messages": messages
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
-            responseStatusLabel.text = "无法准备请求，请重试。"
+            setStatus("无法准备请求，请重试。")
             return
         }
         answerText = ""
@@ -361,7 +373,7 @@ public final class AITutorViewController: UIViewController {
         responseModeSeg.selectedSegmentIndex = 0
         applyResponseDisplayMode()
         isStreaming = true
-        responseStatusLabel.text = "正在生成回答…"
+        setStatus("正在生成回答…")
         updateAnswerActions()
 
         streamTask = Task { @MainActor [weak self] in
@@ -399,7 +411,7 @@ public final class AITutorViewController: UIViewController {
                         AssistantConversation.shared.onUpdated?()
                     }
                     let turns = AssistantConversation.shared.messages.count / 2
-                    self.responseStatusLabel.text = hasText ? "回答已完成（当前保留 \(turns) 轮上下文）。" : "未收到回答，请检查服务设置后重试。"
+                    self.setStatus(hasText ? "回答已完成（当前保留 \(turns) 轮上下文）。" : "未收到回答，请检查服务设置后重试。")
                     if hasText && self.responseModeSeg.selectedSegmentIndex == 0 {
                         self.responseModeSeg.selectedSegmentIndex = self.katexAvailable ? 2 : 1
                         self.applyResponseDisplayMode()
@@ -411,7 +423,7 @@ public final class AITutorViewController: UIViewController {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.requestID == id else { return }
                     self.isStreaming = false
-                    self.responseStatusLabel.text = "解答未完成：\(message)。请检查服务设置后重试。"
+                    self.setStatus("解答未完成：\(message)。请检查服务设置后重试。")
                     self.updateAnswerActions()
                 }
             }
@@ -427,12 +439,19 @@ public final class AITutorViewController: UIViewController {
             b.setTitle(title, for: .normal)
             b.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
             b.titleLabel?.adjustsFontForContentSizeCategory = true
-            b.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.11)
-            b.setTitleColor(SFDesignTokens.accent, for: .normal)
+            b.backgroundColor = SFDesignTokens.selectionFill
+            b.setTitleColor(SFDesignTokens.brandText, for: .normal)
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
+            b.clipsToBounds = true
             b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
+            if var cfg = b.configuration {
+                cfg.baseForegroundColor = SFDesignTokens.brandText
+                cfg.background.backgroundColor = SFDesignTokens.selectionFill
+                cfg.background.cornerRadius = SFDesignTokens.cornerControl
+                b.configuration = cfg
+            }
             b.addAction(UIAction { [weak self] _ in
                 self?.promptField.text = prompt
             }, for: .touchUpInside)
@@ -456,7 +475,7 @@ public final class AITutorViewController: UIViewController {
                 markdownView.isHidden = false
                 katexPreviewView.isHidden = true
                 markdownView.render(markdown: answerText)
-                responseStatusLabel.text = "未加载离线 KaTeX，已切换到原生分块排版。"
+                setStatus("未加载离线 KaTeX，已切换到原生分块排版。")
             }
         }
     }
@@ -473,12 +492,24 @@ public final class AITutorViewController: UIViewController {
         insertButton?.isEnabled = hasAnswer && onInsertAnswerCard != nil
     }
 
-    private func makeBtn(_ title: String, color: UIColor, action: @escaping () -> Void) -> UIButton {
+    private static let successStatusColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? .systemGreen
+            : UIColor(red: 0x17 / 255.0, green: 0x73 / 255.0, blue: 0x38 / 255.0, alpha: 1.0)
+    }
+
+    private func setStatus(_ text: String, isSuccess: Bool = false) {
+        responseStatusLabel.text = text
+        responseStatusLabel.textColor = isSuccess ? Self.successStatusColor : .secondaryLabel
+    }
+
+    private func makeBtn(_ title: String, color: UIColor, titleColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
         SFDesignTokens.styleActionButton(b)
         b.backgroundColor = color
-        b.setTitleColor(.white, for: .normal)
+        b.setTitleColor(titleColor, for: .normal)
+        b.setTitleColor(titleColor == .white ? UIColor.white.withAlphaComponent(0.75) : .tertiaryLabel, for: .disabled)
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

@@ -308,6 +308,7 @@ targets:
       - framework: ios-app/Frameworks/SampiFolioCore.xcframework
         embed: false
       - sdk: WebKit.framework
+      - sdk: PencilKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad

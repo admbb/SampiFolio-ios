@@ -27,6 +27,10 @@ public final class MovableToolDockView: UIView {
     private var redoBtn: UIButton?
     private var dividers: [UIView] = []
     private var geoButton: UIButton?
+    private let windowsBtn = UIButton(type: .system)
+    public var windowManagerMenuProvider: (() -> UIMenu)? {
+        didSet { refreshWindowManagerButton() }
+    }
     private let scroll = UIScrollView()
     private let glassView = SFGlassMaterialView(interactive: true, shape: .capsule)
     private weak var optionsBubble: ToolOptionsBubbleView?
@@ -294,6 +298,24 @@ public final class MovableToolDockView: UIView {
             self?.onAction?(.insert)
         }, for: .touchUpInside)
         stack.addArrangedSubview(insertBtn)
+
+        windowsBtn.setImage(UIImage(systemName: "rectangle.stack", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+        windowsBtn.tintColor = SFDesignTokens.brandAccent
+        windowsBtn.accessibilityLabel = "浮窗管理"
+        windowsBtn.showsMenuAsPrimaryAction = true
+        windowsBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        windowsBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        windowsBtn.isHidden = true
+        stack.addArrangedSubview(windowsBtn)
+    }
+
+    public func refreshWindowManagerButton(openCount: Int = 0) {
+        windowsBtn.isHidden = openCount <= 0
+        if let provider = windowManagerMenuProvider {
+            windowsBtn.menu = provider()
+        }
+        windowsBtn.accessibilityValue = "\(openCount) 个浮窗"
+        superview?.setNeedsLayout()
     }
 
     private func selectTool(_ tool: SFToolType) {

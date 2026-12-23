@@ -302,15 +302,54 @@ public struct SFTapeMask: Identifiable, Codable, Equatable {
     }
 }
 
+public enum SFProblemMastery: String, CaseIterable, Codable {
+    case notStarted = "not_started"
+    case learning = "learning"
+    case mastered = "mastered"
+
+    public var displayName: String {
+        switch self {
+        case .notStarted: return "未学习"
+        case .learning: return "学习中"
+        case .mastered: return "已掌握"
+        }
+    }
+
+    public var next: SFProblemMastery {
+        switch self {
+        case .notStarted: return .learning
+        case .learning: return .mastered
+        case .mastered: return .notStarted
+        }
+    }
+}
+
 public struct SFProblemMeta: Identifiable, Codable, Equatable {
     public let id: String
+    public var notebookId: String
     public var title: String
     public var knowledgeTag: String
+    public var topic: String
+    public var subject: String
+    public var tags: [String]
     public var difficulty: Int // 1..=5
+    public var isFavorite: Bool
     public var isMistake: Bool
+    public var mastery: SFProblemMastery
     public var stage: SFTeachingStage
     public var pageIndex: Int
+    public var sourcePageId: String?
+    public var sourceRect: CGRect?
+    public var imageFileName: String?
+    public var latex: String
     public var answerHint: String
+    public var answer: String
+    public var solution: String
+    public var sourceStatus: String // "linked", "pendingLink", "sourceRemoved"
+    public var updatedAt: Date
+    public var schemaVersion: Int
+
+    public static let validSourceStatuses: Set<String> = ["linked", "pendingLink", "sourceRemoved"]
 
     public init(
         id: String = UUID().uuidString,
@@ -320,16 +359,109 @@ public struct SFProblemMeta: Identifiable, Codable, Equatable {
         isMistake: Bool = false,
         stage: SFTeachingStage = .example,
         pageIndex: Int = 0,
-        answerHint: String = ""
+        answerHint: String = "",
+        notebookId: String = "default-ipad-notebook",
+        topic: String? = nil,
+        subject: String = "数学",
+        tags: [String] = [],
+        isFavorite: Bool = false,
+        mastery: SFProblemMastery = .notStarted,
+        sourcePageId: String? = nil,
+        sourceRect: CGRect? = nil,
+        imageFileName: String? = nil,
+        latex: String = "",
+        answer: String = "",
+        solution: String = "",
+        sourceStatus: String = "linked",
+        updatedAt: Date = Date(),
+        schemaVersion: Int = 2
     ) {
         self.id = id
+        self.notebookId = notebookId
         self.title = title
         self.knowledgeTag = knowledgeTag
+        self.topic = topic ?? knowledgeTag
+        self.subject = subject
+        self.tags = tags
         self.difficulty = max(1, min(5, difficulty))
+        self.isFavorite = isFavorite
         self.isMistake = isMistake
+        self.mastery = mastery
         self.stage = stage
-        self.pageIndex = pageIndex
+        self.pageIndex = max(0, pageIndex)
+        self.sourcePageId = sourcePageId
+        self.sourceRect = sourceRect
+        self.imageFileName = imageFileName
+        self.latex = latex
         self.answerHint = answerHint
+        self.answer = answer
+        self.solution = solution
+        self.sourceStatus = Self.validSourceStatuses.contains(sourceStatus) ? sourceStatus : "linked"
+        self.updatedAt = updatedAt
+        self.schemaVersion = schemaVersion
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, notebookId, title, knowledgeTag, topic, subject, tags
+        case difficulty, isFavorite, isMistake, mastery, stage, pageIndex
+        case sourcePageId, sourceRect, imageFileName, latex
+        case answerHint, answer, solution, sourceStatus, updatedAt, schemaVersion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? "未命名题目"
+        let decodedTag = try container.decodeIfPresent(String.self, forKey: .knowledgeTag)
+        let decodedTopic = try container.decodeIfPresent(String.self, forKey: .topic)
+        let resolvedTag = decodedTag ?? decodedTopic ?? "数学"
+        self.knowledgeTag = resolvedTag
+        self.topic = decodedTopic ?? resolvedTag
+        self.notebookId = (try? container.decodeIfPresent(String.self, forKey: .notebookId)) ?? "default-ipad-notebook"
+        self.subject = (try? container.decodeIfPresent(String.self, forKey: .subject)) ?? "数学"
+        if let decodedTags = try? container.decodeIfPresent([String].self, forKey: .tags) {
+            self.tags = decodedTags
+        } else if !resolvedTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.tags = [resolvedTag]
+        } else {
+            self.tags = []
+        }
+        let rawDifficulty = (try? container.decodeIfPresent(Int.self, forKey: .difficulty)) ?? 3
+        self.difficulty = max(1, min(5, rawDifficulty))
+        self.isFavorite = (try? container.decodeIfPresent(Bool.self, forKey: .isFavorite)) ?? false
+        self.isMistake = (try? container.decodeIfPresent(Bool.self, forKey: .isMistake)) ?? false
+        self.mastery = (try? container.decodeIfPresent(SFProblemMastery.self, forKey: .mastery)) ?? .notStarted
+        self.stage = (try? container.decodeIfPresent(SFTeachingStage.self, forKey: .stage)) ?? .example
+        let rawPageIndex = (try? container.decodeIfPresent(Int.self, forKey: .pageIndex)) ?? 0
+        self.pageIndex = max(0, rawPageIndex)
+        self.sourcePageId = try? container.decodeIfPresent(String.self, forKey: .sourcePageId)
+        self.sourceRect = try? container.decodeIfPresent(CGRect.self, forKey: .sourceRect)
+        self.imageFileName = try? container.decodeIfPresent(String.self, forKey: .imageFileName)
+        self.latex = (try? container.decodeIfPresent(String.self, forKey: .latex)) ?? ""
+        self.answerHint = (try? container.decodeIfPresent(String.self, forKey: .answerHint)) ?? ""
+        self.answer = (try? container.decodeIfPresent(String.self, forKey: .answer)) ?? ""
+        self.solution = (try? container.decodeIfPresent(String.self, forKey: .solution)) ?? ""
+        let rawStatus = (try? container.decodeIfPresent(String.self, forKey: .sourceStatus)) ?? "linked"
+        self.sourceStatus = Self.validSourceStatuses.contains(rawStatus) ? rawStatus : "linked"
+        self.updatedAt = (try? container.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? Date()
+        self.schemaVersion = (try? container.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
+    }
+
+    public var isSourceLinked: Bool {
+        sourceStatus == "linked"
+    }
+
+    /// Deduplicated display tags combining `tags` and legacy `knowledgeTag`/`topic`.
+    public var effectiveTags: [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for candidate in tags + [knowledgeTag, topic] {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
+            seen.insert(trimmed)
+            result.append(trimmed)
+        }
+        return result
     }
 }
 

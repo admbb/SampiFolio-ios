@@ -247,7 +247,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostRoomCodeLabel.font = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: .monospacedDigitSystemFont(ofSize: 32, weight: .bold))
         hostRoomCodeLabel.adjustsFontForContentSizeCategory = true
         hostRoomCodeLabel.textAlignment = .center
-        hostRoomCodeLabel.textColor = SFDesignTokens.accent
+        hostRoomCodeLabel.textColor = SFDesignTokens.brandText
         hostRoomCodeLabel.accessibilityLabel = "房间码"
 
         hostAddressLabel.text = "点击下方启动本机 TCP 8787 协作主机"
@@ -261,7 +261,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostMemberLabel.font = .preferredFont(forTextStyle: .subheadline)
         hostMemberLabel.adjustsFontForContentSizeCategory = true
         hostMemberLabel.textAlignment = .center
-        hostMemberLabel.textColor = SFDesignTokens.accentTeal
+        hostMemberLabel.textColor = SFDesignTokens.brandText
 
         let cardStack = UIStackView(arrangedSubviews: [qrBg, hostRoomCodeLabel, hostAddressLabel, hostMemberLabel])
         cardStack.axis = .vertical
@@ -386,7 +386,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                     b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                     b.accessibilityLabel = "解析并填入协作服务 \(s.name)"
                     SFDesignTokens.styleContentSurface(b)
+                    b.setTitleColor(SFDesignTokens.brandText, for: .normal)
                     SFDesignTokens.padButton(b, vertical: 10, horizontal: 12)
+                    b.configuration?.baseForegroundColor = SFDesignTokens.brandText
                     b.addAction(UIAction { [weak self] _ in
                         self?.resolveAndPopulate(service: s)
                     }, for: .touchUpInside)

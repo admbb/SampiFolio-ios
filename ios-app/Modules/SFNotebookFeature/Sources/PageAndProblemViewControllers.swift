@@ -4,28 +4,110 @@ import SFStorage
 import SFNetwork
 import SFUIKitDesign
 
-/// Multi-page management sheet: switch, add, duplicate, bookmark filter, optional PDF thumbnails, jump, and delete.
+/// Shared top glass segmented control for switching between Page Manager and Problem Bank.
+@MainActor
+private func makeSharedTopTabSwitcher(
+    selectedIndex: Int,
+    onSelect: @escaping (Int) -> Void
+) -> (container: UIView, segmented: UISegmentedControl) {
+    let glass = SFGlassMaterialView(
+        interactive: true,
+        shape: .rounded(14),
+        fallbackColor: .secondarySystemGroupedBackground
+    )
+    glass.translatesAutoresizingMaskIntoConstraints = false
+
+    let seg = UISegmentedControl(items: ["页面管理", "题库与错题"])
+    seg.selectedSegmentIndex = selectedIndex
+    seg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+    seg.setTitleTextAttributes([
+        .foregroundColor: SFDesignTokens.brandText,
+        .font: UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+    ], for: .selected)
+    seg.setTitleTextAttributes([
+        .foregroundColor: UIColor.label,
+        .font: UIFont.preferredFont(forTextStyle: .subheadline)
+    ], for: .normal)
+    seg.accessibilityLabel = "页面与题库切换"
+    seg.translatesAutoresizingMaskIntoConstraints = false
+    seg.addAction(UIAction { _ in
+        onSelect(seg.selectedSegmentIndex)
+    }, for: .valueChanged)
+
+    glass.contentView.addSubview(seg)
+    NSLayoutConstraint.activate([
+        seg.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 4),
+        seg.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -4),
+        seg.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 4),
+        seg.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -4),
+        glass.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    ])
+    return (glass, seg)
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        let descriptor = fontDescriptor.addingAttributes([
+            .traits: [UIFontDescriptor.TraitKey.weight: weight]
+        ])
+        return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}
+
+/// Multi-page management sheet: switch, add, duplicate, bookmark filter, optional PDF thumbnails, jump, delete,
+/// and shared top glass tab switcher to jump into Problem Bank without losing filter/search state.
 public final class PageManagerSheetViewController: UIViewController {
+    public var notebookId: String = "default-ipad-notebook"
     public var pageCount: Int = 1
     public var currentPageIndex: Int = 0
     public var bookmarkedPages: Set<Int> = []
     public var thumbnailProvider: ((Int, @escaping (UIImage?) -> Void) -> Void)?
+    public var showsTopSwitcher: Bool = true
 
     public var onSelectPage: ((Int) -> Void)?
     public var onAddPage: (() -> Void)?
     public var onDuplicatePage: ((Int) -> Void)?
     public var onDeletePage: ((Int) -> Void)?
     public var onToggleBookmark: ((Int) -> Void)?
+    public var onInsertProblem: ((SFProblemMeta) -> Void)?
+    public var onSwitchTab: ((Int) -> Void)?
 
     private var bookmarkFilterOnly = false
     private let listStack = UIStackView()
     private let filterSeg = UISegmentedControl(items: ["全部页面", "仅书签"])
     private var thumbBorderViews: [UIView] = []
+    private let pageContentContainer = UIView()
+    private var embeddedProblemBank: ProblemBankViewController?
+    private var topSwitcherSeg: UISegmentedControl?
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "页面管理（共 \(pageCount) 页）"
         SFDesignTokens.styleForm(view)
+
+        let outerStack = UIStackView()
+        outerStack.axis = .vertical
+        outerStack.spacing = 12
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(outerStack)
+
+        NSLayoutConstraint.activate([
+            outerStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            outerStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            outerStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            outerStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
+        ])
+
+        if showsTopSwitcher {
+            let switcher = makeSharedTopTabSwitcher(selectedIndex: 0) { [weak self] idx in
+                self?.handleTabSwitch(to: idx)
+            }
+            topSwitcherSeg = switcher.segmented
+            outerStack.addArrangedSubview(switcher.container)
+        }
+
+        pageContentContainer.translatesAutoresizingMaskIntoConstraints = false
+        outerStack.addArrangedSubview(pageContentContainer)
 
         let addBtn = UIButton(type: .system)
         addBtn.setTitle("新建空白页", for: .normal)
@@ -77,15 +159,15 @@ public final class PageManagerSheetViewController: UIViewController {
 
         let stack = UIStackView(arrangedSubviews: [topRow, filterSeg, scroll])
         stack.axis = .vertical
-        stack.spacing = 16
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        pageContentContainer.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: pageContentContainer.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: pageContentContainer.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: pageContentContainer.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: pageContentContainer.bottomAnchor),
             listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
@@ -93,6 +175,39 @@ public final class PageManagerSheetViewController: UIViewController {
             listStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
         reloadPages()
+    }
+
+    private func handleTabSwitch(to idx: Int) {
+        if let onSwitchTab = onSwitchTab {
+            if idx != 0 {
+                topSwitcherSeg?.selectedSegmentIndex = 0
+                onSwitchTab(idx)
+            }
+            return
+        }
+        guard let outerStack = pageContentContainer.superview as? UIStackView else { return }
+        if idx == 0 {
+            title = "页面管理（共 \(pageCount) 页）"
+            pageContentContainer.isHidden = false
+            embeddedProblemBank?.view.isHidden = true
+        } else {
+            title = "题库与错题本"
+            if embeddedProblemBank == nil {
+                let pb = ProblemBankViewController()
+                pb.showsTopSwitcher = false
+                pb.notebookId = notebookId
+                pb.currentPageIndex = currentPageIndex
+                pb.onJumpToPage = { [weak self] page in self?.onSelectPage?(page) }
+                pb.onInsertProblem = { [weak self] meta in self?.onInsertProblem?(meta) }
+                addChild(pb)
+                pb.view.translatesAutoresizingMaskIntoConstraints = false
+                outerStack.addArrangedSubview(pb.view)
+                pb.didMove(toParent: self)
+                embeddedProblemBank = pb
+            }
+            pageContentContainer.isHidden = true
+            embeddedProblemBank?.view.isHidden = false
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -122,7 +237,7 @@ public final class PageManagerSheetViewController: UIViewController {
             row.alignment = .center
             row.isLayoutMarginsRelativeArrangement = true
             row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 8)
-            row.backgroundColor = idx == currentPageIndex ? SFDesignTokens.accentSoft : SFDesignTokens.surfaceElevated
+            row.backgroundColor = idx == currentPageIndex ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
             row.layer.cornerRadius = SFDesignTokens.cornerCard
             row.layer.cornerCurve = .continuous
 
@@ -154,7 +269,7 @@ public final class PageManagerSheetViewController: UIViewController {
             selectBtn.titleLabel?.adjustsFontForContentSizeCategory = true
             selectBtn.titleLabel?.numberOfLines = 0
             selectBtn.contentHorizontalAlignment = .leading
-            selectBtn.setTitleColor(.label, for: .normal)
+            selectBtn.setTitleColor(idx == currentPageIndex ? SFDesignTokens.brandText : .label, for: .normal)
             selectBtn.backgroundColor = .clear
             SFDesignTokens.padButton(selectBtn, vertical: 14, horizontal: 2)
             selectBtn.addAction(UIAction { [weak self] _ in
@@ -238,249 +353,1719 @@ public final class PageManagerSheetViewController: UIViewController {
     }
 }
 
-/// Problem bank / teaching stage / mistake book manager aligned with Android `ProblemBankDialog`.
+/// Upgraded B8 Problem Bank: cross-notebook search, adaptive 2-col grid, distinct favorite (`bookmark`)
+/// vs difficulty (`难度 X/5 ★`), combo filters (stage/mastery/favorite/mistake/tags AND-OR/difficulty),
+/// explicit `插入当前页 ＋` button, and multi-select Student/Teacher Handout PDF builder.
 public final class ProblemBankViewController: UIViewController {
     public var notebookId: String = "default-ipad-notebook"
-    private let library = NotebookLibraryStore()
-    private var problems: [SFProblemMeta] = []
-    private var filterMistakeOnly = false
-    private var filterStage: SFTeachingStage? = nil
-    private let listStack = UIStackView()
     public var currentPageIndex: Int = 0
+    public var library: NotebookLibraryStore = NotebookLibraryStore()
+    public var showsTopSwitcher: Bool = true
+    public var notebookTitles: [String: String] = [:]
     public var onJumpToPage: ((Int) -> Void)?
+    public var onInsertProblem: ((SFProblemMeta) -> Void)?
+    public var onSwitchTab: ((Int) -> Void)?
+    public var maskedRegionsProvider: ((SFProblemMeta) -> [CGRect])?
+
+    private enum Scope: Int {
+        case currentNotebook = 0
+        case allNotebooks = 1
+    }
+
+    private enum TagMatchMode: Int {
+        case any = 0 // OR
+        case all = 1 // AND
+    }
+
+    private var scope: Scope = .currentNotebook
+    private var problems: [SFProblemMeta] = []
+    private var searchText: String = ""
+    private var filterMistakeOnly = false
+    private var filterFavoriteOnly = false
+    private var filterStage: SFTeachingStage? = nil
+    private var filterMastery: SFProblemMastery? = nil
+    private var filterDifficulty: Int? = nil
+    private var selectedTags: Set<String> = []
+    private var tagMatchMode: TagMatchMode = .any
+    private var showAdvancedFilters = false
+
+    private var isMultiSelectMode = false
+    private var selectedProblemIds: [String] = [] // Ordered for handout generation
+    private var lastGridColumns: Int = 0
+
+    private let contentContainer = UIView()
+    private var embeddedPageManager: PageManagerSheetViewController?
+    private var topSwitcherSeg: UISegmentedControl?
+
+    private let scopeSeg = UISegmentedControl(items: ["当前本", "全部笔记"])
+    private let searchField = UITextField()
+    private let filterToggleBtn = UIButton(type: .system)
+    private let multiSelectBtn = UIButton(type: .system)
+    private let stageStack = UIStackView()
+    private let advancedFilterPanel = UIView()
+    private let masterySeg = UISegmentedControl(items: ["全部", "未学习", "学习中", "已掌握"])
+    private let difficultySeg = UISegmentedControl(items: ["全部", "1★", "2★", "3★", "4★", "5★"])
+    private let tagMatchSeg = UISegmentedControl(items: ["任一标签 (OR)", "全部标签 (AND)"])
+    private let tagChipsStack = UIStackView()
+    private let scrollView = UIScrollView()
+    private let listStack = UIStackView()
+    private let batchBar = SFGlassMaterialView(interactive: true, shape: .rounded(18), fallbackColor: .secondarySystemGroupedBackground)
+    private let batchCountLabel = UILabel()
+    private var batchExportBtn: UIButton!
+    private var resultCountLabel = UILabel()
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "题库与错题本"
         SFDesignTokens.styleForm(view)
-        problems = library.loadProblems(notebookId: notebookId)
+        if notebookTitles.isEmpty {
+            for nb in library.loadNotebooks() {
+                notebookTitles[nb.id] = nb.title
+            }
+        }
+        reloadDataFromStore()
 
-        let filterSeg = UISegmentedControl(items: ["全部题目", "仅错题"])
-        filterSeg.selectedSegmentIndex = 0
-        filterSeg.addAction(UIAction { [weak self] _ in
-            self?.filterMistakeOnly = filterSeg.selectedSegmentIndex == 1
-            self?.reloadList()
+        let outerStack = UIStackView()
+        outerStack.axis = .vertical
+        outerStack.spacing = 10
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(outerStack)
+
+        NSLayoutConstraint.activate([
+            outerStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            outerStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            outerStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            outerStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        ])
+
+        if showsTopSwitcher {
+            let switcher = makeSharedTopTabSwitcher(selectedIndex: 1) { [weak self] idx in
+                self?.handleTabSwitch(to: idx)
+            }
+            topSwitcherSeg = switcher.segmented
+            outerStack.addArrangedSubview(switcher.container)
+        }
+
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        outerStack.addArrangedSubview(contentContainer)
+
+        setupContentUI()
+        rebuildStageChips()
+        rebuildTagChips()
+        reloadList()
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = scrollView.bounds.width
+        guard width > 40 else { return }
+        let cols = width >= 600 ? 2 : 1
+        if cols != lastGridColumns {
+            lastGridColumns = cols
+            reloadList()
+        }
+    }
+
+    private func handleTabSwitch(to idx: Int) {
+        if let onSwitchTab = onSwitchTab {
+            if idx != 1 {
+                topSwitcherSeg?.selectedSegmentIndex = 1
+                onSwitchTab(idx)
+            }
+            return
+        }
+        guard let outerStack = contentContainer.superview as? UIStackView else { return }
+        if idx == 1 {
+            title = "题库与错题本"
+            contentContainer.isHidden = false
+            embeddedPageManager?.view.isHidden = true
+        } else {
+            title = "页面管理"
+            if embeddedPageManager == nil {
+                let pm = PageManagerSheetViewController()
+                pm.showsTopSwitcher = false
+                pm.notebookId = notebookId
+                pm.pageCount = max(currentPageIndex + 1, 1)
+                pm.currentPageIndex = currentPageIndex
+                pm.onSelectPage = { [weak self] page in self?.onJumpToPage?(page) }
+                pm.onInsertProblem = { [weak self] meta in self?.onInsertProblem?(meta) }
+                addChild(pm)
+                pm.view.translatesAutoresizingMaskIntoConstraints = false
+                outerStack.addArrangedSubview(pm.view)
+                pm.didMove(toParent: self)
+                embeddedPageManager = pm
+            }
+            contentContainer.isHidden = true
+            embeddedPageManager?.view.isHidden = false
+        }
+    }
+
+    private func setupContentUI() {
+        // Scope toggle: current notebook vs all notebooks
+        scopeSeg.selectedSegmentIndex = 0
+        scopeSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        scopeSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+        scopeSeg.accessibilityLabel = "题库范围"
+        scopeSeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.scope = Scope(rawValue: self.scopeSeg.selectedSegmentIndex) ?? .currentNotebook
+            self.reloadDataFromStore()
+            self.rebuildTagChips()
+            self.reloadList()
         }, for: .valueChanged)
 
+        // Search field
+        searchField.placeholder = "搜索标题、知识点、标签、题干…"
+        searchField.accessibilityLabel = "搜索题目"
+        searchField.clearButtonMode = .whileEditing
+        searchField.returnKeyType = .search
+        SFDesignTokens.styleInput(searchField)
+        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        searchField.addAction(UIAction { [weak self] _ in
+            self?.searchText = self?.searchField.text ?? ""
+            self?.reloadList()
+        }, for: .editingChanged)
+        searchField.addAction(UIAction { [weak self] _ in
+            self?.searchField.resignFirstResponder()
+        }, for: .editingDidEndOnExit)
+
+        let addBtn = UIButton(type: .system)
+        var addCfg = UIButton.Configuration.filled()
+        addCfg.title = "录入当前页"
+        addCfg.image = UIImage(systemName: "plus")
+        addCfg.imagePadding = 6
+        addCfg.baseBackgroundColor = SFDesignTokens.primaryFill
+        addCfg.baseForegroundColor = .white
+        addCfg.cornerStyle = .medium
+        addCfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        addBtn.configuration = addCfg
+        addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        addBtn.addAction(UIAction { [weak self] _ in self?.presentAddProblemEditor() }, for: .touchUpInside)
+
+        filterToggleBtn.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        filterToggleBtn.setTitle("筛选", for: .normal)
+        filterToggleBtn.accessibilityLabel = "展开或收起高级筛选"
+        SFDesignTokens.styleActionButton(filterToggleBtn)
+        filterToggleBtn.backgroundColor = SFDesignTokens.surfaceElevated
+        filterToggleBtn.setTitleColor(.label, for: .normal)
+        filterToggleBtn.tintColor = SFDesignTokens.brandAccent
+        SFDesignTokens.padButton(filterToggleBtn, vertical: 8, horizontal: 12)
+        filterToggleBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        filterToggleBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.showAdvancedFilters.toggle()
+            self.advancedFilterPanel.isHidden = !self.showAdvancedFilters
+            self.updateFilterToggleAppearance()
+        }, for: .touchUpInside)
+
+        multiSelectBtn.setImage(UIImage(systemName: "checklist"), for: .normal)
+        multiSelectBtn.setTitle("批量选题", for: .normal)
+        multiSelectBtn.accessibilityLabel = "切换批量选题生成讲义模式"
+        SFDesignTokens.styleActionButton(multiSelectBtn)
+        multiSelectBtn.backgroundColor = SFDesignTokens.surfaceElevated
+        multiSelectBtn.setTitleColor(.label, for: .normal)
+        multiSelectBtn.tintColor = SFDesignTokens.brandAccent
+        SFDesignTokens.padButton(multiSelectBtn, vertical: 8, horizontal: 12)
+        multiSelectBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        multiSelectBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.isMultiSelectMode.toggle()
+            self.updateMultiSelectAppearance()
+            self.reloadList()
+        }, for: .touchUpInside)
+
+        let actionsRow = UIStackView(arrangedSubviews: [addBtn, filterToggleBtn, multiSelectBtn])
+        actionsRow.spacing = 8
+        actionsRow.alignment = .fill
+
+        // Quick horizontal chips row (stages + favorite + mistake)
         let stageScroll = UIScrollView()
         stageScroll.showsHorizontalScrollIndicator = false
-        let stageStack = UIStackView()
         stageStack.spacing = 6
         stageStack.alignment = .center
         stageStack.translatesAutoresizingMaskIntoConstraints = false
         stageScroll.addSubview(stageStack)
         stageScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-
-        let allBtn = makeStageChip("全部阶段", active: true) { [weak self] in
-            self?.filterStage = nil
-            self?.updateStageChips(in: stageStack, selectedTag: -1)
-            self?.reloadList()
-        }
-        allBtn.tag = -1
-        stageStack.addArrangedSubview(allBtn)
-        for (i, stage) in SFTeachingStage.allCases.enumerated() {
-            let chip = makeStageChip(stage.rawValue, active: false) { [weak self] in
-                self?.filterStage = stage
-                self?.updateStageChips(in: stageStack, selectedTag: i)
-                self?.reloadList()
-            }
-            chip.tag = i
-            stageStack.addArrangedSubview(chip)
-        }
-
-        let addBtn = UIButton(type: .system)
-        addBtn.setTitle("录入当前页为题目", for: .normal)
-        SFDesignTokens.styleActionButton(addBtn)
-        addBtn.backgroundColor = SFDesignTokens.primaryFill
-        addBtn.setTitleColor(.white, for: .normal)
-        addBtn.layer.cornerRadius = 10
-        addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        addBtn.addAction(UIAction { [weak self] _ in self?.promptAddProblem() }, for: .touchUpInside)
-
-        let scroll = UIScrollView()
-        listStack.axis = .vertical
-        listStack.spacing = 8
-        listStack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(listStack)
-
-        let outer = UIStackView(arrangedSubviews: [filterSeg, stageScroll, addBtn, scroll])
-        outer.axis = .vertical
-        outer.spacing = 10
-        outer.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(outer)
-
         NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            outer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            outer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            outer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             stageStack.topAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.topAnchor),
             stageStack.bottomAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.bottomAnchor),
             stageStack.leadingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.leadingAnchor),
             stageStack.trailingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.trailingAnchor),
-            stageStack.heightAnchor.constraint(equalTo: stageScroll.frameLayoutGuide.heightAnchor),
-            listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            listStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            listStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            stageStack.heightAnchor.constraint(equalTo: stageScroll.frameLayoutGuide.heightAnchor)
         ])
+
+        buildAdvancedFilterPanel()
+
+        resultCountLabel.font = .preferredFont(forTextStyle: .footnote)
+        resultCountLabel.adjustsFontForContentSizeCategory = true
+        resultCountLabel.textColor = .secondaryLabel
+
+        // Scrollable card grid
+        scrollView.keyboardDismissMode = .interactive
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        listStack.axis = .vertical
+        listStack.spacing = 10
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(listStack)
+
+        buildBatchBar()
+
+        let stack = UIStackView(arrangedSubviews: [
+            scopeSeg,
+            searchField,
+            actionsRow,
+            stageScroll,
+            advancedFilterPanel,
+            resultCountLabel,
+            scrollView,
+            batchBar
+        ])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+            listStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -8),
+            listStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            listStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+        ])
+    }
+
+    private func buildAdvancedFilterPanel() {
+        SFDesignTokens.styleContentSurface(advancedFilterPanel)
+        advancedFilterPanel.isHidden = true
+
+        masterySeg.selectedSegmentIndex = 0
+        masterySeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        masterySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+        masterySeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            switch self.masterySeg.selectedSegmentIndex {
+            case 1: self.filterMastery = .notStarted
+            case 2: self.filterMastery = .learning
+            case 3: self.filterMastery = .mastered
+            default: self.filterMastery = nil
+            }
+            self.updateFilterToggleAppearance()
+            self.reloadList()
+        }, for: .valueChanged)
+
+        difficultySeg.selectedSegmentIndex = 0
+        difficultySeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        difficultySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+        difficultySeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let idx = self.difficultySeg.selectedSegmentIndex
+            self.filterDifficulty = idx == 0 ? nil : idx
+            self.updateFilterToggleAppearance()
+            self.reloadList()
+        }, for: .valueChanged)
+
+        tagMatchSeg.selectedSegmentIndex = 0
+        tagMatchSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        tagMatchSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+        tagMatchSeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.tagMatchMode = TagMatchMode(rawValue: self.tagMatchSeg.selectedSegmentIndex) ?? .any
+            self.reloadList()
+        }, for: .valueChanged)
+
+        let tagScroll = UIScrollView()
+        tagScroll.showsHorizontalScrollIndicator = false
+        tagChipsStack.spacing = 6
+        tagChipsStack.alignment = .center
+        tagChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        tagScroll.addSubview(tagChipsStack)
+        tagScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        NSLayoutConstraint.activate([
+            tagChipsStack.topAnchor.constraint(equalTo: tagScroll.contentLayoutGuide.topAnchor),
+            tagChipsStack.bottomAnchor.constraint(equalTo: tagScroll.contentLayoutGuide.bottomAnchor),
+            tagChipsStack.leadingAnchor.constraint(equalTo: tagScroll.contentLayoutGuide.leadingAnchor),
+            tagChipsStack.trailingAnchor.constraint(equalTo: tagScroll.contentLayoutGuide.trailingAnchor),
+            tagChipsStack.heightAnchor.constraint(equalTo: tagScroll.frameLayoutGuide.heightAnchor)
+        ])
+
+        let resetBtn = UIButton(type: .system)
+        resetBtn.setTitle("重置筛选", for: .normal)
+        resetBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+        resetBtn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+        resetBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+        resetBtn.addAction(UIAction { [weak self] _ in self?.resetAllFilters() }, for: .touchUpInside)
+
+        let tagHeader = UIStackView(arrangedSubviews: [
+            SFGlassComponents.label("多标签筛选", .footnote, weight: .semibold, color: .secondaryLabel),
+            UIView(),
+            resetBtn
+        ])
+        tagHeader.alignment = .center
+
+        let panelStack = UIStackView(arrangedSubviews: [
+            labeledRow("掌握度", masterySeg),
+            labeledRow("难度", difficultySeg),
+            tagHeader,
+            tagMatchSeg,
+            tagScroll
+        ])
+        panelStack.axis = .vertical
+        panelStack.spacing = 8
+        panelStack.isLayoutMarginsRelativeArrangement = true
+        panelStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        panelStack.translatesAutoresizingMaskIntoConstraints = false
+        advancedFilterPanel.addSubview(panelStack)
+        NSLayoutConstraint.activate([
+            panelStack.topAnchor.constraint(equalTo: advancedFilterPanel.topAnchor),
+            panelStack.bottomAnchor.constraint(equalTo: advancedFilterPanel.bottomAnchor),
+            panelStack.leadingAnchor.constraint(equalTo: advancedFilterPanel.leadingAnchor),
+            panelStack.trailingAnchor.constraint(equalTo: advancedFilterPanel.trailingAnchor)
+        ])
+    }
+
+    private func labeledRow(_ title: String, _ control: UIView) -> UIStackView {
+        let lbl = UILabel()
+        lbl.text = title
+        lbl.font = .preferredFont(forTextStyle: .footnote).withWeight(.semibold)
+        lbl.textColor = .secondaryLabel
+        lbl.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        let row = UIStackView(arrangedSubviews: [lbl, control])
+        row.spacing = 8
+        row.alignment = .center
+        return row
+    }
+
+    private func buildBatchBar() {
+        batchBar.isHidden = true
+        batchCountLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        batchCountLabel.textColor = .label
+
+        let clearBtn = UIButton(type: .system)
+        clearBtn.setTitle("清空", for: .normal)
+        clearBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+        clearBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        clearBtn.addAction(UIAction { [weak self] _ in
+            self?.selectedProblemIds.removeAll()
+            self?.updateBatchBar()
+            self?.reloadList()
+        }, for: .touchUpInside)
+
+        let exportBtn = UIButton(type: .system)
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = "生成讲义 PDF"
+        cfg.image = UIImage(systemName: "doc.richtext")
+        cfg.imagePadding = 6
+        cfg.baseBackgroundColor = SFDesignTokens.primaryFill
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .medium
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        exportBtn.configuration = cfg
+        exportBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        exportBtn.addAction(UIAction { [weak self] _ in self?.presentHandoutPreview() }, for: .touchUpInside)
+        batchExportBtn = exportBtn
+
+        let row = UIStackView(arrangedSubviews: [batchCountLabel, UIView(), clearBtn, exportBtn])
+        row.spacing = 10
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        batchBar.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: batchBar.contentView.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: batchBar.contentView.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: batchBar.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: batchBar.contentView.trailingAnchor, constant: -10)
+        ])
+    }
+
+    private func reloadDataFromStore() {
+        switch scope {
+        case .currentNotebook:
+            problems = library.loadProblems(notebookId: notebookId)
+        case .allNotebooks:
+            problems = library.loadAllProblems()
+        }
+        // Keep notebook titles fresh when switching scopes
+        for nb in library.loadNotebooks() {
+            notebookTitles[nb.id] = nb.title
+        }
+    }
+
+    private func activeAdvancedFilterCount() -> Int {
+        var count = 0
+        if filterMastery != nil { count += 1 }
+        if filterDifficulty != nil { count += 1 }
+        if !selectedTags.isEmpty { count += 1 }
+        return count
+    }
+
+    private func updateFilterToggleAppearance() {
+        let count = activeAdvancedFilterCount()
+        let title = count > 0 ? "筛选(\(count))" : "筛选"
+        filterToggleBtn.setTitle(title, for: .normal)
+        let active = showAdvancedFilters || count > 0
+        filterToggleBtn.backgroundColor = active ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
+        filterToggleBtn.setTitleColor(active ? SFDesignTokens.brandText : .label, for: .normal)
+    }
+
+    private func updateMultiSelectAppearance() {
+        multiSelectBtn.setTitle(isMultiSelectMode ? "完成选题" : "批量选题", for: .normal)
+        multiSelectBtn.backgroundColor = isMultiSelectMode ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
+        multiSelectBtn.setTitleColor(isMultiSelectMode ? SFDesignTokens.brandText : .label, for: .normal)
+        updateBatchBar()
+    }
+
+    private func updateBatchBar() {
+        let visible = isMultiSelectMode
+        batchBar.isHidden = !visible
+        batchCountLabel.text = "已选 \(selectedProblemIds.count) 题"
+        batchExportBtn.isEnabled = !selectedProblemIds.isEmpty
+    }
+
+    private func resetAllFilters() {
+        filterStage = nil
+        filterMastery = nil
+        filterDifficulty = nil
+        filterFavoriteOnly = false
+        filterMistakeOnly = false
+        selectedTags.removeAll()
+        searchText = ""
+        searchField.text = ""
+        masterySeg.selectedSegmentIndex = 0
+        difficultySeg.selectedSegmentIndex = 0
+        tagMatchMode = .any
+        tagMatchSeg.selectedSegmentIndex = 0
+        rebuildStageChips()
+        rebuildTagChips()
+        updateFilterToggleAppearance()
         reloadList()
     }
 
-    private func makeStageChip(_ title: String, active: Bool, action: @escaping () -> Void) -> UIButton {
+    private func rebuildStageChips() {
+        stageStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        let favChip = makeChip(
+            "仅收藏",
+            symbol: filterFavoriteOnly ? "bookmark.fill" : "bookmark",
+            active: filterFavoriteOnly
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.filterFavoriteOnly.toggle()
+            self.rebuildStageChips()
+            self.reloadList()
+        }
+        favChip.accessibilityLabel = "仅显示已收藏题目"
+        stageStack.addArrangedSubview(favChip)
+
+        let mistakeChip = makeChip(
+            "仅错题",
+            symbol: "exclamationmark.triangle",
+            active: filterMistakeOnly,
+            activeFill: UIColor.systemRed.withAlphaComponent(0.14),
+            activeTint: .systemRed
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.filterMistakeOnly.toggle()
+            self.rebuildStageChips()
+            self.reloadList()
+        }
+        stageStack.addArrangedSubview(mistakeChip)
+
+        let allBtn = makeChip("全部阶段", active: filterStage == nil) { [weak self] in
+            guard let self = self else { return }
+            self.filterStage = nil
+            self.rebuildStageChips()
+            self.reloadList()
+        }
+        stageStack.addArrangedSubview(allBtn)
+
+        for stage in SFTeachingStage.allCases {
+            let chip = makeChip(stage.rawValue, active: filterStage == stage) { [weak self] in
+                guard let self = self else { return }
+                self.filterStage = (self.filterStage == stage) ? nil : stage
+                self.rebuildStageChips()
+                self.reloadList()
+            }
+            stageStack.addArrangedSubview(chip)
+        }
+    }
+
+    private func rebuildTagChips() {
+        tagChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var tagSet: Set<String> = []
+        for p in problems {
+            for t in p.effectiveTags {
+                tagSet.insert(t)
+            }
+        }
+        let sortedTags = tagSet.sorted()
+        if sortedTags.isEmpty {
+            let hint = UILabel()
+            hint.text = "暂无标签（可在编辑题目时添加）"
+            hint.font = .preferredFont(forTextStyle: .caption1)
+            hint.textColor = .secondaryLabel
+            tagChipsStack.addArrangedSubview(hint)
+            return
+        }
+        for tag in sortedTags {
+            let active = selectedTags.contains(tag)
+            let chip = makeChip("#\(tag)", symbol: "tag", active: active) { [weak self] in
+                guard let self = self else { return }
+                if self.selectedTags.contains(tag) {
+                    self.selectedTags.remove(tag)
+                } else {
+                    self.selectedTags.insert(tag)
+                }
+                self.rebuildTagChips()
+                self.updateFilterToggleAppearance()
+                self.reloadList()
+            }
+            tagChipsStack.addArrangedSubview(chip)
+        }
+    }
+
+    private func makeChip(
+        _ title: String,
+        symbol: String? = nil,
+        active: Bool,
+        activeFill: UIColor = SFDesignTokens.selectionFill,
+        activeTint: UIColor = SFDesignTokens.brandText,
+        action: @escaping () -> Void
+    ) -> UIButton {
         let b = UIButton(type: .system)
-        b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        b.titleLabel?.adjustsFontForContentSizeCategory = true
+        var cfg = UIButton.Configuration.plain()
+        cfg.title = title
+        if let symbol = symbol {
+            cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(scale: .small))
+            cfg.imagePadding = 4
+        }
+        cfg.baseForegroundColor = active ? activeTint : .label
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .preferredFont(forTextStyle: .subheadline).withWeight(active ? .semibold : .regular)
+            return out
+        }
+        b.configuration = cfg
+        b.backgroundColor = active ? activeFill : SFDesignTokens.surfaceElevated
         b.layer.cornerRadius = 15
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        SFDesignTokens.padButton(b, vertical: 8, horizontal: 12)
-        b.backgroundColor = active ? SFDesignTokens.primaryFill : .secondarySystemGroupedBackground
-        b.setTitleColor(active ? .white : .label, for: .normal)
+        b.layer.cornerCurve = .continuous
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        b.setContentHuggingPriority(.required, for: .horizontal)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }
 
-    private func updateStageChips(in stack: UIStackView, selectedTag: Int) {
-        for case let b as UIButton in stack.arrangedSubviews {
-            let active = b.tag == selectedTag
-            b.backgroundColor = active ? SFDesignTokens.primaryFill : .secondarySystemGroupedBackground
-            b.setTitleColor(active ? .white : .label, for: .normal)
+    private func filteredProblems() -> [SFProblemMeta] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return problems.filter { item in
+            if filterMistakeOnly && !item.isMistake { return false }
+            if filterFavoriteOnly && !item.isFavorite { return false }
+            if let stage = filterStage, item.stage != stage { return false }
+            if let mastery = filterMastery, item.mastery != mastery { return false }
+            if let diff = filterDifficulty, item.difficulty != diff { return false }
+            if !selectedTags.isEmpty {
+                let itemTags = Set(item.effectiveTags)
+                switch tagMatchMode {
+                case .any:
+                    if itemTags.isDisjoint(with: selectedTags) { return false }
+                case .all:
+                    if !selectedTags.isSubset(of: itemTags) { return false }
+                }
+            }
+            if !query.isEmpty {
+                let haystack = ([item.title, item.subject, item.topic, item.knowledgeTag, item.latex, item.answerHint] + item.tags)
+                    .joined(separator: " ")
+                    .lowercased()
+                if !haystack.contains(query) { return false }
+            }
+            return true
         }
     }
 
     private func reloadList() {
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        var items = filterMistakeOnly ? problems.filter(\.isMistake) : problems
-        if let stage = filterStage {
-            items = items.filter { $0.stage == stage }
-        }
+        let items = filteredProblems()
+        let scopeName = (scope == .currentNotebook) ? "当前本" : "全部笔记"
+        resultCountLabel.text = "\(scopeName) · 共匹配 \(items.count) / \(problems.count) 题"
+
         if items.isEmpty {
-            let empty = UILabel()
-            empty.text = "暂无匹配题目，点击上方按钮将当前页归档到题库。"
-            empty.textColor = .secondaryLabel
-            empty.numberOfLines = 0
-            listStack.addArrangedSubview(empty)
+            let emptyCard = UIStackView()
+            emptyCard.axis = .vertical
+            emptyCard.spacing = 6
+            emptyCard.isLayoutMarginsRelativeArrangement = true
+            emptyCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 24, leading: 20, bottom: 24, trailing: 20)
+            SFDesignTokens.styleContentSurface(emptyCard)
+            let emptyTitle = UILabel()
+            emptyTitle.text = problems.isEmpty ? "暂无归档题目" : "暂无匹配题目"
+            emptyTitle.font = .preferredFont(forTextStyle: .headline)
+            emptyTitle.textAlignment = .center
+            let emptyHint = UILabel()
+            emptyHint.text = problems.isEmpty
+                ? "点击上方「录入当前页」将页面题目归档至题库。"
+                : "可尝试调整筛选条件或清空搜索关键词。"
+            emptyHint.font = .preferredFont(forTextStyle: .footnote)
+            emptyHint.textColor = .secondaryLabel
+            emptyHint.textAlignment = .center
+            emptyHint.numberOfLines = 0
+            emptyCard.addArrangedSubview(emptyTitle)
+            emptyCard.addArrangedSubview(emptyHint)
+            listStack.addArrangedSubview(emptyCard)
+            updateBatchBar()
             return
         }
-        for item in items {
-            let row = UIStackView()
-            row.spacing = 6
-            row.alignment = .center
-            row.isLayoutMarginsRelativeArrangement = true
-            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 6)
-            SFDesignTokens.styleContentSurface(row)
 
-            let card = UIButton(type: .system)
-            let stars = String(repeating: "★", count: item.difficulty)
-            let flag = item.isMistake ? " [错题]" : ""
-            let hintSuffix = item.answerHint.isEmpty ? "" : "\n提示：\(item.answerHint)"
-            card.setTitle("\(item.title)\(flag)\n\(item.stage.rawValue) · \(item.knowledgeTag) · \(stars) · 第\(item.pageIndex + 1)页\(hintSuffix)", for: .normal)
-            card.titleLabel?.numberOfLines = 0
-            card.titleLabel?.font = .preferredFont(forTextStyle: .body)
-            card.titleLabel?.adjustsFontForContentSizeCategory = true
-            card.contentHorizontalAlignment = .leading
-            card.setTitleColor(.label, for: .normal)
-            SFDesignTokens.padButton(card, vertical: 10, horizontal: 2)
-            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            card.addAction(UIAction { [weak self] _ in
-                self?.onJumpToPage?(item.pageIndex)
-                self?.dismiss(animated: true)
-            }, for: .touchUpInside)
-
-            let menuButton = UIButton(type: .system)
-            menuButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-            menuButton.accessibilityLabel = "\(item.title)，更多操作"
-            menuButton.showsMenuAsPrimaryAction = true
-            menuButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            menuButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            menuButton.menu = UIMenu(children: [
-                UIAction(title: item.isMistake ? "移出错题本" : "标为错题", image: UIImage(systemName: "exclamationmark.triangle")) { [weak self] _ in
-                    guard let self = self, let idx = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
-                    self.problems[idx].isMistake.toggle()
-                    self.library.saveProblems(self.problems, notebookId: self.notebookId)
-                    self.reloadList()
-                },
-                UIAction(title: "编辑", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editProblem(item) },
-                UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteProblem(item) }
-            ])
-
-            row.addArrangedSubview(card)
-            row.addArrangedSubview(menuButton)
-            listStack.addArrangedSubview(row)
+        let cols = (lastGridColumns > 0) ? lastGridColumns : ((view.bounds.width >= 632) ? 2 : 1)
+        var i = 0
+        while i < items.count {
+            if cols == 2 {
+                let pair = UIStackView()
+                pair.axis = .horizontal
+                pair.spacing = 12
+                pair.distribution = .fillEqually
+                pair.alignment = .fill
+                pair.addArrangedSubview(makeProblemCard(items[i]))
+                if i + 1 < items.count {
+                    pair.addArrangedSubview(makeProblemCard(items[i + 1]))
+                } else {
+                    let spacer = UIView()
+                    spacer.isUserInteractionEnabled = false
+                    pair.addArrangedSubview(spacer)
+                }
+                listStack.addArrangedSubview(pair)
+                i += 2
+            } else {
+                listStack.addArrangedSubview(makeProblemCard(items[i]))
+                i += 1
+            }
         }
+        updateBatchBar()
     }
 
-    private func promptAddProblem() {
-        let alert = SFGlassDialog(title: "录入题目", message: "关联第 \(currentPageIndex + 1) 页", preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "题目标题（如：含参单调性讨论）" }
-        alert.addTextField { $0.placeholder = "知识点（如：导数 / 解析几何）" }
-        alert.addTextField { $0.placeholder = "难度 1–5（默认 3）"; $0.keyboardType = .numberPad }
-        alert.addTextField { $0.placeholder = "答案提示 / 易错要点（可选）" }
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "保存为普通题", style: .default) { [weak self, weak alert] _ in
-            guard let alert else { return }
-            let diff = Int(alert.textFields?[2].text ?? "") ?? 3
-            let hint = alert.textFields?[3].text ?? ""
-            self?.saveProblem(title: alert.textFields?[0].text ?? "未命名题目", tag: alert.textFields?[1].text ?? "数学", difficulty: diff, answerHint: hint, mistake: false)
-        })
-        alert.addAction(SFDialogAction(title: "标记为错题", style: .destructive) { [weak self, weak alert] _ in
-            guard let alert else { return }
-            let diff = Int(alert.textFields?[2].text ?? "") ?? 3
-            let hint = alert.textFields?[3].text ?? ""
-            self?.saveProblem(title: alert.textFields?[0].text ?? "未命名错题", tag: alert.textFields?[1].text ?? "易错", difficulty: diff, answerHint: hint, mistake: true)
-        })
-        present(alert, animated: true)
+    private func makeProblemCard(_ item: SFProblemMeta) -> UIView {
+        let selectedIdx = selectedProblemIds.firstIndex(of: item.id)
+        let isSelected = (selectedIdx != nil)
+
+        let card = UIView()
+        card.backgroundColor = isSelected ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
+        card.layer.cornerRadius = SFDesignTokens.cornerCard
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = isSelected ? 1.5 : 0
+        card.layer.borderColor = isSelected ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor : nil
+
+        let inner = UIStackView()
+        inner.axis = .vertical
+        inner.spacing = 8
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8)
+        ])
+
+        // Header row: optional selection order badge + title + favorite bookmark + more menu
+        let header = UIStackView()
+        header.spacing = 6
+        header.alignment = .center
+
+        if isMultiSelectMode {
+            let orderBadge = UILabel()
+            orderBadge.text = selectedIdx.map { "\($0 + 1)" } ?? "+"
+            orderBadge.font = .preferredFont(forTextStyle: .caption1).withWeight(.bold)
+            orderBadge.textAlignment = .center
+            orderBadge.textColor = isSelected ? .white : SFDesignTokens.brandText
+            orderBadge.backgroundColor = isSelected ? SFDesignTokens.primaryFill : SFDesignTokens.selectionFill
+            orderBadge.layer.cornerRadius = 13
+            orderBadge.layer.masksToBounds = true
+            orderBadge.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                orderBadge.widthAnchor.constraint(equalToConstant: 26),
+                orderBadge.heightAnchor.constraint(equalToConstant: 26)
+            ])
+            orderBadge.accessibilityLabel = isSelected ? "已选中，第 \((selectedIdx ?? 0) + 1) 题" : "未选中"
+            header.addArrangedSubview(orderBadge)
+        }
+
+        let titleLabel = UILabel()
+        titleLabel.text = item.title
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 2
+        titleLabel.textColor = .label
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.addArrangedSubview(titleLabel)
+
+        // Favorite uses bookmark icon (distinct from difficulty star indicator!)
+        let favBtn = UIButton(type: .system)
+        favBtn.setImage(UIImage(systemName: item.isFavorite ? "bookmark.fill" : "bookmark"), for: .normal)
+        favBtn.tintColor = item.isFavorite ? SFDesignTokens.brandAccent : .secondaryLabel
+        favBtn.accessibilityLabel = item.isFavorite ? "取消收藏" : "收藏"
+        favBtn.accessibilityHint = item.title
+        favBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        favBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        favBtn.addAction(UIAction { [weak self] _ in
+            self?.mutateProblem(id: item.id, inNotebook: item.notebookId) { $0.isFavorite.toggle() }
+        }, for: .touchUpInside)
+        header.addArrangedSubview(favBtn)
+
+        let menuBtn = UIButton(type: .system)
+        menuBtn.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+        menuBtn.tintColor = .secondaryLabel
+        menuBtn.accessibilityLabel = "\(item.title)，更多操作"
+        menuBtn.showsMenuAsPrimaryAction = true
+        menuBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        menuBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        menuBtn.menu = makeCardMenu(for: item)
+        header.addArrangedSubview(menuBtn)
+
+        inner.addArrangedSubview(header)
+
+        // Badges row: stage · mastery · mistake · notebook (if allNotebooks) · tags
+        let badgeRow = UIStackView()
+        badgeRow.spacing = 6
+        badgeRow.alignment = .center
+        badgeRow.addArrangedSubview(makeBadge(item.stage.rawValue, fill: SFDesignTokens.selectionFill, text: SFDesignTokens.brandText))
+
+        let masteryBtn = UIButton(type: .system)
+        let masteryColor: UIColor
+        let masteryBg: UIColor
+        switch item.mastery {
+        case .notStarted:
+            masteryColor = .secondaryLabel
+            masteryBg = SFDesignTokens.subtleFill
+        case .learning:
+            masteryColor = .systemOrange
+            masteryBg = UIColor.systemOrange.withAlphaComponent(0.14)
+        case .mastered:
+            masteryColor = .systemGreen
+            masteryBg = UIColor.systemGreen.withAlphaComponent(0.14)
+        }
+        masteryBtn.setTitle(item.mastery.displayName, for: .normal)
+        masteryBtn.titleLabel?.font = .preferredFont(forTextStyle: .caption2).withWeight(.semibold)
+        masteryBtn.setTitleColor(masteryColor, for: .normal)
+        masteryBtn.backgroundColor = masteryBg
+        masteryBtn.layer.cornerRadius = 6
+        masteryBtn.layer.cornerCurve = .continuous
+        SFDesignTokens.padButton(masteryBtn, vertical: 3, horizontal: 7)
+        masteryBtn.accessibilityLabel = "掌握度：\(item.mastery.displayName)，轻点切换"
+        masteryBtn.addAction(UIAction { [weak self] _ in
+            self?.mutateProblem(id: item.id, inNotebook: item.notebookId) { $0.mastery = $0.mastery.next }
+        }, for: .touchUpInside)
+        badgeRow.addArrangedSubview(masteryBtn)
+
+        if item.isMistake {
+            badgeRow.addArrangedSubview(makeBadge("错题", fill: UIColor.systemRed.withAlphaComponent(0.14), text: .systemRed))
+        }
+        if scope == .allNotebooks {
+            let nbName = notebookTitles[item.notebookId] ?? item.notebookId
+            badgeRow.addArrangedSubview(makeBadge(nbName, fill: SFDesignTokens.subtleFill, text: .secondaryLabel))
+        }
+        badgeRow.addArrangedSubview(UIView())
+        inner.addArrangedSubview(badgeRow)
+
+        let tagsLine = item.effectiveTags
+        if !tagsLine.isEmpty || !item.subject.isEmpty {
+            let metaText = ([item.subject] + tagsLine.prefix(4).map { "#\($0)" }).joined(separator: "  ")
+            let metaLbl = UILabel()
+            metaLbl.text = metaText
+            metaLbl.font = .preferredFont(forTextStyle: .caption1)
+            metaLbl.textColor = .secondaryLabel
+            metaLbl.numberOfLines = 1
+            metaLbl.lineBreakMode = .byTruncatingTail
+            inner.addArrangedSubview(metaLbl)
+        }
+
+        // Optional snippet + thumbnail
+        let snippetText = !item.latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? item.latex.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (item.answerHint.isEmpty ? "" : "提示：\(item.answerHint)")
+        let loadedThumb: UIImage? = item.imageFileName.flatMap { name in
+            library.loadProblemImage(fileName: name).flatMap { UIImage(data: $0) }
+        }
+
+        if !snippetText.isEmpty || loadedThumb != nil {
+            let bodyRow = UIStackView()
+            bodyRow.spacing = 8
+            bodyRow.alignment = .top
+            if let img = loadedThumb {
+                let iv = UIImageView(image: img)
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                iv.layer.cornerRadius = 8
+                iv.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    iv.widthAnchor.constraint(equalToConstant: 56),
+                    iv.heightAnchor.constraint(equalToConstant: 42)
+                ])
+                bodyRow.addArrangedSubview(iv)
+            }
+            if !snippetText.isEmpty {
+                let snippet = UILabel()
+                snippet.text = snippetText
+                snippet.font = .preferredFont(forTextStyle: .footnote)
+                snippet.textColor = .secondaryLabel
+                snippet.numberOfLines = 2
+                bodyRow.addArrangedSubview(snippet)
+            }
+            inner.addArrangedSubview(bodyRow)
+        }
+
+        // Footer row: distinct difficulty label + honest source link status + explicit `插入当前页 ＋`
+        let footer = UIStackView()
+        footer.spacing = 8
+        footer.alignment = .center
+
+        let diff = max(1, min(5, item.difficulty))
+        let diffLabel = UILabel()
+        diffLabel.text = "难度 \(diff)/5 " + String(repeating: "★", count: diff) + String(repeating: "☆", count: 5 - diff)
+        diffLabel.font = .preferredFont(forTextStyle: .caption1)
+        diffLabel.textColor = .secondaryLabel
+        diffLabel.accessibilityLabel = "难度 \(diff)/5"
+        diffLabel.setContentHuggingPriority(.required, for: .horizontal)
+        footer.addArrangedSubview(diffLabel)
+
+        let sourceBtn = makeSourceStatusButton(for: item)
+        footer.addArrangedSubview(sourceBtn)
+        footer.addArrangedSubview(UIView())
+
+        let insertBtn = UIButton(type: .system)
+        var insCfg = UIButton.Configuration.plain()
+        insCfg.title = "插入当前页"
+        insCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(scale: .small))
+        insCfg.imagePlacement = .trailing
+        insCfg.imagePadding = 4
+        insCfg.baseForegroundColor = SFDesignTokens.brandText
+        insCfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10)
+        insCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .preferredFont(forTextStyle: .caption1).withWeight(.semibold)
+            return out
+        }
+        insertBtn.configuration = insCfg
+        insertBtn.backgroundColor = SFDesignTokens.selectionFill
+        insertBtn.layer.cornerRadius = 10
+        insertBtn.layer.cornerCurve = .continuous
+        insertBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        insertBtn.accessibilityLabel = "将「\(item.title)」插入当前页"
+        insertBtn.addAction(UIAction { [weak self] _ in self?.insertProblem(item) }, for: .touchUpInside)
+        footer.addArrangedSubview(insertBtn)
+
+        inner.addArrangedSubview(footer)
+
+        // Tap card in multi-select mode to toggle ordered selection
+        if isMultiSelectMode {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(cardTapped(_:)))
+            card.accessibilityValue = item.id
+            card.addGestureRecognizer(tap)
+            card.isUserInteractionEnabled = true
+        }
+
+        return card
     }
 
-    private func saveProblem(title: String, tag: String, difficulty: Int, answerHint: String, mistake: Bool) {
-        let meta = SFProblemMeta(
-            title: title.isEmpty ? "未命名题目" : title,
-            knowledgeTag: tag.isEmpty ? "数学" : tag,
-            difficulty: difficulty,
-            isMistake: mistake,
-            stage: mistake ? .mistake : (filterStage ?? .example),
-            pageIndex: currentPageIndex,
-            answerHint: answerHint
-        )
-        problems.insert(meta, at: 0)
-        library.saveProblems(problems, notebookId: notebookId)
+    @objc private func cardTapped(_ gesture: UITapGestureRecognizer) {
+        guard isMultiSelectMode, let id = gesture.view?.accessibilityValue else { return }
+        toggleSelection(problemId: id)
+    }
+
+    private func toggleSelection(problemId: String) {
+        if let idx = selectedProblemIds.firstIndex(of: problemId) {
+            selectedProblemIds.remove(at: idx)
+        } else {
+            selectedProblemIds.append(problemId)
+        }
+        updateBatchBar()
         reloadList()
     }
 
-    private func editProblem(_ item: SFProblemMeta) {
-        let alert = SFGlassDialog(title: "编辑题目", message: nil, preferredStyle: .alert)
-        alert.addTextField { $0.text = item.title; $0.placeholder = "题目标题" }
-        alert.addTextField { $0.text = item.knowledgeTag; $0.placeholder = "知识点" }
-        alert.addTextField { $0.text = "\(item.difficulty)"; $0.placeholder = "难度 1–5"; $0.keyboardType = .numberPad }
-        alert.addTextField { $0.text = item.answerHint; $0.placeholder = "答案提示 / 易错要点" }
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self] _ in
-            guard let self = self, let index = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
-            self.problems[index].title = alert.textFields?[0].text ?? item.title
-            self.problems[index].knowledgeTag = alert.textFields?[1].text ?? item.knowledgeTag
-            if let diff = Int(alert.textFields?[2].text ?? "") {
-                self.problems[index].difficulty = max(1, min(5, diff))
-            }
-            self.problems[index].answerHint = alert.textFields?[3].text ?? item.answerHint
-            self.library.saveProblems(self.problems, notebookId: self.notebookId)
-            self.reloadList()
-        })
-        present(alert, animated: true)
+    private func makeBadge(_ text: String, fill: UIColor, text textColor: UIColor) -> UILabel {
+        let lbl = UILabel()
+        lbl.text = "  \(text)  "
+        lbl.font = .preferredFont(forTextStyle: .caption2).withWeight(.semibold)
+        lbl.textColor = textColor
+        lbl.backgroundColor = fill
+        lbl.layer.cornerRadius = 6
+        lbl.layer.masksToBounds = true
+        lbl.setContentHuggingPriority(.required, for: .horizontal)
+        lbl.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
+        return lbl
     }
 
-    private func deleteProblem(_ item: SFProblemMeta) {
+    private func makeSourceStatusButton(for item: SFProblemMeta) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
+        btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+
+        switch item.sourceStatus {
+        case "pendingLink":
+            btn.setTitle("待关联", for: .normal)
+            btn.setTitleColor(.systemOrange, for: .normal)
+            btn.accessibilityLabel = "待关联源页"
+        case "sourceRemoved":
+            btn.setTitle("源页已移除", for: .normal)
+            btn.setTitleColor(.tertiaryLabel, for: .normal)
+            btn.accessibilityLabel = "源页已移除"
+        default:
+            if item.notebookId == notebookId {
+                btn.setTitle("第\(item.pageIndex + 1)页", for: .normal)
+                btn.setImage(UIImage(systemName: "arrow.up.right", withConfiguration: UIImage.SymbolConfiguration(scale: .small)), for: .normal)
+                btn.semanticContentAttribute = .forceRightToLeft
+                btn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+                btn.tintColor = SFDesignTokens.brandText
+                btn.accessibilityLabel = "跳转到第 \(item.pageIndex + 1) 页"
+            } else {
+                btn.setTitle("跨本 P\(item.pageIndex + 1)", for: .normal)
+                btn.setTitleColor(.secondaryLabel, for: .normal)
+                btn.accessibilityLabel = "来自其他笔记第 \(item.pageIndex + 1) 页"
+            }
+        }
+
+        btn.addAction(UIAction { [weak self] _ in
+            self?.handleSourceTap(item)
+        }, for: .touchUpInside)
+        return btn
+    }
+
+    private func handleSourceTap(_ item: SFProblemMeta) {
+        if item.sourceStatus == "pendingLink" {
+            showInfo(title: "待关联源页", message: "此题尚未绑定有效源页面，不会跳转到错误页码。可在「编辑」中更新关联状态。")
+            return
+        }
+        if item.sourceStatus == "sourceRemoved" {
+            showInfo(title: "源页已移除", message: "此题原本关联的页面已被删除，题干与解析仍安全保留，无法跳转。")
+            return
+        }
+        if item.notebookId != notebookId {
+            let nbName = notebookTitles[item.notebookId] ?? item.notebookId
+            showInfo(title: "跨笔记题目", message: "此题来源为「\(nbName)」第 \(item.pageIndex + 1) 页。请先切换到该笔记本后跳转，或直接点击「插入当前页」。")
+            return
+        }
+        onJumpToPage?(item.pageIndex)
+        dismiss(animated: true)
+    }
+
+    private func insertProblem(_ item: SFProblemMeta) {
+        if let onInsert = onInsertProblem {
+            onInsert(item)
+            dismiss(animated: true)
+        } else {
+            showInfo(title: "已准备插入", message: "已选择「\(item.title)」。当前入口未绑定画布插入回调，请从笔记工作台打开题库以直接插入当前页。")
+        }
+    }
+
+    private func makeCardMenu(for item: SFProblemMeta) -> UIMenu {
+        var actions: [UIMenuElement] = [
+            UIAction(title: "插入当前页", image: UIImage(systemName: "plus")) { [weak self] _ in
+                self?.insertProblem(item)
+            },
+            UIAction(
+                title: item.isFavorite ? "取消收藏" : "收藏题目",
+                image: UIImage(systemName: item.isFavorite ? "bookmark" : "bookmark.fill")
+            ) { [weak self] _ in
+                self?.mutateProblem(id: item.id, inNotebook: item.notebookId) { $0.isFavorite.toggle() }
+            },
+            UIAction(
+                title: item.isMistake ? "移出错题本" : "标为错题",
+                image: UIImage(systemName: "exclamationmark.triangle")
+            ) { [weak self] _ in
+                self?.mutateProblem(id: item.id, inNotebook: item.notebookId) { $0.isMistake.toggle() }
+            },
+            UIAction(
+                title: selectedProblemIds.contains(item.id) ? "移出讲义清单" : "加入讲义清单",
+                image: UIImage(systemName: "doc.richtext")
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                if !self.isMultiSelectMode {
+                    self.isMultiSelectMode = true
+                    self.updateMultiSelectAppearance()
+                }
+                self.toggleSelection(problemId: item.id)
+            }
+        ]
+
+        let masteryMenu = UIMenu(title: "掌握度", children: SFProblemMastery.allCases.map { state in
+            UIAction(title: state.displayName, state: item.mastery == state ? .on : .off) { [weak self] _ in
+                self?.mutateProblem(id: item.id, inNotebook: item.notebookId) { $0.mastery = state }
+            }
+        })
+
+        actions.append(masteryMenu)
+        actions.append(UIAction(title: "编辑详情", image: UIImage(systemName: "pencil")) { [weak self] _ in
+            self?.presentEditProblemEditor(item)
+        })
+        actions.append(UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            self?.confirmDeleteProblem(item)
+        })
+        return UIMenu(children: actions)
+    }
+
+    private func mutateProblem(id: String, inNotebook ownerNotebookId: String, _ transform: (inout SFProblemMeta) -> Void) {
+        let targetNb = ownerNotebookId.isEmpty ? notebookId : ownerNotebookId
+        var ownerList = library.loadProblems(notebookId: targetNb)
+        if let idx = ownerList.firstIndex(where: { $0.id == id }) {
+            transform(&ownerList[idx])
+            ownerList[idx].updatedAt = Date()
+            library.saveProblems(ownerList, notebookId: targetNb)
+        }
+        reloadDataFromStore()
+        rebuildTagChips()
+        reloadList()
+    }
+
+    private func presentAddProblemEditor() {
+        let draft = SFProblemMeta(
+            title: "",
+            knowledgeTag: "函数与导数",
+            difficulty: 3,
+            isMistake: filterMistakeOnly,
+            stage: filterStage ?? .example,
+            pageIndex: currentPageIndex,
+            answerHint: "",
+            notebookId: notebookId,
+            subject: "数学",
+            tags: []
+        )
+        let editor = ProblemEditorViewController(problem: draft, isNew: true) { [weak self] saved in
+            guard let self = self else { return }
+            var list = self.library.loadProblems(notebookId: self.notebookId)
+            var record = saved
+            record.notebookId = self.notebookId
+            record.updatedAt = Date()
+            list.insert(record, at: 0)
+            self.library.saveProblems(list, notebookId: self.notebookId)
+            self.reloadDataFromStore()
+            self.rebuildTagChips()
+            self.reloadList()
+        }
+        let nav = UINavigationController(rootViewController: editor)
+        present(nav, animated: true)
+    }
+
+    private func presentEditProblemEditor(_ item: SFProblemMeta) {
+        let editor = ProblemEditorViewController(problem: item, isNew: false) { [weak self] updated in
+            guard let self = self else { return }
+            let targetNb = item.notebookId.isEmpty ? self.notebookId : item.notebookId
+            var list = self.library.loadProblems(notebookId: targetNb)
+            if let idx = list.firstIndex(where: { $0.id == item.id }) {
+                var record = updated
+                record.updatedAt = Date()
+                list[idx] = record
+                self.library.saveProblems(list, notebookId: targetNb)
+            }
+            self.reloadDataFromStore()
+            self.rebuildTagChips()
+            self.reloadList()
+        }
+        let nav = UINavigationController(rootViewController: editor)
+        present(nav, animated: true)
+    }
+
+    private func confirmDeleteProblem(_ item: SFProblemMeta) {
         let alert = SFGlassDialog(title: "删除题目？", message: item.title, preferredStyle: .alert)
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
-            self.problems.removeAll { $0.id == item.id }
-            self.library.saveProblems(self.problems, notebookId: self.notebookId)
+            let targetNb = item.notebookId.isEmpty ? self.notebookId : item.notebookId
+            var list = self.library.loadProblems(notebookId: targetNb)
+            list.removeAll { $0.id == item.id }
+            self.library.saveProblems(list, notebookId: targetNb)
+            self.selectedProblemIds.removeAll { $0 == item.id }
+            self.reloadDataFromStore()
+            self.rebuildTagChips()
             self.reloadList()
         })
         present(alert, animated: true)
+    }
+
+    private func presentHandoutPreview() {
+        let map = Dictionary(uniqueKeysWithValues: problems.map { ($0.id, $0) })
+        let ordered = selectedProblemIds.compactMap { map[$0] }
+        guard !ordered.isEmpty else {
+            showInfo(title: "尚未选题", message: "请先勾选至少 1 道题目再生成讲义 PDF。")
+            return
+        }
+        let nbTitle = notebookTitles[notebookId] ?? "数学"
+        let preview = HandoutPreviewSheetViewController(
+            problems: ordered,
+            defaultTitle: "\(nbTitle)讲义",
+            imageLoader: { [weak self] fileName in
+                self?.library.loadProblemImage(fileName: fileName).flatMap { UIImage(data: $0) }
+            },
+            maskedRegionsProvider: maskedRegionsProvider
+        )
+        preview.onSelectionUpdated = { [weak self] newOrder in
+            self?.selectedProblemIds = newOrder.map(\.id)
+            self?.updateBatchBar()
+            self?.reloadList()
+        }
+        let nav = UINavigationController(rootViewController: preview)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func showInfo(title: String, message: String) {
+        let alert = SFGlassDialog(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "好", style: .default))
+        present(alert, animated: true)
+    }
+}
+
+/// Modal editor sheet for creating or editing full B8 `SFProblemMeta` records.
+private final class ProblemEditorViewController: UIViewController {
+    private var draft: SFProblemMeta
+    private let isNew: Bool
+    private let onSave: (SFProblemMeta) -> Void
+
+    private let titleField = UITextField()
+    private let subjectField = UITextField()
+    private let tagsField = UITextField()
+    private let stageSeg = UISegmentedControl(items: SFTeachingStage.allCases.map(\.rawValue))
+    private let masterySeg = UISegmentedControl(items: SFProblemMastery.allCases.map(\.displayName))
+    private let diffSeg = UISegmentedControl(items: ["1", "2", "3", "4", "5"])
+    private let statusSeg = UISegmentedControl(items: ["已关联", "待关联", "已移除"])
+    private let favoriteSwitch = UISwitch()
+    private let mistakeSwitch = UISwitch()
+    private let latexView = UITextView()
+    private let hintField = UITextField()
+    private let answerField = UITextField()
+    private let solutionView = UITextView()
+
+    init(problem: SFProblemMeta, isNew: Bool, onSave: @escaping (SFProblemMeta) -> Void) {
+        self.draft = problem
+        self.isNew = isNew
+        self.onSave = onSave
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = isNew ? "录入题目（第 \(draft.pageIndex + 1) 页）" : "编辑题目"
+        SFDesignTokens.styleForm(view)
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancelTapped))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "保存", style: .done, target: self, action: #selector(saveTapped))
+        navigationItem.rightBarButtonItem?.tintColor = SFDesignTokens.brandText
+
+        titleField.text = draft.title
+        titleField.placeholder = "题目标题（如：含参单调性讨论）"
+        SFDesignTokens.styleInput(titleField)
+
+        subjectField.text = draft.subject
+        subjectField.placeholder = "学科（默认：数学）"
+        SFDesignTokens.styleInput(subjectField)
+
+        tagsField.text = draft.effectiveTags.joined(separator: ", ")
+        tagsField.placeholder = "标签（逗号分隔，如：导数, 压轴题）"
+        SFDesignTokens.styleInput(tagsField)
+
+        stageSeg.selectedSegmentIndex = SFTeachingStage.allCases.firstIndex(of: draft.stage) ?? 2
+        stageSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        stageSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+
+        masterySeg.selectedSegmentIndex = SFProblemMastery.allCases.firstIndex(of: draft.mastery) ?? 0
+        masterySeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        masterySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+
+        diffSeg.selectedSegmentIndex = max(0, min(4, draft.difficulty - 1))
+        diffSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        diffSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+
+        switch draft.sourceStatus {
+        case "pendingLink": statusSeg.selectedSegmentIndex = 1
+        case "sourceRemoved": statusSeg.selectedSegmentIndex = 2
+        default: statusSeg.selectedSegmentIndex = 0
+        }
+
+        favoriteSwitch.isOn = draft.isFavorite
+        favoriteSwitch.onTintColor = SFDesignTokens.brandAccent
+        mistakeSwitch.isOn = draft.isMistake
+        mistakeSwitch.onTintColor = .systemRed
+
+        styleTextView(latexView, text: draft.latex, height: 84)
+        hintField.text = draft.answerHint
+        hintField.placeholder = "答案提示 / 易错要点（仅教师版讲义导出）"
+        SFDesignTokens.styleInput(hintField)
+
+        answerField.text = draft.answer
+        answerField.placeholder = "参考答案（仅教师版讲义导出）"
+        SFDesignTokens.styleInput(answerField)
+
+        styleTextView(solutionView, text: draft.solution, height: 110)
+
+        let stack = UIStackView(arrangedSubviews: [
+            SFDesignTokens.sectionLabel("基本信息"),
+            titleField, subjectField, tagsField,
+            labeled("教学阶段", stageSeg),
+            labeled("掌握度", masterySeg),
+            labeled("难度等级", diffSeg),
+            labeled("源页状态", statusSeg),
+            switchRow("收藏题目", favoriteSwitch),
+            switchRow("加入错题本", mistakeSwitch),
+            SFDesignTokens.sectionLabel("题干 / LaTeX（学生版与教师版均可见）"),
+            latexView,
+            SFDesignTokens.sectionLabel("答案与解析（仅教师版导出，学生版彻底移除）"),
+            hintField, answerField, solutionView
+        ])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+    }
+
+    private func styleTextView(_ tv: UITextView, text: String, height: CGFloat) {
+        tv.text = text
+        tv.font = .preferredFont(forTextStyle: .body)
+        tv.backgroundColor = SFDesignTokens.surfaceElevated
+        tv.layer.cornerRadius = SFDesignTokens.cornerControl
+        tv.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        tv.heightAnchor.constraint(equalToConstant: height).isActive = true
+    }
+
+    private func labeled(_ title: String, _ control: UIView) -> UIStackView {
+        let lbl = UILabel()
+        lbl.text = title
+        lbl.font = .preferredFont(forTextStyle: .footnote).withWeight(.semibold)
+        lbl.textColor = .secondaryLabel
+        lbl.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        let row = UIStackView(arrangedSubviews: [lbl, control])
+        row.spacing = 8
+        row.alignment = .center
+        return row
+    }
+
+    private func switchRow(_ title: String, _ toggle: UISwitch) -> UIStackView {
+        let lbl = UILabel()
+        lbl.text = title
+        lbl.font = .preferredFont(forTextStyle: .body)
+        let row = UIStackView(arrangedSubviews: [lbl, UIView(), toggle])
+        row.alignment = .center
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        return row
+    }
+
+    @objc private func cancelTapped() { dismiss(animated: true) }
+
+    @objc private func saveTapped() {
+        let title = titleField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        draft.title = title.isEmpty ? (draft.isMistake ? "未命名错题" : "未命名题目") : title
+        let subject = subjectField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        draft.subject = subject.isEmpty ? "数学" : subject
+
+        let parsedTags = (tagsField.text ?? "")
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "、" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        draft.tags = parsedTags
+        draft.knowledgeTag = parsedTags.first ?? "数学"
+        draft.topic = draft.knowledgeTag
+
+        let stages = SFTeachingStage.allCases
+        draft.stage = stages[max(0, min(stages.count - 1, stageSeg.selectedSegmentIndex))]
+        let masteries = SFProblemMastery.allCases
+        draft.mastery = masteries[max(0, min(masteries.count - 1, masterySeg.selectedSegmentIndex))]
+        draft.difficulty = diffSeg.selectedSegmentIndex + 1
+
+        switch statusSeg.selectedSegmentIndex {
+        case 1: draft.sourceStatus = "pendingLink"
+        case 2: draft.sourceStatus = "sourceRemoved"
+        default: draft.sourceStatus = "linked"
+        }
+
+        draft.isFavorite = favoriteSwitch.isOn
+        draft.isMistake = mistakeSwitch.isOn
+        draft.latex = latexView.text ?? ""
+        draft.answerHint = hintField.text ?? ""
+        draft.answer = answerField.text ?? ""
+        draft.solution = solutionView.text ?? ""
+        draft.schemaVersion = 2
+        draft.updatedAt = Date()
+
+        onSave(draft)
+        dismiss(animated: true)
+    }
+}
+
+/// Interactive Student / Teacher Handout PDF preview sheet with reorder up/down and share export.
+public final class HandoutPreviewSheetViewController: UIViewController {
+    private var orderedProblems: [SFProblemMeta]
+    private let imageLoader: (String) -> UIImage?
+    private let maskedRegionsProvider: ((SFProblemMeta) -> [CGRect])?
+    public var onSelectionUpdated: (([SFProblemMeta]) -> Void)?
+
+    private let titleField = UITextField()
+    private let editionSeg = UISegmentedControl(items: ["学生版（无答案）", "教师版（含答案解析）"])
+    private let densitySeg = UISegmentedControl(items: ["1 题 / 页", "2 题 / 页"])
+    private let solutionsSwitch = UISwitch()
+    private let securityBanner = UILabel()
+    private let previewImageView = UIImageView()
+    private let pageLabel = UILabel()
+    private let prevPageBtn = UIButton(type: .system)
+    private let nextPageBtn = UIButton(type: .system)
+    private let orderStack = UIStackView()
+
+    private var currentPDFData = Data()
+    private var previewPageIndex = 0
+    private var totalPreviewPages = 1
+
+    public init(
+        problems: [SFProblemMeta],
+        defaultTitle: String = "数学讲义",
+        imageLoader: @escaping (String) -> UIImage?,
+        maskedRegionsProvider: ((SFProblemMeta) -> [CGRect])? = nil
+    ) {
+        self.orderedProblems = problems
+        self.imageLoader = imageLoader
+        self.maskedRegionsProvider = maskedRegionsProvider
+        super.init(nibName: nil, bundle: nil)
+        self.titleField.text = defaultTitle
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "讲义 PDF 预览"
+        SFDesignTokens.styleForm(view)
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "xmark"),
+            style: .plain,
+            target: self,
+            action: #selector(closeTapped)
+        )
+        navigationItem.leftBarButtonItem?.accessibilityLabel = "关闭讲义预览"
+
+        titleField.placeholder = "讲义标题"
+        SFDesignTokens.styleInput(titleField)
+        titleField.addAction(UIAction { [weak self] _ in self?.regeneratePDF() }, for: .editingDidEnd)
+
+        editionSeg.selectedSegmentIndex = 0
+        editionSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        editionSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+        editionSeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.solutionsSwitch.isEnabled = (self.editionSeg.selectedSegmentIndex == 1)
+            self.previewPageIndex = 0
+            self.regeneratePDF()
+        }, for: .valueChanged)
+
+        densitySeg.selectedSegmentIndex = 1
+        densitySeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
+        densitySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
+        densitySeg.addAction(UIAction { [weak self] _ in
+            self?.previewPageIndex = 0
+            self?.regeneratePDF()
+        }, for: .valueChanged)
+
+        solutionsSwitch.isOn = true
+        solutionsSwitch.isEnabled = false
+        solutionsSwitch.onTintColor = SFDesignTokens.brandAccent
+        solutionsSwitch.addAction(UIAction { [weak self] _ in self?.regeneratePDF() }, for: .valueChanged)
+        let solLabel = UILabel()
+        solLabel.text = "教师版包含详细解析"
+        solLabel.font = .preferredFont(forTextStyle: .subheadline)
+        let solRow = UIStackView(arrangedSubviews: [solLabel, UIView(), solutionsSwitch])
+        solRow.alignment = .center
+
+        securityBanner.numberOfLines = 0
+        securityBanner.font = .preferredFont(forTextStyle: .caption1)
+        securityBanner.textColor = SFDesignTokens.brandText
+
+        let previewCard = UIView()
+        SFDesignTokens.styleContentSurface(previewCard)
+        previewImageView.contentMode = .scaleAspectFit
+        previewImageView.backgroundColor = .white
+        previewImageView.layer.cornerRadius = 8
+        previewImageView.layer.borderWidth = 0.5
+        previewImageView.layer.borderColor = UIColor.separator.cgColor
+        previewImageView.clipsToBounds = true
+        previewImageView.translatesAutoresizingMaskIntoConstraints = false
+        previewImageView.heightAnchor.constraint(equalToConstant: 310).isActive = true
+
+        prevPageBtn.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        prevPageBtn.accessibilityLabel = "上一页"
+        prevPageBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        prevPageBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        prevPageBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self, self.previewPageIndex > 0 else { return }
+            self.previewPageIndex -= 1
+            self.renderCurrentPreviewPage()
+        }, for: .touchUpInside)
+
+        nextPageBtn.setImage(UIImage(systemName: "chevron.right"), for: .normal)
+        nextPageBtn.accessibilityLabel = "下一页"
+        nextPageBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        nextPageBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        nextPageBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self, self.previewPageIndex + 1 < self.totalPreviewPages else { return }
+            self.previewPageIndex += 1
+            self.renderCurrentPreviewPage()
+        }, for: .touchUpInside)
+
+        pageLabel.font = .preferredFont(forTextStyle: .footnote).withWeight(.semibold)
+        pageLabel.textAlignment = .center
+
+        let pagerRow = UIStackView(arrangedSubviews: [prevPageBtn, pageLabel, nextPageBtn])
+        pagerRow.alignment = .center
+        pagerRow.distribution = .equalCentering
+
+        let previewStack = UIStackView(arrangedSubviews: [previewImageView, pagerRow])
+        previewStack.axis = .vertical
+        previewStack.spacing = 6
+        previewStack.isLayoutMarginsRelativeArrangement = true
+        previewStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12)
+        previewStack.translatesAutoresizingMaskIntoConstraints = false
+        previewCard.addSubview(previewStack)
+        NSLayoutConstraint.activate([
+            previewStack.topAnchor.constraint(equalTo: previewCard.topAnchor),
+            previewStack.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor),
+            previewStack.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor),
+            previewStack.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor)
+        ])
+
+        orderStack.axis = .vertical
+        orderStack.spacing = 8
+
+        let exportBtn = UIButton(type: .system)
+        var expCfg = UIButton.Configuration.filled()
+        expCfg.title = "导出 / 分享 PDF"
+        expCfg.image = UIImage(systemName: "square.and.arrow.up")
+        expCfg.imagePadding = 8
+        expCfg.baseBackgroundColor = SFDesignTokens.primaryFill
+        expCfg.baseForegroundColor = .white
+        expCfg.cornerStyle = .medium
+        expCfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18)
+        exportBtn.configuration = expCfg
+        exportBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        exportBtn.addAction(UIAction { [weak self] _ in self?.sharePDF(from: exportBtn) }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [
+            titleField,
+            editionSeg,
+            densitySeg,
+            solRow,
+            securityBanner,
+            previewCard,
+            SFDesignTokens.sectionLabel("题目顺序（支持上移 / 下移）"),
+            orderStack,
+            exportBtn
+        ])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+
+        rebuildOrderList()
+        regeneratePDF()
+    }
+
+    @objc private func closeTapped() { dismiss(animated: true) }
+
+    private func currentOptions() -> HandoutPDFGenerator.HandoutOptions {
+        let isTeacher = (editionSeg.selectedSegmentIndex == 1)
+        let perPage = (densitySeg.selectedSegmentIndex == 0) ? 1 : 2
+        let rawTitle = titleField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return HandoutPDFGenerator.HandoutOptions(
+            problemsPerPage: perPage,
+            isTeacherEdition: isTeacher,
+            title: rawTitle.isEmpty ? "数学讲义" : rawTitle,
+            includeSolutions: solutionsSwitch.isOn
+        )
+    }
+
+    private func regeneratePDF() {
+        let options = currentOptions()
+        securityBanner.text = options.isTeacherEdition
+            ? "教师版：包含参考答案、提示与解析。"
+            : "学生版安全保护：已彻底省略答案、提示与解析，并将题图栅格化为不透明位图，无法提取答案。"
+        securityBanner.textColor = options.isTeacherEdition ? .secondaryLabel : SFDesignTokens.brandText
+
+        currentPDFData = HandoutPDFGenerator.generatePDF(
+            problems: orderedProblems,
+            imageLoader: imageLoader,
+            maskedRegionsProvider: maskedRegionsProvider,
+            options: options
+        )
+        renderCurrentPreviewPage()
+    }
+
+    private func renderCurrentPreviewPage() {
+        guard let provider = CGDataProvider(data: currentPDFData as CFData),
+              let doc = CGPDFDocument(provider) else {
+            previewImageView.image = nil
+            pageLabel.text = "预览生成失败"
+            return
+        }
+        totalPreviewPages = max(1, doc.numberOfPages)
+        previewPageIndex = max(0, min(previewPageIndex, totalPreviewPages - 1))
+        pageLabel.text = "第 \(previewPageIndex + 1) / \(totalPreviewPages) 页"
+        prevPageBtn.isEnabled = previewPageIndex > 0
+        nextPageBtn.isEnabled = previewPageIndex + 1 < totalPreviewPages
+
+        guard let page = doc.page(at: previewPageIndex + 1) else { return }
+        let pageBox = page.getBoxRect(.mediaBox)
+        let targetScale: CGFloat = 1.6
+        let renderSize = CGSize(width: max(1, pageBox.width * targetScale), height: max(1, pageBox.height * targetScale))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
+        previewImageView.image = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: renderSize))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: renderSize.height)
+            cg.scaleBy(x: targetScale, y: -targetScale)
+            cg.drawPDFPage(page)
+        }
+    }
+
+    private func rebuildOrderList() {
+        orderStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if orderedProblems.isEmpty {
+            let empty = UILabel()
+            empty.text = "清单已空，请关闭后重新选题。"
+            empty.textColor = .secondaryLabel
+            orderStack.addArrangedSubview(empty)
+            return
+        }
+        for (idx, item) in orderedProblems.enumerated() {
+            let row = UIStackView()
+            row.spacing = 6
+            row.alignment = .center
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 8)
+            SFDesignTokens.styleContentSurface(row)
+
+            let num = UILabel()
+            num.text = "\(idx + 1)."
+            num.font = .preferredFont(forTextStyle: .subheadline).withWeight(.bold)
+            num.textColor = SFDesignTokens.brandText
+            num.setContentHuggingPriority(.required, for: .horizontal)
+
+            let titleLbl = UILabel()
+            titleLbl.text = item.title
+            titleLbl.font = .preferredFont(forTextStyle: .subheadline)
+            titleLbl.numberOfLines = 1
+            titleLbl.lineBreakMode = .byTruncatingTail
+
+            let upBtn = UIButton(type: .system)
+            upBtn.setTitle("上移", for: .normal)
+            upBtn.isEnabled = idx > 0
+            upBtn.accessibilityLabel = "上移「\(item.title)」"
+            upBtn.setContentHuggingPriority(.required, for: .horizontal)
+            upBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            upBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self, idx > 0 else { return }
+                self.orderedProblems.swapAt(idx, idx - 1)
+                self.onSelectionUpdated?(self.orderedProblems)
+                self.rebuildOrderList()
+                self.regeneratePDF()
+            }, for: .touchUpInside)
+
+            let downBtn = UIButton(type: .system)
+            downBtn.setTitle("下移", for: .normal)
+            downBtn.isEnabled = idx + 1 < orderedProblems.count
+            downBtn.accessibilityLabel = "下移「\(item.title)」"
+            downBtn.setContentHuggingPriority(.required, for: .horizontal)
+            downBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            downBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self, idx + 1 < self.orderedProblems.count else { return }
+                self.orderedProblems.swapAt(idx, idx + 1)
+                self.onSelectionUpdated?(self.orderedProblems)
+                self.rebuildOrderList()
+                self.regeneratePDF()
+            }, for: .touchUpInside)
+
+            let rmBtn = UIButton(type: .system)
+            rmBtn.setImage(UIImage(systemName: "trash"), for: .normal)
+            rmBtn.tintColor = .systemRed
+            rmBtn.accessibilityLabel = "从讲义移除「\(item.title)」"
+            rmBtn.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            rmBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            rmBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                self.orderedProblems.remove(at: idx)
+                self.onSelectionUpdated?(self.orderedProblems)
+                self.rebuildOrderList()
+                self.regeneratePDF()
+            }, for: .touchUpInside)
+
+            row.addArrangedSubview(num)
+            row.addArrangedSubview(titleLbl)
+            row.addArrangedSubview(upBtn)
+            row.addArrangedSubview(downBtn)
+            row.addArrangedSubview(rmBtn)
+            orderStack.addArrangedSubview(row)
+        }
+    }
+
+    private func sharePDF(from anchor: UIView) {
+        regeneratePDF()
+        let options = currentOptions()
+        let edition = options.isTeacherEdition ? "教师版" : "学生版"
+        let safeTitle = options.title
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(safeTitle)-\(edition).pdf")
+        do {
+            try currentPDFData.write(to: fileURL, options: [.atomic])
+        } catch {
+            let err = SFGlassDialog(title: "导出失败", message: error.localizedDescription, preferredStyle: .alert)
+            err.addAction(SFDialogAction(title: "好", style: .default))
+            present(err, animated: true)
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let pop = activity.popoverPresentationController {
+            pop.sourceView = anchor
+            pop.sourceRect = anchor.bounds
+        }
+        present(activity, animated: true)
     }
 }
 

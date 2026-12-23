@@ -2,44 +2,161 @@ import UIKit
 import UniformTypeIdentifiers
 import SFUIKitDesign
 
-/// Pure UIKit management sheet for downloading, resuming, verifying, importing,
-/// releasing memory for, and deleting `PP-FormulaNet_plus-M` ONNX weights.
+/// Pure UIKit management sheet for comparing, verifying, downloading, resuming,
+/// importing, releasing memory for, and deleting local ONNX formula recognition
+/// models (`Pix2Text-MFR-1.5` and `PP-FormulaNet_plus-M`).
+///
+/// Strictly zero bundled weights and zero SwiftUI.
 public final class FormulaModelManagerViewController: UIViewController, UIDocumentPickerDelegate {
     private static let customMirrorDefaultsKey = "sf.ocr.ppformulanet.customMirrorURL"
+    private static let comparisonOrder: [FormulaModelID] = [.pix2textMFR15, .ppFormulaNetPlusM]
+    private static let sideBySideWidthThreshold: CGFloat = 620
+
+    private enum ModelLifecycleState: Equatable {
+        case notInstalled
+        case resumable(Int64)
+        case downloading(fileName: String, fraction: Double)
+        case verifying(String)
+        case loading
+        case inferring
+        case readyResident
+        case readyIdle(officialVerified: Bool)
+        case released
+        case error(String)
+
+        var badgeText: String {
+            switch self {
+            case .notInstalled: return "未安装"
+            case .resumable: return "可续传"
+            case .downloading: return "下载中"
+            case .verifying: return "校验中"
+            case .loading: return "加载中"
+            case .inferring: return "推理中"
+            case .readyResident: return "已就绪"
+            case .readyIdle(let verified): return verified ? "已就绪" : "已就绪 · 自定义"
+            case .released: return "已释放"
+            case .error: return "异常"
+            }
+        }
+
+        var detailHint: String? {
+            switch self {
+            case .readyResident: return "会话常驻内存"
+            case .readyIdle: return "权重已就绪（按需加载）"
+            case .released: return "已释放内存（不删权重，下次识别重载）"
+            case .loading: return "正在加载推理会话"
+            case .inferring: return "正在执行公式推理"
+            case .verifying(let file): return file.isEmpty ? "正在校验 SHA-256" : "正在校验 \(file)"
+            case .downloading(let file, let fraction):
+                let pct = Int((fraction * 100).rounded())
+                return "\(file)（\(pct)%）"
+            case .error(let msg): return msg
+            case .resumable, .notInstalled: return nil
+            }
+        }
+
+        var tintColor: UIColor {
+            switch self {
+            case .readyResident, .readyIdle: return SFDesignTokens.brandAccent
+            case .downloading, .verifying, .loading, .inferring: return SFDesignTokens.brandText
+            case .released: return .secondaryLabel
+            case .resumable: return SFDesignTokens.accentAmber
+            case .error: return SFDesignTokens.accentRose
+            case .notInstalled: return .secondaryLabel
+            }
+        }
+
+        var backgroundColor: UIColor {
+            switch self {
+            case .readyResident, .readyIdle, .downloading, .verifying, .loading, .inferring:
+                return SFDesignTokens.selectionFill
+            case .resumable:
+                return SFDesignTokens.accentAmber.withAlphaComponent(0.15)
+            case .error:
+                return SFDesignTokens.accentRose.withAlphaComponent(0.14)
+            case .released, .notInstalled:
+                return UIColor.secondarySystemFill
+            }
+        }
+
+        var textColor: UIColor {
+            switch self {
+            case .readyResident, .readyIdle, .downloading, .verifying, .loading, .inferring:
+                return SFDesignTokens.brandText
+            case .resumable:
+                return SFDesignTokens.accentAmber
+            case .error:
+                return SFDesignTokens.accentRose
+            case .released, .notInstalled:
+                return .secondaryLabel
+            }
+        }
+    }
+
+    private struct ComparisonCardViews {
+        let modelID: FormulaModelID
+        let container: UIControl
+        let iconBox: UIView
+        let roleBadge: UILabel
+        let activeBadge: UILabel
+        let kvCacheBadge: UILabel
+        let residencyBadge: UILabel
+        let residencyDot: UIView
+        let residencyDetailLabel: UILabel
+        let titleLabel: UILabel
+        let summaryLabel: UILabel
+        let filesValueLabel: UILabel
+        let diskValueLabel: UILabel
+        let digestValueLabel: UILabel
+        let sourceValueLabel: UILabel
+        let managingLabel: UILabel
+        let actionBtn: UIButton
+    }
 
     private let service: FormulaRecognitionService
+    /// Model currently focused for management in the lower section.
     private var selectedModelID: FormulaModelID
-
     private var store: FormulaModelStore { service.store(for: selectedModelID) }
 
     public var onModelChanged: (() -> Void)?
+    public var opensDownloadSources = false
 
-    private let modelControl = UISegmentedControl(items: FormulaModelID.allCases.map(\.shortName))
-    private let modelSummaryLabel = UILabel()
-    private let statusBadge = UILabel()
-    private let statusTitleLabel = UILabel()
-    private let statusDetailLabel = UILabel()
-    private let digestLabel = UILabel()
+    private let scroll = UIScrollView()
+    private let contentStack = UIStackView()
+    private let comparisonStack = UIStackView()
+    private var comparisonCards: [FormulaModelID: ComparisonCardViews] = [:]
+
+    // Lower section: focused model status & progress
+    private let manageHeadingLabel = UILabel()
+    private let manageSubtitleLabel = UILabel()
+    private let manageDigestLabel = UILabel()
     private let progressCard = UIView()
     private let progressPhaseLabel = UILabel()
     private let progressView = UIProgressView(progressViewStyle: .default)
     private let progressDetailLabel = UILabel()
     private let pauseResumeBtn = UIButton(type: .system)
     private let cancelBtn = UIButton(type: .system)
-    public var opensDownloadSources = false
-    private let scroll = UIScrollView()
-    private let mirrorField = UITextField()
+
+    // Lower section: download sources & maintenance
+    private let dlCard = UIView()
     private let modelScopeBtn = UIButton(type: .system)
     private let hfMirrorBtn = UIButton(type: .system)
     private let huggingFaceBtn = UIButton(type: .system)
+    private let mirrorField = UITextField()
     private let customDownloadBtn = UIButton(type: .system)
     private let importBtn = UIButton(type: .system)
     private let verifyBtn = UIButton(type: .system)
+    private let redownloadBtn = UIButton(type: .system)
     private let releaseBtn = UIButton(type: .system)
     private let deleteBtn = UIButton(type: .system)
     private let specLabel = UILabel()
 
-    private var lastDownloadSource: FormulaModelSource = .modelScopeWithFallback
+    // Live per-model state tracking (honestly reflecting actual store/operation state)
+    private var lastDownloadSources: [FormulaModelID: FormulaModelSource] = [:]
+    private var activeOperationModelID: FormulaModelID?
+    private var transientStates: [FormulaModelID: ModelLifecycleState] = [:]
+    private var releasedModels = Set<FormulaModelID>()
+    private var ppSessionLoadedSnapshot = false
 
     public init(
         store: FormulaModelStore = .shared,
@@ -53,139 +170,384 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    public override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        guard opensDownloadSources else { return }
-        opensDownloadSources = false
-        let firstSource = modelScopeBtn.isHidden ? hfMirrorBtn : modelScopeBtn
-        let target = firstSource.convert(firstSource.bounds, to: scroll)
-        let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
-        let y = max(-scroll.adjustedContentInset.top, min(target.minY - 48, bottom))
-        scroll.setContentOffset(CGPoint(x: 0, y: y), animated: !UIAccessibility.isReduceMotionEnabled)
-        UIAccessibility.post(notification: .layoutChanged, argument: firstSource)
-    }
-
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "公式模型管理"
         SFDesignTokens.styleForm(view)
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
+        scroll.keyboardDismissMode = .interactive
+
+        contentStack.axis = .vertical
+        contentStack.spacing = 14
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(contentStack)
         view.addSubview(scroll)
 
-        // 0. Model Selector Card
-        let selectorCard = makeCard()
-        let selHeading = makeSectionLabel("选择本地公式识别模型（零内置权重）")
-        if let idx = FormulaModelID.allCases.firstIndex(of: selectedModelID) {
-            modelControl.selectedSegmentIndex = idx
+        buildUpperComparisonSection()
+        buildProgressSection()
+        buildDownloadSourcesSection()
+        buildMaintenanceSection()
+        buildPaddleVLExperimentalSection()
+        buildSpecsFooterSection()
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            contentStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            contentStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            contentStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            contentStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+
+        refreshUI()
+        pollSessionResidency()
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateComparisonLayoutAxis()
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        pollSessionResidency()
+        guard opensDownloadSources else { return }
+        opensDownloadSources = false
+        scrollToDownloadSources()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+            || previousTraitCollection?.accessibilityContrast != traitCollection.accessibilityContrast {
+            refreshCardBorders()
         }
-        modelControl.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            let idx = self.modelControl.selectedSegmentIndex
-            guard FormulaModelID.allCases.indices.contains(idx) else { return }
-            let next = FormulaModelID.allCases[idx]
-            self.selectedModelID = next
-            self.service.selectedModel = next
-            self.lastDownloadSource = next.defaultSource
-            self.onModelChanged?()
-            self.refreshUI()
-        }, for: .valueChanged)
-        modelSummaryLabel.font = .preferredFont(forTextStyle: .footnote)
-        modelSummaryLabel.adjustsFontForContentSizeCategory = true
-        modelSummaryLabel.textColor = .secondaryLabel
-        modelSummaryLabel.numberOfLines = 0
-        let selStack = UIStackView(arrangedSubviews: [selHeading, modelControl, modelSummaryLabel])
-        selStack.axis = .vertical
-        selStack.spacing = 8
-        selStack.translatesAutoresizingMaskIntoConstraints = false
-        selectorCard.addSubview(selStack)
-        pin(selStack, to: selectorCard, inset: 14)
-        stack.addArrangedSubview(selectorCard)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updateComparisonLayoutAxis()
+        }
+    }
 
-        // 1. Status Card
-        let statusCard = makeCard()
-        let statusTitleRow = UIStackView()
-        statusTitleRow.alignment = .center
-        statusTitleRow.spacing = 10
-        let icon = SFDesignTokens.makeIconBadge(symbol: "cpu", tint: SFDesignTokens.accent, size: 36)
-        statusTitleLabel.text = selectedModelID.displayName
-        statusTitleLabel.font = .preferredFont(forTextStyle: .headline)
-        statusTitleLabel.adjustsFontForContentSizeCategory = true
-        statusTitleLabel.numberOfLines = 0
-        statusBadge.font = .preferredFont(forTextStyle: .caption1)
-        statusBadge.adjustsFontForContentSizeCategory = true
-        statusBadge.textAlignment = .center
-        statusBadge.layer.cornerRadius = 10
-        statusBadge.layer.masksToBounds = true
-        statusBadge.setContentHuggingPriority(.required, for: .horizontal)
-        statusTitleRow.addArrangedSubview(icon)
-        statusTitleRow.addArrangedSubview(statusTitleLabel)
-        statusTitleRow.addArrangedSubview(UIView())
-        statusTitleRow.addArrangedSubview(statusBadge)
+    // MARK: - Section Builders
 
-        statusDetailLabel.font = .preferredFont(forTextStyle: .footnote)
-        statusDetailLabel.adjustsFontForContentSizeCategory = true
-        statusDetailLabel.textColor = .secondaryLabel
-        statusDetailLabel.numberOfLines = 0
+    private func buildUpperComparisonSection() {
+        let header = UIStackView()
+        header.axis = .vertical
+        header.spacing = 4
+        let heading = makeSectionTitle("本地公式模型对比（零内置权重）")
+        let sub = UILabel()
+        sub.text = "默认推荐 Pix2Text MFR 1.5；切换首选模型前会先校验 SHA-256 完整性，异常时保留上一可用模型。"
+        sub.font = .preferredFont(forTextStyle: .footnote)
+        sub.adjustsFontForContentSizeCategory = true
+        sub.textColor = .secondaryLabel
+        sub.numberOfLines = 0
+        header.addArrangedSubview(heading)
+        header.addArrangedSubview(sub)
+        contentStack.addArrangedSubview(header)
 
-        digestLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11.5, weight: .regular))
-        digestLabel.adjustsFontForContentSizeCategory = true
-        digestLabel.textColor = .tertiaryLabel
-        digestLabel.numberOfLines = 0
+        comparisonStack.axis = .horizontal
+        comparisonStack.spacing = 12
+        comparisonStack.distribution = .fillEqually
+        comparisonStack.alignment = .fill
 
-        let statusStack = UIStackView(arrangedSubviews: [statusTitleRow, statusDetailLabel, digestLabel])
-        statusStack.axis = .vertical
-        statusStack.spacing = 8
-        statusStack.translatesAutoresizingMaskIntoConstraints = false
-        statusCard.addSubview(statusStack)
-        pin(statusStack, to: statusCard, inset: 14)
-        stack.addArrangedSubview(statusCard)
+        for modelID in Self.comparisonOrder {
+            let card = buildComparisonCard(for: modelID)
+            comparisonCards[modelID] = card
+            comparisonStack.addArrangedSubview(card.container)
+        }
+        contentStack.addArrangedSubview(comparisonStack)
+    }
 
-        // 2. Progress Card
+    private func buildComparisonCard(for modelID: FormulaModelID) -> ComparisonCardViews {
+        let container = UIControl()
+        SFDesignTokens.styleContentSurface(container)
+        container.layer.borderWidth = 1
+        container.layer.borderColor = UIColor.separator.withAlphaComponent(0.28).cgColor
+        container.addAction(UIAction { [weak self] _ in
+            self?.focusModelForManagement(modelID)
+        }, for: .touchUpInside)
+        container.accessibilityLabel = "\(modelID.displayName) 模型卡片"
+        container.accessibilityHint = "点按以管理此模型的下载、校验与维护"
+
+        let iconBox = SFDesignTokens.makeIconBadge(symbol: "cpu", tint: SFDesignTokens.brandAccent, size: 34)
+
+        let titleLabel = UILabel()
+        titleLabel.text = modelID.displayName
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 0
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let activeBadge = makePillLabel(
+            text: "✓ 当前首选",
+            bg: SFDesignTokens.selectionFill,
+            fg: SFDesignTokens.brandText,
+            borderColor: SFDesignTokens.brandAccent.withAlphaComponent(0.45)
+        )
+        activeBadge.isHidden = true
+
+        let roleText = modelID == .pix2textMFR15 ? "默认推荐" : "可选高精度"
+        let roleBadge = makePillLabel(
+            text: roleText,
+            bg: UIColor.tertiarySystemFill,
+            fg: .secondaryLabel
+        )
+
+        let topRow = UIStackView(arrangedSubviews: [iconBox, titleLabel])
+        topRow.alignment = .center
+        topRow.spacing = 10
+
+        let badgeRow = UIStackView()
+        badgeRow.axis = .horizontal
+        badgeRow.spacing = 6
+        badgeRow.alignment = .center
+        badgeRow.addArrangedSubview(activeBadge)
+        badgeRow.addArrangedSubview(roleBadge)
+
+        let kvCacheBadge = makePillLabel(
+            text: "KV Cache",
+            bg: SFDesignTokens.selectionFill,
+            fg: SFDesignTokens.brandText
+        )
+        let hasKVCache = modelID.decoderFile != nil
+        kvCacheBadge.isHidden = !hasKVCache
+        if hasKVCache {
+            badgeRow.addArrangedSubview(kvCacheBadge)
+        }
+        badgeRow.addArrangedSubview(UIView())
+
+        // Residency pill with colored dot
+        let residencyDot = UIView()
+        residencyDot.translatesAutoresizingMaskIntoConstraints = false
+        residencyDot.layer.cornerRadius = 4
+        NSLayoutConstraint.activate([
+            residencyDot.widthAnchor.constraint(equalToConstant: 8),
+            residencyDot.heightAnchor.constraint(equalToConstant: 8)
+        ])
+
+        let residencyBadge = UILabel()
+        residencyBadge.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: .semibold))
+        residencyBadge.adjustsFontForContentSizeCategory = true
+        residencyBadge.setContentHuggingPriority(.required, for: .horizontal)
+
+        let residencyPill = UIView()
+        residencyPill.layer.cornerRadius = 10
+        residencyPill.layer.cornerCurve = .continuous
+        let residencyInner = UIStackView(arrangedSubviews: [residencyDot, residencyBadge])
+        residencyInner.alignment = .center
+        residencyInner.spacing = 6
+        residencyInner.translatesAutoresizingMaskIntoConstraints = false
+        residencyPill.addSubview(residencyInner)
+        NSLayoutConstraint.activate([
+            residencyInner.topAnchor.constraint(equalTo: residencyPill.topAnchor, constant: 4),
+            residencyInner.bottomAnchor.constraint(equalTo: residencyPill.bottomAnchor, constant: -4),
+            residencyInner.leadingAnchor.constraint(equalTo: residencyPill.leadingAnchor, constant: 9),
+            residencyInner.trailingAnchor.constraint(equalTo: residencyPill.trailingAnchor, constant: -9)
+        ])
+
+        let residencyDetailLabel = UILabel()
+        residencyDetailLabel.font = .preferredFont(forTextStyle: .caption2)
+        residencyDetailLabel.adjustsFontForContentSizeCategory = true
+        residencyDetailLabel.textColor = .secondaryLabel
+        residencyDetailLabel.numberOfLines = 0
+
+        let residencyRow = UIStackView(arrangedSubviews: [residencyPill, residencyDetailLabel, UIView()])
+        residencyRow.alignment = .center
+        residencyRow.spacing = 8
+
+        let summaryLabel = UILabel()
+        summaryLabel.text = modelID.summary
+        summaryLabel.font = .preferredFont(forTextStyle: .footnote)
+        summaryLabel.adjustsFontForContentSizeCategory = true
+        summaryLabel.textColor = .secondaryLabel
+        summaryLabel.numberOfLines = 0
+
+        let filesValueLabel = makeMetricValueLabel()
+        let diskValueLabel = makeMetricValueLabel()
+        let digestValueLabel = makeMetricValueLabel()
+        let sourceValueLabel = makeMetricValueLabel()
+
+        let metricsBox = UIStackView(arrangedSubviews: [
+            makeMetricRow(title: "预期规模", valueLabel: filesValueLabel),
+            makeMetricRow(title: "磁盘占用", valueLabel: diskValueLabel),
+            makeMetricRow(title: "完整性校验", valueLabel: digestValueLabel),
+            makeMetricRow(title: "下载来源", valueLabel: sourceValueLabel)
+        ])
+        metricsBox.axis = .vertical
+        metricsBox.spacing = 5
+        metricsBox.isLayoutMarginsRelativeArrangement = true
+        metricsBox.directionalLayoutMargins = .init(top: 10, leading: 10, bottom: 10, trailing: 10)
+        metricsBox.backgroundColor = UIColor.tertiarySystemFill.withAlphaComponent(0.55)
+        metricsBox.layer.cornerRadius = SFDesignTokens.cornerControl
+        metricsBox.layer.cornerCurve = .continuous
+
+        let managingLabel = UILabel()
+        managingLabel.text = "当前在下方管理此模型"
+        managingLabel.font = .preferredFont(forTextStyle: .caption2)
+        managingLabel.adjustsFontForContentSizeCategory = true
+        managingLabel.textColor = SFDesignTokens.brandText
+        managingLabel.textAlignment = .center
+
+        let actionBtn = UIButton(type: .system)
+        SFDesignTokens.styleActionButton(actionBtn)
+        actionBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        actionBtn.addAction(UIAction { [weak self] _ in
+            self?.handleCardPrimaryAction(for: modelID)
+        }, for: .touchUpInside)
+
+        let inner = UIStackView(arrangedSubviews: [
+            topRow,
+            badgeRow,
+            residencyRow,
+            summaryLabel,
+            metricsBox,
+            UIView(),
+            managingLabel,
+            actionBtn
+        ])
+        inner.axis = .vertical
+        inner.spacing = 9
+        inner.isUserInteractionEnabled = true
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        // Allow tapping non-button areas of the card to focus it via the outer UIControl.
+        for v in inner.arrangedSubviews where v !== actionBtn {
+            v.isUserInteractionEnabled = false
+        }
+        container.addSubview(inner)
+        pin(inner, to: container, inset: 14)
+
+        return ComparisonCardViews(
+            modelID: modelID,
+            container: container,
+            iconBox: iconBox,
+            roleBadge: roleBadge,
+            activeBadge: activeBadge,
+            kvCacheBadge: kvCacheBadge,
+            residencyBadge: residencyBadge,
+            residencyDot: residencyDot,
+            residencyDetailLabel: residencyDetailLabel,
+            titleLabel: titleLabel,
+            summaryLabel: summaryLabel,
+            filesValueLabel: filesValueLabel,
+            diskValueLabel: diskValueLabel,
+            digestValueLabel: digestValueLabel,
+            sourceValueLabel: sourceValueLabel,
+            managingLabel: managingLabel,
+            actionBtn: actionBtn
+        )
+    }
+
+    private func buildProgressSection() {
         styleCard(progressCard)
         progressCard.isHidden = true
+
         progressPhaseLabel.font = .preferredFont(forTextStyle: .subheadline)
         progressPhaseLabel.adjustsFontForContentSizeCategory = true
+        progressPhaseLabel.numberOfLines = 0
+
         progressDetailLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedDigitSystemFont(ofSize: 12, weight: .regular))
         progressDetailLabel.adjustsFontForContentSizeCategory = true
         progressDetailLabel.textColor = .secondaryLabel
         progressDetailLabel.numberOfLines = 0
-        progressView.progressTintColor = SFDesignTokens.accent
 
-        configureButton(pauseResumeBtn, title: "暂停", bg: SFDesignTokens.accentAmber.withAlphaComponent(0.16), fg: SFDesignTokens.accentAmber, height: 38) { [weak self] in
+        progressView.progressTintColor = SFDesignTokens.brandAccent
+        progressView.trackTintColor = UIColor.tertiarySystemFill
+
+        configureButton(
+            pauseResumeBtn,
+            title: "暂停",
+            symbol: "pause.fill",
+            bg: SFDesignTokens.accentAmber.withAlphaComponent(0.16),
+            fg: SFDesignTokens.accentAmber,
+            height: 40
+        ) { [weak self] in
             self?.handlePauseResume()
         }
-        configureButton(cancelBtn, title: "取消并清理", bg: SFDesignTokens.accentRose.withAlphaComponent(0.14), fg: SFDesignTokens.accentRose, height: 38) { [weak self] in
-            self?.store.cancelDownload(deletePartial: true)
-            self?.progressCard.isHidden = true
-            self?.refreshUI()
+        configureButton(
+            cancelBtn,
+            title: "取消并清理",
+            symbol: "xmark",
+            bg: SFDesignTokens.accentRose.withAlphaComponent(0.14),
+            fg: SFDesignTokens.accentRose,
+            height: 40
+        ) { [weak self] in
+            self?.handleCancelDownload()
         }
+
         let progBtnRow = SFAdaptiveActionStack(arrangedSubviews: [pauseResumeBtn, cancelBtn])
+        progBtnRow.minimumHorizontalWidth = 300
         progBtnRow.spacing = 8
         progBtnRow.distribution = .fillEqually
+
         let progStack = UIStackView(arrangedSubviews: [progressPhaseLabel, progressView, progressDetailLabel, progBtnRow])
         progStack.axis = .vertical
-        progStack.spacing = 8
+        progStack.spacing = 9
         progStack.translatesAutoresizingMaskIntoConstraints = false
         progressCard.addSubview(progStack)
         pin(progStack, to: progressCard, inset: 14)
-        stack.addArrangedSubview(progressCard)
+        contentStack.addArrangedSubview(progressCard)
+    }
 
-        // 3. Download Sources Card
-        let dlCard = makeCard()
-        let dlHeading = makeSectionLabel("下载模型")
-        configureButton(modelScopeBtn, title: "从 ModelScope 主源下载", bg: SFDesignTokens.primaryFill, fg: .white, height: 44) { [weak self] in
+    private func buildDownloadSourcesSection() {
+        // Management focus header card
+        let focusCard = makeCard()
+        manageHeadingLabel.font = .preferredFont(forTextStyle: .headline)
+        manageHeadingLabel.adjustsFontForContentSizeCategory = true
+        manageHeadingLabel.numberOfLines = 0
+
+        manageSubtitleLabel.font = .preferredFont(forTextStyle: .footnote)
+        manageSubtitleLabel.adjustsFontForContentSizeCategory = true
+        manageSubtitleLabel.textColor = .secondaryLabel
+        manageSubtitleLabel.numberOfLines = 0
+
+        manageDigestLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11.5, weight: .regular))
+        manageDigestLabel.adjustsFontForContentSizeCategory = true
+        manageDigestLabel.textColor = .tertiaryLabel
+        manageDigestLabel.numberOfLines = 0
+
+        let focusStack = UIStackView(arrangedSubviews: [manageHeadingLabel, manageSubtitleLabel, manageDigestLabel])
+        focusStack.axis = .vertical
+        focusStack.spacing = 6
+        focusStack.translatesAutoresizingMaskIntoConstraints = false
+        focusCard.addSubview(focusStack)
+        pin(focusStack, to: focusCard, inset: 14)
+        contentStack.addArrangedSubview(focusCard)
+
+        styleCard(dlCard)
+        let dlHeading = makeSectionLabel("下载源与镜像（支持断点续传）")
+
+        configureButton(
+            modelScopeBtn,
+            title: "从 ModelScope 主源下载",
+            symbol: "arrow.down.circle",
+            bg: SFDesignTokens.primaryFill,
+            fg: .white,
+            height: 44
+        ) { [weak self] in
             self?.startDownload(.modelScopeWithFallback)
         }
-        configureButton(hfMirrorBtn, title: "从 HF-Mirror 国内镜像下载（推荐）", bg: SFDesignTokens.accent.withAlphaComponent(0.14), fg: SFDesignTokens.accent, height: 42) { [weak self] in
+        configureButton(
+            hfMirrorBtn,
+            title: "从 HF-Mirror 国内镜像下载（推荐）",
+            symbol: "arrow.down.circle",
+            bg: SFDesignTokens.selectionFill,
+            fg: SFDesignTokens.brandText,
+            height: 44
+        ) { [weak self] in
             self?.startDownload(.hfMirrorWithFallback)
         }
-        configureButton(huggingFaceBtn, title: "从 Hugging Face 官方下载", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
+        configureButton(
+            huggingFaceBtn,
+            title: "从 Hugging Face 官方下载",
+            symbol: "globe",
+            bg: .tertiarySystemFill,
+            fg: .label,
+            height: 42
+        ) { [weak self] in
             self?.startDownload(.huggingFace)
         }
 
@@ -197,7 +559,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         mirrorField.text = UserDefaults.standard.string(forKey: Self.customMirrorDefaultsKey)
 
         let presetRow = SFAdaptiveActionStack()
-        presetRow.minimumHorizontalWidth = 340
+        presetRow.minimumHorizontalWidth = 360
         presetRow.axis = .horizontal
         presetRow.spacing = 6
         presetRow.distribution = .fillEqually
@@ -205,8 +567,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             let chip = UIButton(type: .system)
             chip.setTitle(preset.label, for: .normal)
             SFDesignTokens.styleActionButton(chip)
-            chip.backgroundColor = UIColor.tertiarySystemFill
-            chip.setTitleColor(.label, for: .normal)
+            chip.backgroundColor = SFDesignTokens.selectionFill
+            chip.setTitleColor(SFDesignTokens.brandText, for: .normal)
             chip.layer.cornerRadius = 18
             chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             chip.addAction(UIAction { [weak self] _ in
@@ -215,112 +577,307 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             presetRow.addArrangedSubview(chip)
         }
 
-        configureButton(customDownloadBtn, title: "从自定义镜像 / 局域网下载", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
+        configureButton(
+            customDownloadBtn,
+            title: "从自定义镜像 / 局域网下载",
+            symbol: "globe",
+            bg: .tertiarySystemFill,
+            fg: .label,
+            height: 42
+        ) { [weak self] in
             self?.startCustomMirrorDownload()
         }
 
-        let dlStack = UIStackView(arrangedSubviews: [dlHeading, modelScopeBtn, hfMirrorBtn, huggingFaceBtn, mirrorField, presetRow, customDownloadBtn])
+        let dlStack = UIStackView(arrangedSubviews: [
+            dlHeading,
+            hfMirrorBtn,
+            modelScopeBtn,
+            huggingFaceBtn,
+            mirrorField,
+            presetRow,
+            customDownloadBtn
+        ])
         dlStack.axis = .vertical
         dlStack.spacing = 10
         dlStack.translatesAutoresizingMaskIntoConstraints = false
         dlCard.addSubview(dlStack)
         pin(dlStack, to: dlCard, inset: 14)
-        stack.addArrangedSubview(dlCard)
+        contentStack.addArrangedSubview(dlCard)
+    }
 
-        // 4. Local Folder Import & Maintenance Card
+    private func buildMaintenanceSection() {
         let opsCard = makeCard()
         let opsHeading = makeSectionLabel("本地导入与维护")
-        configureButton(importBtn, title: "从本地文件夹导入模型", bg: SFDesignTokens.accentTeal.withAlphaComponent(0.14), fg: SFDesignTokens.accentTeal, height: 42) { [weak self] in
+
+        configureButton(
+            importBtn,
+            title: "从本地文件夹导入模型",
+            symbol: "folder",
+            bg: SFDesignTokens.selectionFill,
+            fg: SFDesignTokens.brandText,
+            height: 44
+        ) { [weak self] in
+            guard let self = self else { return }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
             picker.delegate = self
             picker.allowsMultipleSelection = false
-            self?.present(picker, animated: true)
+            self.present(picker, animated: true)
         }
-        configureButton(verifyBtn, title: "校验已安装模型 SHA-256", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
-            self?.runIntegrityCheck()
+
+        configureButton(
+            verifyBtn,
+            title: "校验已安装模型 SHA-256",
+            symbol: "checklist",
+            bg: .tertiarySystemFill,
+            fg: .label,
+            height: 42
+        ) { [weak self] in
+            self?.runIntegrityCheck(for: self?.selectedModelID)
         }
-        configureButton(releaseBtn, title: "立即释放推理会话内存", bg: .tertiarySystemFill, fg: .label, height: 40) { [weak self] in
-            self?.service.releaseMemory()
-            self?.showAlert(title: "已释放", message: "ONNX 推理会话已从内存卸载，下次识别时按需重新加载。")
+
+        configureButton(
+            redownloadBtn,
+            title: "重新下载（校验后覆盖）",
+            symbol: "arrow.counterclockwise",
+            bg: .tertiarySystemFill,
+            fg: .label,
+            height: 42
+        ) { [weak self] in
+            self?.confirmRedownload()
         }
-        configureButton(deleteBtn, title: "一键删除本地模型", bg: SFDesignTokens.accentRose.withAlphaComponent(0.14), fg: SFDesignTokens.accentRose, height: 42) { [weak self] in
+
+        configureButton(
+            releaseBtn,
+            title: "释放推理会话内存（保留本地权重）",
+            symbol: "cpu",
+            bg: .tertiarySystemFill,
+            fg: .label,
+            height: 42
+        ) { [weak self] in
+            self?.handleReleaseMemory()
+        }
+
+        configureButton(
+            deleteBtn,
+            title: "删除本地模型权重",
+            symbol: "trash",
+            bg: SFDesignTokens.accentRose.withAlphaComponent(0.14),
+            fg: SFDesignTokens.accentRose,
+            height: 44
+        ) { [weak self] in
             self?.confirmDelete()
         }
-        let opsStack = UIStackView(arrangedSubviews: [opsHeading, importBtn, verifyBtn, releaseBtn, deleteBtn])
+
+        let releaseHint = UILabel()
+        releaseHint.text = "说明：「释放推理会话内存」仅卸载已加载的 ONNX 会话，不会删除本地权重，下次识别时自动按需重载。"
+        releaseHint.font = .preferredFont(forTextStyle: .caption2)
+        releaseHint.adjustsFontForContentSizeCategory = true
+        releaseHint.textColor = .secondaryLabel
+        releaseHint.numberOfLines = 0
+
+        let opsStack = UIStackView(arrangedSubviews: [
+            opsHeading,
+            importBtn,
+            verifyBtn,
+            redownloadBtn,
+            releaseBtn,
+            releaseHint,
+            deleteBtn
+        ])
         opsStack.axis = .vertical
         opsStack.spacing = 8
         opsStack.translatesAutoresizingMaskIntoConstraints = false
         opsCard.addSubview(opsStack)
         pin(opsStack, to: opsCard, inset: 14)
-        stack.addArrangedSubview(opsCard)
+        contentStack.addArrangedSubview(opsCard)
+    }
 
-        // 5. Optional Third Model Spec (PaddleOCR-VL-0.9B) & Online Fallback Note
+    private func buildPaddleVLExperimentalSection() {
         let vlCard = makeCard()
-        let vlHeading = makeSectionLabel("可选第三模型：\(PaddleVlModelSpec.displayName)")
+        let vlTop = UIStackView()
+        vlTop.alignment = .center
+        vlTop.spacing = 8
+
+        let vlIcon = SFDesignTokens.makeIconBadge(symbol: "exclamationmark.triangle", tint: SFDesignTokens.accentAmber, size: 30)
+        let vlHeading = makeSectionLabel("实验模型：\(PaddleVlModelSpec.displayName)")
+        vlHeading.font = .preferredFont(forTextStyle: .subheadline)
+        vlHeading.textColor = .label
+        let expBadge = makePillLabel(
+            text: "未接入本地推理",
+            bg: SFDesignTokens.accentAmber.withAlphaComponent(0.15),
+            fg: SFDesignTokens.accentAmber
+        )
+        vlTop.addArrangedSubview(vlIcon)
+        vlTop.addArrangedSubview(vlHeading)
+        vlTop.addArrangedSubview(UIView())
+        vlTop.addArrangedSubview(expBadge)
+
         let vlDesc = UILabel()
         vlDesc.numberOfLines = 0
         vlDesc.font = .preferredFont(forTextStyle: .caption1)
+        vlDesc.adjustsFontForContentSizeCategory = true
         vlDesc.textColor = .secondaryLabel
-        vlDesc.text = PaddleVlModelSpec.statusNote
+        vlDesc.text = "\(PaddleVlModelSpec.statusNote)\n当前版本尚未接入 PaddleOCR-VL 本地推理运行时，此处仅保留规格说明与镜像地址。"
+
         let q8Label = UILabel()
-        q8Label.text = "启用 Q8 高精度量化档"
+        q8Label.text = "规格偏好：Q8 高精度量化档"
         q8Label.font = .preferredFont(forTextStyle: .subheadline)
         q8Label.adjustsFontForContentSizeCategory = true
         q8Label.numberOfLines = 0
         let q8Switch = UISwitch()
         q8Switch.onTintColor = SFDesignTokens.switchTint
-        q8Switch.accessibilityLabel = "使用 Q8 模型"
+        q8Switch.accessibilityLabel = "使用 Q8 模型规格"
         q8Switch.isOn = PaddleVlModelSpec.useQ8
         q8Switch.addAction(UIAction { [weak vlDesc] _ in
             PaddleVlModelSpec.useQ8 = q8Switch.isOn
-            vlDesc?.text = PaddleVlModelSpec.statusNote
+            vlDesc?.text = "\(PaddleVlModelSpec.statusNote)\n当前版本尚未接入 PaddleOCR-VL 本地推理运行时，此处仅保留规格说明与镜像地址。"
         }, for: .valueChanged)
         let q8Row = UIStackView(arrangedSubviews: [q8Label, UIView(), q8Switch])
         q8Row.alignment = .center
+
         let copyVlURLBtn = UIButton(type: .system)
-        copyVlURLBtn.setTitle("复制 HF-Mirror 镜像地址", for: .normal)
-        SFDesignTokens.styleActionButton(copyVlURLBtn)
-        copyVlURLBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        copyVlURLBtn.accessibilityLabel = "复制 PaddleOCR-VL 镜像地址"
-        copyVlURLBtn.addAction(UIAction { _ in
+        configureButton(
+            copyVlURLBtn,
+            title: "复制 HF-Mirror 镜像地址",
+            symbol: "doc.on.clipboard",
+            bg: SFDesignTokens.selectionFill,
+            fg: SFDesignTokens.brandText,
+            height: 44
+        ) { [weak self] in
             UIPasteboard.general.string = PaddleVlModelSpec.defaultMirrorURL
-        }, for: .touchUpInside)
-        let vlStack = UIStackView(arrangedSubviews: [vlHeading, vlDesc, q8Row, copyVlURLBtn])
+            self?.showAlert(title: "已复制", message: PaddleVlModelSpec.defaultMirrorURL)
+        }
+        copyVlURLBtn.accessibilityLabel = "复制 PaddleOCR-VL 镜像地址"
+
+        let vlStack = UIStackView(arrangedSubviews: [vlTop, vlDesc, q8Row, copyVlURLBtn])
         vlStack.axis = .vertical
-        vlStack.spacing = 8
+        vlStack.spacing = 9
         vlStack.translatesAutoresizingMaskIntoConstraints = false
         vlCard.addSubview(vlStack)
         pin(vlStack, to: vlCard, inset: 14)
-        stack.addArrangedSubview(vlCard)
+        contentStack.addArrangedSubview(vlCard)
+    }
 
-        // 6. Verified Model Specs Footer
+    private func buildSpecsFooterSection() {
         let specCard = makeCard()
+        let specHeading = makeSectionLabel("当前管理模型技术规格（真实校验值）")
         specLabel.numberOfLines = 0
         specLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11, weight: .regular))
         specLabel.adjustsFontForContentSizeCategory = true
         specLabel.textColor = .secondaryLabel
-        specLabel.translatesAutoresizingMaskIntoConstraints = false
-        specCard.addSubview(specLabel)
-        pin(specLabel, to: specCard, inset: 14)
-        stack.addArrangedSubview(specCard)
+        let specStack = UIStackView(arrangedSubviews: [specHeading, specLabel])
+        specStack.axis = .vertical
+        specStack.spacing = 6
+        specStack.translatesAutoresizingMaskIntoConstraints = false
+        specCard.addSubview(specStack)
+        pin(specStack, to: specCard, inset: 14)
+        contentStack.addArrangedSubview(specCard)
+    }
 
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+    // MARK: - Responsive Layout
 
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
-        ])
+    private func updateComparisonLayoutAxis() {
+        let availableWidth = max(0, scroll.bounds.width - 32)
+        let shouldSideBySide = availableWidth >= Self.sideBySideWidthThreshold
+            && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let nextAxis: NSLayoutConstraint.Axis = shouldSideBySide ? .horizontal : .vertical
+        if comparisonStack.axis != nextAxis {
+            comparisonStack.axis = nextAxis
+            comparisonStack.distribution = shouldSideBySide ? .fillEqually : .fill
+        }
+    }
 
+    private func scrollToDownloadSources() {
+        let firstSource = hfMirrorBtn.isHidden ? modelScopeBtn : hfMirrorBtn
+        let target = firstSource.convert(firstSource.bounds, to: scroll)
+        let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+        let y = max(-scroll.adjustedContentInset.top, min(target.minY - 48, bottom))
+        scroll.setContentOffset(CGPoint(x: 0, y: y), animated: !UIAccessibility.isReduceMotionEnabled)
+        UIAccessibility.post(notification: .layoutChanged, argument: firstSource)
+    }
+
+    // MARK: - Model Focus & Verified Switching
+
+    private func focusModelForManagement(_ modelID: FormulaModelID) {
+        guard activeOperationModelID == nil else {
+            showAlert(title: "任务进行中", message: "请先暂停或等待当前模型操作完成。")
+            return
+        }
+        selectedModelID = modelID
         refreshUI()
     }
 
-    // MARK: - Actions
+    private func handleCardPrimaryAction(for modelID: FormulaModelID) {
+        guard activeOperationModelID == nil else {
+            showAlert(title: "任务进行中", message: "请先暂停或等待当前模型操作完成。")
+            return
+        }
+        focusModelForManagement(modelID)
+        if service.selectedModel == modelID {
+            scrollToDownloadSources()
+            return
+        }
+        let targetStore = service.store(for: modelID)
+        if !targetStore.hasInstalledFiles || targetStore.readMetadata() == nil {
+            let previous = service.selectedModel
+            scrollToDownloadSources()
+            showAlert(
+                title: "无法切换首选模型",
+                message: "\(modelID.displayName) 尚未完整安装。\n已保留当前首选模型「\(previous.displayName)」。请先在下方下载或从本地文件夹导入完整权重。"
+            )
+            return
+        }
+        verifyAndSwitchActiveModel(to: modelID)
+    }
+
+    private func verifyAndSwitchActiveModel(to targetModel: FormulaModelID) {
+        guard activeOperationModelID == nil else {
+            showAlert(title: "任务进行中", message: "请先等待当前下载或校验任务完成。")
+            return
+        }
+        let previousModel = service.selectedModel
+        let targetStore = service.store(for: targetModel)
+
+        activeOperationModelID = targetModel
+        transientStates[targetModel] = .verifying(targetModel.displayName)
+        progressCard.isHidden = false
+        progressView.progress = 0
+        progressPhaseLabel.text = "切换前校验完整性 · \(targetModel.displayName)"
+        progressDetailLabel.text = "正在流式校验 SHA-256 与词表…"
+        setInteractiveControlsEnabled(false)
+        refreshUI()
+
+        targetStore.verifyInstalledModel(
+            progress: { [weak self] p in
+                self?.renderProgress(p, modelID: targetModel)
+            },
+            completion: { [weak self] result in
+                guard let self = self else { return }
+                self.activeOperationModelID = nil
+                self.setInteractiveControlsEnabled(true)
+                self.progressCard.isHidden = true
+                switch result {
+                case .success:
+                    self.transientStates[targetModel] = nil
+                    self.selectedModelID = targetModel
+                    self.service.selectedModel = targetModel
+                    self.onModelChanged?()
+                    self.refreshUI()
+                    self.pollSessionResidency()
+                case .failure(let err):
+                    // Keep previous working model active on verification failure!
+                    self.transientStates[targetModel] = .error("校验失败：\(err.localizedDescription)")
+                    self.refreshUI()
+                    self.showAlert(
+                        title: "校验失败，已保留原模型",
+                        message: "\(targetModel.displayName) 完整性校验未通过：\(err.localizedDescription)\n\n已继续保留当前可用模型「\(previousModel.displayName)」。建议重新下载或重新导入该模型。"
+                    )
+                }
+            }
+        )
+    }
+
+    // MARK: - Download / Import / Verify / Release / Delete
 
     private func startCustomMirrorDownload() {
         view.endEditing(true)
@@ -337,41 +894,61 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func startDownload(_ source: FormulaModelSource) {
-        lastDownloadSource = source
+        guard activeOperationModelID == nil else {
+            showAlert(title: "任务进行中", message: "请先等待或暂停当前操作。")
+            return
+        }
+        let targetModel = selectedModelID
+        let targetStore = service.store(for: targetModel)
+        lastDownloadSources[targetModel] = source
+        activeOperationModelID = targetModel
+        transientStates[targetModel] = .downloading(fileName: targetModel.onnxFile.fileName, fraction: 0)
+        releasedModels.remove(targetModel)
+
         progressCard.isHidden = false
         progressView.progress = 0
         progressPhaseLabel.text = "正在连接 \(source.displayName)…"
-        progressDetailLabel.text = "正在准备断点续传"
-        pauseResumeBtn.setTitle("暂停", for: .normal)
-        setDownloadButtonsEnabled(false)
+        progressDetailLabel.text = "\(targetModel.displayName) · 正在准备断点续传"
+        pauseResumeBtn.setTitle(" 暂停", for: .normal)
+        pauseResumeBtn.setImage(UIImage(systemName: "pause.fill"), for: .normal)
+        setInteractiveControlsEnabled(false)
+        refreshUI()
 
-        store.startDownload(
+        targetStore.startDownload(
             source: source,
             progress: { [weak self] p in
-                self?.renderProgress(p)
+                self?.renderProgress(p, modelID: targetModel)
             },
             completion: { [weak self] result in
                 guard let self = self else { return }
-                self.setDownloadButtonsEnabled(true)
+                self.activeOperationModelID = nil
+                self.setInteractiveControlsEnabled(true)
                 switch result {
                 case .success(let meta):
+                    self.transientStates[targetModel] = nil
                     self.progressCard.isHidden = true
                     self.onModelChanged?()
                     self.refreshUI()
+                    self.pollSessionResidency()
                     self.showAlert(
                         title: "安装成功",
-                        message: "已通过 SHA-256 校验并原子安装（\(Self.formatBytes(meta.totalSizeBytes))）。"
+                        message: "\(targetModel.displayName) 已通过 SHA-256 校验并原子安装（\(Self.formatBytes(meta.totalSizeBytes))）。"
                     )
                 case .failure(let err):
                     if case FormulaModelError.paused = err {
+                        self.transientStates[targetModel] = nil
                         self.progressPhaseLabel.text = "已暂停（保留已下载缓存，可断点续传）"
-                        self.pauseResumeBtn.setTitle("继续下载", for: .normal)
+                        self.pauseResumeBtn.setTitle(" 继续下载", for: .normal)
+                        self.pauseResumeBtn.setImage(UIImage(systemName: "play.fill"), for: .normal)
                     } else if case FormulaModelError.cancelled = err {
+                        self.transientStates[targetModel] = nil
                         self.progressCard.isHidden = true
                     } else {
+                        self.transientStates[targetModel] = .error(err.localizedDescription)
                         self.progressPhaseLabel.text = "下载未完成"
                         self.progressDetailLabel.text = err.localizedDescription
-                        self.pauseResumeBtn.setTitle("重试", for: .normal)
+                        self.pauseResumeBtn.setTitle(" 重试", for: .normal)
+                        self.pauseResumeBtn.setImage(UIImage(systemName: "arrow.counterclockwise"), for: .normal)
                     }
                     self.refreshUI()
                 }
@@ -380,50 +957,117 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func handlePauseResume() {
-        if store.isDownloading {
-            store.pauseDownload()
+        let targetModel = activeOperationModelID ?? selectedModelID
+        let targetStore = service.store(for: targetModel)
+        if targetStore.isDownloading {
+            targetStore.pauseDownload()
         } else {
-            startDownload(lastDownloadSource)
+            let source = lastDownloadSources[targetModel] ?? targetModel.defaultSource
+            selectedModelID = targetModel
+            startDownload(source)
         }
     }
 
-    private func runIntegrityCheck() {
+    private func handleCancelDownload() {
+        let targetModel = activeOperationModelID ?? selectedModelID
+        let targetStore = service.store(for: targetModel)
+        targetStore.cancelDownload(deletePartial: true)
+        activeOperationModelID = nil
+        transientStates[targetModel] = nil
+        progressCard.isHidden = true
+        setInteractiveControlsEnabled(true)
+        refreshUI()
+    }
+
+    private func confirmRedownload() {
+        let targetModel = selectedModelID
+        let source = lastDownloadSources[targetModel] ?? targetModel.defaultSource
+        let dialog = SFGlassDialog(
+            title: "重新下载模型？",
+            message: "将从「\(source.displayName)」重新下载 \(targetModel.displayName)（约 \(Self.formatBytes(targetModel.totalExpectedBytes))），校验 SHA-256 通过后才原子替换当前文件。",
+            preferredStyle: .alert
+        )
+        dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
+        dialog.addAction(SFDialogAction(title: "开始下载", style: .default) { [weak self] _ in
+            self?.startDownload(source)
+        })
+        present(dialog, animated: true)
+    }
+
+    private func runIntegrityCheck(for modelID: FormulaModelID?) {
+        let targetModel = modelID ?? selectedModelID
+        guard activeOperationModelID == nil else {
+            showAlert(title: "任务进行中", message: "请先等待当前操作完成。")
+            return
+        }
+        let targetStore = service.store(for: targetModel)
+        activeOperationModelID = targetModel
+        transientStates[targetModel] = .verifying(targetModel.displayName)
         progressCard.isHidden = false
         progressView.progress = 0
-        progressPhaseLabel.text = "正在流式校验 SHA-256…"
+        progressPhaseLabel.text = "正在流式校验 SHA-256 · \(targetModel.displayName)"
         progressDetailLabel.text = ""
-        setDownloadButtonsEnabled(false)
-        store.verifyInstalledModel(
+        setInteractiveControlsEnabled(false)
+        refreshUI()
+
+        targetStore.verifyInstalledModel(
             progress: { [weak self] p in
-                self?.renderProgress(p)
+                self?.renderProgress(p, modelID: targetModel)
             },
             completion: { [weak self] result in
                 guard let self = self else { return }
-                self.setDownloadButtonsEnabled(true)
+                self.activeOperationModelID = nil
+                self.setInteractiveControlsEnabled(true)
                 self.progressCard.isHidden = true
                 switch result {
                 case .success(let meta):
+                    self.transientStates[targetModel] = nil
                     let tag = meta.isOfficialDigestVerified ? "官方 SHA-256 匹配" : "自定义权重元数据一致"
-                    self.showAlert(title: "校验通过", message: "\(tag)，词表可正常解析。")
+                    self.showAlert(title: "校验通过", message: "\(targetModel.displayName)：\(tag)，词表可正常解析。")
                 case .failure(let err):
-                    self.showAlert(title: "校验失败", message: "\(err.localizedDescription)\n建议删除后重新下载或导入。")
+                    self.transientStates[targetModel] = .error(err.localizedDescription)
+                    self.showAlert(title: "校验失败", message: "\(err.localizedDescription)\n建议删除后重新下载或重新导入。")
                 }
                 self.refreshUI()
+                self.pollSessionResidency()
             }
         )
     }
 
+    private func handleReleaseMemory() {
+        let installedModels = FormulaModelID.allCases.filter { service.store(for: $0).hasInstalledFiles }
+        service.releaseMemory()
+        ppSessionLoadedSnapshot = false
+        for id in installedModels {
+            releasedModels.insert(id)
+        }
+        refreshUI()
+        showAlert(
+            title: "已释放内存",
+            message: "ONNX 推理会话已安全卸载。本地权重文件未被删除，下次执行公式识别时将按需重新加载。"
+        )
+    }
+
     private func confirmDelete() {
+        let targetModel = selectedModelID
+        let targetStore = service.store(for: targetModel)
+        let isActive = (service.selectedModel == targetModel)
+        let activeNote = isActive ? "\n\n当前它是首选模型；删除后识别将自动使用另一已安装模型，或降级回 Apple Vision。" : ""
         let alert = SFGlassDialog(
-            title: "删除本地公式模型？",
-            message: "将卸载内存会话并删除已安装权重与未完成缓存（识别将自动降级回 Apple Vision）。",
+            title: "删除 \(targetModel.displayName)？",
+            message: "将卸载内存会话并删除已安装权重与未完成缓存（此操作不可撤销）。\(activeNote)",
             preferredStyle: .alert
         )
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
+        alert.addAction(SFDialogAction(title: "确认删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             do {
-                try self.store.deleteModel()
+                try targetStore.deleteModel()
+                self.transientStates[targetModel] = nil
+                self.releasedModels.remove(targetModel)
+                if targetModel == .ppFormulaNetPlusM {
+                    self.ppSessionLoadedSnapshot = false
+                }
                 self.onModelChanged?()
                 self.refreshUI()
             } catch {
@@ -437,29 +1081,41 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let folderURL = urls.first else { return }
+        let targetModel = selectedModelID
+        let targetStore = service.store(for: targetModel)
+        activeOperationModelID = targetModel
+        transientStates[targetModel] = .verifying(folderURL.lastPathComponent)
+        releasedModels.remove(targetModel)
+
         progressCard.isHidden = false
         progressView.progress = 0
-        progressPhaseLabel.text = "正在从本地文件夹导入…"
+        progressPhaseLabel.text = "正在从本地文件夹导入 · \(targetModel.displayName)"
         progressDetailLabel.text = folderURL.lastPathComponent
-        setDownloadButtonsEnabled(false)
-        store.importFromFolder(
+        setInteractiveControlsEnabled(false)
+        refreshUI()
+
+        targetStore.importFromFolder(
             url: folderURL,
             progress: { [weak self] p in
-                self?.renderProgress(p)
+                self?.renderProgress(p, modelID: targetModel)
             },
             completion: { [weak self] result in
                 guard let self = self else { return }
-                self.setDownloadButtonsEnabled(true)
+                self.activeOperationModelID = nil
+                self.setInteractiveControlsEnabled(true)
                 self.progressCard.isHidden = true
                 switch result {
                 case .success(let meta):
+                    self.transientStates[targetModel] = nil
                     self.onModelChanged?()
                     self.refreshUI()
+                    self.pollSessionResidency()
                     let verifyNote = meta.isOfficialDigestVerified
                         ? "已匹配官方 SHA-256 哈希。"
                         : "注意：文件哈希与官方发布版本不同，已作为自定义权重安装。"
                     self.showAlert(title: "导入完成", message: "\(Self.formatBytes(meta.totalSizeBytes)) · \(verifyNote)")
                 case .failure(let err):
+                    self.transientStates[targetModel] = .error(err.localizedDescription)
                     self.showAlert(title: "导入失败", message: err.localizedDescription)
                     self.refreshUI()
                 }
@@ -467,28 +1123,210 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         )
     }
 
-    // MARK: - UI Refresh Helpers
+    // MARK: - Progress & State Refresh
 
-    private func renderProgress(_ p: FormulaDownloadProgress) {
+    private func renderProgress(_ p: FormulaDownloadProgress, modelID: FormulaModelID) {
         progressCard.isHidden = false
         progressView.progress = Float(p.fractionCompleted)
         let hostSuffix = p.sourceHost.map { " · \($0)" } ?? ""
         progressPhaseLabel.text = "\(p.phase.rawValue)\(hostSuffix)"
         let pct = Int((p.fractionCompleted * 100).rounded())
-        let speedText = p.bytesPerSecond > 1024 ? " · \(Self.formatBytes(Int64(p.bytesPerSecond)))/s" : ""
-        progressDetailLabel.text = "\(p.fileName)\n\(Self.formatBytes(p.bytesCompleted)) / \(Self.formatBytes(p.bytesTotal)) (\(pct)%)\(speedText)"
+        var stats = "\(Self.formatBytes(p.bytesCompleted)) / \(Self.formatBytes(p.bytesTotal)) (\(pct)%)"
+        if p.bytesPerSecond > 1024 {
+            stats += " · \(Self.formatBytes(Int64(p.bytesPerSecond)))/s"
+            if let eta = Self.formatETA(remainingBytes: max(0, p.bytesTotal - p.bytesCompleted), bytesPerSecond: p.bytesPerSecond) {
+                stats += " · 剩余 \(eta)"
+            }
+        }
+        progressDetailLabel.text = "\(p.fileName)\n\(stats)"
+
+        switch p.phase {
+        case .verifying, .installing, .importing:
+            transientStates[modelID] = .verifying(p.fileName)
+        case .preparing, .downloadingModel, .downloadingDecoder, .downloadingTokenizer:
+            transientStates[modelID] = .downloading(fileName: p.fileName, fraction: p.fractionCompleted)
+        }
+        updateComparisonCards()
+    }
+
+    private func pollSessionResidency() {
+        service.formulaEngine.isSessionLoaded { [weak self] loaded in
+            guard let self = self else { return }
+            self.ppSessionLoadedSnapshot = loaded
+            if loaded {
+                self.releasedModels.remove(.ppFormulaNetPlusM)
+            }
+            if Pix2TextMFR15Engine.isAnySessionLoaded {
+                self.releasedModels.remove(.pix2textMFR15)
+            }
+            self.updateComparisonCards()
+        }
+    }
+
+    private func lifecycleState(for modelID: FormulaModelID) -> ModelLifecycleState {
+        if let transient = transientStates[modelID] {
+            return transient
+        }
+        let s = service.store(for: modelID)
+        let partial = s.partialDownloadedBytes()
+        if let meta = s.readMetadata(), s.hasInstalledFiles {
+            let isResident: Bool = (modelID == .ppFormulaNetPlusM)
+                ? ppSessionLoadedSnapshot
+                : Pix2TextMFR15Engine.isAnySessionLoaded
+            if isResident { return .readyResident }
+            if releasedModels.contains(modelID) { return .released }
+            return .readyIdle(officialVerified: meta.isOfficialDigestVerified)
+        }
+        if partial > 0 {
+            return .resumable(partial)
+        }
+        return .notInstalled
     }
 
     private func refreshUI() {
+        updateComparisonCards()
+        refreshLowerSection()
+        refreshCardBorders()
+    }
+
+    private func updateComparisonCards() {
+        let activeID = service.selectedModel
+        let busy = (activeOperationModelID != nil)
+
+        for modelID in Self.comparisonOrder {
+            guard let card = comparisonCards[modelID] else { continue }
+            let s = service.store(for: modelID)
+            let meta = s.readMetadata()
+            let installed = (meta != nil && s.hasInstalledFiles)
+            let partial = s.partialDownloadedBytes()
+            let state = lifecycleState(for: modelID)
+            let isActive = (modelID == activeID)
+            let isFocused = (modelID == selectedModelID)
+
+            card.activeBadge.isHidden = !isActive
+            card.roleBadge.isHidden = isActive && modelID != .pix2textMFR15
+
+            card.residencyDot.backgroundColor = state.tintColor
+            card.residencyBadge.text = state.badgeText
+            card.residencyBadge.textColor = state.textColor
+            if let pill = card.residencyDot.superview?.superview {
+                pill.backgroundColor = state.backgroundColor
+            }
+            card.residencyDetailLabel.text = state.detailHint
+            card.residencyDetailLabel.isHidden = (state.detailHint == nil)
+
+            // Real file count & expected size from FormulaModelSpec / Pix2TextModelSpec
+            card.filesValueLabel.text = "\(modelID.allFiles.count) 个文件 · \(Self.formatBytes(modelID.totalExpectedBytes))"
+
+            // Real disk usage from FormulaModelStore
+            if let meta, installed {
+                if partial > 0 {
+                    card.diskValueLabel.text = "\(Self.formatBytes(meta.totalSizeBytes))（另缓存 \(Self.formatBytes(partial))）"
+                } else {
+                    card.diskValueLabel.text = Self.formatBytes(meta.totalSizeBytes)
+                }
+            } else if partial > 0 {
+                card.diskValueLabel.text = "缓存 \(Self.formatBytes(partial)) / \(Self.formatBytes(modelID.totalExpectedBytes))"
+            } else {
+                card.diskValueLabel.text = "0 B（未安装）"
+            }
+
+            // Real SHA-256 status
+            if case .error = state {
+                card.digestValueLabel.text = "校验异常"
+                card.digestValueLabel.textColor = SFDesignTokens.accentRose
+            } else if let meta, installed {
+                if meta.isOfficialDigestVerified {
+                    card.digestValueLabel.text = "官方 SHA-256 已匹配"
+                    card.digestValueLabel.textColor = SFDesignTokens.brandText
+                } else {
+                    card.digestValueLabel.text = "自定义权重（非官方哈希）"
+                    card.digestValueLabel.textColor = SFDesignTokens.accentAmber
+                }
+            } else {
+                card.digestValueLabel.text = "未安装"
+                card.digestValueLabel.textColor = .secondaryLabel
+            }
+
+            // Source info
+            if let meta, installed {
+                card.sourceValueLabel.text = meta.sourceLabel
+            } else {
+                card.sourceValueLabel.text = modelID.hasModelScopeSource
+                    ? "ModelScope / HF-Mirror / HF"
+                    : "HF-Mirror / Hugging Face"
+            }
+
+            card.managingLabel.isHidden = !isFocused
+
+            // Action button state
+            card.actionBtn.isEnabled = !busy
+            if isActive {
+                card.actionBtn.setTitle("✓ 当前首选模型", for: .normal)
+                card.actionBtn.backgroundColor = SFDesignTokens.selectionFill
+                card.actionBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+            } else if installed {
+                card.actionBtn.setTitle("校验并设为首选", for: .normal)
+                card.actionBtn.backgroundColor = SFDesignTokens.primaryFill
+                card.actionBtn.setTitleColor(.white, for: .normal)
+            } else {
+                card.actionBtn.setTitle(partial > 0 ? "继续下载" : "下载 / 导入", for: .normal)
+                card.actionBtn.backgroundColor = UIColor.tertiarySystemFill
+                card.actionBtn.setTitleColor(.label, for: .normal)
+            }
+        }
+    }
+
+    private func refreshCardBorders() {
+        let activeID = service.selectedModel
+        for modelID in Self.comparisonOrder {
+            guard let card = comparisonCards[modelID] else { continue }
+            let isActive = (modelID == activeID)
+            let isFocused = (modelID == selectedModelID)
+            if isActive {
+                card.container.layer.borderWidth = 1.8
+                card.container.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
+            } else if isFocused {
+                card.container.layer.borderWidth = 1.2
+                card.container.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).withAlphaComponent(0.45).cgColor
+            } else {
+                card.container.layer.borderWidth = 0.8
+                card.container.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor
+            }
+        }
+    }
+
+    private func refreshLowerSection() {
         let model = selectedModelID
-        statusTitleLabel.text = model.displayName
-        modelSummaryLabel.text = model.summary
+        let meta = store.readMetadata()
+        let installed = (meta != nil && store.hasInstalledFiles)
+        let partial = store.partialDownloadedBytes()
+
+        manageHeadingLabel.text = "管理模型：\(model.displayName)"
+
+        if let meta, installed {
+            let dateStr = ISO8601DateFormatter().string(from: meta.installedAt).prefix(10)
+            let activeTag = (service.selectedModel == model) ? "当前首选模型" : "已安装备用模型"
+            manageSubtitleLabel.text = "\(activeTag) · 来源：\(meta.sourceLabel) · 大小：\(Self.formatBytes(meta.totalSizeBytes)) · 安装日期：\(dateStr)\n未打入 .ipa，已排除 iCloud 备份。"
+            let decLine = meta.decoderSHA256.map { "\nDecoder SHA-256: \($0.prefix(20))…" } ?? ""
+            manageDigestLabel.text = "ONNX SHA-256: \(meta.onnxSHA256.prefix(20))…\(decLine)\n词表: \(meta.tokenizerFileName) (\(meta.tokenizerSHA256.prefix(12))…)"
+        } else if partial > 0 {
+            manageSubtitleLabel.text = "已缓存未完成分片 \(Self.formatBytes(partial)) / 约 \(Self.formatBytes(model.totalExpectedBytes))。点击下载将自动断点续传。"
+            manageDigestLabel.text = "当前识别将自动使用已安装的另一模型或降级回 Apple Vision。"
+        } else {
+            manageSubtitleLabel.text = "未安装 \(model.displayName)。零内置权重，可按需下载或从本地文件夹导入。"
+            manageDigestLabel.text = "当前识别将自动使用已安装的另一模型或降级回 Apple Vision。"
+        }
+
+        // Source button priority
         modelScopeBtn.isHidden = !model.hasModelScopeSource
         if model.hasModelScopeSource {
             modelScopeBtn.setTitle("从 ModelScope 主源下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
+            modelScopeBtn.backgroundColor = SFDesignTokens.primaryFill
+            modelScopeBtn.setTitleColor(.white, for: .normal)
             hfMirrorBtn.setTitle("从 HF-Mirror 国内镜像下载", for: .normal)
-            hfMirrorBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
-            hfMirrorBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
+            hfMirrorBtn.backgroundColor = SFDesignTokens.selectionFill
+            hfMirrorBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
             huggingFaceBtn.setTitle("从 Hugging Face 官方下载", for: .normal)
             huggingFaceBtn.backgroundColor = .tertiarySystemFill
             huggingFaceBtn.setTitleColor(.label, for: .normal)
@@ -497,16 +1335,23 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             hfMirrorBtn.backgroundColor = SFDesignTokens.primaryFill
             hfMirrorBtn.setTitleColor(.white, for: .normal)
             huggingFaceBtn.setTitle("从 Hugging Face 官方下载", for: .normal)
-            huggingFaceBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
-            huggingFaceBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
+            huggingFaceBtn.backgroundColor = SFDesignTokens.selectionFill
+            huggingFaceBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
         }
 
+        let busy = (activeOperationModelID != nil)
+        verifyBtn.isEnabled = !busy && installed
+        redownloadBtn.isEnabled = !busy && (installed || partial > 0 || transientStates[model] != nil)
+        releaseBtn.isEnabled = !busy && (FormulaModelID.allCases.contains { service.store(for: $0).hasInstalledFiles })
+        deleteBtn.isEnabled = !busy && (installed || partial > 0)
+
+        // Technical specs footer (sourced strictly from verified model specifications)
         switch model {
         case .ppFormulaNetPlusM:
             specLabel.text = """
             仓库：\(FormulaModelSpec.repositoryID)
-            模型：\(FormulaModelSpec.onnxFile.repoRelativePath)
-            词表：\(FormulaModelSpec.configFile.repoRelativePath)
+            模型：\(FormulaModelSpec.onnxFile.repoRelativePath)（\(Self.formatBytes(FormulaModelSpec.onnxFile.expectedSize))）
+            词表：\(FormulaModelSpec.configFile.repoRelativePath)（\(Self.formatBytes(FormulaModelSpec.configFile.expectedSize))）
             输入：\(FormulaModelSpec.inputTensorName) FLOAT [batch, 1, 384, 384]
             输出：\(FormulaModelSpec.outputTensorName) INT64 [batch, length]
             ORT ：v\(PPFormulaNetEngine.runtimeVersion)（最低要求 \(FormulaModelSpec.minimumONNXRuntimeVersion)）
@@ -521,7 +1366,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             解码器：\(Pix2TextModelSpec.decoderFile.fileName)（\(Self.formatBytes(Pix2TextModelSpec.decoderFile.expectedSize))）
             词表：\(Pix2TextModelSpec.tokenizerFile.fileName)（\(Self.formatBytes(Pix2TextModelSpec.tokenizerFile.expectedSize))）
             输入：\(Pix2TextModelSpec.encoderInputName) FLOAT [1, 3, 384, 384]
-            解码：6 层 KV-Cache（use_cache_branch BOOL [1]，EOS=2）
+            解码：\(Pix2TextModelSpec.decoderLayers) 层 KV Cache（use_cache_branch BOOL [1]，EOS=\(Pix2TextModelSpec.eosTokenID)）
             ORT ：v\(PPFormulaNetEngine.runtimeVersion)（最低要求 \(Pix2TextModelSpec.minimumONNXRuntimeVersion)）
             存储：Application Support/SampiFolioModels/\(model.rawValue)（排除 iCloud 备份）
             编码 SHA-256：\(Pix2TextModelSpec.encoderFile.expectedSHA256.prefix(24))…
@@ -529,54 +1374,24 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             词表 SHA-256：\(Pix2TextModelSpec.tokenizerFile.expectedSHA256.prefix(24))…
             """
         }
-
-        let partial = store.partialDownloadedBytes()
-        if let meta = store.readMetadata(), store.hasInstalledFiles {
-            if meta.isOfficialDigestVerified {
-                statusBadge.text = "  已就绪  "
-                statusBadge.backgroundColor = SFDesignTokens.accentTeal.withAlphaComponent(0.16)
-                statusBadge.textColor = SFDesignTokens.accentTeal
-            } else {
-                statusBadge.text = "  自定义权重  "
-                statusBadge.backgroundColor = SFDesignTokens.accentAmber.withAlphaComponent(0.16)
-                statusBadge.textColor = SFDesignTokens.accentAmber
-            }
-            let dateStr = ISO8601DateFormatter().string(from: meta.installedAt).prefix(10)
-            statusDetailLabel.text = "来源：\(meta.sourceLabel) · 大小：\(Self.formatBytes(meta.totalSizeBytes)) · 安装日期：\(dateStr)\n当前已设为首选公式识别模型（未打入 .ipa，已排除 iCloud 备份）。"
-            let decLine = meta.decoderSHA256.map { "\nDecoder SHA-256: \($0.prefix(20))…" } ?? ""
-            digestLabel.text = "ONNX SHA-256: \(meta.onnxSHA256.prefix(20))…\(decLine)\n词表: \(meta.tokenizerFileName) (\(meta.tokenizerSHA256.prefix(12))…)"
-            verifyBtn.isEnabled = true
-            releaseBtn.isEnabled = true
-            deleteBtn.isEnabled = true
-        } else if partial > 0 {
-            statusBadge.text = "  可续传  "
-            statusBadge.backgroundColor = SFDesignTokens.accentAmber.withAlphaComponent(0.16)
-            statusBadge.textColor = SFDesignTokens.accentAmber
-            statusDetailLabel.text = "已缓存未完成分片 \(Self.formatBytes(partial)) / 约 \(Self.formatBytes(model.totalExpectedBytes))。点击下载将自动断点续传。"
-            digestLabel.text = "当前识别将自动使用已安装的另一模型或降级回 Apple Vision。"
-            verifyBtn.isEnabled = false
-            releaseBtn.isEnabled = false
-            deleteBtn.isEnabled = true
-        } else {
-            statusBadge.text = "  未安装  "
-            statusBadge.backgroundColor = UIColor.secondarySystemFill
-            statusBadge.textColor = .secondaryLabel
-            statusDetailLabel.text = "未安装 \(model.displayName)。零内置权重，可按需下载或从本地文件夹导入。"
-            digestLabel.text = "当前识别将自动使用已安装的另一模型或降级回 Apple Vision。"
-            verifyBtn.isEnabled = false
-            releaseBtn.isEnabled = false
-            deleteBtn.isEnabled = false
-        }
     }
 
-    private func setDownloadButtonsEnabled(_ enabled: Bool) {
-        modelControl.isEnabled = enabled
+    private func setInteractiveControlsEnabled(_ enabled: Bool) {
         modelScopeBtn.isEnabled = enabled
         hfMirrorBtn.isEnabled = enabled
         huggingFaceBtn.isEnabled = enabled
         customDownloadBtn.isEnabled = enabled
         importBtn.isEnabled = enabled
+        verifyBtn.isEnabled = enabled && store.hasInstalledFiles
+        redownloadBtn.isEnabled = enabled
+        releaseBtn.isEnabled = enabled
+        deleteBtn.isEnabled = enabled
+        for card in comparisonCards.values {
+            card.actionBtn.isEnabled = enabled
+        }
     }
+
+    // MARK: - View Helpers
 
     private func makeCard() -> UIView {
         let v = UIView()
@@ -586,6 +1401,16 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
     private func styleCard(_ v: UIView) {
         SFDesignTokens.styleContentSurface(v)
+    }
+
+    private func makeSectionTitle(_ text: String) -> UILabel {
+        let l = UILabel()
+        l.text = text
+        l.font = .preferredFont(forTextStyle: .headline)
+        l.adjustsFontForContentSizeCategory = true
+        l.numberOfLines = 0
+        l.textColor = .label
+        return l
     }
 
     private func makeSectionLabel(_ text: String) -> UILabel {
@@ -598,16 +1423,71 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         return l
     }
 
+    private func makePillLabel(
+        text: String,
+        bg: UIColor,
+        fg: UIColor,
+        borderColor: UIColor? = nil
+    ) -> UILabel {
+        let l = UILabel()
+        l.text = "  \(text)  "
+        l.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11.5, weight: .semibold))
+        l.adjustsFontForContentSizeCategory = true
+        l.textColor = fg
+        l.backgroundColor = bg
+        l.layer.cornerRadius = 9
+        l.layer.cornerCurve = .continuous
+        l.layer.masksToBounds = true
+        if let borderColor {
+            l.layer.borderWidth = 0.8
+            l.layer.borderColor = borderColor.cgColor
+        }
+        l.setContentHuggingPriority(.required, for: .horizontal)
+        l.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return l
+    }
+
+    private func makeMetricValueLabel() -> UILabel {
+        let l = UILabel()
+        l.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+        l.adjustsFontForContentSizeCategory = true
+        l.textColor = .label
+        l.numberOfLines = 0
+        l.textAlignment = .right
+        return l
+    }
+
+    private func makeMetricRow(title: String, valueLabel: UILabel) -> UIStackView {
+        let t = UILabel()
+        t.text = title
+        t.font = .preferredFont(forTextStyle: .caption1)
+        t.adjustsFontForContentSizeCategory = true
+        t.textColor = .secondaryLabel
+        t.setContentHuggingPriority(.required, for: .horizontal)
+        t.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [t, valueLabel])
+        row.alignment = .firstBaseline
+        row.spacing = 8
+        return row
+    }
+
     private func configureButton(
         _ b: UIButton,
         title: String,
+        symbol: String? = nil,
         bg: UIColor,
         fg: UIColor,
         height: CGFloat,
         action: @escaping () -> Void
     ) {
-        b.setTitle(title, for: .normal)
+        if let symbol {
+            b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .small)), for: .normal)
+            b.setTitle(" \(title)", for: .normal)
+        } else {
+            b.setTitle(title, for: .normal)
+        }
         b.setTitleColor(fg, for: .normal)
+        b.tintColor = fg
         SFDesignTokens.styleActionButton(b)
         b.backgroundColor = bg
         b.layer.cornerRadius = SFDesignTokens.cornerControl
@@ -632,9 +1512,22 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private static func formatBytes(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 B" }
         let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useMB, .useGB, .useKB]
+        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
         formatter.countStyle = .binary
-        return formatter.string(fromByteCount: max(0, bytes))
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    private static func formatETA(remainingBytes: Int64, bytesPerSecond: Double) -> String? {
+        guard remainingBytes > 0, bytesPerSecond > 1024 else { return nil }
+        let seconds = Double(remainingBytes) / bytesPerSecond
+        guard seconds.isFinite, seconds >= 0, seconds < 36000 else { return nil }
+        let totalSec = Int(seconds.rounded(.up))
+        if totalSec < 60 { return "约 \(totalSec) 秒" }
+        let mins = totalSec / 60
+        let secs = totalSec % 60
+        if mins < 60 { return "约 \(mins) 分 \(secs) 秒" }
+        return "约 \(mins / 60) 小时 \(mins % 60) 分"
     }
 }

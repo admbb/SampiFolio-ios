@@ -583,8 +583,8 @@ final class CalcMatrixPanelView: UIView {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
             SFDesignTokens.styleActionButton(b)
-            b.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
-            b.setTitleColor(SFDesignTokens.accent, for: .normal)
+            b.backgroundColor = SFDesignTokens.selectionFill
+            b.setTitleColor(SFDesignTokens.brandText, for: .normal)
             b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             b.addAction(UIAction { [weak self] _ in self?.compute(op: tag) }, for: .touchUpInside)
             row.addArrangedSubview(b)
@@ -797,6 +797,7 @@ final class CalcSpecialPanelView: UIView {
             b.titleLabel?.adjustsFontForContentSizeCategory = true
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
+            b.clipsToBounds = true
             b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
             b.addAction(UIAction { [weak self] _ in self?.selectOp(at: i) }, for: .touchUpInside)
@@ -833,8 +834,8 @@ final class CalcSpecialPanelView: UIView {
 
         plotBtn.setTitle("绘回归直线", for: .normal)
         SFDesignTokens.styleActionButton(plotBtn)
-        plotBtn.backgroundColor = SFDesignTokens.accentTeal.withAlphaComponent(0.16)
-        plotBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
+        plotBtn.backgroundColor = SFDesignTokens.selectionFill
+        plotBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
         plotBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         plotBtn.isHidden = true
         plotBtn.addAction(UIAction { [weak self] _ in
@@ -884,8 +885,32 @@ final class CalcSpecialPanelView: UIView {
         selectedOp = SFHighSchoolCalcEngine.operations[idx]
         for case let b as UIButton in opStack.arrangedSubviews {
             let active = b.tag == idx
-            b.backgroundColor = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
-            b.setTitleColor(active ? .white : .label, for: .normal)
+            let fill = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
+            let fg: UIColor = active ? .white : .label
+            b.backgroundColor = fill
+            b.setTitleColor(fg, for: .normal)
+            b.accessibilityTraits = active ? [.button, .selected] : .button
+            if var cfg = b.configuration {
+                cfg.baseForegroundColor = fg
+                cfg.background.backgroundColor = fill
+                cfg.background.cornerRadius = SFDesignTokens.cornerControl
+                b.configuration = cfg
+            }
+            b.configurationUpdateHandler = { button in
+                let targetFill: UIColor = active
+                    ? (button.isHighlighted ? SFDesignTokens.primaryFillPressed : SFDesignTokens.primaryFill)
+                    : UIColor.tertiarySystemFill
+                let targetAlpha: CGFloat = (!active && button.isHighlighted) ? 0.65 : 1.0
+                if button.backgroundColor != targetFill {
+                    button.backgroundColor = targetFill
+                }
+                if button.configuration?.background.backgroundColor != targetFill {
+                    button.configuration?.background.backgroundColor = targetFill
+                }
+                if button.alpha != targetAlpha {
+                    button.alpha = targetAlpha
+                }
+            }
         }
         hintLabel.text = "\(selectedOp.name) 参数格式：\(selectedOp.hint)"
         inputField.text = selectedOp.preset
