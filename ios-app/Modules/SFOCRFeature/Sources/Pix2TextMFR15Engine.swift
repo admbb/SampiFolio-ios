@@ -1,7 +1,7 @@
 import UIKit
 import Foundation
 import CoreGraphics
-import OnnxRuntimeBindings
+import SFPix2TextORT
 
 /// Image preprocessing tailored to `strangelab/pix2text-mfr-1.5-onnx-cache`
 /// (DeiT encoder: RGB `[1, 3, 384, 384]`, mean/std `[0.5, 0.5, 0.5]`, white-padded crop).
@@ -174,6 +174,8 @@ public enum Pix2TextPreprocessor {
 
 /// On-device ONNX Runtime KV-cached encoder-decoder engine for
 /// `strangelab/pix2text-mfr-1.5-onnx-cache` (~114 MB, MIT license).
+/// Uses the official ONNX Runtime C API via `SFPix2TextORT` so `use_cache_branch`
+/// can be passed natively as `ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL` (omitted from `OnnxRuntimeBindings`).
 public final class Pix2TextMFR15Engine {
     public let idleTimeoutSeconds: TimeInterval
 
@@ -190,15 +192,9 @@ public final class Pix2TextMFR15Engine {
     }
 
     // Guarded exclusively by `queue`.
-    private var env: ORTEnv?
-    private var encoderSession: ORTSession?
-    private var decoderSession: ORTSession?
+    private var nativeSession: OpaquePointer?
     private var tokenizer: UniMERNetTokenizer?
     private var loadedModelStamp: String?
-    private var encoderInputName = Pix2TextModelSpec.encoderInputName
-    private var encoderOutputName = Pix2TextModelSpec.encoderOutputName
-    private var decoderInputNames: Set<String> = []
-    private var decoderOutputNames: Set<String> = []
     private var idleUnloadWork: DispatchWorkItem?
     private var isResidentTracked = false
     private var memoryObserver: NSObjectProtocol?
@@ -272,124 +268,42 @@ public final class Pix2TextMFR15Engine {
             do {
                 self.cancelIdleUnloadLocked()
                 try self.ensureSessionsLoadedLocked(meta: meta, encURL: encURL, decURL: decURL, tokURL: tokURL)
-                guard let encSession = self.encoderSession,
-                      let decSession = self.decoderSession,
+                guard let nativeSession = self.nativeSession,
                       let tokenizer = self.tokenizer else {
                     throw FormulaModelError.installFailed("Pix2Text 推理会话未就绪")
                 }
 
-                // 1. Run DeiT Encoder -> `last_hidden_state`
-                let encByteCount = pixelValues.count * MemoryLayout<Float>.stride
-                let encInputData = pixelValues.withUnsafeBytes { raw -> NSMutableData in
-                    let data = NSMutableData(capacity: encByteCount) ?? NSMutableData()
-                    if let base = raw.baseAddress {
-                        data.append(base, length: encByteCount)
-                    }
-                    return data
-                }
-                let encInputVal = try ORTValue(
-                    tensorData: encInputData,
-                    elementType: .float,
-                    shape: Pix2TextModelSpec.inputShape
-                )
-                let encOutputs = try encSession.run(
-                    withInputs: [self.encoderInputName: encInputVal],
-                    outputNames: [self.encoderOutputName],
-                    runOptions: nil
-                )
-                guard let encHidden = encOutputs[self.encoderOutputName] ?? encOutputs.values.first else {
-                    throw FormulaModelError.downloadFailed("未获取到编码器输出 \(self.encoderOutputName)")
-                }
+                let maxTokens = Pix2TextModelSpec.maxNewTokens
+                var outTokens = [Int64](repeating: 0, count: maxTokens)
+                var errBuf = [CChar](repeating: 0, count: 512)
 
-                // 2. Greedy autoregressive decoding with KV-cache reuse
-                let numLayers = Pix2TextModelSpec.decoderLayers
-                let emptyShape: [NSNumber] = [
-                    1,
-                    NSNumber(value: Pix2TextModelSpec.decoderAttentionHeads),
-                    0,
-                    NSNumber(value: Pix2TextModelSpec.decoderHeadDim)
-                ]
-
-                var decoderPast: [String: ORTValue] = [:]
-                var encoderPast: [String: ORTValue] = [:]
-                for layer in 0..<numLayers {
-                    let decK = try ORTValue(tensorData: NSMutableData(), elementType: .float, shape: emptyShape)
-                    let decV = try ORTValue(tensorData: NSMutableData(), elementType: .float, shape: emptyShape)
-                    let encK = try ORTValue(tensorData: NSMutableData(), elementType: .float, shape: emptyShape)
-                    let encV = try ORTValue(tensorData: NSMutableData(), elementType: .float, shape: emptyShape)
-                    decoderPast["past_key_values.\(layer).decoder.key"] = decK
-                    decoderPast["past_key_values.\(layer).decoder.value"] = decV
-                    encoderPast["past_key_values.\(layer).encoder.key"] = encK
-                    encoderPast["past_key_values.\(layer).encoder.value"] = encV
-                }
-
-                let useCacheFalse = try Self.makeBoolTensor(false)
-                let useCacheTrue = try Self.makeBoolTensor(true)
-
-                var generatedIDs: [Int64] = []
-                generatedIDs.reserveCapacity(128)
-                var currentToken = Pix2TextModelSpec.bosTokenID
-                var repeatCount = 0
-                var lastEmitted: Int64 = -1
-
-                for step in 0..<Pix2TextModelSpec.maxNewTokens {
-                    let useCache = (step > 0)
-                    var inputs: [String: ORTValue] = [
-                        "input_ids": try Self.makeInt64Tensor([currentToken], shape: [1, 1]),
-                        "encoder_hidden_states": encHidden
-                    ]
-                    if self.decoderInputNames.contains("use_cache_branch") {
-                        inputs["use_cache_branch"] = useCache ? useCacheTrue : useCacheFalse
-                    }
-                    for (name, val) in decoderPast {
-                        if self.decoderInputNames.contains(name) { inputs[name] = val }
-                    }
-                    for (name, val) in encoderPast {
-                        if self.decoderInputNames.contains(name) { inputs[name] = val }
-                    }
-
-                    let outNames = self.decoderOutputNames
-                    let outputs = try decSession.run(withInputs: inputs, outputNames: outNames, runOptions: nil)
-                    guard let logitsVal = outputs["logits"] else {
-                        throw FormulaModelError.downloadFailed("解码器缺少 logits 输出")
-                    }
-
-                    let nextToken = try Self.argmaxLastToken(logitsVal)
-                    if nextToken == Pix2TextModelSpec.eosTokenID {
-                        break
-                    }
-                    generatedIDs.append(nextToken)
-
-                    if nextToken == lastEmitted {
-                        repeatCount += 1
-                        if repeatCount >= 16 { break } // Degenerate loop guard
-                    } else {
-                        lastEmitted = nextToken
-                        repeatCount = 0
-                    }
-
-                    // Update decoder KV tensors each step; capture encoder KV tensors once on step 0.
-                    for layer in 0..<numLayers {
-                        if let dk = outputs["present.\(layer).decoder.key"] {
-                            decoderPast["past_key_values.\(layer).decoder.key"] = dk
-                        }
-                        if let dv = outputs["present.\(layer).decoder.value"] {
-                            decoderPast["past_key_values.\(layer).decoder.value"] = dv
-                        }
-                        if !useCache {
-                            if let ek = outputs["present.\(layer).encoder.key"] {
-                                encoderPast["past_key_values.\(layer).encoder.key"] = ek
-                            }
-                            if let ev = outputs["present.\(layer).encoder.value"] {
-                                encoderPast["past_key_values.\(layer).encoder.value"] = ev
-                            }
+                let count = pixelValues.withUnsafeBufferPointer { pxPtr -> Int32 in
+                    outTokens.withUnsafeMutableBufferPointer { tokPtr -> Int32 in
+                        errBuf.withUnsafeMutableBufferPointer { errPtr -> Int32 in
+                            sf_p2t_run(
+                                nativeSession,
+                                pxPtr.baseAddress,
+                                pxPtr.count,
+                                Int32(Pix2TextModelSpec.inputSize),
+                                Pix2TextModelSpec.bosTokenID,
+                                Pix2TextModelSpec.eosTokenID,
+                                Int32(maxTokens),
+                                tokPtr.baseAddress,
+                                Int32(tokPtr.count),
+                                errPtr.baseAddress,
+                                errPtr.count
+                            )
                         }
                     }
-
-                    currentToken = nextToken
                 }
 
-                let latex = tokenizer.decode(tokenIDs: generatedIDs)
+                guard count >= 0 else {
+                    let msg = String(cString: errBuf)
+                    throw FormulaModelError.inferenceFailed(msg.isEmpty ? "Pix2Text 推理失败" : msg)
+                }
+
+                let slice = Array(outTokens.prefix(Int(count)))
+                let latex = tokenizer.decode(tokenIDs: slice)
                 let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded())
                 self.scheduleIdleUnloadLocked()
                 DispatchQueue.main.async {
@@ -421,7 +335,7 @@ public final class Pix2TextMFR15Engine {
         tokURL: URL
     ) throws {
         let stamp = "\(meta.onnxSHA256)|\(meta.decoderSHA256 ?? "")|\(meta.tokenizerSHA256)|\(encURL.path)"
-        if encoderSession != nil && decoderSession != nil && tokenizer != nil && loadedModelStamp == stamp {
+        if nativeSession != nil && tokenizer != nil && loadedModelStamp == stamp {
             return
         }
         clearLoadedStateLocked()
@@ -439,32 +353,33 @@ public final class Pix2TextMFR15Engine {
         }
 
         let loadedTokenizer = try UniMERNetTokenizer.load(from: tokURL)
-        let ortEnv = env ?? (try ORTEnv(loggingLevel: .warning))
+        let threads = Int32(max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2)))
+        var errBuf = [CChar](repeating: 0, count: 512)
 
-        let options = try ORTSessionOptions()
-        let threads = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
-        try options.setIntraOpNumThreads(Int32(threads))
-        try options.setGraphOptimizationLevel(.all)
-        try options.setLogSeverityLevel(.warning)
-
-        let encSession = try ORTSession(env: ortEnv, modelPath: encURL.path, sessionOptions: options)
-        let decSession = try ORTSession(env: ortEnv, modelPath: decURL.path, sessionOptions: options)
-
-        let encIns = try encSession.inputNames()
-        let encOuts = try encSession.outputNames()
-        guard let resolvedEncIn = encIns.contains(Pix2TextModelSpec.encoderInputName) ? Pix2TextModelSpec.encoderInputName : encIns.first,
-              let resolvedEncOut = encOuts.contains(Pix2TextModelSpec.encoderOutputName) ? Pix2TextModelSpec.encoderOutputName : encOuts.first else {
-            throw FormulaModelError.installFailed("Pix2Text 编码器缺少有效输入/输出节点")
+        let created = encURL.path.withCString { encC in
+            decURL.path.withCString { decC in
+                errBuf.withUnsafeMutableBufferPointer { errPtr in
+                    sf_p2t_create(
+                        encC,
+                        decC,
+                        threads,
+                        Int32(Pix2TextModelSpec.decoderLayers),
+                        Int32(Pix2TextModelSpec.decoderAttentionHeads),
+                        Int32(Pix2TextModelSpec.decoderHeadDim),
+                        errPtr.baseAddress,
+                        errPtr.count
+                    )
+                }
+            }
         }
 
-        self.env = ortEnv
-        self.encoderSession = encSession
-        self.decoderSession = decSession
+        guard let created = created else {
+            let msg = String(cString: errBuf)
+            throw FormulaModelError.installFailed(msg.isEmpty ? "Pix2Text 会话初始化失败" : msg)
+        }
+
+        self.nativeSession = created
         self.tokenizer = loadedTokenizer
-        self.encoderInputName = resolvedEncIn
-        self.encoderOutputName = resolvedEncOut
-        self.decoderInputNames = Set(try decSession.inputNames())
-        self.decoderOutputNames = Set(try decSession.outputNames())
         self.loadedModelStamp = stamp
         if !self.isResidentTracked {
             self.isResidentTracked = true
@@ -474,51 +389,6 @@ public final class Pix2TextMFR15Engine {
         }
     }
 
-    private static func makeInt64Tensor(_ values: [Int64], shape: [NSNumber]) throws -> ORTValue {
-        let data = values.withUnsafeBytes { raw -> NSMutableData in
-            let out = NSMutableData(capacity: raw.count) ?? NSMutableData()
-            if let base = raw.baseAddress {
-                out.append(base, length: raw.count)
-            }
-            return out
-        }
-        return try ORTValue(tensorData: data, elementType: .int64, shape: shape)
-    }
-
-    private static func makeBoolTensor(_ value: Bool) throws -> ORTValue {
-        var byte: UInt8 = value ? 1 : 0
-        let data = NSMutableData(bytes: &byte, length: 1)
-        return try ORTValue(tensorData: data, elementType: .bool, shape: [1])
-    }
-
-    private static func argmaxLastToken(_ logitsTensor: ORTValue) throws -> Int64 {
-        let info = try logitsTensor.tensorTypeAndShapeInfo()
-        guard info.elementType == .float else {
-            throw FormulaModelError.downloadFailed("logits 类型不匹配（期望 FLOAT）")
-        }
-        let shape = info.shape.map { $0.intValue }
-        guard let vocab = shape.last, vocab > 0 else {
-            throw FormulaModelError.downloadFailed("logits 形状异常")
-        }
-        let rawData = try logitsTensor.tensorData()
-        let totalFloats = rawData.length / MemoryLayout<Float>.stride
-        guard totalFloats >= vocab else {
-            throw FormulaModelError.downloadFailed("logits 元素数量不足")
-        }
-        let startOffset = totalFloats - vocab
-        let ptr = rawData.bytes.bindMemory(to: Float.self, capacity: totalFloats)
-        var bestIdx = 0
-        var bestVal = ptr[startOffset]
-        for i in 1..<vocab {
-            let v = ptr[startOffset + i]
-            if v > bestVal {
-                bestVal = v
-                bestIdx = i
-            }
-        }
-        return Int64(bestIdx)
-    }
-
     private func cancelIdleUnloadLocked() {
         idleUnloadWork?.cancel()
         idleUnloadWork = nil
@@ -526,7 +396,7 @@ public final class Pix2TextMFR15Engine {
 
     private func scheduleIdleUnloadLocked() {
         cancelIdleUnloadLocked()
-        guard encoderSession != nil || decoderSession != nil else { return }
+        guard nativeSession != nil else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.clearLoadedStateLocked()
         }
@@ -536,13 +406,12 @@ public final class Pix2TextMFR15Engine {
 
     private func clearLoadedStateLocked() {
         cancelIdleUnloadLocked()
-        encoderSession = nil
-        decoderSession = nil
+        if let session = nativeSession {
+            sf_p2t_destroy(session)
+            nativeSession = nil
+        }
         tokenizer = nil
-        decoderInputNames.removeAll()
-        decoderOutputNames.removeAll()
         loadedModelStamp = nil
-        env = nil
         if isResidentTracked {
             isResidentTracked = false
             Self.residentLock.lock()

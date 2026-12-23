@@ -195,6 +195,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ocr
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include"
     postBuildScripts:
       - name: Deduplicate OnnxRuntimeBindings.o in static archive
         basedOnDependencyAnalysis: false
