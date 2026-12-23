@@ -50,7 +50,6 @@ final class SFSymbolInventoryTests: XCTestCase {
         "highlighter",
         "icloud",
         "lasso",
-        "line.3.horizontal",
         "line.diagonal",
         "minus",
         "minus.magnifyingglass",

@@ -16,20 +16,72 @@ private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool, 
     return glass
 }
 
-/// Top-left floating pill matching Android `GeminiTopBar` left cluster:
-/// [Bookshelf | Notebook Title (tap to rename) | Canvas Mode chip (A4 / 无限)]
+extension Notification.Name {
+    static let sfTopLeftAutoCollapseDidChange = Notification.Name("sf.ui.autoCollapseTopLeftPill.didChange")
+}
+
+/// Shared preference for auto-collapsing the top-left workspace pill while writing (V13 §18.5).
+enum SFTopLeftPillPreferences {
+    static let autoCollapseKey = "sf.ui.autoCollapseTopLeftPill"
+
+    static func autoCollapseEnabled(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: autoCollapseKey) == nil { return true }
+        return defaults.bool(forKey: autoCollapseKey)
+    }
+
+    static func setAutoCollapseEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: autoCollapseKey)
+        NotificationCenter.default.post(name: .sfTopLeftAutoCollapseDidChange, object: nil)
+    }
+}
+
+/// Button subclass that reports UIMenu open/close (including cancel) so idle auto-collapse pauses properly.
+private final class MenuLifecycleButton: UIButton {
+    var onMenuWillShow: (() -> Void)?
+    var onMenuDidEnd: (() -> Void)?
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        onMenuWillShow?()
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onMenuDidEnd?()
+    }
+}
+
+/// Top-left floating glass capsule (V11 §16.2 + V13 §18.4–§18.5):
+/// - Expanded (50pt tall): [books.vertical | Notebook Title │ A4 ⌄] (quiet transparent mode button, 1×16 separator).
+/// - Collapsed (50×50pt circle, r=25): single centered `books.vertical`; tapping expands & starts 4s idle timer.
+/// - Separates `isCompact` (narrow window layout) from `isCollapsedToCircle` (writing auto-collapse).
 final class WorkspaceTopLeftPill: UIView {
     let pill = SFFloatingPillView(axis: .horizontal)
     private let bookshelfBtn = UIButton(type: .system)
     private let titleBtn = UIButton(type: .system)
-    private let modeBtn = UIButton(type: .system)
+    private let modeDivider = UIView()
+    private let modeBtn = MenuLifecycleButton(type: .system)
+    private var pillWidthConstraint: NSLayoutConstraint!
+    private var bookshelfWidthConstraint: NSLayoutConstraint!
+    private var titleMaxWidthConstraint: NSLayoutConstraint!
 
     var onOpenBookshelf: (() -> Void)?
     var onRenameNotebook: (() -> Void)?
     var onSelectMode: ((SFCanvasMode) -> Void)?
     var onOpenNotebookSettings: (() -> Void)?
+    var onCollapseStateChanged: (() -> Void)?
 
+    private var currentTitle: String = "数学讲义"
     private var currentMode: SFCanvasMode = .a4Paged
+    private(set) var isCompact = false
+    private(set) var isAutoCollapseEnabled = SFTopLeftPillPreferences.autoCollapseEnabled()
+    private(set) var isCollapsedToCircle = false
+    private var isTransitioning = false
+    private var holdOpenCount = 0
+    private var idleCollapseWork: DispatchWorkItem?
+    private var transitionID = UUID()
+    private var autoCollapseObserver: NSObjectProtocol?
+    private let idleTimeout: TimeInterval = 4.0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -37,66 +89,143 @@ final class WorkspaceTopLeftPill: UIView {
         addSubview(pill)
         pill.contentStack.spacing = 4
 
-        bookshelfBtn.setImage(UIImage(systemName: "books.vertical"), for: .normal)
+        bookshelfBtn.setImage(
+            UIImage(systemName: "books.vertical", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+            for: .normal
+        )
         bookshelfBtn.tintColor = .label
-        bookshelfBtn.accessibilityLabel = "书架"
-        bookshelfBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        bookshelfWidthConstraint = bookshelfBtn.widthAnchor.constraint(equalToConstant: 42)
+        bookshelfWidthConstraint.isActive = true
         bookshelfBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        bookshelfBtn.addAction(UIAction { [weak self] _ in self?.onOpenBookshelf?() }, for: .touchUpInside)
+        bookshelfBtn.addAction(UIAction { [weak self] _ in
+            self?.handleBookshelfTap()
+        }, for: .touchUpInside)
 
-        titleBtn.setTitle("数学讲义", for: .normal)
+        titleBtn.setTitle(currentTitle, for: .normal)
         titleBtn.setTitleColor(.label, for: .normal)
         titleBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         titleBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         titleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         titleBtn.titleLabel?.lineBreakMode = .byTruncatingTail
-        SFDesignTokens.padButton(titleBtn, vertical: 6, horizontal: 6)
-        titleBtn.widthAnchor.constraint(lessThanOrEqualToConstant: 168).isActive = true
+        SFDesignTokens.padButton(titleBtn, vertical: 6, horizontal: 4)
+        titleMaxWidthConstraint = titleBtn.widthAnchor.constraint(lessThanOrEqualToConstant: 168)
+        titleMaxWidthConstraint.isActive = true
         titleBtn.accessibilityLabel = "重命名笔记"
-        titleBtn.addAction(UIAction { [weak self] _ in self?.onRenameNotebook?() }, for: .touchUpInside)
+        titleBtn.addAction(UIAction { [weak self] _ in
+            guard let self, !self.isCollapsedToCircle else { return }
+            self.restartIdleTimerIfExpanded()
+            self.onRenameNotebook?()
+        }, for: .touchUpInside)
 
-        modeBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.14)
-        modeBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
-        modeBtn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
-        modeBtn.titleLabel?.adjustsFontForContentSizeCategory = true
-        modeBtn.layer.cornerRadius = 17
-        modeBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
-        modeBtn.layer.cornerCurve = .continuous
-        SFDesignTokens.padButton(modeBtn, vertical: 5, horizontal: 10)
+        modeDivider.translatesAutoresizingMaskIntoConstraints = false
+        modeDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.65)
+        modeDivider.isUserInteractionEnabled = false
+        modeDivider.isAccessibilityElement = false
+        let divW = modeDivider.widthAnchor.constraint(equalToConstant: 1)
+        divW.priority = UILayoutPriority(999)
+        divW.isActive = true
+        let divH = modeDivider.heightAnchor.constraint(equalToConstant: 16)
+        divH.priority = UILayoutPriority(999)
+        divH.isActive = true
+
+        // V11 §16.2: transparent plain mode button, NO blue background, NO Unicode triangle.
+        modeBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         modeBtn.showsMenuAsPrimaryAction = true
         modeBtn.accessibilityLabel = "切换画布模式"
+        modeBtn.onMenuWillShow = { [weak self] in self?.beginHoldOpen() }
+        modeBtn.onMenuDidEnd = { [weak self] in self?.endHoldOpen() }
 
-        [bookshelfBtn, titleBtn, modeBtn].forEach { pill.contentStack.addArrangedSubview($0) }
+        [bookshelfBtn, titleBtn, modeDivider, modeBtn].forEach { pill.contentStack.addArrangedSubview($0) }
+
+        pillWidthConstraint = widthAnchor.constraint(equalToConstant: 50)
+        pillWidthConstraint.priority = UILayoutPriority(999)
+        pillWidthConstraint.isActive = false
 
         NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 50),
             pill.topAnchor.constraint(equalTo: topAnchor),
             pill.bottomAnchor.constraint(equalTo: bottomAnchor),
             pill.leadingAnchor.constraint(equalTo: leadingAnchor),
             pill.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
-        update(title: "数学讲义", mode: .a4Paged)
+
+        update(title: currentTitle, mode: currentMode)
+        applyInitialCollapsedState()
+
+        autoCollapseObserver = NotificationCenter.default.addObserver(
+            forName: .sfTopLeftAutoCollapseDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.setAutoCollapseEnabled(SFTopLeftPillPreferences.autoCollapseEnabled(), animated: true)
+            }
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    deinit {
+        idleCollapseWork?.cancel()
+        if let autoCollapseObserver { NotificationCenter.default.removeObserver(autoCollapseObserver) }
+    }
+
+    /// Initial load applies target state directly without any expand flicker (V13 §18.5).
+    private func applyInitialCollapsedState() {
+        isAutoCollapseEnabled = SFTopLeftPillPreferences.autoCollapseEnabled()
+        isCollapsedToCircle = isAutoCollapseEnabled
+        applyVisualState()
+    }
+
+    /// Explicit narrow-window adaptation kept independent of writing auto-collapse state.
     func updateCompact(isCompact: Bool) {
-        titleBtn.isHidden = isCompact
-        modeBtn.isHidden = isCompact
+        guard self.isCompact != isCompact else { return }
+        self.isCompact = isCompact
+        titleMaxWidthConstraint.constant = isCompact ? 112 : 168
+        rebuildModeMenu()
+        applyVisualState()
     }
 
     func update(title: String, mode: SFCanvasMode) {
+        currentTitle = title
         currentMode = mode
         titleBtn.setTitle(title, for: .normal)
         titleBtn.accessibilityValue = title
-        modeBtn.setTitle(mode == .a4Paged ? "A4 ▾" : "无限 ▾", for: .normal)
+
+        var cfg = UIButton.Configuration.plain()
+        cfg.title = mode == .a4Paged ? "A4" : "无限"
+        cfg.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        )
+        cfg.imagePlacement = .trailing
+        cfg.imagePadding = 4
+        cfg.baseForegroundColor = .secondaryLabel
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 13, weight: .semibold)
+            return out
+        }
+        modeBtn.configuration = cfg
         modeBtn.accessibilityValue = mode.displayName
+        rebuildModeMenu()
+    }
+
+    private func rebuildModeMenu() {
         var actions: [UIMenuElement] = SFCanvasMode.allCases.map { item in
-            UIAction(title: item.displayName, state: item == mode ? .on : .off) { [weak self] _ in
+            UIAction(title: item.displayName, state: item == currentMode ? .on : .off) { [weak self] _ in
                 self?.onSelectMode?(item)
             }
         }
-        if mode == .a4Paged {
+        if isCompact {
+            actions.append(UIAction(title: "重命名笔记", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+                self?.onRenameNotebook?()
+            })
+        }
+        if currentMode == .a4Paged {
             let settings = UIMenu(options: .displayInline, children: [
                 UIAction(title: "A4 笔记本与底纸设置", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
                     self?.onOpenNotebookSettings?()
@@ -105,6 +234,148 @@ final class WorkspaceTopLeftPill: UIView {
             actions.append(settings)
         }
         modeBtn.menu = UIMenu(children: actions)
+    }
+
+    // MARK: - V13 §18.5 Auto-Collapse State Machine
+
+    func setAutoCollapseEnabled(_ enabled: Bool, animated: Bool) {
+        isAutoCollapseEnabled = enabled
+        cancelIdleTimer()
+        if enabled {
+            setCollapsed(true, animated: animated)
+        } else {
+            setCollapsed(false, animated: animated)
+        }
+    }
+
+    func handleCanvasWritingStarted() {
+        guard isAutoCollapseEnabled, !isCollapsedToCircle, holdOpenCount == 0 else { return }
+        if UIAccessibility.isVoiceOverRunning && isAccessibilityFocusedWithin() { return }
+        cancelIdleTimer()
+        setCollapsed(true, animated: true)
+    }
+
+    func handleBlankCanvasTapped() {
+        guard isAutoCollapseEnabled, !isCollapsedToCircle, holdOpenCount == 0 else { return }
+        if UIAccessibility.isVoiceOverRunning && isAccessibilityFocusedWithin() { return }
+        cancelIdleTimer()
+        setCollapsed(true, animated: true)
+    }
+
+    func beginHoldOpen() {
+        holdOpenCount += 1
+        cancelIdleTimer()
+    }
+
+    func endHoldOpen() {
+        holdOpenCount = max(0, holdOpenCount - 1)
+        if holdOpenCount == 0 {
+            restartIdleTimerIfExpanded()
+        }
+    }
+
+    func cancelTimersForLifecycle() {
+        cancelIdleTimer()
+    }
+
+    private func handleBookshelfTap() {
+        // Guard against rapid double-taps navigating out while expanding/collapsing.
+        if isTransitioning { return }
+        if isCollapsedToCircle {
+            setCollapsed(false, animated: true)
+            restartIdleTimerIfExpanded()
+            return
+        }
+        cancelIdleTimer()
+        onOpenBookshelf?()
+    }
+
+    private func setCollapsed(_ collapsed: Bool, animated: Bool) {
+        guard isCollapsedToCircle != collapsed else {
+            applyVisualState()
+            return
+        }
+        isCollapsedToCircle = collapsed
+        let token = UUID()
+        transitionID = token
+        let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled && superview != nil
+        if shouldAnimate {
+            isTransitioning = true
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                usingSpringWithDamping: 0.85,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: {
+                    self.applyVisualState()
+                    self.superview?.layoutIfNeeded()
+                },
+                completion: { [weak self] _ in
+                    guard let self, self.transitionID == token else { return }
+                    self.isTransitioning = false
+                    self.onCollapseStateChanged?()
+                }
+            )
+        } else {
+            isTransitioning = false
+            applyVisualState()
+            superview?.setNeedsLayout()
+            onCollapseStateChanged?()
+        }
+    }
+
+    private func applyVisualState() {
+        let collapsed = isCollapsedToCircle
+        let hideTitle = collapsed || isCompact
+        let hideMode = collapsed
+
+        pillWidthConstraint.isActive = collapsed
+        pill.contentStack.spacing = collapsed ? 0 : 4
+        bookshelfWidthConstraint.constant = collapsed ? 42 : 40
+        bookshelfBtn.accessibilityLabel = collapsed ? "展开笔记控制" : "返回书架"
+
+        titleBtn.isHidden = hideTitle
+        titleBtn.accessibilityElementsHidden = hideTitle
+        titleBtn.alpha = hideTitle ? 0 : 1
+
+        modeDivider.isHidden = hideTitle
+        modeDivider.accessibilityElementsHidden = true
+        modeDivider.alpha = hideTitle ? 0 : 1
+
+        modeBtn.isHidden = hideMode
+        modeBtn.accessibilityElementsHidden = hideMode
+        modeBtn.alpha = hideMode ? 0 : 1
+    }
+
+    private func restartIdleTimerIfExpanded() {
+        cancelIdleTimer()
+        guard isAutoCollapseEnabled, !isCollapsedToCircle, holdOpenCount == 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.isAutoCollapseEnabled,
+                  !self.isCollapsedToCircle,
+                  self.holdOpenCount == 0 else { return }
+            if UIAccessibility.isVoiceOverRunning && self.isAccessibilityFocusedWithin() {
+                self.restartIdleTimerIfExpanded()
+                return
+            }
+            self.setCollapsed(true, animated: true)
+        }
+        idleCollapseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + idleTimeout, execute: work)
+    }
+
+    private func cancelIdleTimer() {
+        idleCollapseWork?.cancel()
+        idleCollapseWork = nil
+    }
+
+    private func isAccessibilityFocusedWithin() -> Bool {
+        if let focused = UIAccessibility.focusedElement(using: .notificationVoiceOver) as? UIView {
+            return focused.isDescendant(of: self)
+        }
+        return false
     }
 }
 

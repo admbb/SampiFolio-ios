@@ -209,6 +209,69 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(visionStr.contains("image_url"))
     }
 
+    func testV13DockTwoPagesAndTopLeftAutoCollapse() throws {
+        // 1. Two-page dock geometry, arrow side swap, independent 50pt '+' button, 8pt gap
+        let dockKey = SFDockPreferences.edgeKey
+        let hideKey = SFDockPreferences.hideInkColorsKey
+        let origEdge = UserDefaults.standard.object(forKey: dockKey)
+        let origHide = UserDefaults.standard.object(forKey: hideKey)
+        defer {
+            UserDefaults.standard.set(origEdge, forKey: dockKey)
+            UserDefaults.standard.set(origHide, forKey: hideKey)
+        }
+        UserDefaults.standard.set(SFDockEdge.top.rawValue, forKey: dockKey)
+        UserDefaults.standard.set(false, forKey: hideKey)
+
+        let dock = MovableToolDockView()
+        let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        dock.fit(in: safe, avoidTopLeft: 62, avoidTopRight: 114, avoidBottomLeft: 68, avoidBottomRight: 168, topOffset: 58)
+        let mainMat = try XCTUnwrap(descendants(dock).first { $0.accessibilityIdentifier == "dock.mainMaterial" })
+        let insertMat = try XCTUnwrap(descendants(dock).first { $0.accessibilityIdentifier == "dock.insertMaterial" })
+        let arrow = try XCTUnwrap(descendants(dock).first { $0.accessibilityIdentifier == "dock.pageArrow" } as? UIButton)
+
+        XCTAssertEqual(insertMat.bounds.width, 50, accuracy: 0.5)
+        XCTAssertEqual(insertMat.bounds.height, 50, accuracy: 0.5)
+        XCTAssertEqual(insertMat.frame.minX - mainMat.frame.maxX, 8, accuracy: 0.5)
+        XCTAssertEqual(dock.currentPage, .primary)
+        XCTAssertEqual(arrow.accessibilityLabel, "下一页工具，第 1 页，共 2 页")
+        XCTAssertGreaterThan(arrow.frame.midX, mainMat.bounds.midX)
+
+        dock.setToolPage(.secondary, animated: false)
+        dock.fit(in: safe, avoidTopLeft: 62, avoidTopRight: 114, avoidBottomLeft: 68, avoidBottomRight: 168, topOffset: 58)
+        XCTAssertEqual(dock.currentPage, .secondary)
+        XCTAssertEqual(arrow.accessibilityLabel, "上一页工具，第 2 页，共 2 页")
+        XCTAssertLessThan(arrow.frame.midX, mainMat.bounds.midX)
+
+        // Vertical dock checks
+        UserDefaults.standard.set(SFDockEdge.left.rawValue, forKey: dockKey)
+        let vDock = MovableToolDockView()
+        vDock.fit(in: safe, avoidTopLeft: 62, avoidTopRight: 114, avoidBottomLeft: 68, avoidBottomRight: 168, topOffset: 58)
+        let vMain = try XCTUnwrap(descendants(vDock).first { $0.accessibilityIdentifier == "dock.mainMaterial" })
+        let vInsert = try XCTUnwrap(descendants(vDock).first { $0.accessibilityIdentifier == "dock.insertMaterial" })
+        XCTAssertEqual(vInsert.frame.minY - vMain.frame.maxY, 8, accuracy: 0.5)
+
+        // 2. Top-left pill auto-collapse state machine (V13 §18.5)
+        let pillKey = SFTopLeftPillPreferences.autoCollapseKey
+        let origAuto = UserDefaults.standard.object(forKey: pillKey)
+        defer { UserDefaults.standard.set(origAuto, forKey: pillKey) }
+        UserDefaults.standard.set(true, forKey: pillKey)
+
+        let pill = WorkspaceTopLeftPill()
+        var bookshelfOpens = 0
+        pill.onOpenBookshelf = { bookshelfOpens += 1 }
+        XCTAssertTrue(pill.isCollapsedToCircle)
+        let shelfBtn = try XCTUnwrap(descendants(pill).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "展开笔记控制" })
+        shelfBtn.sendActions(for: .touchUpInside)
+        XCTAssertFalse(pill.isCollapsedToCircle)
+        XCTAssertEqual(bookshelfOpens, 0)
+        // Compact layout change must NOT re-collapse expanded state
+        pill.updateCompact(isCompact: true)
+        XCTAssertFalse(pill.isCollapsedToCircle)
+        // Second stable tap opens bookshelf once
+        shelfBtn.sendActions(for: .touchUpInside)
+        XCTAssertEqual(bookshelfOpens, 1)
+    }
+
     func testGlassSheetsAndScrollablePalettes() throws {
         let list = SFGlassDialog(title: "课堂辅助工具", message: nil, preferredStyle: .actionSheet)
         for i in 1...24 {

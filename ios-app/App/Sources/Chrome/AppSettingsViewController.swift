@@ -19,6 +19,8 @@ final class AppSettingsViewController: UIViewController {
         var quickWheelLabels: Bool
         var quickToolsLayout: SFQuickToolsLayout = SFQuickToolsPreferences.layout()
         var hideStatusBar: Bool = AppSettingsViewController.isStatusBarHiddenPreferred()
+        var hideDockInkColors: Bool = SFDockPreferences.hideInkColors()
+        var autoCollapseTopLeftPill: Bool = SFTopLeftPillPreferences.autoCollapseEnabled()
         var pencilOnlyMode: Bool
         var showPerfHUD: Bool
     }
@@ -255,6 +257,19 @@ final class AppSettingsViewController: UIViewController {
                 UserDefaults.standard.set(on, forKey: Self.hideStatusBarKey)
                 NotificationCenter.default.post(name: .sfStatusBarPreferenceDidChange, object: nil)
                 self?.onHideStatusBarChanged?(on)
+            },
+            toggle("隐藏工具坞色点", icon: "circle", subtitle: "用撤销、重做之后的分隔条显示当前笔色",
+                   value: state.hideDockInkColors,
+                   hint: "隐藏中央工具坞三枚快捷色点") { [weak self] on in
+                self?.state.hideDockInkColors = on
+                SFDockPreferences.setHideInkColors(on)
+            },
+            toggle("书写时自动收起左上角胶囊", icon: "books.vertical",
+                   subtitle: "进入工作区、落笔、轻点空白处或展开后闲置 4 秒时收起。轻点圆形按钮可展开。",
+                   value: state.autoCollapseTopLeftPill,
+                   hint: "开启后书写时左上角收为 50×50 圆形按钮") { [weak self] on in
+                self?.state.autoCollapseTopLeftPill = on
+                SFTopLeftPillPreferences.setAutoCollapseEnabled(on)
             },
             toggle("仅 Apple Pencil 书写", icon: "pencil", value: state.pencilOnlyMode,
                    hint: "手指仅用于平移和缩放") { [weak self] on in
@@ -571,7 +586,7 @@ final class AppSettingsViewController: UIViewController {
         return padded(stack, inset: 10)
     }
 
-    private func toggle(_ text: String, icon: String, value: Bool, hint: String,
+    private func toggle(_ text: String, icon: String, subtitle: String? = nil, value: Bool, hint: String,
                         changed: @escaping (Bool) -> Void) -> UIView {
         let control = UISwitch()
         control.isOn = value
@@ -581,6 +596,9 @@ final class AppSettingsViewController: UIViewController {
         control.addAction(UIAction { [weak control] _ in
             if let control { changed(control.isOn) }
         }, for: .valueChanged)
+        if let subtitle, !subtitle.isEmpty {
+            return SFGlassComponents.row(text, icon: icon, subtitle: subtitle, accessory: control)
+        }
         return row(text, icon: icon, accessory: control)
     }
 

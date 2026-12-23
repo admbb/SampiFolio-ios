@@ -48,6 +48,8 @@ public final class CanvasMetalView: UIView {
     public var onCameraChanged: (() -> Void)?
     public var onPencilDoubleTap: ((UIPencilPreferredAction) -> Void)?
     public var onUndoRedoTriggered: ((Bool) -> Void)?
+    /// Fired once in `touchesBegan` after touch filtering, tool routing, and pushing `SF_SAMPLE_PHASE_BEGAN` (V13 §18.6).
+    public var onStrokeBegan: ((UITouch.TouchType, SFToolType) -> Void)?
     public var onStrokeCommitted: (() -> Void)?
     /// Lightweight callback fired once per presented frame for the optional Performance HUD.
     public var onFrameRendered: (() -> Void)?
@@ -450,7 +452,10 @@ public final class CanvasMetalView: UIView {
         strokeMaxY = startW.y
         cancelHoldSnap()
         strokeSeq &+= 1
+        let beganType = touch.type
+        let beganTool = activeTool
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_BEGAN), extraFlags: 0)
+        onStrokeBegan?(beganType, beganTool)
         wakeDisplayLink()
     }
 

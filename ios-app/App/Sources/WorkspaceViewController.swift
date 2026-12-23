@@ -27,7 +27,7 @@ enum PresentationOutputMode: Int {
     case black = 2
 }
 
-final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate, UIColorPickerViewControllerDelegate, UIDropInteractionDelegate {
+final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate, UIColorPickerViewControllerDelegate, UIDropInteractionDelegate, UIGestureRecognizerDelegate {
     private static let workspaces = NSHashTable<WorkspaceViewController>.weakObjects()
     private static func isOpen(_ id: String) -> Bool {
         workspaces.allObjects.contains {
@@ -201,7 +201,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let useWheel = SFBrushControlPreferences.layout() == .quarterWheel
         let showWheel = useWheel && !brushWheel.isHidden && !focusMode
         let showBar = !useWheel && !brushBar.isHidden && !focusMode
-        let topLeftReserve: CGFloat = !focusMode ? topLeftPill.bounds.width + 12 : 0
+        let topLeftReserve: CGFloat = !focusMode
+            ? ((topLeftPill.isCollapsedToCircle ? 50 : topLeftPill.bounds.width) + 12)
+            : 0
         let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
         let availableWidth = safe.width - sidebarWidth
         let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < SFBrushWheelGeometry.discRadius + pagePill.bounds.width
@@ -366,9 +368,24 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.overlayView.lassoScreenRect = rect
             self?.syncUndoRedoState()
         }
+        canvas.onStrokeBegan = { [weak self] touchType, tool in
+            guard touchType == .pencil, [.pen, .pencil, .highlighter].contains(tool) else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.topLeftPill.handleCanvasWritingStarted()
+            }
+        }
         canvas.onStrokeCommitted = { [weak self] in
             self?.syncUndoRedoState()
         }
+        let blankTap = UITapGestureRecognizer(target: self, action: #selector(handleWorkspaceBlankTap(_:)))
+        blankTap.numberOfTapsRequired = 1
+        blankTap.numberOfTouchesRequired = 1
+        blankTap.cancelsTouchesInView = false
+        blankTap.delaysTouchesBegan = false
+        blankTap.delaysTouchesEnded = false
+        blankTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        blankTap.delegate = self
+        canvas.addGestureRecognizer(blankTap)
         canvas.onUndoRedoTriggered = { [weak self] _ in
             self?.syncUndoRedoState()
         }
@@ -601,6 +618,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topLeftPill.onOpenNotebookSettings = { [weak self] in
             self?.presentNotebookShelf()
         }
+        topLeftPill.onCollapseStateChanged = { [weak self] in
+            self?.view.setNeedsLayout()
+        }
         view.addSubview(topLeftPill)
 
         // Top-right: references, bookmark, grouped workspace tools, and more actions.
@@ -791,6 +811,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.quickWheel.cancelMidRingSlide()
+                self?.topLeftPill.cancelTimersForLifecycle()
             }
         }
         syncBrushControls()
@@ -965,15 +986,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.sidebarWidth = width
             self.canvasLeadingConstraint?.constant = width
             self.overlayLeadingConstraint?.constant = width
-            self.chromeLeadingConstraint?.constant = width + 10
-            self.hudLeadingConstraint?.constant = width + 10
+            self.chromeLeadingConstraint?.constant = width + 12
+            self.hudLeadingConstraint?.constant = width + 12
             self.brushLeadingConstraint?.constant = width
             self.view.setNeedsLayout()
         }
         view.addSubview(bookshelfDrawer)
 
-        let chromeLeading = topLeftPill.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10)
-        let hudLeading = perfHUD.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10)
+        let chromeLeading = topLeftPill.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12)
+        let hudLeading = perfHUD.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12)
         let topLeftHidden = topLeftPill.topAnchor.constraint(equalTo: view.topAnchor, constant: 10)
         let topLeftShown = topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4)
         let topRightHidden = topRightPill.topAnchor.constraint(equalTo: view.topAnchor, constant: 10)
@@ -1904,6 +1925,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func toggleFocusMode() {
         dock.dismissOptionsBubble()
         sidePanel.hide()
+        topLeftPill.cancelTimersForLifecycle()
         focusMode.toggle()
         topLeftPill.isHidden = focusMode
         topRightPill.isHidden = focusMode
@@ -1951,6 +1973,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
         _ = viewController
         presentPaletteEditor(initialSlotIndex: nil)
+    }
+
+    @objc private func handleWorkspaceBlankTap(_ gr: UITapGestureRecognizer) {
+        guard gr.state == .ended, !topLeftPill.isCollapsedToCircle else { return }
+        topLeftPill.handleBlankCanvasTapped()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard touch.type == .direct, let view = touch.view else { return false }
+        return view === canvasView
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     private func toggleCurrentPageBookmark() {
