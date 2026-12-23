@@ -497,98 +497,473 @@ final class WorkspaceTopRightPill: UIView {
     }
 }
 
-/// Bottom-right floating pill matching Android `PagePill`:
-/// [ ‹ | 1/N | › | 75% (tap to reset zoom) ]
-final class WorkspacePagePill: UIView {
-    let pill = SFFloatingPillView(axis: .horizontal)
-    private let prevBtn = UIButton(type: .system)
-    private let pageBtn = UIButton(type: .system)
-    private let nextBtn = UIButton(type: .system)
-    private let zoomBtn = UIButton(type: .system)
+private final class PagePillHitButton: UIButton {
+    var customHitRect: CGRect?
+    var onWillDisplayMenu: (() -> Void)?
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if let rect = customHitRect {
+            return rect.contains(point)
+        }
+        return super.point(inside: point, with: event)
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        onWillDisplayMenu?()
+        return super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
+    }
+}
+
+/// Bottom-right minimal glass capsule (V12 §17):
+/// - At physical scale `1.0` (±0.00001): `1/1` (target 46–52 pt wide × 32 pt tall)
+/// - At any other valid scale: `1/1 · 50%` (target 82–88 pt wide × 32 pt tall)
+/// - Single `SFGlassMaterialView(interactive: true, shape: .capsule)` layer; no persistent arrows/divider/fill.
+/// - Anchored at bottom-right; collapsing only pulls the left edge inward.
+final class WorkspacePagePill: UIView {
+    struct PageMenuState: Equatable {
+        var pageIndex: Int
+        var pageCount: Int
+        var hasDocument: Bool
+        var canNavigate: Bool
+        var canAddPage: Bool
+    }
+
+    struct ZoomFormat: Equatable {
+        let isActualSize: Bool
+        let displayText: String
+        let spokenPercent: String
+    }
+
+    static let actualSizeTolerance: CGFloat = 0.00001
+    static let standardHeight: CGFloat = 32
+    static let collapsedMinWidth: CGFloat = 48
+    static let expandedMinWidth: CGFloat = 86
+    static let horizontalPadding: CGFloat = 12
+    static let itemSpacing: CGFloat = 5
+    static let hitExpandX: CGFloat = 6
+    static let hitExpandY: CGFloat = 6
+
+    private let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
+    private let contentStack = UIStackView()
+    private let pageBtn = PagePillHitButton(type: .system)
+    private let dotLabel = UILabel()
+    private let zoomBtn = PagePillHitButton(type: .system)
+    private var minWidthConstraint: NSLayoutConstraint!
+    private var heightConstraint: NSLayoutConstraint!
+
+    private(set) var currentPageIndex: Int = 0
+    private(set) var currentPageCount: Int = 1
+    private(set) var hasDocument: Bool = true
+    private(set) var canNavigate: Bool = true
+    private(set) var canAddPage: Bool = true
+    private(set) var currentScale: CGFloat = 1.0
+    private(set) var isAtActualSize: Bool = true
+    private(set) var zoomDisplayText: String = "100%"
+    private var zoomSpokenPercent: String = "100%"
+    private var hasInitializedZoom = false
+    private var transitionID = UUID()
+
+    var pageDisplayText: String { "\(currentPageIndex + 1)/\(currentPageCount)" }
+    var isZoomControlVisible: Bool { !isAtActualSize && zoomBtn.superview != nil && !zoomBtn.isHidden }
+    var pageMenuForTesting: UIMenu? { pageBtn.menu }
+    var pageButtonForTesting: UIButton { pageBtn }
+    var zoomButtonForTesting: UIButton { zoomBtn }
+
+    var menuStateProvider: (() -> PageMenuState)?
     var onPrevPage: (() -> Void)?
     var onNextPage: (() -> Void)?
+    var onJumpToPage: (() -> Void)?
+    var onAddPage: (() -> Void)?
     var onOpenPageManager: (() -> Void)?
     var onResetZoom: (() -> Void)?
+
+    static func formatZoom(scale: CGFloat) -> ZoomFormat? {
+        guard scale.isFinite, scale > 0 else { return nil }
+        if abs(scale - 1.0) <= actualSizeTolerance {
+            return ZoomFormat(isActualSize: true, displayText: "100%", spokenPercent: "100%")
+        }
+        let pct = scale * 100.0
+        let rounded = pct.rounded()
+        guard rounded.isFinite, rounded >= 0, rounded < Double(Int.max) else { return nil }
+        if abs(rounded - 100.0) < 0.5 {
+            let oneDecimal = String(format: "%.1f%%", pct)
+            if oneDecimal == "100.0%" {
+                let text = scale < 1.0 ? "<100%" : ">100%"
+                return ZoomFormat(isActualSize: false, displayText: text, spokenPercent: text)
+            }
+            return ZoomFormat(isActualSize: false, displayText: oneDecimal, spokenPercent: oneDecimal)
+        }
+        let intPct = Int(rounded)
+        return ZoomFormat(isActualSize: false, displayText: "\(intPct)%", spokenPercent: "\(intPct)%")
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        addSubview(pill)
-        pill.contentStack.spacing = 2
+        clipsToBounds = false
+        isOpaque = false
+        backgroundColor = .clear
 
-        prevBtn.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-        prevBtn.tintColor = .label
-        prevBtn.accessibilityLabel = "上一页"
-        configureSmallBtn(prevBtn)
-        prevBtn.addAction(UIAction { [weak self] _ in self?.onPrevPage?() }, for: .touchUpInside)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        glass.isUserInteractionEnabled = false
+        glass.accessibilityIdentifier = "pagePill.material"
+        addSubview(glass)
 
-        pageBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        pageBtn.setTitle("1 / 1", for: .normal)
+        let baseFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        let scaledFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: baseFont)
+
+        contentStack.axis = .horizontal
+        contentStack.alignment = .center
+        contentStack.distribution = .fill
+        contentStack.spacing = Self.itemSpacing
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentStack)
+
+        pageBtn.setTitle("1/1", for: .normal)
         pageBtn.setTitleColor(.label, for: .normal)
-        pageBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-        SFDesignTokens.padButton(pageBtn, vertical: 6, horizontal: 6)
-        pageBtn.accessibilityLabel = "页面管理"
-        pageBtn.addAction(UIAction { [weak self] _ in self?.onOpenPageManager?() }, for: .touchUpInside)
+        pageBtn.setTitleColor(.tertiaryLabel, for: .disabled)
+        pageBtn.titleLabel?.font = scaledFont
+        pageBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+        pageBtn.titleLabel?.lineBreakMode = .byClipping
+        pageBtn.titleLabel?.adjustsFontSizeToFitWidth = false
+        pageBtn.contentEdgeInsets = .zero
+        pageBtn.setContentHuggingPriority(.required, for: .horizontal)
+        pageBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pageBtn.showsMenuAsPrimaryAction = true
+        pageBtn.accessibilityIdentifier = "pagePill.pageButton"
+        pageBtn.accessibilityTraits = [.button]
+        pageBtn.onWillDisplayMenu = { [weak self] in
+            self?.refreshMenuFromProvider()
+        }
+        if #available(iOS 15.0, *) {
+            pageBtn.pointerStyleProvider = { button, proposedEffect, _ in
+                let rect = button.bounds.insetBy(dx: -6, dy: -6)
+                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(rect, radius: 14))
+            }
+        }
 
-        nextBtn.setImage(UIImage(systemName: "chevron.right"), for: .normal)
-        nextBtn.tintColor = .label
-        nextBtn.accessibilityLabel = "下一页"
-        configureSmallBtn(nextBtn)
-        nextBtn.addAction(UIAction { [weak self] _ in self?.onNextPage?() }, for: .touchUpInside)
-
-        let divider = UIView()
-        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.6)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalToConstant: 16)
-        ])
+        dotLabel.text = "·"
+        dotLabel.textColor = .tertiaryLabel
+        dotLabel.font = scaledFont
+        dotLabel.adjustsFontForContentSizeCategory = true
+        dotLabel.isAccessibilityElement = false
+        dotLabel.setContentHuggingPriority(.required, for: .horizontal)
+        dotLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         zoomBtn.setTitle("100%", for: .normal)
-        zoomBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
-        zoomBtn.backgroundColor = SFDesignTokens.accentSoft
-        zoomBtn.layer.cornerRadius = 17
-        zoomBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
-        zoomBtn.layer.cornerCurve = .continuous
-        zoomBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        SFDesignTokens.padButton(zoomBtn, vertical: 5, horizontal: 10)
-        zoomBtn.accessibilityLabel = "重置缩放"
-        zoomBtn.addAction(UIAction { [weak self] _ in self?.onResetZoom?() }, for: .touchUpInside)
+        zoomBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+        zoomBtn.setTitleColor(.tertiaryLabel, for: .disabled)
+        zoomBtn.backgroundColor = .clear
+        zoomBtn.titleLabel?.font = scaledFont
+        zoomBtn.titleLabel?.adjustsFontForContentSizeCategory = true
+        zoomBtn.titleLabel?.lineBreakMode = .byClipping
+        zoomBtn.titleLabel?.adjustsFontSizeToFitWidth = false
+        zoomBtn.contentEdgeInsets = .zero
+        zoomBtn.setContentHuggingPriority(.required, for: .horizontal)
+        zoomBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        zoomBtn.accessibilityIdentifier = "pagePill.zoomButton"
+        zoomBtn.accessibilityTraits = [.button]
+        zoomBtn.addAction(UIAction { [weak self] _ in
+            self?.handleZoomTap()
+        }, for: .touchUpInside)
+        if #available(iOS 15.0, *) {
+            zoomBtn.pointerStyleProvider = { button, proposedEffect, _ in
+                let rect = button.bounds.insetBy(dx: -6, dy: -6)
+                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(rect, radius: 14))
+            }
+        }
 
-        [prevBtn, pageBtn, nextBtn, divider, zoomBtn].forEach { pill.contentStack.addArrangedSubview($0) }
+        contentStack.addArrangedSubview(pageBtn)
+
+        let minW = widthAnchor.constraint(greaterThanOrEqualToConstant: Self.collapsedMinWidth)
+        minW.priority = UILayoutPriority(999)
+        minWidthConstraint = minW
+
+        heightConstraint = heightAnchor.constraint(greaterThanOrEqualToConstant: Self.standardHeight)
 
         NSLayoutConstraint.activate([
-            pill.topAnchor.constraint(equalTo: topAnchor),
-            pill.bottomAnchor.constraint(equalTo: bottomAnchor),
-            pill.leadingAnchor.constraint(equalTo: leadingAnchor),
-            pill.trailingAnchor.constraint(equalTo: trailingAnchor)
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            heightConstraint,
+            minWidthConstraint,
+
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalPadding),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalPadding),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4)
         ])
+
+        applyZoomVisibility(actualSize: true)
+        updatePageAccessibility()
+        rebuildPageMenu()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    private func configureSmallBtn(_ btn: UIButton) {
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 44),
-            btn.heightAnchor.constraint(equalToConstant: 44)
-        ])
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        SFDesignTokens.configureGlassShape(glass, shape: .capsule)
     }
 
-    func updatePage(index: Int, count: Int) {
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
+        if previousTraitCollection?.accessibilityContrast != traitCollection.accessibilityContrast
+            || previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            glass.refreshMaterial()
+        }
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if isPencilOnlyEvent(event), !bounds.contains(point) {
+            return false
+        }
+        return bounds.insetBy(dx: -Self.hitExpandX, dy: -Self.hitExpandY).contains(point)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha >= 0.01, isUserInteractionEnabled else { return nil }
+        if isPencilOnlyEvent(event), !bounds.contains(point) {
+            return nil
+        }
+        let regions = hitRegions()
+        guard regions.expanded.contains(point) else { return nil }
+        if let zoomRect = regions.zoom, point.x > regions.page.maxX, zoomRect.contains(point) {
+            zoomBtn.customHitRect = convert(zoomRect, to: zoomBtn)
+            pageBtn.customHitRect = nil
+            return zoomBtn.isEnabled ? zoomBtn : (bounds.contains(point) ? self : nil)
+        }
+        pageBtn.customHitRect = convert(regions.page, to: pageBtn)
+        zoomBtn.customHitRect = nil
+        return pageBtn.isEnabled ? pageBtn : (bounds.contains(point) ? self : nil)
+    }
+
+    private func isPencilOnlyEvent(_ event: UIEvent?) -> Bool {
+        guard let touches = event?.allTouches, !touches.isEmpty else { return false }
+        return touches.allSatisfy { $0.type == .pencil }
+    }
+
+    /// Computes expanded hit rects in `self` coordinate space, shared by `hitTest` and tests.
+    func hitRegions() -> (expanded: CGRect, page: CGRect, zoom: CGRect?) {
+        let expanded = bounds.insetBy(dx: -Self.hitExpandX, dy: -Self.hitExpandY)
+        guard !isAtActualSize, !dotLabel.isHidden, !zoomBtn.isHidden, zoomBtn.superview != nil else {
+            return (expanded, expanded, nil)
+        }
+        let dotFrame = dotLabel.convert(dotLabel.bounds, to: self)
+        let pageFrame = pageBtn.convert(pageBtn.bounds, to: self)
+        let zoomFrame = zoomBtn.convert(zoomBtn.bounds, to: self)
+        var splitX = dotFrame.midX
+        let minSplit = min(pageFrame.maxX, zoomFrame.minX)
+        let maxSplit = max(pageFrame.maxX, zoomFrame.minX)
+        if splitX - expanded.minX < 44 {
+            splitX = min(maxSplit, expanded.minX + 44)
+        } else if expanded.maxX - splitX < 44 {
+            splitX = max(minSplit, expanded.maxX - 44)
+        }
+        splitX = max(minSplit, min(maxSplit, splitX))
+        let pageRect = CGRect(x: expanded.minX, y: expanded.minY, width: max(0, splitX - expanded.minX), height: expanded.height)
+        let zoomRect = CGRect(x: splitX, y: expanded.minY, width: max(0, expanded.maxX - splitX), height: expanded.height)
+        return (expanded, pageRect, zoomRect)
+    }
+
+    func updatePage(index: Int, count: Int, hasDocument: Bool = true, canNavigate: Bool = true, canAddPage: Bool = true) {
         let safeCount = max(1, count)
         let safeIndex = max(0, min(safeCount - 1, index))
-        pageBtn.setTitle("\(safeIndex + 1) / \(safeCount)", for: .normal)
-        pageBtn.accessibilityValue = "第 \(safeIndex + 1) 页，共 \(safeCount) 页"
-        prevBtn.isEnabled = safeIndex > 0
-        nextBtn.isEnabled = safeIndex + 1 < safeCount
+        currentPageIndex = safeIndex
+        currentPageCount = safeCount
+        self.hasDocument = hasDocument
+        self.canNavigate = canNavigate
+        self.canAddPage = canAddPage
+        pageBtn.setTitle("\(safeIndex + 1)/\(safeCount)", for: .normal)
+        pageBtn.isEnabled = hasDocument
+        updatePageAccessibility()
+        rebuildPageMenu()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 
-    func updateZoomPercent(_ pct: Int) {
-        zoomBtn.setTitle("\(pct)%", for: .normal)
-        zoomBtn.accessibilityValue = "\(pct)%"
+    /// Updates zoom readout from the raw physical canvas scale (V12 §17.3).
+    /// Non-finite or non-positive scales are safely ignored.
+    func updateZoomScale(_ scale: CGFloat, animated: Bool? = nil) {
+        guard let formatted = Self.formatZoom(scale: scale) else { return }
+        let stateChanged = !hasInitializedZoom || formatted.isActualSize != isAtActualSize
+        let textChanged = !hasInitializedZoom || formatted.displayText != zoomDisplayText
+        currentScale = scale
+        guard stateChanged || textChanged else { return }
+
+        let wasInitialized = hasInitializedZoom
+        hasInitializedZoom = true
+        let shouldAnimate = wasInitialized
+            && (animated ?? (window != nil && superview != nil))
+            && !UIAccessibility.isReduceMotionEnabled
+            && (stateChanged || textChanged)
+
+        let apply = {
+            self.isAtActualSize = formatted.isActualSize
+            self.zoomDisplayText = formatted.displayText
+            self.zoomSpokenPercent = formatted.spokenPercent
+            self.zoomBtn.setTitle(formatted.displayText, for: .normal)
+            self.applyZoomVisibility(actualSize: formatted.isActualSize)
+            self.updateZoomAccessibility()
+            self.invalidateIntrinsicContentSize()
+        }
+
+        if shouldAnimate, let parent = superview {
+            let token = UUID()
+            transitionID = token
+            parent.layoutIfNeeded()
+            apply()
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
+                animations: {
+                    parent.layoutIfNeeded()
+                    self.layoutIfNeeded()
+                },
+                completion: { _ in
+                    guard self.transitionID == token else { return }
+                    if self.isAtActualSize {
+                        self.dotLabel.isHidden = true
+                        self.zoomBtn.isHidden = true
+                        self.zoomBtn.isAccessibilityElement = false
+                    }
+                }
+            )
+        } else {
+            transitionID = UUID()
+            apply()
+            setNeedsLayout()
+        }
+    }
+
+    private func applyZoomVisibility(actualSize: Bool) {
+        if actualSize {
+            if dotLabel.superview != nil {
+                contentStack.removeArrangedSubview(dotLabel)
+                dotLabel.removeFromSuperview()
+            }
+            if zoomBtn.superview != nil {
+                contentStack.removeArrangedSubview(zoomBtn)
+                zoomBtn.removeFromSuperview()
+            }
+            dotLabel.isHidden = true
+            zoomBtn.isHidden = true
+            zoomBtn.isAccessibilityElement = false
+            zoomBtn.isEnabled = false
+            zoomBtn.customHitRect = nil
+            minWidthConstraint.constant = Self.collapsedMinWidth
+        } else {
+            if dotLabel.superview == nil {
+                contentStack.addArrangedSubview(dotLabel)
+            }
+            if zoomBtn.superview == nil {
+                contentStack.addArrangedSubview(zoomBtn)
+            }
+            dotLabel.isHidden = false
+            zoomBtn.isHidden = false
+            zoomBtn.isAccessibilityElement = true
+            zoomBtn.isEnabled = true
+            minWidthConstraint.constant = Self.expandedMinWidth
+        }
+    }
+
+    private func updatePageAccessibility() {
+        pageBtn.accessibilityLabel = "第 \(currentPageIndex + 1) 页，共 \(currentPageCount) 页，页面操作"
+        pageBtn.accessibilityValue = nil
+    }
+
+    private func updateZoomAccessibility() {
+        if isAtActualSize {
+            zoomBtn.isAccessibilityElement = false
+            zoomBtn.accessibilityLabel = nil
+            zoomBtn.accessibilityValue = nil
+        } else {
+            zoomBtn.isAccessibilityElement = true
+            zoomBtn.accessibilityLabel = "当前缩放 \(zoomSpokenPercent)，轻点恢复到 100%"
+            zoomBtn.accessibilityValue = nil
+        }
+    }
+
+    private func handleZoomTap() {
+        guard !isAtActualSize else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onResetZoom?()
+        if UIAccessibility.isVoiceOverRunning && isAtActualSize {
+            UIAccessibility.post(notification: .layoutChanged, argument: pageBtn)
+            UIAccessibility.post(notification: .announcement, argument: "已恢复到 100%")
+        }
+    }
+
+    private func refreshMenuFromProvider() {
+        if let state = menuStateProvider?() {
+            let safeCount = max(1, state.pageCount)
+            let safeIndex = max(0, min(safeCount - 1, state.pageIndex))
+            currentPageIndex = safeIndex
+            currentPageCount = safeCount
+            hasDocument = state.hasDocument
+            canNavigate = state.canNavigate
+            canAddPage = state.canAddPage
+            pageBtn.setTitle("\(safeIndex + 1)/\(safeCount)", for: .normal)
+            pageBtn.isEnabled = state.hasDocument
+            updatePageAccessibility()
+        }
+        rebuildPageMenu()
+    }
+
+    private func rebuildPageMenu() {
+        let prevDisabled = !hasDocument || !canNavigate || currentPageIndex <= 0
+        let nextDisabled = !hasDocument || !canNavigate || currentPageIndex + 1 >= currentPageCount
+        let jumpDisabled = !hasDocument || !canNavigate
+        let addDisabled = !hasDocument || !canAddPage
+        let manageDisabled = !hasDocument
+
+        let actions: [UIAction] = [
+            UIAction(
+                title: "上一页",
+                image: UIImage(systemName: "chevron.left"),
+                attributes: prevDisabled ? [.disabled] : []
+            ) { [weak self] _ in
+                self?.onPrevPage?()
+            },
+            UIAction(
+                title: "下一页",
+                image: UIImage(systemName: "chevron.right"),
+                attributes: nextDisabled ? [.disabled] : []
+            ) { [weak self] _ in
+                self?.onNextPage?()
+            },
+            UIAction(
+                title: "跳转指定页…",
+                image: UIImage(systemName: "arrow.up.right"),
+                attributes: jumpDisabled ? [.disabled] : []
+            ) { [weak self] _ in
+                self?.onJumpToPage?()
+            },
+            UIAction(
+                title: "新建页",
+                image: UIImage(systemName: "plus"),
+                attributes: addDisabled ? [.disabled] : []
+            ) { [weak self] _ in
+                self?.onAddPage?()
+            },
+            UIAction(
+                title: "页面管理…",
+                image: UIImage(systemName: "rectangle.stack"),
+                attributes: manageDisabled ? [.disabled] : []
+            ) { [weak self] _ in
+                self?.onOpenPageManager?()
+            }
+        ]
+        pageBtn.menu = UIMenu(title: "", children: actions)
     }
 }
 

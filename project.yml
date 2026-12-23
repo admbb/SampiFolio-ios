@@ -335,6 +335,8 @@ targets:
         embed: false
       - target: SFModel
         embed: false
+      - target: SFInkCanvas
+        embed: false
       - target: SFMetalRenderer
         embed: false
       - target: SFMath

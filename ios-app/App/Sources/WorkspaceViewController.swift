@@ -138,9 +138,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private lazy var roomSync = RoomSync(collaboration)
     private let deviceID = UIDevice.current.identifierForVendor ?? UUID()
 
-    private var lastZoomPercent = -1
     private var focusMode = false
     private var currentPageCount = 1
+    private var isAddingPage = false
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
     private var picking: Pick = .pdf
     private var geoWindowID: SFFloatingWindowID {
@@ -206,7 +206,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             : 0
         let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
         let availableWidth = safe.width - sidebarWidth
-        let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < SFBrushWheelGeometry.discRadius + pagePill.bounds.width
+        let pillWidth = pagePill.bounds.width > 0 ? pagePill.bounds.width : WorkspacePagePill.collapsedMinWidth
+        let pillHeight = pagePill.bounds.height > 0 ? pagePill.bounds.height : WorkspacePagePill.standardHeight
+        let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < SFBrushWheelGeometry.discRadius + pillWidth + 12
         let shortWindow = safe.height < 420
         if shortWindow {
             if brushWheel.isExpanded { brushWheel.setExpanded(false) }
@@ -215,7 +217,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let lift = (liftBrush && !shortWindow) ? view.safeAreaInsets.bottom + 70 : 0
         if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
         let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? SFBrushWheelGeometry.discRadius : 68) : 0
-        let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
+        let bottomRightReserve: CGFloat = !focusMode ? (pillWidth + 24) : 0
         let topBarHidden = AppSettingsViewController.isStatusBarHiddenPreferred()
         let dockTopY = topBarHidden ? view.bounds.minY : safe.minY - 6
         let topClearance: CGFloat = 58
@@ -230,7 +232,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let fits = quickBar.fit(
                 in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
                 avoidTop: topClearance,
-                avoidBottom: max(60, pagePill.bounds.height + 16)
+                avoidBottom: max(56, pillHeight + 24)
             )
             quickBar.isHidden = !fits
             quickCollapsedTab.isHidden = fits
@@ -342,11 +344,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvas.onZoomChanged = { [weak self] scale in
             guard let self = self else { return }
             self.brushWheel.setCanvasScale(scale)
-            let pct = Int((scale * 100.0).rounded())
-            if pct != self.lastZoomPercent {
-                self.lastZoomPercent = pct
-                self.pagePill.updateZoomPercent(pct)
-            }
+            self.pagePill.updateZoomScale(scale)
         }
         canvas.pencilBridge.onSqueeze = { [weak self] in
             guard let self, self.presentedViewController == nil else { return }
@@ -684,23 +682,45 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         focusExitPill.isHidden = true
         view.addSubview(focusExitPill)
 
-        // Bottom-right page & zoom pill: [< 1/N > | 100%]
+        // Bottom-right minimal page & zoom capsule (V12 §17): `1/N` or `1/N · 50%`
+        pagePill.menuStateProvider = { [weak self] in
+            guard let self, let eng = self.engine else {
+                return WorkspacePagePill.PageMenuState(
+                    pageIndex: 0, pageCount: 1, hasDocument: false, canNavigate: false, canAddPage: false
+                )
+            }
+            let count = max(1, Int(sf_engine_page_count(eng)))
+            let index = max(0, min(count - 1, Int(self.canvasView?.currentPageIndex ?? 0)))
+            return WorkspacePagePill.PageMenuState(
+                pageIndex: index,
+                pageCount: count,
+                hasDocument: true,
+                canNavigate: true,
+                canAddPage: true
+            )
+        }
         pagePill.onPrevPage = { [weak self] in
-            guard let self = self, let canvas = self.canvasView else { return }
-            self.switchPage(to: Int(canvas.currentPageIndex) - 1)
+            guard let self, let canvas = self.canvasView else { return }
+            let target = Int(canvas.currentPageIndex) - 1
+            guard target >= 0 else { return }
+            self.switchPage(to: target)
         }
         pagePill.onNextPage = { [weak self] in
-            guard let self = self, let canvas = self.canvasView else { return }
-            self.switchPage(to: Int(canvas.currentPageIndex) + 1)
+            guard let self, let eng = self.engine, let canvas = self.canvasView else { return }
+            let count = max(1, Int(sf_engine_page_count(eng)))
+            let target = Int(canvas.currentPageIndex) + 1
+            guard target < count else { return }
+            self.switchPage(to: target)
         }
+        pagePill.onJumpToPage = { [weak self] in self?.promptJumpToPage() }
+        pagePill.onAddPage = { [weak self] in self?.addNewPage() }
         pagePill.onOpenPageManager = { [weak self] in self?.presentPageManager() }
         pagePill.onResetZoom = { [weak self] in
-            guard let self = self, let canvas = self.canvasView else { return }
-            canvas.physics.resetZoom(viewportSize: canvas.bounds.size)
-            self.lastZoomPercent = -1
-            self.pagePill.updateZoomPercent(Int((canvas.physics.scale * 100).rounded()))
-            self.syncOverlayCards()
-            canvas.wakeDisplayLink()
+            guard let self, let canvas = self.canvasView else { return }
+            _ = canvas.resetToActualSize()
+        }
+        if let scale = canvasView?.physics.scale {
+            pagePill.updateZoomScale(scale, animated: false)
         }
         view.addSubview(pagePill)
 
@@ -2624,10 +2644,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         vc.onSelectPage = { [weak self] idx in self?.switchPage(to: idx) }
         vc.onAddPage = { [weak self] in
-            guard let self = self, let eng = self.engine else { return }
-            let id = UUID().uuidString
-            let idx = id.withCString { sf_engine_add_page(eng, $0, self.paperStyle.rawValue, self.paperOpacity) }
-            if idx >= 0 { self.switchPage(to: Int(idx)) }
+            self?.addNewPage()
         }
         vc.onDuplicatePage = { [weak self] source in
             guard let self, let eng = self.engine else { return }
@@ -2652,6 +2669,54 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         presentSheet(vc)
+    }
+
+    private func addNewPage() {
+        guard !isAddingPage, let eng = engine else { return }
+        isAddingPage = true
+        defer { isAddingPage = false }
+        let id = UUID().uuidString
+        let idx = id.withCString { sf_engine_add_page(eng, $0, paperStyle.rawValue, paperOpacity) }
+        if idx >= 0 {
+            switchPage(to: Int(idx))
+        } else {
+            report("新建页面失败，已保留当前页面。")
+        }
+    }
+
+    private func promptJumpToPage() {
+        guard let eng = engine else { return }
+        let notebookId = activeNotebookId
+        let total = max(1, Int(sf_engine_page_count(eng)))
+        let alert = SFGlassDialog(
+            title: "跳转指定页",
+            message: "输入 1 到 \(total) 之间的页码",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "1…\(total)"
+            tf.keyboardType = .numberPad
+        }
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
+            guard let self, let liveEng = self.engine, self.activeNotebookId == notebookId else { return }
+            let liveTotal = max(1, Int(sf_engine_page_count(liveEng)))
+            let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty,
+                  raw.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let pageNumber = Int(raw),
+                  pageNumber >= 1,
+                  pageNumber <= liveTotal else {
+                self.report("请输入 1 到 \(liveTotal) 之间的有效整数页码。")
+                return
+            }
+            let targetIndex = pageNumber - 1
+            if targetIndex == Int(self.canvasView?.currentPageIndex ?? 0) {
+                return
+            }
+            self.switchPage(to: targetIndex)
+        })
+        present(alert, animated: true)
     }
 
     private func switchPage(to idx: Int) {
@@ -2682,7 +2747,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.showOverlay(page)
         }
         currentPageCount = count
-        pagePill.updatePage(index: safe, count: count)
+        pagePill.updatePage(index: safe, count: count, hasDocument: true, canNavigate: true, canAddPage: true)
         syncTopChrome()
         syncUndoRedoState()
         canvasView?.wakeDisplayLink()
@@ -2705,8 +2770,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvasView?.applyBrush(brush)
         if let canvas = canvasView {
             canvas.physics.resetZoom(viewportSize: canvas.bounds.size)
-            pagePill.updateZoomPercent(Int((canvas.physics.scale * 100).rounded()))
-            lastZoomPercent = -1
+            pagePill.updateZoomScale(canvas.physics.scale, animated: false)
         }
         switchPage(to: 0)
     }

@@ -52,14 +52,28 @@ public final class ViewportPhysicsController {
     }
 
     public func zoom(factor: CGFloat, anchorScreen: CGPoint) {
+        guard factor.isFinite, factor > 0 else { return }
+        _ = setScale(scale * factor, anchorScreen: anchorScreen)
+    }
+
+    /// Sets an exact target zoom scale around `anchorScreen`, preserving the world point
+    /// under `anchorScreen` and stopping inertia. Returns `true` if `scale` changed.
+    @discardableResult
+    public func setScale(_ targetScale: CGFloat, anchorScreen: CGPoint) -> Bool {
+        guard targetScale.isFinite, targetScale > 0 else { return false }
         let oldScale = scale
-        let newScale = max(minScale, min(maxScale, oldScale * factor))
-        guard newScale != oldScale else { return }
+        guard oldScale.isFinite, oldScale > 0 else { return false }
+        let newScale = max(minScale, min(maxScale, targetScale))
+        guard newScale != oldScale else {
+            velocity = .zero
+            return false
+        }
         let ratio = newScale / oldScale
         offset.x = anchorScreen.x - (anchorScreen.x - offset.x) * ratio
         offset.y = anchorScreen.y - (anchorScreen.y - offset.y) * ratio
         scale = newScale
         velocity = .zero
+        return true
     }
 
     public func beginInertia(velocityPerSec: CGPoint) {

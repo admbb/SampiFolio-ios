@@ -2,6 +2,7 @@ import UIKit
 import XCTest
 import SFUIKitDesign
 import SFModel
+import SFInkCanvas
 import SFMediaWindowFeature
 import SFAIFeature
 @testable import SampiFolioApp
@@ -557,6 +558,128 @@ final class WorkspaceAppearanceTests: XCTestCase {
             host.dismiss(animated: false)
         }
         #endif
+    }
+
+    func testV12PagePillMinimalStatesMenuAndHitRouting() throws {
+        // 1. Scale formatting edge cases (raw scale, no rounded-percent collapse)
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 1.0)?.isActualSize, true)
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 1.000005)?.isActualSize, true)
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 0.996)?.isActualSize, false)
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 0.996)?.displayText, "99.6%")
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 1.004)?.isActualSize, false)
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 1.004)?.displayText, "100.4%")
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 0.9999)?.isActualSize, false)
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 0.9999)?.displayText, "<100%")
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 1.0001)?.displayText, ">100%")
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 0.5)?.displayText, "50%")
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 1.25)?.displayText, "125%")
+        XCTAssertEqual(WorkspacePagePill.formatZoom(scale: 8.0)?.displayText, "800%")
+        XCTAssertNil(WorkspacePagePill.formatZoom(scale: 0))
+        XCTAssertNil(WorkspacePagePill.formatZoom(scale: -1))
+        XCTAssertNil(WorkspacePagePill.formatZoom(scale: .nan))
+        XCTAssertNil(WorkspacePagePill.formatZoom(scale: .infinity))
+
+        // 2. Layout, bottom-right anchor, dual states, multi-digit growth & single glass layer
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        let pill = WorkspacePagePill()
+        container.addSubview(pill)
+        NSLayoutConstraint.activate([
+            pill.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            pill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12)
+        ])
+
+        pill.updatePage(index: 0, count: 1)
+        pill.updateZoomScale(1.0, animated: false)
+        container.layoutIfNeeded()
+        XCTAssertFalse(pill.isZoomControlVisible)
+        XCTAssertEqual(pill.pageDisplayText, "1/1")
+        XCTAssertEqual(pill.bounds.height, 32, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(pill.bounds.width, 46)
+        XCTAssertLessThanOrEqual(pill.bounds.width, 52)
+        XCTAssertEqual(pill.frame.maxX, container.bounds.maxX - 12, accuracy: 0.5)
+        XCTAssertEqual(pill.frame.maxY, container.bounds.maxY - 12, accuracy: 0.5)
+        XCTAssertEqual(descendants(pill).compactMap { $0 as? SFGlassMaterialView }.count, 1)
+        XCTAssertTrue(pill.pageButtonForTesting.showsMenuAsPrimaryAction)
+
+        let rightEdge = pill.frame.maxX
+        let bottomEdge = pill.frame.maxY
+
+        // 1/1 · 50%
+        pill.updateZoomScale(0.5, animated: false)
+        container.layoutIfNeeded()
+        XCTAssertTrue(pill.isZoomControlVisible)
+        XCTAssertEqual(pill.bounds.height, 32, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(pill.bounds.width, 82)
+        XCTAssertLessThanOrEqual(pill.bounds.width, 88)
+        XCTAssertEqual(pill.frame.maxX, rightEdge, accuracy: 0.5)
+        XCTAssertEqual(pill.frame.maxY, bottomEdge, accuracy: 0.5)
+
+        // Hit routing in expanded state (midpoint belongs to page button)
+        let regions = pill.hitRegions()
+        XCTAssertEqual(regions.expanded.height, 44, accuracy: 0.5)
+        let zoomRect = try XCTUnwrap(regions.zoom)
+        XCTAssertTrue(pill.hitTest(CGPoint(x: regions.page.minX + 2, y: regions.page.minY + 2), with: nil) === pill.pageButtonForTesting)
+        XCTAssertTrue(pill.hitTest(CGPoint(x: regions.page.maxX, y: pill.bounds.midY), with: nil) === pill.pageButtonForTesting)
+        XCTAssertTrue(pill.hitTest(CGPoint(x: zoomRect.maxX - 2, y: zoomRect.maxY - 2), with: nil) === pill.zoomButtonForTesting)
+        XCTAssertNil(pill.hitTest(CGPoint(x: regions.expanded.minX - 2, y: pill.bounds.midY), with: nil))
+        XCTAssertNil(pill.hitTest(CGPoint(x: regions.expanded.maxX + 2, y: pill.bounds.midY), with: nil))
+
+        // Multi-digit growth without clipping
+        pill.updatePage(index: 11, count: 128)
+        pill.updateZoomScale(1.25, animated: false)
+        container.layoutIfNeeded()
+        let medWidth = pill.bounds.width
+        XCTAssertGreaterThan(medWidth, 88)
+        XCTAssertEqual(pill.frame.maxX, rightEdge, accuracy: 0.5)
+
+        pill.updatePage(index: 998, count: 1000)
+        pill.updateZoomScale(8.0, animated: false)
+        container.layoutIfNeeded()
+        XCTAssertGreaterThan(pill.bounds.width, medWidth)
+        XCTAssertEqual(pill.frame.maxX, rightEdge, accuracy: 0.5)
+
+        // 3. Menu contents and boundary disabled states
+        pill.updatePage(index: 0, count: 1)
+        let singleMenu = try XCTUnwrap(pill.pageMenuForTesting).children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(singleMenu.map(\.title), ["上一页", "下一页", "跳转指定页…", "新建页", "页面管理…"])
+        XCTAssertTrue(singleMenu[0].attributes.contains(.disabled))
+        XCTAssertTrue(singleMenu[1].attributes.contains(.disabled))
+        XCTAssertFalse(singleMenu[3].attributes.contains(.disabled))
+        XCTAssertFalse(singleMenu[4].attributes.contains(.disabled))
+
+        pill.updatePage(index: 5, count: 12)
+        let midMenu = try XCTUnwrap(pill.pageMenuForTesting).children.compactMap { $0 as? UIAction }
+        XCTAssertFalse(midMenu[0].attributes.contains(.disabled))
+        XCTAssertFalse(midMenu[1].attributes.contains(.disabled))
+
+        pill.updatePage(index: 11, count: 12)
+        let lastMenu = try XCTUnwrap(pill.pageMenuForTesting).children.compactMap { $0 as? UIAction }
+        XCTAssertFalse(lastMenu[0].attributes.contains(.disabled))
+        XCTAssertTrue(lastMenu[1].attributes.contains(.disabled))
+
+        // Collapsed hit test gives entire pill to page button
+        pill.updateZoomScale(1.0, animated: false)
+        container.layoutIfNeeded()
+        XCTAssertFalse(pill.isZoomControlVisible)
+        XCTAssertNil(pill.hitRegions().zoom)
+        XCTAssertTrue(pill.hitTest(CGPoint(x: pill.bounds.maxX - 4, y: pill.bounds.midY), with: nil) === pill.pageButtonForTesting)
+
+        // 4. Real 100% reset preserves screen-center world anchor and stops inertia
+        let physics = ViewportPhysicsController()
+        let anchor = CGPoint(x: 512, y: 384)
+        for initialScale: CGFloat in [0.35, 0.5, 0.996, 1.25, 8.0] {
+            physics.offset = CGPoint(x: 120, y: 80)
+            physics.scale = initialScale
+            physics.beginInertia(velocityPerSec: CGPoint(x: 500, y: -300))
+            let before = physics.screenToWorld(anchor)
+            let changed = physics.setScale(1.0, anchorScreen: anchor)
+            XCTAssertTrue(changed)
+            XCTAssertEqual(physics.scale, 1.0, accuracy: 0.00001)
+            let after = physics.screenToWorld(anchor)
+            XCTAssertEqual(after.x, before.x, accuracy: 0.001)
+            XCTAssertEqual(after.y, before.y, accuracy: 0.001)
+            XCTAssertFalse(physics.step(dt: 1.0 / 60.0))
+        }
     }
 
     func testDialogDispatchesOnlySelectedAction() async throws {

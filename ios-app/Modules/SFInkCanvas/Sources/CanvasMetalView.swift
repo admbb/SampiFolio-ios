@@ -170,6 +170,22 @@ public final class CanvasMetalView: UIView {
         displayLink?.isPaused = false
     }
 
+    /// Resets the physical canvas viewport to exact `1.0` (100%) anchored at the visible center,
+    /// stopping inertia and keeping the centered world point fixed (V12 §17.6).
+    @discardableResult
+    public func resetToActualSize() -> Bool {
+        guard bounds.width > 0, bounds.height > 0 else { return false }
+        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        let changed = physics.setScale(1.0, anchorScreen: anchor)
+        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        if changed {
+            onZoomChanged?(physics.scale)
+            onCameraChanged?()
+        }
+        wakeDisplayLink()
+        return changed
+    }
+
     public func applyBrush(_ brush: SFBrushState) {
         if brush.tool != activeTool {
             cancelHoldSnap()
