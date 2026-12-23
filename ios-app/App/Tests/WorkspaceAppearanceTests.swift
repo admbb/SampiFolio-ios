@@ -23,13 +23,24 @@ final class WorkspaceAppearanceTests: XCTestCase {
             PerformanceHUDView(), MovableToolDockView(), SideDockedPanelHostView()
         ]
         for host in hosts {
-            let material = try XCTUnwrap(descendants(host).compactMap { $0 as? UIVisualEffectView }.first,
-                                         "Missing material on \(type(of: host))")
+            let effectViews = descendants(host).compactMap { $0 as? UIVisualEffectView }
             #if compiler(>=6.2)
             if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+                let material = try XCTUnwrap(
+                    effectViews.first { !($0.effect is UIGlassContainerEffect) },
+                    "Missing material on \(type(of: host))"
+                )
                 XCTAssertTrue(material.effect is UIGlassEffect, "\(type(of: host))")
+                if host is MovableToolDockView {
+                    let main = try XCTUnwrap(effectViews.first { $0.accessibilityIdentifier == "dock.mainMaterial" })
+                    let insert = try XCTUnwrap(effectViews.first { $0.accessibilityIdentifier == "dock.insertMaterial" })
+                    XCTAssertTrue(main.effect is UIGlassEffect, "dock.mainMaterial")
+                    XCTAssertTrue(insert.effect is UIGlassEffect, "dock.insertMaterial")
+                }
+                continue
             }
             #endif
+            _ = try XCTUnwrap(effectViews.first, "Missing material on \(type(of: host))")
         }
         quick.layoutIfNeeded()
         XCTAssertNil(quick.hitTest(CGPoint(x: 2, y: 2), with: nil))
