@@ -63,6 +63,9 @@ public final class SFGlassMaterialView: UIVisualEffectView {
                 case .rounded(let radius):
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                case .leftCorners(let radius):
+                    layer.cornerRadius = radius
+                    layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
                 case .rightCorners(let radius):
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
