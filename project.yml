@@ -311,6 +311,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad
+        # Explicit Swift dependency scanning follows SFOCRFeature's Clang module.
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include"
         INFOPLIST_FILE: ios-app/App/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # SFOCRFeature is static, so libtool embeds OnnxRuntimeBindings.o without
@@ -341,6 +343,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad.tests
+        # Explicit Swift dependency scanning follows SFOCRFeature's Clang module.
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include"
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SampiFolioApp.app/SampiFolioApp"
         BUNDLE_LOADER: "$(TEST_HOST)"
