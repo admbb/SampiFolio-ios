@@ -557,6 +557,9 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 XCTAssertTrue(insert.isEnabled, "GeoGebra did not signal offline readiness")
                 try await Task.sleep(nanoseconds: 700_000_000)
             }
+            for _ in 0..<20 where controller.view.window !== window {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
             XCTAssertTrue(controller.view.window === window)
             let marker = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).ready")
             try Data().write(to: marker)
@@ -917,6 +920,21 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let divider = CompareDividerView(frame: CGRect(x: 0, y: 0, width: 24, height: 400))
         divider.layoutIfNeeded()
         XCTAssertEqual(divider.backgroundColor, .clear)
+
+        // V16 lassoBar: 3 groups, 8 icon-only buttons, zero text titles, zero horizontal scroll view
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        overlay.lassoScreenRect = CGRect(x: 300, y: 300, width: 180, height: 120)
+        overlay.layoutIfNeeded()
+        XCTAssertTrue(descendants(overlay).compactMap { $0 as? UIScrollView }.isEmpty)
+        let lassoButtons = descendants(overlay).compactMap { $0 as? UIButton }.filter {
+            let lbl = $0.accessibilityLabel ?? ""
+            return ["AI 解答", "转公式", "转文字", "加胶带遮盖", "复制", "更多选区调整", "删除", "取消选择"].contains(lbl)
+        }
+        XCTAssertEqual(lassoButtons.count, 8)
+        for btn in lassoButtons {
+            XCTAssertTrue((btn.title(for: .normal) ?? "").isEmpty)
+            XCTAssertTrue((btn.configuration?.title ?? "").isEmpty)
+        }
 
         // 2. MoreHubViewController minimal grid, conditional tape bar, export & projection menus
         let moreNoTape = MoreHubViewController()

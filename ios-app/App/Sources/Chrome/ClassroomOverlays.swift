@@ -43,7 +43,7 @@ final class CanvasOverlayLayerView: UIView {
 
     private let lassoBox = UIView()
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
-    private let lassoScroll = UIScrollView()
+    private let lassoRow = UIStackView()
     private let lassoResizeHandle = UIView()
     private var lassoResizeStartFrame = CGRect.zero
     private let cardBar = SFFloatingPillView(axis: .horizontal)
@@ -89,80 +89,119 @@ final class CanvasOverlayLayerView: UIView {
         ])
         addSubview(lassoResizeHandle)
 
-        let toText = UIButton(type: .system)
-        toText.setTitle("转文字", for: .normal)
-        toText.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        toText.addAction(UIAction { [weak self] _ in self?.onOcrTextSelection?() }, for: .touchUpInside)
+        // Minimal 3-group, 8-icon-only lassoBar (V16 §V): ZERO text titles, ZERO scroll, single pill.
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        func makeLassoIconButton(
+            symbol: String,
+            tint: UIColor,
+            label: String,
+            action: (() -> Void)? = nil
+        ) -> UIButton {
+            let b = UIButton(type: .system)
+            b.accessibilityLabel = label
+            var cfg = UIButton.Configuration.plain()
+            cfg.image = UIImage(systemName: symbol, withConfiguration: iconCfg)
+            cfg.baseForegroundColor = tint
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = .zero
+            b.configuration = cfg
+            b.configurationUpdateHandler = { btn in
+                guard var c = btn.configuration else { return }
+                c.background.backgroundColor = btn.isHighlighted ? SFDesignTokens.surfaceSecondary : .clear
+                btn.configuration = c
+            }
+            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            if #available(iOS 17.0, *) {
+                b.addInteraction(UIToolTipInteraction(defaultToolTip: label))
+            }
+            if let action {
+                b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+            }
+            return b
+        }
+        func makeLassoGroup(_ buttons: [UIView]) -> UIStackView {
+            let group = UIStackView(arrangedSubviews: buttons)
+            group.axis = .horizontal
+            group.alignment = .center
+            group.spacing = 2
+            return group
+        }
+        func makeLassoDivider() -> UIView {
+            let wrap = UIView()
+            wrap.translatesAutoresizingMaskIntoConstraints = false
+            let line = UIView()
+            line.backgroundColor = UIColor.separator.withAlphaComponent(0.35)
+            line.translatesAutoresizingMaskIntoConstraints = false
+            wrap.addSubview(line)
+            NSLayoutConstraint.activate([
+                wrap.widthAnchor.constraint(equalToConstant: 13), // 6pt + 1pt + 6pt
+                wrap.heightAnchor.constraint(equalToConstant: 16),
+                line.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
+                line.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+                line.widthAnchor.constraint(equalToConstant: 1),
+                line.heightAnchor.constraint(equalToConstant: 16)
+            ])
+            return wrap
+        }
 
-        let toFormula = UIButton(type: .system)
-        toFormula.setTitle("转公式", for: .normal)
-        toFormula.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        toFormula.addAction(UIAction { [weak self] _ in self?.onOcrFormulaSelection?() }, for: .touchUpInside)
+        // Group 1: AI & OCR (sole brandAccent highlight on sparkles)
+        let askAI = makeLassoIconButton(symbol: "sparkles", tint: SFDesignTokens.brandAccent, label: "AI 解答") { [weak self] in
+            self?.onAskAISelection?()
+        }
+        let toFormula = makeLassoIconButton(symbol: "function", tint: .label, label: "转公式") { [weak self] in
+            self?.onOcrFormulaSelection?()
+        }
+        let toText = makeLassoIconButton(symbol: "text.viewfinder", tint: .label, label: "转文字") { [weak self] in
+            self?.onOcrTextSelection?()
+        }
 
-        let askAI = UIButton(type: .system)
-        askAI.setTitle("AI 解答", for: .normal)
-        askAI.tintColor = .systemOrange
-        askAI.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        askAI.addAction(UIAction { [weak self] _ in self?.onAskAISelection?() }, for: .touchUpInside)
-
-        let maskBtn = UIButton(type: .system)
-        maskBtn.setTitle("加胶带", for: .normal)
-        maskBtn.tintColor = .systemBrown
-        maskBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        maskBtn.addAction(UIAction { [weak self] _ in self?.onMaskSelection?() }, for: .touchUpInside)
-
-        let dupBtn = UIButton(type: .system)
-        dupBtn.setTitle("复制", for: .normal)
-        dupBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        dupBtn.addAction(UIAction { [weak self] _ in self?.onDuplicateSelection?() }, for: .touchUpInside)
-
-        let scaleUpBtn = UIButton(type: .system)
-        scaleUpBtn.setImage(UIImage(systemName: "plus.magnifyingglass"), for: .normal)
-        scaleUpBtn.accessibilityLabel = "放大选区"
-        scaleUpBtn.addAction(UIAction { [weak self] _ in self?.onScaleSelection?(1.16) }, for: .touchUpInside)
-
-        let scaleDownBtn = UIButton(type: .system)
-        scaleDownBtn.setImage(UIImage(systemName: "minus.magnifyingglass"), for: .normal)
-        scaleDownBtn.accessibilityLabel = "缩小选区"
-        scaleDownBtn.addAction(UIAction { [weak self] _ in self?.onScaleSelection?(0.86) }, for: .touchUpInside)
-
-        let moveRight = UIButton(type: .system)
-        moveRight.setTitle("右移", for: .normal)
-        moveRight.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        moveRight.addAction(UIAction { [weak self] _ in self?.onMoveSelection?(40, 0) }, for: .touchUpInside)
-
-        let moveDown = UIButton(type: .system)
-        moveDown.setTitle("下移", for: .normal)
-        moveDown.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        moveDown.addAction(UIAction { [weak self] _ in self?.onMoveSelection?(0, 40) }, for: .touchUpInside)
-
-        let delBtn = UIButton(type: .system)
-        delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
-        delBtn.tintColor = .systemRed
-        delBtn.accessibilityLabel = "删除"
-        delBtn.addAction(UIAction { [weak self] _ in self?.onDeleteSelection?() }, for: .touchUpInside)
-
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setImage(UIImage(systemName: "xmark"), for: .normal)
-        closeBtn.accessibilityLabel = "取消选择"
-        closeBtn.addAction(UIAction { [weak self] _ in self?.onClearSelection?() }, for: .touchUpInside)
-
-        let actionRow = UIStackView(arrangedSubviews: [toText, toFormula, askAI, maskBtn, dupBtn, scaleUpBtn, scaleDownBtn, moveRight, moveDown, delBtn, closeBtn])
-        actionRow.alignment = .center
-        actionRow.spacing = 8
-        actionRow.translatesAutoresizingMaskIntoConstraints = false
-        lassoScroll.showsHorizontalScrollIndicator = false
-        lassoScroll.translatesAutoresizingMaskIntoConstraints = false
-        lassoScroll.addSubview(actionRow)
-        lassoBar.contentStack.addArrangedSubview(lassoScroll)
-        NSLayoutConstraint.activate([
-            actionRow.topAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.topAnchor),
-            actionRow.bottomAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.bottomAnchor),
-            actionRow.leadingAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.leadingAnchor, constant: 4),
-            actionRow.trailingAnchor.constraint(equalTo: lassoScroll.contentLayoutGuide.trailingAnchor, constant: -4),
-            actionRow.heightAnchor.constraint(equalTo: lassoScroll.frameLayoutGuide.heightAnchor),
-            lassoScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+        // Group 2: Canvas editing
+        let maskBtn = makeLassoIconButton(symbol: "eye.slash", tint: .label, label: "加胶带遮盖") { [weak self] in
+            self?.onMaskSelection?()
+        }
+        let dupBtn = makeLassoIconButton(symbol: "doc.on.doc", tint: .label, label: "复制") { [weak self] in
+            self?.onDuplicateSelection?()
+        }
+        let moreLassoBtn = makeLassoIconButton(symbol: "ellipsis", tint: .label, label: "更多选区调整")
+        moreLassoBtn.showsMenuAsPrimaryAction = true
+        moreLassoBtn.menu = UIMenu(children: [
+            UIAction(title: "放大选区", image: UIImage(systemName: "plus.magnifyingglass")) { [weak self] _ in
+                self?.onScaleSelection?(1.16)
+            },
+            UIAction(title: "缩小选区", image: UIImage(systemName: "minus.magnifyingglass")) { [weak self] _ in
+                self?.onScaleSelection?(0.86)
+            },
+            UIAction(title: "向右微移") { [weak self] _ in
+                self?.onMoveSelection?(40, 0)
+            },
+            UIAction(title: "向下微移") { [weak self] _ in
+                self?.onMoveSelection?(0, 40)
+            }
         ])
+
+        // Group 3: Delete & dismiss
+        let delBtn = makeLassoIconButton(symbol: "trash", tint: .systemRed, label: "删除") { [weak self] in
+            self?.onDeleteSelection?()
+        }
+        let closeBtn = makeLassoIconButton(symbol: "xmark", tint: .secondaryLabel, label: "取消选择") { [weak self] in
+            self?.onClearSelection?()
+        }
+
+        lassoRow.axis = .horizontal
+        lassoRow.alignment = .center
+        lassoRow.spacing = 0
+        lassoRow.isLayoutMarginsRelativeArrangement = true
+        lassoRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
+        [
+            makeLassoGroup([askAI, toFormula, toText]),
+            makeLassoDivider(),
+            makeLassoGroup([maskBtn, dupBtn, moreLassoBtn]),
+            makeLassoDivider(),
+            makeLassoGroup([delBtn, closeBtn])
+        ].forEach { lassoRow.addArrangedSubview($0) }
+        lassoBar.contentStack.spacing = 0
+        lassoBar.contentStack.addArrangedSubview(lassoRow)
         lassoBar.isHidden = true
         addSubview(lassoBar)
 
@@ -503,15 +542,16 @@ final class CanvasOverlayLayerView: UIView {
         lassoResizeHandle.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
         lassoResizeHandle.center = CGPoint(x: rect.maxX, y: rect.maxY)
         lassoBar.isHidden = false
-        let actionRowWidth = (lassoScroll.subviews.first?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 420) + 16
-        let width = max(240, min(bounds.width - 24, actionRowWidth))
-        let height: CGFloat = 46
+        let fitted = lassoBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let width = min(max(260, bounds.width - 24), max(315, fitted.width))
+        let height: CGFloat = 44
         let maxX = max(12, bounds.width - width - 12)
-        let x = max(12, min(maxX, rect.midX - width * 0.5))
+        let px = max(1, traitCollection.displayScale > 0 ? traitCollection.displayScale : 2)
+        let x = ((max(12, min(maxX, rect.midX - width * 0.5))) * px).rounded() / px
         let safeTop = safeAreaInsets.top + 60
         let safeBottom = max(safeTop, bounds.height - safeAreaInsets.bottom - 76 - height)
         let preferredY = rect.minY - height - 10 >= safeTop ? rect.minY - height - 10 : rect.maxY + 10
-        let y = max(safeTop, min(safeBottom, preferredY))
+        let y = ((max(safeTop, min(safeBottom, preferredY))) * px).rounded() / px
         lassoBar.frame = CGRect(x: x, y: y, width: width, height: height)
     }
 }

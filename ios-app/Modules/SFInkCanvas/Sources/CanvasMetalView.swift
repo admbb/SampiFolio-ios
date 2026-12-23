@@ -213,12 +213,14 @@ public final class CanvasMetalView: UIView {
             height: max(1, bounds.height * scale)
         )
         if bounds.width > 0 && bounds.height > 0 && bounds.size != lastViewport {
+            physics.viewportSize = bounds.size
             if lastViewport == .zero {
-                physics.fitPageWidth(viewportSize: bounds.size)
+                physics.fitPageWidth(viewportSize: bounds.size, pageSize: physics.pageSize)
             } else {
                 let oldCenter = CGPoint(x: lastViewport.width / 2, y: lastViewport.height / 2)
                 physics.zoom(factor: bounds.width / lastViewport.width, anchorScreen: oldCenter)
                 physics.pan(delta: CGPoint(x: bounds.midX - oldCenter.x, y: bounds.midY - oldCenter.y))
+                physics.clampOffsetToBounds()
             }
             lastViewport = bounds.size
             equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
@@ -294,7 +296,48 @@ public final class CanvasMetalView: UIView {
 
     public func applyCanvasMode(_ modeRaw: UInt8) {
         compositor.canvasMode = UInt32(modeRaw)
+        physics.isPagedA4 = (modeRaw == 0)
+        if bounds.width > 0 && bounds.height > 0 {
+            physics.viewportSize = bounds.size
+        }
+        if physics.isPagedA4 {
+            physics.clampOffsetToBounds()
+        }
         sf_engine_set_canvas_mode(engine, modeRaw)
+        wakeDisplayLink()
+    }
+
+    /// Pure A4 in-paper writing helpers (V16 §VI.2) exposed for unit testing.
+    public static func allowsStartOutsidePage(tool: SFToolType) -> Bool {
+        if tool == .pen || tool == .pencil || tool == .highlighter || tool == .text || tool.isGeometry {
+            return false
+        }
+        return true
+    }
+
+    public static func clampWorldPointToPage(
+        _ worldPoint: CGPoint,
+        pageSize: CGSize,
+        isPagedA4: Bool,
+        inset: CGFloat = 0.5
+    ) -> CGPoint {
+        guard isPagedA4, pageSize.width > inset * 2, pageSize.height > inset * 2 else {
+            return worldPoint
+        }
+        let rect = CGRect(origin: .zero, size: pageSize).insetBy(dx: inset, dy: inset)
+        return CGPoint(
+            x: max(rect.minX, min(rect.maxX, worldPoint.x)),
+            y: max(rect.minY, min(rect.maxY, worldPoint.y))
+        )
+    }
+
+    /// Re-centers the active page in the viewport after switching pages in A4 paged mode.
+    public func recenterPagedViewport() {
+        guard physics.isPagedA4, bounds.width > 0, bounds.height > 0 else { return }
+        physics.viewportSize = bounds.size
+        physics.clampOffsetToBounds()
+        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        onCameraChanged?()
         wakeDisplayLink()
     }
 
@@ -551,8 +594,15 @@ public final class CanvasMetalView: UIView {
         }
         guard activeHandTouch == nil,
               let touch = incomingPencil ?? (!pencilOnlyMode && touches.count == 1 ? touches.first : nil) else { return }
+        let rawStartW = physics.screenToWorld(touch.preciseLocation(in: self))
+        if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
+            let pageRect = CGRect(origin: .zero, size: physics.pageSize)
+            if !pageRect.contains(rawStartW) {
+                return
+            }
+        }
         if activeTool == .text {
-            onTextTapRequested?(physics.screenToWorld(touch.preciseLocation(in: self)))
+            onTextTapRequested?(rawStartW)
             return
         }
         if activeTool == .hand {
@@ -563,7 +613,7 @@ public final class CanvasMetalView: UIView {
         activePencilTouch = touch
         holdSnapFired = false
         holdSnapAnchor = touch.preciseLocation(in: self)
-        let startW = physics.screenToWorld(holdSnapAnchor)
+        let startW = rawStartW
         strokeStartWorld = startW
         strokeEndWorld = startW
         strokeMinY = startW.y
@@ -590,7 +640,10 @@ public final class CanvasMetalView: UIView {
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
         if holdSnapFired { return }
         let curPt = touch.preciseLocation(in: self)
-        let curW = physics.screenToWorld(curPt)
+        let rawCurW = physics.screenToWorld(curPt)
+        let curW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
+            ? Self.clampWorldPointToPage(rawCurW, pageSize: physics.pageSize, isPagedA4: true)
+            : rawCurW
         strokeEndWorld = curW
         strokeMinY = min(strokeMinY, curW.y)
         strokeMaxY = max(strokeMaxY, curW.y)
@@ -623,7 +676,10 @@ public final class CanvasMetalView: UIView {
             wakeDisplayLink()
             return
         }
-        let endW = physics.screenToWorld(touch.preciseLocation(in: self))
+        let rawEndW = physics.screenToWorld(touch.preciseLocation(in: self))
+        let endW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
+            ? Self.clampWorldPointToPage(rawEndW, pageSize: physics.pageSize, isPagedA4: true)
+            : rawEndW
         strokeEndWorld = endW
         strokeMinY = min(strokeMinY, endW.y)
         strokeMaxY = max(strokeMaxY, endW.y)
@@ -702,7 +758,10 @@ public final class CanvasMetalView: UIView {
     @inline(__always)
     private func pushTouchSample(_ touch: UITouch, phase: UInt8, extraFlags: UInt8) {
         let loc = touch.preciseLocation(in: self)
-        let w = physics.screenToWorld(loc)
+        var w = physics.screenToWorld(loc)
+        if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
+            w = Self.clampWorldPointToPage(w, pageSize: physics.pageSize, isPagedA4: true)
+        }
         let maxF = touch.maximumPossibleForce
         let force: Float = maxF > 0 ? Float(touch.force / maxF) : 0.5
         let az = touch.azimuthUnitVector(in: self)

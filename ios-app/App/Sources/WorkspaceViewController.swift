@@ -3005,7 +3005,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvasView?.compositor.paperOpacity = Float(paperOpacity) / 100
         canvasView?.compositor.paperDensityScale = density
         canvasView?.compositor.canvasMode = UInt32(canvasMode.rawValue)
+        canvasView?.physics.isPagedA4 = (canvasMode == .a4Paged)
         canvasView?.currentPageIndex = page
+        canvasView?.recenterPagedViewport()
         showOverlay(PageOverlay())
         readOverlay(at: UInt32(safe)) { [weak self] page in
             self?.overlayStore.markReadable(page)
