@@ -130,7 +130,7 @@ public final class CollabRoomViewController: UIViewController {
 
         let pasteBtn = UIButton(type: .system)
         pasteBtn.setTitle("粘贴二维码信息", for: .normal)
-        pasteBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        SFDesignTokens.styleActionButton(pasteBtn)
         pasteBtn.backgroundColor = SFDesignTokens.subtleFill
         pasteBtn.setTitleColor(.label, for: .normal)
         pasteBtn.layer.cornerRadius = SFDesignTokens.cornerControl
@@ -139,17 +139,17 @@ public final class CollabRoomViewController: UIViewController {
 
         let joinBtn = UIButton(type: .system)
         joinBtn.setTitle("加入协作房间", for: .normal)
-        joinBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleActionButton(joinBtn)
         joinBtn.backgroundColor = SFDesignTokens.accentBlue
         joinBtn.setTitleColor(.white, for: .normal)
         joinBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         joinBtn.layer.cornerCurve = .continuous
-        joinBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        joinBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         joinBtn.addAction(UIAction { [weak self] _ in self?.connectManual() }, for: .touchUpInside)
 
         let leaveBtn = UIButton(type: .system)
         leaveBtn.setTitle("断开", for: .normal)
-        leaveBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleActionButton(leaveBtn)
         leaveBtn.backgroundColor = SFDesignTokens.accentRose.withAlphaComponent(0.14)
         leaveBtn.setTitleColor(SFDesignTokens.accentRose, for: .normal)
         leaveBtn.layer.cornerRadius = SFDesignTokens.cornerCard
@@ -273,16 +273,16 @@ public final class CollabRoomViewController: UIViewController {
         ])
 
         hostToggleBtn.setTitle("启动本机协作主机 (8787)", for: .normal)
-        hostToggleBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleActionButton(hostToggleBtn)
         hostToggleBtn.backgroundColor = SFDesignTokens.accentBlue
         hostToggleBtn.setTitleColor(.white, for: .normal)
         hostToggleBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         hostToggleBtn.layer.cornerCurve = .continuous
-        hostToggleBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        hostToggleBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         hostToggleBtn.addAction(UIAction { [weak self] _ in self?.toggleHost() }, for: .touchUpInside)
 
         hostCopyBtn.setTitle("复制房间链接与房间码", for: .normal)
-        hostCopyBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        SFDesignTokens.styleActionButton(hostCopyBtn)
         hostCopyBtn.backgroundColor = SFDesignTokens.subtleFill
         hostCopyBtn.setTitleColor(.label, for: .normal)
         hostCopyBtn.layer.cornerRadius = SFDesignTokens.cornerCard

@@ -108,12 +108,12 @@ public final class FormulaEditorViewController: UIViewController {
 
         let clearBtn = UIButton(type: .system)
         clearBtn.setTitle("清空", for: .normal)
-        clearBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        SFDesignTokens.styleActionButton(clearBtn)
         clearBtn.backgroundColor = SFDesignTokens.subtleFill
         clearBtn.setTitleColor(.label, for: .normal)
         clearBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         clearBtn.layer.cornerCurve = .continuous
-        clearBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        clearBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         clearBtn.addAction(UIAction { [weak self] _ in
             self?.latexView.text = ""
             self?.updatePreview()
@@ -121,12 +121,12 @@ public final class FormulaEditorViewController: UIViewController {
 
         let ggbBtn = UIButton(type: .system)
         ggbBtn.setTitle("发 GGB", for: .normal)
-        ggbBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        SFDesignTokens.styleActionButton(ggbBtn)
         ggbBtn.backgroundColor = SFDesignTokens.accentViolet.withAlphaComponent(0.14)
         ggbBtn.setTitleColor(SFDesignTokens.accentViolet, for: .normal)
         ggbBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         ggbBtn.layer.cornerCurve = .continuous
-        ggbBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        ggbBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         ggbBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let raw = self.latexView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,12 +146,12 @@ public final class FormulaEditorViewController: UIViewController {
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setTitle("插入公式", for: .normal)
-        insertBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleActionButton(insertBtn)
         insertBtn.backgroundColor = SFDesignTokens.accentBlue
         insertBtn.setTitleColor(.white, for: .normal)
         insertBtn.layer.cornerRadius = SFDesignTokens.cornerCard
         insertBtn.layer.cornerCurve = .continuous
-        insertBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        insertBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             let raw = self.latexView.text.trimmingCharacters(in: .whitespacesAndNewlines)

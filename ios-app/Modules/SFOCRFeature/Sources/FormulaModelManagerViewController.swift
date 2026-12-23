@@ -455,10 +455,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     ) {
         b.setTitle(title, for: .normal)
         b.setTitleColor(fg, for: .normal)
-        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        b.titleLabel?.adjustsFontForContentSizeCategory = true
-        b.titleLabel?.numberOfLines = 0
-        b.titleLabel?.textAlignment = .center
+        SFDesignTokens.styleActionButton(b)
         b.backgroundColor = bg
         b.layer.cornerRadius = SFDesignTokens.cornerControl
         b.layer.cornerCurve = .continuous

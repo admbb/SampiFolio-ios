@@ -27,6 +27,8 @@ jobs:
         run: cargo test --manifest-path rust-core/Cargo.toml --workspace --locked
       - name: Architecture & docs navigation gate
         run: bash scripts/check-architecture.sh
+      - name: SF Symbols inventory coverage
+        run: python3 scripts/check-sf-symbols.py
 
   ios-sim-and-metal:
     if: github.server_url == 'https://github.com'

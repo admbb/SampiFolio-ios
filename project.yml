@@ -194,6 +194,26 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ocr
         GENERATE_INFOPLIST_FILE: YES
+    postBuildScripts:
+      - name: Deduplicate OnnxRuntimeBindings.o in static archive
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          ARCHIVE="${BUILT_PRODUCTS_DIR}/${EXECUTABLE_PATH}"
+          if [ -f "$ARCHIVE" ] && lipo -info "$ARCHIVE" 2>/dev/null | grep -q "Non-fat"; then
+            PREV=$(ar -t "$ARCHIVE" | grep -Fxc "OnnxRuntimeBindings.o" || true)
+            while [ "$PREV" -gt 1 ]; do
+              echo "Removing duplicate OnnxRuntimeBindings.o from $ARCHIVE (count=$PREV)"
+              ar -d "$ARCHIVE" OnnxRuntimeBindings.o
+              NEXT=$(ar -t "$ARCHIVE" | grep -Fxc "OnnxRuntimeBindings.o" || true)
+              if [ "$NEXT" -ge "$PREV" ]; then
+                echo "error: ar -d did not reduce duplicate OnnxRuntimeBindings.o count ($PREV -> $NEXT)"
+                exit 1
+              fi
+              PREV="$NEXT"
+            done
+            ranlib "$ARCHIVE"
+          fi
 
   SFAIFeature:
     type: framework.static

@@ -43,7 +43,9 @@ public enum SFToolType: UInt8, CaseIterable, Codable {
         case .pen: return "pencil.tip"
         case .pencil: return "pencil"
         case .highlighter: return "highlighter"
-        case .laser: return "laser.burst"
+        case .laser:
+            if #available(iOS 17.0, *) { return "laser.burst" }
+            return "scope"
         case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
         case .rect: return "rectangle"

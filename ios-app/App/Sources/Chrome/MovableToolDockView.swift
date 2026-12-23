@@ -446,7 +446,8 @@ public final class MovableToolDockView: UIView {
 
     private func makeIconBtn(symbol: String, tint: UIColor, label: String, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
+        b.setImage(UIImage(systemName: symbol), for: .normal)
+        b.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         b.tintColor = tint.withAlphaComponent(0.86)
         b.accessibilityLabel = label
         b.layer.cornerRadius = 17

@@ -139,7 +139,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        let isCompact = safe.width < 1000
+        let isCompact = safe.width < 600
         topRightPill.updateCompact(isCompact: isCompact)
 
         // Reserve corner space so the draggable dock never collides with top pills, BrushWheel, or PagePill.
@@ -549,7 +549,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addSubview(topLeftPill)
 
-        // Top-right pill: [Expand reference/compare/collab/cast/classroom | GeoGebra | AI | Bookmark | More]
+        // Top-right: references, bookmark, grouped workspace tools, and more actions.
         topRightPill.onOpenReference = { [weak self] in self?.presentReferenceShelf() }
         topRightPill.onToggleCompare = { [weak self] in self?.toggleSplitCompare() }
         topRightPill.onOpenCollab = { [weak self] in self?.presentCollaboration() }
@@ -1007,7 +1007,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         if useSideDock {
-            sidePanel.show(vc, title: "导出、同步与偏好", in: self)
+            sidePanel.show(vc, title: "更多", in: self)
         } else {
             presentSheet(vc)
         }
@@ -1911,7 +1911,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func presentNotebookShelf() {
         let vc = NotebookShelfViewController()
         vc.activeNotebookId = activeNotebookId
-        vc.isOpenInWorkspace = Self.isOpen
         vc.currentStyle = paperStyle
         vc.currentTheme = paperTheme
         vc.currentOpacity = paperOpacity
@@ -1931,26 +1930,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.canvasMode = mode
             self?.canvasView?.applyCanvasMode(mode.rawValue)
             self?.syncTopChrome()
-        }
-        vc.onSelectNotebook = { [weak self] meta in
-            self?.switchNotebook(to: meta)
-        }
-        vc.onImportPDF = { [weak self] in
-            self?.picking = .pdf
-            self?.openFilePicker(types: [.pdf])
-        }
-        vc.onImportMathnote = { [weak self] in
-            self?.picking = .mathnote
-            self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
-        }
-        vc.onExportMathnote = { [weak self] in
-            self?.exportMathnoteShare()
-        }
-        vc.onOpenProblemBank = { [weak self] in
-            self?.presentProblemBank()
-        }
-        vc.onOpenWebDav = { [weak self] in
-            self?.presentWebDav()
         }
         presentSheet(vc)
     }

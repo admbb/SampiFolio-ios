@@ -49,6 +49,7 @@ public final class FloatingWindowContainerView: UIView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
+        expandBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         expandBtn.tintColor = .secondaryLabel
         expandBtn.accessibilityLabel = "切换全屏窗口"
         expandBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -56,6 +57,8 @@ public final class FloatingWindowContainerView: UIView {
 
         let closeBtn = UIButton(type: .system)
         closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        closeBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
+        closeBtn.accessibilityLabel = "关闭窗口"
         closeBtn.tintColor = .secondaryLabel
         closeBtn.translatesAutoresizingMaskIntoConstraints = false
         closeBtn.addAction(UIAction { [weak self] _ in

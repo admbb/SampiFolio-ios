@@ -1,0 +1,351 @@
+{
+  "source": "https://github.com/pat-in-a-hat/sf-symbols-reference",
+  "revision": "e795b3100d7a5cb5aa44a5d24dddef2b3aaf0ff2",
+  "note": "Reference extracted from SF Symbols app. Runtime UIImage resolution on each supported OS is still required.",
+  "symbols": [
+    {
+      "name": "airplayvideo",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.counterclockwise",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.down.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.down.right.and.arrow.up.left",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.up.left.and.arrow.down.right",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.up.right",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.uturn.backward",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "arrow.uturn.forward",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "bookmark",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "bookmark.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "books.vertical",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "chart.xyaxis.line",
+      "sf_symbols_version": "SF Symbols 3.0"
+    },
+    {
+      "name": "checklist",
+      "sf_symbols_version": "SF Symbols 3.0"
+    },
+    {
+      "name": "chevron.down",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "chevron.left",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "chevron.right",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "cpu",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "cube",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "cursorarrow",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "doc.badge.arrow.up",
+      "sf_symbols_version": "SF Symbols 4.0"
+    },
+    {
+      "name": "doc.on.clipboard",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "doc.on.doc",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "doc.richtext",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "doc.text",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "ellipsis",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "ellipsis.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "eraser",
+      "sf_symbols_version": "SF Symbols 4.0"
+    },
+    {
+      "name": "eraser.fill",
+      "sf_symbols_version": "SF Symbols 4.0"
+    },
+    {
+      "name": "exclamationmark.triangle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "eyedropper",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "flashlight.on.fill",
+      "sf_symbols_version": "SF Symbols 1.1"
+    },
+    {
+      "name": "folder",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "function",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "gearshape.fill",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "globe",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "hand.raised",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "hand.tap",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "highlighter",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "icloud",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "laser.burst",
+      "sf_symbols_version": "SF Symbols 5.0"
+    },
+    {
+      "name": "lasso",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "line.3.horizontal",
+      "sf_symbols_version": "SF Symbols 3.0"
+    },
+    {
+      "name": "line.diagonal",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "minus.magnifyingglass",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "note.text",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "oval",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "pause.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "pencil",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "pencil.tip",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "pencil.tip.crop.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "person.2",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "photo",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "photo.on.rectangle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "pin",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "pin.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "play.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "play.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "plus",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "plus.magnifyingglass",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "plus.slash.minus",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "plus.square.on.square",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "point.3.connected.trianglepath.dotted",
+      "sf_symbols_version": "SF Symbols 3.0"
+    },
+    {
+      "name": "rectangle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "rectangle.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "rectangle.on.rectangle.angled",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "rectangle.split.2x1",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "rectangle.stack",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "scope",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "slider.horizontal.3",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "sparkles",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "square.and.arrow.down",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "square.and.arrow.up",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "square.and.pencil",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "square.grid.2x2",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "square.on.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "star",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "star.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "sum",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "tag",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "text.viewfinder",
+      "sf_symbols_version": "SF Symbols 3.0"
+    },
+    {
+      "name": "textformat",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "timer",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "trash",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "triangle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "xmark",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "xmark.circle.fill",
+      "sf_symbols_version": "SF Symbols 1.0"
+    }
+  ]
+}

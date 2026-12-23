@@ -68,7 +68,7 @@ final class SlidevCoursewareViewController: UIViewController {
 
         let sep = makeDivider()
 
-        drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle.fill"), for: .normal)
+        drawToggleBtn.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
         drawToggleBtn.tintColor = SFDesignTokens.accentBlue
         drawToggleBtn.accessibilityLabel = "切换批注 / 交互模式"
         drawToggleBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
@@ -81,7 +81,7 @@ final class SlidevCoursewareViewController: UIViewController {
             self.drawToggleBtn.accessibilityValue = self.drawingEnabled ? "批注模式" : "交互模式"
             self.drawToggleBtn.tintColor = self.drawingEnabled ? SFDesignTokens.accentBlue : .secondaryLabel
             self.drawToggleBtn.setImage(
-                UIImage(systemName: self.drawingEnabled ? "pencil.tip.crop.circle.fill" : "hand.tap"),
+                UIImage(systemName: self.drawingEnabled ? "pencil.tip.crop.circle" : "hand.tap"),
                 for: .normal
             )
         }, for: .touchUpInside)
@@ -201,7 +201,8 @@ final class SlidevCoursewareViewController: UIViewController {
 
     private func makeIconBtn(_ symbol: String, label: String, tint: UIColor = .label, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+        b.setImage(UIImage(systemName: symbol), for: .normal)
+        b.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         b.tintColor = tint
         b.accessibilityLabel = label
         b.widthAnchor.constraint(equalToConstant: 44).isActive = true

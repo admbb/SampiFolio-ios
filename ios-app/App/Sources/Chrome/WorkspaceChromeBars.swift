@@ -85,30 +85,26 @@ final class WorkspaceTopLeftPill: UIView {
     }
 }
 
-/// Top-right floating pill aligned with Android screenshot:
-/// [Expand menu (Collab / Cast / Timer / Spotlight / Scratchpad) | GeoGebra | AI | Bookmark | More]
+/// Workspace commands grouped by notebook, classroom, and learning tools.
 final class WorkspaceTopRightPill: UIView {
     let pill = SFFloatingPillView(axis: .horizontal)
-    private let expandBtn = UIButton(type: .system)
-    private let extrasStack = UIStackView()
     private let referenceBtn = UIButton(type: .system)
-    private let compareBtn = UIButton(type: .system)
-    private let collabBtn = UIButton(type: .system)
-    private let castBtn = UIButton(type: .system)
-    private let timerBtn = UIButton(type: .system)
-    private let spotlightBtn = UIButton(type: .system)
-    private let scratchBtn = UIButton(type: .system)
-    private let geoBtn = UIButton(type: .system)
-    private let aiBtn = UIButton(type: .system)
     private let bookmarkBtn = UIButton(type: .system)
+    private let toolsBtn = UIButton(type: .system)
     private let moreBtn = UIButton(type: .system)
-    private var extrasExpanded = false
     private var isCompact = false
+    private var bookmarked = false
+    private var compareActive = false
+    private var geoActive = false
+    private var presentationMode = 0
+    private var timerVisible = false
+    private var spotlightVisible = false
+    private var scratchpadVisible = false
 
     var onOpenReference: (() -> Void)?
     var onToggleCompare: (() -> Void)?
     var onOpenCollab: (() -> Void)?
-    var onSelectPresentationMode: ((Int) -> Void)? // 0 = live, 1 = frozen, 2 = black
+    var onSelectPresentationMode: ((Int) -> Void)?
     var onToggleTimer: (() -> Void)?
     var onToggleSpotlight: (() -> Void)?
     var onToggleScratchpad: (() -> Void)?
@@ -123,202 +119,84 @@ final class WorkspaceTopRightPill: UIView {
         addSubview(pill)
         pill.contentStack.spacing = 2
 
-        expandBtn.setImage(UIImage(systemName: "line.3.horizontal"), for: .normal)
-        expandBtn.tintColor = .label
-        expandBtn.accessibilityLabel = "展开协作、投屏与课堂工具"
-        configureIconBtn(expandBtn)
-        expandBtn.addAction(UIAction { [weak self] _ in self?.toggleExtras() }, for: .touchUpInside)
-
-        extrasStack.axis = .horizontal
-        extrasStack.alignment = .center
-        extrasStack.spacing = 2
-        extrasStack.isHidden = true
-
-        referenceBtn.setImage(UIImage(systemName: "folder"), for: .normal)
-        referenceBtn.tintColor = .label
-        referenceBtn.accessibilityLabel = "资料预览"
-        configureIconBtn(referenceBtn)
+        configure(referenceBtn, symbol: "folder", label: "资料预览")
         referenceBtn.addAction(UIAction { [weak self] _ in self?.onOpenReference?() }, for: .touchUpInside)
-
-        compareBtn.setImage(UIImage(systemName: "rectangle.split.2x1"), for: .normal)
-        compareBtn.tintColor = .label
-        compareBtn.accessibilityLabel = "左右分屏对照"
-        configureIconBtn(compareBtn)
-        compareBtn.addAction(UIAction { [weak self] _ in self?.onToggleCompare?() }, for: .touchUpInside)
-
-        collabBtn.setImage(UIImage(systemName: "person.2"), for: .normal)
-        collabBtn.tintColor = .label.withAlphaComponent(0.84)
-        collabBtn.accessibilityLabel = "局域网协作"
-        configureIconBtn(collabBtn)
-        collabBtn.addAction(UIAction { [weak self] _ in self?.onOpenCollab?() }, for: .touchUpInside)
-
-        castBtn.setImage(UIImage(systemName: "airplayvideo"), for: .normal)
-        castBtn.tintColor = .label
-        castBtn.accessibilityLabel = "演播投屏控制"
-        castBtn.showsMenuAsPrimaryAction = true
-        configureIconBtn(castBtn)
-        updatePresentationMode(0)
-
-        timerBtn.setImage(UIImage(systemName: "timer"), for: .normal)
-        timerBtn.tintColor = .label
-        timerBtn.accessibilityLabel = "课堂计时器"
-        configureIconBtn(timerBtn)
-        timerBtn.addAction(UIAction { [weak self] _ in self?.onToggleTimer?() }, for: .touchUpInside)
-
-        spotlightBtn.setImage(UIImage(systemName: "flashlight.on.fill"), for: .normal)
-        spotlightBtn.tintColor = .label
-        spotlightBtn.accessibilityLabel = "聚光灯演示"
-        configureIconBtn(spotlightBtn)
-        spotlightBtn.addAction(UIAction { [weak self] _ in self?.onToggleSpotlight?() }, for: .touchUpInside)
-
-        scratchBtn.setImage(UIImage(systemName: "note.text"), for: .normal)
-        scratchBtn.tintColor = .label
-        scratchBtn.accessibilityLabel = "随堂草稿纸"
-        configureIconBtn(scratchBtn)
-        scratchBtn.addAction(UIAction { [weak self] _ in self?.onToggleScratchpad?() }, for: .touchUpInside)
-
-        let divider = UIView()
-        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.5)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalToConstant: 18)
-        ])
-        [referenceBtn, compareBtn, collabBtn, castBtn, timerBtn, spotlightBtn, scratchBtn, divider].forEach { extrasStack.addArrangedSubview($0) }
-
-        geoBtn.setImage(UIImage(systemName: "point.3.connected.trianglepath.dotted"), for: .normal)
-        geoBtn.tintColor = .label
-        geoBtn.accessibilityLabel = "GeoGebra"
-        configureIconBtn(geoBtn)
-        geoBtn.addAction(UIAction { [weak self] _ in self?.onToggleGeoGebra?() }, for: .touchUpInside)
-
-        aiBtn.setImage(UIImage(systemName: "sparkles"), for: .normal)
-        aiBtn.tintColor = SFDesignTokens.accentBlue
-        aiBtn.accessibilityLabel = "AI 助教"
-        configureIconBtn(aiBtn)
-        aiBtn.addAction(UIAction { [weak self] _ in self?.onOpenAI?() }, for: .touchUpInside)
-
-        bookmarkBtn.setImage(UIImage(systemName: "bookmark"), for: .normal)
-        bookmarkBtn.tintColor = .label
-        bookmarkBtn.accessibilityLabel = "书签"
-        configureIconBtn(bookmarkBtn)
+        configure(bookmarkBtn, symbol: "bookmark", label: "书签")
         bookmarkBtn.addAction(UIAction { [weak self] _ in self?.onToggleBookmark?() }, for: .touchUpInside)
-
-        moreBtn.setImage(UIImage(systemName: "ellipsis"), for: .normal)
-        moreBtn.tintColor = .label
-        moreBtn.accessibilityLabel = "更多"
-        configureIconBtn(moreBtn)
+        configure(toolsBtn, symbol: "square.grid.2x2", label: "工作区工具")
+        toolsBtn.showsMenuAsPrimaryAction = true
+        configure(moreBtn, symbol: "ellipsis", label: "更多操作")
         moreBtn.addAction(UIAction { [weak self] _ in self?.onOpenMore?() }, for: .touchUpInside)
-
-        [expandBtn, extrasStack, geoBtn, aiBtn, bookmarkBtn, moreBtn].forEach {
-            pill.contentStack.addArrangedSubview($0)
-        }
-
+        [referenceBtn, bookmarkBtn, toolsBtn, moreBtn].forEach { pill.contentStack.addArrangedSubview($0) }
         NSLayoutConstraint.activate([
             pill.topAnchor.constraint(equalTo: topAnchor),
             pill.bottomAnchor.constraint(equalTo: bottomAnchor),
             pill.leadingAnchor.constraint(equalTo: leadingAnchor),
             pill.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
+        refreshMenu()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    private func configureIconBtn(_ btn: UIButton) {
-        btn.layer.cornerRadius = 17
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 44),
-            btn.heightAnchor.constraint(equalToConstant: 44)
-        ])
-    }
-
-    private func toggleExtras() {
-        extrasExpanded.toggle()
-        expandBtn.accessibilityLabel = extrasExpanded ? "收起课堂工具" : "展开协作、投屏与课堂工具"
-        expandBtn.setImage(UIImage(systemName: extrasExpanded ? "chevron.right.2" : "line.3.horizontal"), for: .normal)
-        UIView.animate(withDuration: 0.2) {
-            self.extrasStack.isHidden = !self.extrasExpanded
-            self.extrasStack.alpha = self.extrasExpanded ? 1 : 0
-            self.superview?.layoutIfNeeded()
-        }
+    private func configure(_ button: UIButton, symbol: String, label: String) {
+        button.setImage(UIImage(systemName: symbol), for: .normal)
+        button.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
+        button.tintColor = .label
+        button.accessibilityLabel = label
+        button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
     }
 
     func updateCompact(isCompact: Bool) {
         guard self.isCompact != isCompact else { return }
         self.isCompact = isCompact
-        if isCompact {
-            extrasExpanded = false
-            extrasStack.isHidden = true
-            extrasStack.alpha = 0
-            expandBtn.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-            expandBtn.accessibilityLabel = "工作区工具"
-            expandBtn.showsMenuAsPrimaryAction = true
-            expandBtn.menu = compactMenu()
-        } else {
-            expandBtn.showsMenuAsPrimaryAction = false
-            expandBtn.menu = nil
-            expandBtn.setImage(UIImage(systemName: "line.3.horizontal"), for: .normal)
-            expandBtn.accessibilityLabel = "展开协作、投屏与课堂工具"
-        }
-        geoBtn.isHidden = isCompact
-        aiBtn.isHidden = isCompact
+        referenceBtn.isHidden = isCompact
         bookmarkBtn.isHidden = isCompact
+        refreshMenu()
     }
 
-    private func compactMenu() -> UIMenu {
-        let tools: [UIMenuElement] = [
+    private func refreshMenu() {
+        let documents = UIMenu(title: "当前笔记", options: .displayInline, children: [
             UIAction(title: "资料预览", image: UIImage(systemName: "folder")) { [weak self] _ in self?.onOpenReference?() },
-            UIAction(title: "左右分屏对照", image: UIImage(systemName: "rectangle.split.2x1")) { [weak self] _ in self?.onToggleCompare?() },
+            UIAction(title: bookmarked ? "移除书签" : "添加书签", image: UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark")) { [weak self] _ in self?.onToggleBookmark?() },
+            UIAction(title: "左右分屏对照", image: UIImage(systemName: "rectangle.split.2x1"), state: compareActive ? .on : .off) { [weak self] _ in self?.onToggleCompare?() }
+        ])
+        let presentation = UIMenu(title: "外接投影", image: UIImage(systemName: "airplayvideo"), children: [
+            UIAction(title: "实时同步", state: presentationMode == 0 ? .on : .off) { [weak self] _ in self?.onSelectPresentationMode?(0) },
+            UIAction(title: "冻结画面", state: presentationMode == 1 ? .on : .off) { [weak self] _ in self?.onSelectPresentationMode?(1) },
+            UIAction(title: "黑屏", state: presentationMode == 2 ? .on : .off) { [weak self] _ in self?.onSelectPresentationMode?(2) }
+        ])
+        let classroom = UIMenu(title: "课堂", options: .displayInline, children: [
             UIAction(title: "局域网协作", image: UIImage(systemName: "person.2")) { [weak self] _ in self?.onOpenCollab?() },
-            castBtn.menu ?? UIMenu(title: "投屏", children: []),
-            UIAction(title: "课堂计时器", image: UIImage(systemName: "timer")) { [weak self] _ in self?.onToggleTimer?() },
-            UIAction(title: "聚光灯演示", image: UIImage(systemName: "flashlight.on.fill")) { [weak self] _ in self?.onToggleSpotlight?() },
-            UIAction(title: "随堂草稿纸", image: UIImage(systemName: "note.text")) { [weak self] _ in self?.onToggleScratchpad?() },
-            UIAction(title: "GeoGebra", image: UIImage(systemName: "point.3.connected.trianglepath.dotted")) { [weak self] _ in self?.onToggleGeoGebra?() },
-            UIAction(title: "AI 助教", image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.onOpenAI?() },
-            UIAction(title: "切换书签", image: UIImage(systemName: "bookmark")) { [weak self] _ in self?.onToggleBookmark?() }
-        ]
-        return UIMenu(children: tools)
+            presentation,
+            UIAction(title: "计时器", image: UIImage(systemName: "timer"), state: timerVisible ? .on : .off) { [weak self] _ in self?.onToggleTimer?() },
+            UIAction(title: "聚光灯", image: UIImage(systemName: "flashlight.on.fill"), state: spotlightVisible ? .on : .off) { [weak self] _ in self?.onToggleSpotlight?() },
+            UIAction(title: "草稿纸", image: UIImage(systemName: "note.text"), state: scratchpadVisible ? .on : .off) { [weak self] _ in self?.onToggleScratchpad?() }
+        ])
+        let learning = UIMenu(title: "学习工具", options: .displayInline, children: [
+            UIAction(title: "GeoGebra", image: UIImage(systemName: "point.3.connected.trianglepath.dotted"), state: geoActive ? .on : .off) { [weak self] _ in self?.onToggleGeoGebra?() },
+            UIAction(title: "AI 助教", image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.onOpenAI?() }
+        ])
+        toolsBtn.menu = UIMenu(children: [documents, classroom, learning])
     }
 
     func updateBookmark(_ bookmarked: Bool) {
+        self.bookmarked = bookmarked
         bookmarkBtn.setImage(UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark"), for: .normal)
         bookmarkBtn.tintColor = bookmarked ? .systemOrange : .label
         bookmarkBtn.accessibilityValue = bookmarked ? "已添加" : "未添加"
+        refreshMenu()
     }
-
-    func updateCompareActive(_ active: Bool) {
-        compareBtn.backgroundColor = active ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .clear
-        compareBtn.tintColor = active ? SFDesignTokens.accentBlue : .label
-    }
-
-    func updateGeoGebraActive(_ active: Bool) {
-        geoBtn.backgroundColor = active ? UIColor.systemPurple.withAlphaComponent(0.16) : .clear
-        geoBtn.tintColor = active ? .systemPurple : .label
-    }
-
-    func updatePresentationMode(_ mode: Int) {
-        castBtn.tintColor = mode == 0 ? .systemGreen : .systemOrange
-        castBtn.menu = UIMenu(title: "外接投影屏控制", children: [
-            UIAction(title: "实时同步画面", image: UIImage(systemName: "play.circle"), state: mode == 0 ? .on : .off) { [weak self] _ in
-                self?.onSelectPresentationMode?(0)
-            },
-            UIAction(title: "冻结投影画面", image: UIImage(systemName: "pause.circle"), state: mode == 1 ? .on : .off) { [weak self] _ in
-                self?.onSelectPresentationMode?(1)
-            },
-            UIAction(title: "黑屏遮盖投影", image: UIImage(systemName: "moon.fill"), state: mode == 2 ? .on : .off) { [weak self] _ in
-                self?.onSelectPresentationMode?(2)
-            }
-        ])
-        if isCompact { expandBtn.menu = compactMenu() }
-    }
-
+    func updateCompareActive(_ active: Bool) { compareActive = active; refreshMenu() }
+    func updateGeoGebraActive(_ active: Bool) { geoActive = active; refreshMenu() }
+    func updatePresentationMode(_ mode: Int) { presentationMode = mode; refreshMenu() }
     func updateClassroomStates(timerVisible: Bool, spotlightVisible: Bool, scratchpadVisible: Bool) {
-        timerBtn.backgroundColor = timerVisible ? SFDesignTokens.accentBlue.withAlphaComponent(0.15) : .clear
-        spotlightBtn.backgroundColor = spotlightVisible ? SFDesignTokens.accentBlue.withAlphaComponent(0.15) : .clear
-        scratchBtn.backgroundColor = scratchpadVisible ? SFDesignTokens.accentBlue.withAlphaComponent(0.15) : .clear
+        self.timerVisible = timerVisible
+        self.spotlightVisible = spotlightVisible
+        self.scratchpadVisible = scratchpadVisible
+        refreshMenu()
     }
 }
 
@@ -456,7 +334,7 @@ final class BrushQuickWheelView: UIView {
             palette = savedColors.map { $0.uint32Value }
         }
         if UserDefaults.standard.object(forKey: "sf.brushWheel.pinned") == nil {
-            isPinned = true // Match Android screenshot default expanded wheel on iPad
+            isPinned = false
         } else {
             isPinned = UserDefaults.standard.bool(forKey: "sf.brushWheel.pinned")
         }
@@ -921,7 +799,7 @@ final class QuickActionWheelView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
 
         if UserDefaults.standard.object(forKey: "sf.quickWheel.pinned") == nil {
-            isPinned = true // Match Android screenshot default expanded wheel on iPad
+            isPinned = false
         } else {
             isPinned = UserDefaults.standard.bool(forKey: "sf.quickWheel.pinned")
         }

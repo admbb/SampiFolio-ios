@@ -266,14 +266,9 @@ public final class OCRResultViewController: UIViewController {
     private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        b.titleLabel?.adjustsFontForContentSizeCategory = true
-        b.titleLabel?.numberOfLines = 0
-        b.titleLabel?.textAlignment = .center
+        SFDesignTokens.styleActionButton(b)
         b.backgroundColor = color
         b.setTitleColor(textColor, for: .normal)
-        b.layer.cornerRadius = SFDesignTokens.cornerCard
-        b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

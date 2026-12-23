@@ -3,6 +3,20 @@ import UIKit
 /// Refined pure-UIKit design tokens with frosted glass surfaces, calm harmonious accents,
 /// continuous Apple curves, and soft ambient elevation (zero SwiftUI).
 public enum SFDesignTokens {
+    /// Shared symbol weight and scale for action controls, using the user's text size.
+    public static var actionSymbolConfiguration: UIImage.SymbolConfiguration {
+        UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)
+    }
+
+    /// Shared appearance for text actions; callers choose semantic colors and constraints.
+    public static func styleActionButton(_ button: UIButton) {
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.titleLabel?.numberOfLines = 0
+        button.titleLabel?.textAlignment = .center
+        button.layer.cornerRadius = cornerCard
+        button.layer.cornerCurve = .continuous
+    }
     public static let cornerPill: CGFloat = 24
     public static let cornerPanel: CGFloat = 22
     public static let cornerCard: CGFloat = 14
@@ -58,7 +72,8 @@ public enum SFDesignTokens {
             box.widthAnchor.constraint(equalToConstant: size),
             box.heightAnchor.constraint(equalToConstant: size)
         ])
-        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.44, weight: .semibold)))
+        let icon = UIImageView(image: UIImage(systemName: symbol))
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: size * 0.44, weight: .semibold, scale: .medium)
         icon.tintColor = tint
         icon.contentMode = .scaleAspectFit
         icon.translatesAutoresizingMaskIntoConstraints = false
