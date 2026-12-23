@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import os.proc
+import os
 import SFInkCanvas
 import SFOCRFeature
 
