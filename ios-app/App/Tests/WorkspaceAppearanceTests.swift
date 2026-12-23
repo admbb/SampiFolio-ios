@@ -149,7 +149,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 root.setNeedsLayout()
                 root.layoutIfNeeded()
                 root.layoutIfNeeded()
-                XCTAssertTrue(root.bounds.contains(panel.frame), name)
+                XCTAssertTrue(root.bounds.contains(panel.frame), "\(name) \(panel.frame) in \(root.bounds)")
                 XCTAssertGreaterThan(panel.frame.height, 130, name)
                 if controller === list {
                     let scroll = try XCTUnwrap(descendants(root).first { $0.accessibilityIdentifier == "glass.scroll" } as? UIScrollView)

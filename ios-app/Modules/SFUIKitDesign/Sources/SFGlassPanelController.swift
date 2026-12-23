@@ -150,6 +150,12 @@ public class SFGlassPanelController: UIViewController {
         let safe = view.safeAreaLayoutGuide
         let area = UILayoutGuide()
         view.addLayoutGuide(area)
+        // A detached or resizing window can have a stale keyboard guide.
+        // Always bound the usable area by the safe area, even before attachment.
+        let keyboardLimit = area.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
+        keyboardLimit.priority = UILayoutPriority(999)
+        let fillSafeArea = area.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        fillSafeArea.priority = UILayoutPriority(751)
         let centerX = panel.centerXAnchor.constraint(equalTo: area.centerXAnchor)
         let centerY = panel.centerYAnchor.constraint(equalTo: area.centerYAnchor)
         horizontal = centerX
@@ -163,7 +169,8 @@ public class SFGlassPanelController: UIViewController {
         let inset: CGFloat = child == nil ? 20 : 6
         NSLayoutConstraint.activate([
             area.topAnchor.constraint(equalTo: safe.topAnchor),
-            area.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            area.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor),
+            keyboardLimit, fillSafeArea,
             area.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             area.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             centerX, centerY, width, height,
