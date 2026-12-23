@@ -1569,7 +1569,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 title: "更多",
                 in: self,
                 style: .minimal,
-                trailingAction: .init(symbol: "gearshape", accessibilityLabel: "应用设置") { [weak self] in
+                trailingAction: .init(symbol: "gearshape.fill", accessibilityLabel: "应用设置") { [weak self] in
                     self?.sidePanel.hide()
                     self?.presentAppSettings()
                 }

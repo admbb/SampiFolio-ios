@@ -1061,7 +1061,7 @@ final class MoreHubViewController: UIViewController {
             titleLabel.accessibilityTraits = .header
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-            let settingsBtn = makeHeaderCircleBtn(symbol: "gearshape", label: "应用设置") { [weak self] in
+            let settingsBtn = makeHeaderCircleBtn(symbol: "gearshape.fill", label: "应用设置") { [weak self] in
                 self?.dispatchAction(.openAppSettings)
             }
             let closeBtn = makeHeaderCircleBtn(symbol: "xmark", label: "关闭更多面板") { [weak self] in
@@ -1414,7 +1414,7 @@ final class SideDockedPanelHostView: UIView {
         extraBtn.tintColor = .secondaryLabel
         extraBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         extraBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        Self.installMinimalCircle(on: extraBtn, symbol: "gearshape")
+        Self.installMinimalCircle(on: extraBtn, symbol: "gearshape.fill")
         extraBtn.addAction(UIAction { [weak self] _ in
             self?.extraHandler?()
         }, for: .touchUpInside)

@@ -909,7 +909,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         pinBtn.sendActions(for: .touchUpInside)
         XCTAssertTrue(panel.isPinned)
         var settingsTapped = false
-        panel.show(MoreHubViewController(), title: "更多", in: hostVC, style: .minimal, trailingAction: .init(symbol: "gearshape", accessibilityLabel: "应用设置") {
+        panel.show(MoreHubViewController(), title: "更多", in: hostVC, style: .minimal, trailingAction: .init(symbol: "gearshape.fill", accessibilityLabel: "应用设置") {
             settingsTapped = true
         })
         XCTAssertTrue(pinBtn.isHidden)
