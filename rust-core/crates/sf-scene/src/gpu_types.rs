@@ -24,19 +24,23 @@ pub const STYLE_FLAG_PAPER_RULE: u32 = 1 << 4;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuCameraUniform {
-    pub viewport_size: [f32; 2], // drawable width, height in points/pixels
-    pub offset: [f32; 2],        // screen-space translation
-    pub scale: f32,              // world -> screen scale factor
-    pub inv_scale: f32,          // 1.0 / scale
-    pub content_scale: f32,      // UIScreen.scale (2.0 on Retina iPad)
-    pub time_sec: f32,           // animation time for laser trail & marching ants
-    pub page_size: [f32; 2],     // logical A4 page size (e.g. 1190 x 1684)
-    pub desk_color: [f32; 4],    // linear/sRGB RGBA
-    pub page_color: [f32; 4],    // page background RGBA
-    pub rule_color: [f32; 4],    // paper rule RGBA
+    pub viewport_size: [f32; 2],  // drawable width, height in points/pixels
+    pub offset: [f32; 2],         // screen-space translation
+    pub scale: f32,               // world -> screen scale factor
+    pub inv_scale: f32,           // 1.0 / scale
+    pub content_scale: f32,       // UIScreen.scale (2.0 on Retina iPad)
+    pub time_sec: f32,            // animation time for laser trail & marching ants
+    pub page_size: [f32; 2],      // logical A4 page size (e.g. 1190 x 1684)
+    pub desk_color: [f32; 4],     // linear/sRGB RGBA
+    pub page_color: [f32; 4],     // page background RGBA
+    pub rule_color: [f32; 4],     // paper rule RGBA
+    pub paper_style: u32,         // PaperStyle enum discriminant (0..=10)
+    pub paper_density_scale: f32, // spacing scale (0.75 / 1.0 / 1.4)
+    pub paper_opacity: f32,       // 0.0..=1.0
+    pub canvas_mode: u32,         // 0 = A4_PAGED, 1 = INFINITE
     pub _pad: [f32; 2],
 }
-const _: () = assert!(size_of::<GpuCameraUniform>() == 96);
+const _: () = assert!(size_of::<GpuCameraUniform>() == 112);
 
 /// Layer A real-time active stroke triangle-strip vertex.
 #[repr(C)]

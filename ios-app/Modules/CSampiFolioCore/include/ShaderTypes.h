@@ -34,7 +34,7 @@ typedef struct { float x, y, z, w; } sf_float4_t;
 
 /*
  * Single camera uniform shared by paper, PDF tiles, static ink tiles,
- * formulas, Layer A live stroke, and overlays. Total size = 96 bytes.
+ * formulas, Layer A live stroke, and overlays. Total size = 112 bytes.
  * NOTE: Metal does NOT support double / FP64.
  */
 typedef struct SFGpuCameraUniform {
@@ -48,6 +48,10 @@ typedef struct SFGpuCameraUniform {
     SF_FLOAT4 desk_color;
     SF_FLOAT4 page_color;
     SF_FLOAT4 rule_color;
+    SF_UINT paper_style;
+    float paper_density_scale;
+    float paper_opacity;
+    SF_UINT canvas_mode;
     SF_FLOAT2 _pad;
 } SFGpuCameraUniform;
 

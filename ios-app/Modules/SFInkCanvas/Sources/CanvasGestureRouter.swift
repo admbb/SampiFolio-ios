@@ -23,9 +23,14 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         pan.minimumNumberOfTouches = 2
         pan.maximumNumberOfTouches = 2
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
         pan.delegate = self
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesBegan = false
         pinch.delegate = self
 
         let undoTap = UITapGestureRecognizer(target: self, action: #selector(handleUndoTap))

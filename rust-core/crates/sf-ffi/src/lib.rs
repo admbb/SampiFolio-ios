@@ -15,9 +15,12 @@ use std::ffi::CString;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sf_ink::curve_fit::ActiveStrokeBuffer;
+use sf_ink::curve_fit::{ActivePoint, ActiveStrokeBuffer};
+use sf_ink::eraser::{split_stroke_by_circle, stroke_hits_circle};
 use sf_ink::filter::OneEuroFilter2D;
-use sf_ink::live_ribbon::write_live_stroke_ribbon;
+use sf_ink::geometry::synthesize_geometry;
+use sf_ink::lasso::{polygon_aabb, stroke_selected_by_lasso};
+use sf_ink::live_ribbon::{write_multi_stroke_ribbon, PolylineRibbon};
 use sf_ink::nib::BrushParams;
 use sf_ink::ring_buffer::{
     LockFreeInputRing, RawInputSample, SAMPLE_FLAG_ESTIMATED_PATCH, SAMPLE_FLAG_IS_PREDICTED,
@@ -29,13 +32,13 @@ use sf_ink::undo::{UndoEntry, UndoStack};
 use sf_protocol::crdt::{string_id_to_bytes16, DeviceId, LamportGenerator};
 use sf_protocol::mathnote_v2::{export_mathnote_v2, import_mathnote_v2};
 use sf_protocol::model::{
-    argb_to_rgba_f32, CanvasMode, InkStroke, NotebookDoc, PaperStyle, PaperTheme, PenNibStyle,
-    PencilGrade, ToolType,
+    argb_to_rgba_f32, CanvasMode, EraserMode, InkStroke, NotebookDoc, PaperStyle, PaperTheme,
+    PenNibStyle, PencilGrade, StrokePoint, ToolType,
 };
 use sf_scene::encoder::{encode_tile_scene, write_scene_into_shared_buffers};
 use sf_scene::gpu_types::{
     GpuCubicSegment, GpuStyleRecord, GpuTileDescriptor, LiveStrokeVertex, LAYER_STATIC_INK,
-    TILE_SIZE_PX,
+    STYLE_FLAG_ROUND_CAP, TILE_SIZE_PX,
 };
 use sf_scene::paper_gen::{A4_LOGICAL_HEIGHT, A4_LOGICAL_WIDTH};
 use sf_scene::tile_manager::{select_lod, SparseTileManager, TileKey};
@@ -164,6 +167,19 @@ pub struct SFEngine {
     current_page_index: usize,
     indexed_page_index: usize,
     pending_bake_key: Option<TileKey>,
+    // Zero-blink pen-up: committed stroke IDs kept in Layer A until tiles swap in.
+    pending_bake_stroke_ids: Vec<(String, u64)>,
+    // Geometry tool drag endpoints
+    drag_start: Option<ActivePoint>,
+    drag_current: Option<ActivePoint>,
+    // Eraser per-gesture dedup
+    eraser_touched_ids: HashSet<String>,
+    // Lasso selection state
+    lasso_polygon: Vec<(f32, f32)>,
+    selected_stroke_ids: HashSet<String>,
+    // Ephemeral Laser pointer trail (timestamp_ns, x, y)
+    laser_trail: Vec<(u64, f32, f32)>,
+    last_frame_ns: u64,
 }
 
 impl SFEngine {
@@ -206,6 +222,14 @@ impl SFEngine {
             current_page_index: 0,
             indexed_page_index: 0,
             pending_bake_key: None,
+            pending_bake_stroke_ids: Vec::new(),
+            drag_start: None,
+            drag_current: None,
+            eraser_touched_ids: HashSet::new(),
+            lasso_polygon: Vec::new(),
+            selected_stroke_ids: HashSet::new(),
+            laser_trail: Vec::new(),
+            last_frame_ns: 0,
         }
     }
 
@@ -394,10 +418,7 @@ impl SFEngine {
         }
     }
 
-    fn commit_active_stroke(&mut self, timestamp_ns: u64) {
-        let pts = self.active_stroke.finalize_points();
-        self.active_in_flight = false;
-        self.filter.reset();
+    fn persist_new_stroke(&mut self, pts: Vec<StrokePoint>, timestamp_ns: u64, push_undo: bool) {
         if pts.is_empty() {
             return;
         }
@@ -413,9 +434,9 @@ impl SFEngine {
             alpha: (self.brush.alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
             points: pts,
             nib_style: self.brush.nib_style,
-            dashed: false,
-            filled: false,
-            double_arrow: false,
+            dashed: self.brush.dashed,
+            filled: self.brush.filled,
+            double_arrow: self.brush.double_arrow,
             version,
             version_nonce: nonce,
             is_deleted: false,
@@ -425,7 +446,6 @@ impl SFEngine {
         let page_id_str = self.current_page_mut().id.clone();
         let page_idx = self.current_page_index;
         let ts_ms = (timestamp_ns / 1_000_000) as i64;
-        // P6 fix: encode WAL payload BEFORE moving `stroke` into `p.strokes` (no points clone).
         let rec = WalRecord {
             header: OpHeader {
                 op_id: op,
@@ -452,14 +472,141 @@ impl SFEngine {
             self.stroke_id_to_spatial.insert(stroke_id.clone(), sid);
             self.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
-        self.undo_stack.push(UndoEntry::AddStroke {
-            page_id: page_id_str,
-            stroke_id,
-        });
+        // Keep stroke visible in Layer A until baked tiles swap in (zero pen-up blink).
+        self.pending_bake_stroke_ids
+            .push((stroke_id.clone(), timestamp_ns));
+        if push_undo {
+            self.undo_stack.push(UndoEntry::AddStroke {
+                page_id: page_id_str,
+                stroke_id,
+            });
+        }
         self.crdt_state.apply(rec.clone());
         if let Some(writer) = &self.wal_writer {
             let _ = writer.append_async(rec);
         }
+    }
+
+    fn apply_eraser_at(&mut self, x: f32, y: f32, timestamp_ns: u64) {
+        let radius = (self.brush.base_width * 2.5).clamp(8.0, 48.0);
+        let query = [x - radius, y - radius, x + radius, y + radius];
+        let mut hits = Vec::new();
+        self.spatial_index.query(query, &mut hits);
+        if hits.is_empty() {
+            return;
+        }
+        let page_idx = self.current_page_index;
+        let page_id_str = self.current_page_mut().id.clone();
+        let ts_ms = (timestamp_ns / 1_000_000) as i64;
+        let mode = self.brush.eraser_mode;
+
+        let mut tombstones: Vec<(String, Option<[f32; 4]>)> = Vec::new();
+        let mut split_replacements: Vec<(InkStroke, Vec<Vec<StrokePoint>>)> = Vec::new();
+
+        for sid in hits {
+            let Some(&pos) = self.stroke_index_map.get(&sid) else {
+                continue;
+            };
+            let Some(st) = self.doc.pages[page_idx].strokes.get(pos) else {
+                continue;
+            };
+            if st.is_deleted || self.eraser_touched_ids.contains(&st.id) {
+                continue;
+            }
+            match mode {
+                EraserMode::Stroke => {
+                    if stroke_hits_circle(st, x, y, radius) {
+                        tombstones.push((st.id.clone(), st.aabb()));
+                    }
+                }
+                EraserMode::Precision => {
+                    if let Some(runs) = split_stroke_by_circle(st, x, y, radius) {
+                        tombstones.push((st.id.clone(), st.aabb()));
+                        if !runs.is_empty() {
+                            split_replacements.push((st.clone(), runs));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (stroke_id, aabb) in tombstones {
+            self.eraser_touched_ids.insert(stroke_id.clone());
+            for s in &mut self.doc.pages[page_idx].strokes {
+                if s.id == stroke_id && !s.is_deleted {
+                    s.is_deleted = true;
+                    break;
+                }
+            }
+            self.live_stroke_count = self.live_stroke_count.saturating_sub(1);
+            if let Some(sid) = self.stroke_id_to_spatial.remove(&stroke_id) {
+                self.spatial_index.remove(sid);
+                self.stroke_index_map.remove(&sid);
+            }
+            if let Some(b) = aabb {
+                self.tile_manager.invalidate_world_rect(page_idx as u32, b);
+            }
+            self.undo_stack.push(UndoEntry::EraseStroke {
+                page_id: page_id_str.clone(),
+                stroke_id: stroke_id.clone(),
+            });
+            self.record_tombstone_op(&page_id_str, &stroke_id, ts_ms);
+        }
+
+        // Precision eraser: insert surviving sub-strokes with original visual style.
+        for (orig, runs) in split_replacements {
+            for run in runs {
+                let op = self.lamport.tick();
+                let (version, nonce) = op.to_collab_stamp();
+                let mut new_id = String::with_capacity(32);
+                let _ = write!(&mut new_id, "st-{}-{}", op.clock, op.seq);
+                let mut frag = orig.clone();
+                frag.id = new_id.clone();
+                frag.points = run;
+                frag.version = version;
+                frag.version_nonce = nonce;
+                frag.is_deleted = false;
+                let aabb = frag.aabb();
+                let rec = WalRecord {
+                    header: OpHeader {
+                        op_id: op,
+                        target_op_id: 0,
+                        page_id: string_id_to_bytes16(&page_id_str),
+                        op_kind: OP_KIND_ADD_STROKE,
+                        payload_encoding: ENCODING_ZIGZAG_STROKE,
+                        flags: 0,
+                    },
+                    payload: encode_stroke_payload(&frag, ts_ms),
+                };
+                let pos = self.doc.pages[page_idx].strokes.len();
+                self.doc.pages[page_idx].strokes.push(frag);
+                self.live_stroke_count = self.live_stroke_count.saturating_add(1);
+                if let Some(b) = aabb {
+                    let sid = self.next_spatial_id;
+                    self.next_spatial_id += 1;
+                    self.spatial_index.insert(sid, b);
+                    self.stroke_index_map.insert(sid, pos);
+                    self.stroke_id_to_spatial.insert(new_id.clone(), sid);
+                    self.tile_manager.invalidate_world_rect(page_idx as u32, b);
+                }
+                self.undo_stack.push(UndoEntry::AddStroke {
+                    page_id: page_id_str.clone(),
+                    stroke_id: new_id.clone(),
+                });
+                self.eraser_touched_ids.insert(new_id);
+                self.crdt_state.apply(rec.clone());
+                if let Some(writer) = &self.wal_writer {
+                    let _ = writer.append_async(rec);
+                }
+            }
+        }
+    }
+
+    fn commit_active_stroke(&mut self, timestamp_ns: u64) {
+        let pts = self.active_stroke.finalize_points();
+        self.active_in_flight = false;
+        self.filter.reset();
+        self.persist_new_stroke(pts, timestamp_ns, true);
     }
 }
 
@@ -558,15 +705,77 @@ pub unsafe extern "C" fn sf_engine_set_brush(
     width: f32,
     alpha: f32,
 ) {
+    sf_engine_set_brush_ex(
+        engine, tool, nib_style, 1, 0, color_argb, width, alpha, false, false, false,
+    );
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sf_engine_set_brush_ex(
+    engine: *mut SFEngine,
+    tool: u8,
+    nib_style: u8,
+    pencil_grade: u8,
+    eraser_mode: u8,
+    color_argb: u32,
+    width: f32,
+    alpha: f32,
+    dashed: bool,
+    filled: bool,
+    double_arrow: bool,
+) {
     if let Some(eng) = engine.as_mut() {
+        let grade = match pencil_grade {
+            0 => PencilGrade::H2,
+            2 => PencilGrade::B2,
+            3 => PencilGrade::B4,
+            _ => PencilGrade::Hb,
+        };
+        let emode = if eraser_mode == 1 {
+            EraserMode::Precision
+        } else {
+            EraserMode::Stroke
+        };
         eng.brush = BrushParams {
             tool: ToolType::from_u8(tool),
             nib_style: PenNibStyle::from_u8(nib_style),
-            pencil_grade: PencilGrade::Hb,
+            pencil_grade: grade,
+            eraser_mode: emode,
             color_argb,
             base_width: width.clamp(0.5, 80.0),
             alpha: alpha.clamp(0.05, 1.0),
+            dashed,
+            filled,
+            double_arrow,
         };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_set_canvas_mode(engine: *mut SFEngine, canvas_mode: u8) {
+    if let Some(eng) = engine.as_mut() {
+        eng.doc.mode = if canvas_mode == 1 {
+            CanvasMode::Infinite
+        } else {
+            CanvasMode::A4Paged
+        };
+        let meta_op = eng.lamport.tick();
+        let meta_rec = WalRecord {
+            header: OpHeader {
+                op_id: meta_op,
+                target_op_id: 0,
+                page_id: [0u8; 16],
+                op_kind: OP_KIND_UPDATE_NOTEBOOK_META,
+                payload_encoding: ENCODING_RAW,
+                flags: 0,
+            },
+            payload: encode_notebook_meta_payload(eng.doc.paper_theme as u8, eng.doc.mode as u8, 0),
+        };
+        eng.crdt_state.apply(meta_rec.clone());
+        if let Some(writer) = &eng.wal_writer {
+            let _ = writer.append_async(meta_rec);
+        }
     }
 }
 
@@ -644,6 +853,194 @@ pub unsafe extern "C" fn sf_engine_add_page(
     eng.tile_manager
         .invalidate_world_rect(idx as u32, [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT]);
     idx as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_page_count(engine: *const SFEngine) -> u32 {
+    engine
+        .as_ref()
+        .map(|e| e.doc.pages.len() as u32)
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index: u32) -> bool {
+    let Some(eng) = engine.as_mut() else {
+        return false;
+    };
+    let idx = page_index as usize;
+    if eng.doc.pages.len() <= 1 || idx >= eng.doc.pages.len() {
+        return false;
+    }
+    eng.doc.pages.remove(idx);
+    if eng.current_page_index >= eng.doc.pages.len() {
+        eng.current_page_index = eng.doc.pages.len() - 1;
+    }
+    eng.rebuild_spatial_index();
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_page_paper_info(
+    engine: *const SFEngine,
+    page_index: u32,
+    out_style: *mut u8,
+    out_opacity: *mut u8,
+) -> bool {
+    let Some(eng) = engine.as_ref() else {
+        return false;
+    };
+    let Some(page) = eng.doc.pages.get(page_index as usize) else {
+        return false;
+    };
+    if !out_style.is_null() {
+        *out_style = page.paper_style as u8;
+    }
+    if !out_opacity.is_null() {
+        *out_opacity = page.paper_options.opacity;
+    }
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_selection_bounds(
+    engine: *const SFEngine,
+    out_bounds: *mut f32,
+) -> u32 {
+    let Some(eng) = engine.as_ref() else {
+        return 0;
+    };
+    if eng.selected_stroke_ids.is_empty() {
+        return 0;
+    }
+    let Some(page) = eng.doc.pages.get(eng.current_page_index) else {
+        return 0;
+    };
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut count = 0u32;
+    for st in &page.strokes {
+        if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
+            continue;
+        }
+        if let Some(b) = st.aabb() {
+            min_x = min_x.min(b[0]);
+            min_y = min_y.min(b[1]);
+            max_x = max_x.max(b[2]);
+            max_y = max_y.max(b[3]);
+            count += 1;
+        }
+    }
+    if count > 0 && !out_bounds.is_null() {
+        *out_bounds.add(0) = min_x;
+        *out_bounds.add(1) = min_y;
+        *out_bounds.add(2) = max_x;
+        *out_bounds.add(3) = max_y;
+    }
+    count
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_translate_selection(
+    engine: *mut SFEngine,
+    dx: f32,
+    dy: f32,
+) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if eng.selected_stroke_ids.is_empty() || !dx.is_finite() || !dy.is_finite() {
+        return 0;
+    }
+    let page_idx = eng.current_page_index;
+    let page_id_str = eng.current_page_mut().id.clone();
+    let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
+    struct MovedStroke {
+        stroke: InkStroke,
+        old_aabb: Option<[f32; 4]>,
+        new_aabb: Option<[f32; 4]>,
+    }
+    let mut moved: Vec<MovedStroke> = Vec::new();
+    for st in &mut eng.doc.pages[page_idx].strokes {
+        if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
+            continue;
+        }
+        let old_aabb = st.aabb();
+        for p in &mut st.points {
+            p.x += dx;
+            p.y += dy;
+        }
+        let new_aabb = st.aabb();
+        moved.push(MovedStroke {
+            stroke: st.clone(),
+            old_aabb,
+            new_aabb,
+        });
+    }
+    let count = moved.len() as u32;
+    for mut item in moved {
+        if let Some(b) = item.old_aabb {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        if let Some(b) = item.new_aabb {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
+    }
+    if count > 0 {
+        eng.rebuild_spatial_index();
+    }
+    count
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if eng.selected_stroke_ids.is_empty() {
+        return 0;
+    }
+    let page_idx = eng.current_page_index;
+    let page_id_str = eng.current_page_mut().id.clone();
+    let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
+    let ids: Vec<String> = eng.selected_stroke_ids.drain().collect();
+    let mut count = 0u32;
+    for id in ids {
+        let mut dirty = None;
+        for st in &mut eng.doc.pages[page_idx].strokes {
+            if st.id == id && !st.is_deleted {
+                st.is_deleted = true;
+                dirty = st.aabb();
+                count += 1;
+                break;
+            }
+        }
+        if let Some(b) = dirty {
+            eng.live_stroke_count = eng.live_stroke_count.saturating_sub(1);
+            if let Some(sid) = eng.stroke_id_to_spatial.remove(&id) {
+                eng.spatial_index.remove(sid);
+                eng.stroke_index_map.remove(&sid);
+            }
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+            eng.undo_stack.push(UndoEntry::EraseStroke {
+                page_id: page_id_str.clone(),
+                stroke_id: id.clone(),
+            });
+            eng.record_tombstone_op(&page_id_str, &id, ts_ms);
+        }
+    }
+    count
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_clear_selection(engine: *mut SFEngine) {
+    if let Some(eng) = engine.as_mut() {
+        eng.selected_stroke_ids.clear();
+        eng.lasso_polygon.clear();
+    }
 }
 
 #[no_mangle]
@@ -811,19 +1208,31 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         return SFFrameOutput::default();
     };
     eng.tile_manager.begin_frame();
+    eng.last_frame_ns = req.timestamp_ns;
     let requested_page = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
     eng.current_page_index = requested_page;
     if eng.indexed_page_index != requested_page {
         eng.rebuild_spatial_index();
+        eng.pending_bake_stroke_ids.clear();
     }
+
+    // Prune laser points older than 1.2s and pending-bake safety expiry (0.4s).
+    let laser_cutoff = req.timestamp_ns.saturating_sub(1_200_000_000);
+    eng.laser_trail.retain(|(t, _, _)| *t >= laser_cutoff);
+    let bake_cutoff = req.timestamp_ns.saturating_sub(400_000_000);
+    eng.pending_bake_stroke_ids
+        .retain(|(_, t)| *t >= bake_cutoff);
 
     // 1. Drain all samples from the lock-free SPSC ring buffer.
     eng.drain_scratch.clear();
     eng.input_ring.drain_into(&mut eng.drain_scratch, 512);
     let samples = core::mem::take(&mut eng.drain_scratch);
+    let tool = eng.brush.tool;
     for s in &samples {
         if s.flags & SAMPLE_FLAG_ESTIMATED_PATCH != 0 {
-            eng.active_stroke.apply_estimated_patch(*s);
+            if tool.is_handwriting() {
+                eng.active_stroke.apply_estimated_patch(*s);
+            }
             continue;
         }
         if s.phase == SAMPLE_PHASE_HOVER {
@@ -835,6 +1244,113 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         }
         eng.hover_visible = false;
         let is_pred = s.flags & SAMPLE_FLAG_IS_PREDICTED != 0;
+
+        if tool == ToolType::Laser {
+            if !is_pred && matches!(s.phase, SAMPLE_PHASE_BEGAN | SAMPLE_PHASE_MOVED) {
+                eng.laser_trail.push((s.timestamp_ns, s.x, s.y));
+            }
+            continue;
+        }
+
+        if tool == ToolType::Eraser {
+            if !is_pred {
+                match s.phase {
+                    SAMPLE_PHASE_BEGAN => {
+                        eng.eraser_touched_ids.clear();
+                        eng.apply_eraser_at(s.x, s.y, s.timestamp_ns);
+                    }
+                    SAMPLE_PHASE_MOVED => eng.apply_eraser_at(s.x, s.y, s.timestamp_ns),
+                    SAMPLE_PHASE_ENDED | SAMPLE_PHASE_CANCELLED => {
+                        eng.eraser_touched_ids.clear();
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        if tool == ToolType::Lasso {
+            if !is_pred {
+                match s.phase {
+                    SAMPLE_PHASE_BEGAN => {
+                        eng.lasso_polygon.clear();
+                        eng.lasso_polygon.push((s.x, s.y));
+                    }
+                    SAMPLE_PHASE_MOVED => {
+                        if let Some(last) = eng.lasso_polygon.last() {
+                            if (s.x - last.0).hypot(s.y - last.1) >= 4.0 {
+                                eng.lasso_polygon.push((s.x, s.y));
+                            }
+                        } else {
+                            eng.lasso_polygon.push((s.x, s.y));
+                        }
+                    }
+                    SAMPLE_PHASE_ENDED => {
+                        eng.selected_stroke_ids.clear();
+                        if let Some(poly_aabb) = polygon_aabb(&eng.lasso_polygon) {
+                            let mut hits = Vec::new();
+                            eng.spatial_index.query(poly_aabb, &mut hits);
+                            let page_idx = eng.current_page_index;
+                            for sid in hits {
+                                if let Some(&pos) = eng.stroke_index_map.get(&sid) {
+                                    if let Some(st) = eng.doc.pages[page_idx].strokes.get(pos) {
+                                        if stroke_selected_by_lasso(st, &eng.lasso_polygon) {
+                                            eng.selected_stroke_ids.insert(st.id.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        eng.lasso_polygon.clear();
+                    }
+                    SAMPLE_PHASE_CANCELLED => eng.lasso_polygon.clear(),
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        if tool.is_geometry() {
+            if is_pred {
+                continue;
+            }
+            match s.phase {
+                SAMPLE_PHASE_BEGAN => {
+                    let ap = ActivePoint::from_sample(*s);
+                    eng.drag_start = Some(ap);
+                    eng.drag_current = Some(ap);
+                    eng.active_in_flight = true;
+                }
+                SAMPLE_PHASE_MOVED => {
+                    if eng.drag_start.is_some() {
+                        eng.drag_current = Some(ActivePoint::from_sample(*s));
+                    }
+                }
+                SAMPLE_PHASE_ENDED => {
+                    if let (Some(a), Some(b)) =
+                        (eng.drag_start.take(), Some(ActivePoint::from_sample(*s)))
+                    {
+                        eng.drag_current = None;
+                        eng.active_in_flight = false;
+                        let pts =
+                            synthesize_geometry(tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow);
+                        eng.persist_new_stroke(pts, s.timestamp_ns, true);
+                    }
+                }
+                SAMPLE_PHASE_CANCELLED => {
+                    eng.drag_start = None;
+                    eng.drag_current = None;
+                    eng.active_in_flight = false;
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if !tool.is_handwriting() {
+            continue;
+        }
+
         match s.phase {
             SAMPLE_PHASE_BEGAN => {
                 eng.filter.reset();
@@ -874,19 +1390,91 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     }
     eng.drain_scratch = samples;
 
-    // 2. Zero-copy write Layer A live stroke vertices directly into shared MTLBuffer.
-    let live_vertex_count = if eng.active_in_flight {
-        write_live_stroke_ribbon(
-            &eng.active_stroke,
-            eng.brush,
-            eng.shared.live_vertex_ptr,
-            eng.shared.live_vertex_cap as usize,
-        ) as u32
+    // 2. Zero-copy write Layer A: pending-bake strokes + previews + active stroke + laser trail.
+    let mut pending_refs: Vec<&InkStroke> = Vec::new();
+    if !eng.pending_bake_stroke_ids.is_empty() {
+        if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
+            for (pid, _) in &eng.pending_bake_stroke_ids {
+                if let Some(st) = page
+                    .strokes
+                    .iter()
+                    .rev()
+                    .find(|s| &s.id == pid && !s.is_deleted)
+                {
+                    pending_refs.push(st);
+                }
+            }
+        }
+    }
+
+    let geo_preview_pts = match (eng.drag_start, eng.drag_current) {
+        (Some(a), Some(b)) if eng.brush.tool.is_geometry() => {
+            synthesize_geometry(eng.brush.tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow)
+        }
+        _ => Vec::new(),
+    };
+    let lasso_preview_pts: Vec<StrokePoint> = eng
+        .lasso_polygon
+        .iter()
+        .map(|&(x, y)| StrokePoint::new(x, y, 0.5, 1.0))
+        .collect();
+    let laser_pts: Vec<StrokePoint> = eng
+        .laser_trail
+        .iter()
+        .map(|&(_, x, y)| StrokePoint::new(x, y, 0.9, 1.0))
+        .collect();
+
+    let mut extras: Vec<PolylineRibbon<'_>> = Vec::new();
+    if !geo_preview_pts.is_empty() {
+        let mut c = argb_to_rgba_f32(eng.brush.color_argb);
+        c[3] *= eng.brush.alpha.clamp(0.0, 1.0);
+        extras.push(PolylineRibbon {
+            points: &geo_preview_pts,
+            color: c,
+            width: eng.brush.base_width,
+            hardness: 1.0,
+            flags: STYLE_FLAG_ROUND_CAP,
+        });
+    }
+    if lasso_preview_pts.len() >= 2 {
+        extras.push(PolylineRibbon {
+            points: &lasso_preview_pts,
+            color: [0.15, 0.45, 0.98, 0.75],
+            width: 2.5,
+            hardness: 0.95,
+            flags: STYLE_FLAG_ROUND_CAP,
+        });
+    }
+    if laser_pts.len() >= 2 {
+        extras.push(PolylineRibbon {
+            points: &laser_pts,
+            color: [1.0, 0.16, 0.22, 0.90],
+            width: 8.0,
+            hardness: 0.45,
+            flags: STYLE_FLAG_ROUND_CAP,
+        });
+    }
+
+    let active_opt = if eng.active_in_flight && eng.brush.tool.is_handwriting() {
+        Some((&eng.active_stroke, eng.brush))
     } else {
-        0
+        None
     };
 
-    // 3. Determine visible tiles & schedule missing/dirty static-ink tile bakes.
+    let live_vertex_count =
+        if active_opt.is_some() || !pending_refs.is_empty() || !extras.is_empty() {
+            write_multi_stroke_ribbon(
+                &pending_refs,
+                active_opt,
+                &extras,
+                eng.shared.live_vertex_ptr,
+                eng.shared.live_vertex_cap as usize,
+            ) as u32
+        } else {
+            0
+        };
+
+    // 3. True sparse static-ink tiles: only allocate & bake tiles containing ≥ 1 live stroke.
     let eff_scale = (req.camera_scale * req.content_scale).max(0.25);
     let target_lod = select_lod(eff_scale);
     let inv_s = if req.camera_scale > 0.001 {
@@ -894,21 +1482,46 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     } else {
         1.0
     };
-    let wx0 = (-req.camera_offset_x) * inv_s;
-    let wy0 = (-req.camera_offset_y) * inv_s;
-    let wx1 = wx0 + req.viewport_w * inv_s;
-    let wy1 = wy0 + req.viewport_h * inv_s;
+    let mut wx0 = (-req.camera_offset_x) * inv_s;
+    let mut wy0 = (-req.camera_offset_y) * inv_s;
+    let mut wx1 = wx0 + req.viewport_w * inv_s;
+    let mut wy1 = wy0 + req.viewport_h * inv_s;
+    if eng.doc.mode == CanvasMode::A4Paged {
+        wx0 = wx0.max(0.0);
+        wy0 = wy0.max(0.0);
+        wx1 = wx1.min(A4_LOGICAL_WIDTH);
+        wy1 = wy1.min(A4_LOGICAL_HEIGHT);
+    }
 
-    let visible = eng.tile_manager.visible_tiles(
-        eng.current_page_index as u32,
-        LAYER_STATIC_INK,
-        [wx0, wy0, wx1, wy1],
-        target_lod,
-    );
-    for key in visible {
-        let slot = eng.tile_manager.acquire_slot(key);
-        if !slot.ready {
-            eng.tile_manager.enqueue_dirty(key);
+    if wx1 >= wx0 && wy1 >= wy0 {
+        let visible = eng.tile_manager.visible_tiles(
+            eng.current_page_index as u32,
+            LAYER_STATIC_INK,
+            [wx0, wy0, wx1, wy1],
+            target_lod,
+        );
+        let mut hit_scratch = Vec::new();
+        for key in visible {
+            let origin = key.world_origin();
+            let extent = TileKey::world_extent(key.lod_level);
+            eng.spatial_index.query(
+                [origin[0], origin[1], origin[0] + extent, origin[1] + extent],
+                &mut hit_scratch,
+            );
+            let has_ink = !hit_scratch.is_empty();
+            if !has_ink {
+                // Only re-bake an empty tile if it previously held stale ink.
+                if let Some(slot) = eng.tile_manager.get(&key) {
+                    if !slot.ready {
+                        eng.tile_manager.enqueue_dirty(key);
+                    }
+                }
+                continue;
+            }
+            let slot = eng.tile_manager.acquire_slot(key);
+            if !slot.ready {
+                eng.tile_manager.enqueue_dirty(key);
+            }
         }
     }
     if eng.pending_bake_key.is_none() {
@@ -917,10 +1530,13 @@ pub unsafe extern "C" fn sf_engine_step_frame(
 
     // P1 fix: O(1) cached live stroke count instead of scanning 100k strokes at 120Hz.
     let stroke_count = eng.live_stroke_count;
+    let keep_laser = !eng.laser_trail.is_empty();
 
     SFFrameOutput {
         live_vertex_count,
-        active_stroke_in_flight: u8::from(eng.active_in_flight),
+        active_stroke_in_flight: u8::from(
+            eng.active_in_flight || keep_laser || !eng.lasso_polygon.is_empty(),
+        ),
         hover_visible: u8::from(eng.hover_visible),
         has_pending_bake: u8::from(eng.pending_bake_key.is_some()),
         _pad: 0,
@@ -1014,13 +1630,37 @@ pub unsafe extern "C" fn sf_engine_mark_tile_ready(
     tile_y: i32,
 ) {
     if let Some(eng) = engine.as_mut() {
-        eng.tile_manager.mark_ready(TileKey {
+        let key = TileKey {
             page_index,
             layer_kind,
             lod_level,
             tile_x,
             tile_y,
-        });
+        };
+        eng.tile_manager.mark_ready(key);
+        // Clear any pending-bake Layer A strokes now covered by this freshly baked tile.
+        if !eng.pending_bake_stroke_ids.is_empty() {
+            let origin = key.world_origin();
+            let extent = TileKey::world_extent(key.lod_level);
+            let tb = [origin[0], origin[1], origin[0] + extent, origin[1] + extent];
+            if let Some(page) = eng.doc.pages.get(page_index as usize) {
+                eng.pending_bake_stroke_ids.retain(|(id, _)| {
+                    let Some(st) = page
+                        .strokes
+                        .iter()
+                        .rev()
+                        .find(|s| &s.id == id && !s.is_deleted)
+                    else {
+                        return false;
+                    };
+                    let Some(b) = st.aabb() else {
+                        return false;
+                    };
+                    let overlaps = b[0] <= tb[2] && b[2] >= tb[0] && b[1] <= tb[3] && b[3] >= tb[1];
+                    !overlaps
+                });
+            }
+        }
     }
 }
 
@@ -1572,5 +2212,209 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_sparse_tiles_and_all_15_tools() {
+        let cfg = SFEngineConfig {
+            device_id: [0x44; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 2048,
+            max_compute_cubics: 2048,
+            max_compute_styles: 256,
+        };
+        let eng = sf_engine_create(cfg);
+        let mut live_verts = vec![LiveStrokeVertex::default(); 2048];
+        let mut cubics = vec![GpuCubicSegment::default(); 2048];
+        let mut styles = vec![GpuStyleRecord::default(); 256];
+
+        unsafe {
+            sf_engine_bind_shared_buffers(
+                eng,
+                SFSharedBuffers {
+                    live_vertex_ptr: live_verts.as_mut_ptr(),
+                    live_vertex_cap: live_verts.len() as u32,
+                    _pad0: 0,
+                    cubic_ptr: cubics.as_mut_ptr(),
+                    cubic_cap: cubics.len() as u32,
+                    _pad1: 0,
+                    style_ptr: styles.as_mut_ptr(),
+                    style_cap: styles.len() as u32,
+                    _pad2: 0,
+                },
+            );
+
+            // Empty page must NOT allocate or bake any static-ink tiles!
+            let empty_frame = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1190.0,
+                    viewport_h: 1684.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(empty_frame.has_pending_bake, 0);
+            assert_eq!((&*eng).tile_manager.len(), 0);
+
+            // Draw a geometry RECT (tool = 6) with dashed flag.
+            sf_engine_set_brush_ex(eng, 6, 0, 1, 0, 0xFF2563EB, 3.0, 1.0, true, false, false);
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 100.0,
+                    y: 100.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 1_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 200.0,
+                    y: 200.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_MOVED,
+                    timestamp_ns: 5_000_000,
+                    ..Default::default()
+                }
+            ));
+            let geo_preview = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1024.0,
+                    viewport_h: 768.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    ..Default::default()
+                },
+            );
+            assert!(geo_preview.live_vertex_count > 4);
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 200.0,
+                    y: 200.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 10_000_000,
+                    ..Default::default()
+                }
+            ));
+            let after_geo = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1024.0,
+                    viewport_h: 768.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(after_geo.total_strokes, 1);
+            assert_eq!(after_geo.has_pending_bake, 1);
+            // Zero-blink pen-up: committed stroke remains in Layer A until tile ready.
+            assert!(after_geo.live_vertex_count > 0);
+
+            // Lasso select the rect (tool = 11), translate, check bounds, delete.
+            sf_engine_set_brush(eng, 11, 0, 0xFF000000, 2.0, 1.0);
+            for (i, &(x, y)) in [(50.0, 50.0), (260.0, 50.0), (260.0, 260.0), (50.0, 260.0)]
+                .iter()
+                .enumerate()
+            {
+                let phase = match i {
+                    0 => SAMPLE_PHASE_BEGAN,
+                    3 => SAMPLE_PHASE_ENDED,
+                    _ => SAMPLE_PHASE_MOVED,
+                };
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x,
+                        y,
+                        phase,
+                        timestamp_ns: 20_000_000 + i as u64 * 1_000_000,
+                        ..Default::default()
+                    }
+                ));
+            }
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1024.0,
+                    viewport_h: 768.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 25_000_000,
+                    ..Default::default()
+                },
+            );
+            let mut bounds = [0.0f32; 4];
+            assert_eq!(sf_engine_selection_bounds(eng, bounds.as_mut_ptr()), 1);
+            assert_eq!(sf_engine_translate_selection(eng, 50.0, 25.0), 1);
+            let mut moved_bounds = [0.0f32; 4];
+            assert_eq!(
+                sf_engine_selection_bounds(eng, moved_bounds.as_mut_ptr()),
+                1
+            );
+            assert!((moved_bounds[0] - (bounds[0] + 50.0)).abs() < 1e-3);
+            assert_eq!(sf_engine_delete_selection(eng), 1);
+            assert_eq!((&*eng).live_stroke_count, 0);
+
+            // Switch to Laser (tool = 3) -> ephemeral trail, zero persisted strokes.
+            sf_engine_set_brush(eng, 3, 0, 0xFFFF0000, 4.0, 1.0);
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 10.0,
+                    y: 10.0,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 100_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 90.0,
+                    y: 90.0,
+                    phase: SAMPLE_PHASE_MOVED,
+                    timestamp_ns: 110_000_000,
+                    ..Default::default()
+                }
+            ));
+            let laser_out = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1024.0,
+                    viewport_h: 768.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 120_000_000,
+                    ..Default::default()
+                },
+            );
+            assert!(laser_out.live_vertex_count >= 4);
+            assert_eq!(laser_out.total_strokes, 0);
+
+            // Canvas mode + page lifecycle helpers.
+            sf_engine_set_canvas_mode(eng, 1);
+            assert_eq!((&*eng).doc.mode, CanvasMode::Infinite);
+            let p1 = sf_engine_add_page(eng, c"extra-page".as_ptr(), 2, 80);
+            assert_eq!(p1, 1);
+            assert_eq!(sf_engine_page_count(eng), 2);
+            let mut st_u8 = 0u8;
+            let mut op_u8 = 0u8;
+            assert!(sf_engine_page_paper_info(eng, 1, &mut st_u8, &mut op_u8));
+            assert_eq!(st_u8, 2);
+            assert_eq!(op_u8, 80);
+            assert!(sf_engine_delete_page(eng, 1));
+            assert_eq!(sf_engine_page_count(eng), 1);
+
+            sf_engine_destroy(eng);
+        }
     }
 }

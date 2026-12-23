@@ -9,7 +9,6 @@ use crate::gpu_types::{
     GpuCubicSegment, GpuStyleRecord, STYLE_FLAG_DASHED, STYLE_FLAG_HIGHLIGHTER,
     STYLE_FLAG_PENCIL_GRAIN, STYLE_FLAG_ROUND_CAP,
 };
-use crate::paper_gen::generate_paper_segments;
 
 pub struct EncodedScene {
     pub cubics: Vec<GpuCubicSegment>,
@@ -17,12 +16,13 @@ pub struct EncodedScene {
     pub truncated_cubics: usize,
 }
 
-/// Encodes paper rules and intersecting strokes for a single 512×512 tile bake pass.
+/// Encodes intersecting strokes for a single 512×512 static-ink tile bake pass.
+/// Paper rules are rendered analytically at 0ms in `Compositor.metal` (`paper_backdrop_fs`).
 pub fn encode_tile_scene(
-    paper_style: PaperStyle,
+    _paper_style: PaperStyle,
     paper_opts: PaperOptions,
     theme: PaperTheme,
-    tile_bounds: [f32; 4],
+    _tile_bounds: [f32; 4],
     strokes: &[&InkStroke],
     max_cubics: usize,
 ) -> EncodedScene {
@@ -50,15 +50,6 @@ pub fn encode_tile_scene(
         opacity: major_rgba[3],
         flags: STYLE_FLAG_ROUND_CAP,
     });
-
-    generate_paper_segments(
-        paper_style,
-        paper_opts,
-        tile_bounds,
-        0,
-        max_cubics,
-        &mut cubics,
-    );
 
     for stroke in strokes {
         if stroke.is_deleted || stroke.points.is_empty() {

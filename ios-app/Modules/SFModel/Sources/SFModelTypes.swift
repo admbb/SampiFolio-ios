@@ -57,6 +57,13 @@ public enum SFToolType: UInt8, CaseIterable, Codable {
         case .hand: return "hand.raised"
         }
     }
+
+    public var isGeometry: Bool {
+        switch self {
+        case .line, .arrow, .rect, .oval, .triangle, .axes: return true
+        default: return false
+        }
+    }
 }
 
 public enum SFPenNibStyle: UInt8, CaseIterable, Codable {
@@ -71,6 +78,55 @@ public enum SFPenNibStyle: UInt8, CaseIterable, Codable {
         case .calligraphy: return "平头书法"
         }
     }
+}
+
+public enum SFPencilGrade: UInt8, CaseIterable, Codable {
+    case h2 = 0
+    case hb = 1
+    case b2 = 2
+    case b4 = 3
+
+    public var displayName: String {
+        switch self {
+        case .h2: return "2H"
+        case .hb: return "HB"
+        case .b2: return "2B"
+        case .b4: return "4B"
+        }
+    }
+}
+
+public enum SFEraserMode: UInt8, CaseIterable, Codable {
+    case stroke = 0
+    case precision = 1
+
+    public var displayName: String {
+        switch self {
+        case .stroke: return "整笔擦"
+        case .precision: return "像素分割"
+        }
+    }
+}
+
+public enum SFCanvasMode: UInt8, CaseIterable, Codable {
+    case a4Paged = 0
+    case infinite = 1
+
+    public var displayName: String {
+        switch self {
+        case .a4Paged: return "A4 分页"
+        case .infinite: return "无限画布"
+        }
+    }
+}
+
+public enum SFTeachingStage: String, CaseIterable, Codable {
+    case intro = "导入"
+    case concept = "概念"
+    case example = "例题"
+    case practice = "随堂练习"
+    case summary = "总结"
+    case mistake = "易错点"
 }
 
 public enum SFPaperStyle: UInt8, CaseIterable, Codable {
@@ -177,6 +233,146 @@ public struct SFFormulaItem: Identifiable, Codable, Equatable {
     }
 }
 
+public struct SFTextCard: Identifiable, Codable, Equatable {
+    public let id: String
+    public var worldRect: CGRect
+    public var text: String
+    public var colorARGB: UInt32
+    public var fontSize: CGFloat
+    public var bgColorARGB: UInt32
+
+    public init(
+        id: String = UUID().uuidString,
+        worldRect: CGRect,
+        text: String,
+        colorARGB: UInt32 = 0xFF0F172A,
+        fontSize: CGFloat = 20,
+        bgColorARGB: UInt32 = 0xE6FFFFFF
+    ) {
+        self.id = id
+        self.worldRect = worldRect
+        self.text = text
+        self.colorARGB = colorARGB
+        self.fontSize = fontSize
+        self.bgColorARGB = bgColorARGB
+    }
+}
+
+public struct SFImageCard: Identifiable, Codable, Equatable {
+    public let id: String
+    public var worldRect: CGRect
+    public var fileName: String
+    public var caption: String
+
+    public init(id: String = UUID().uuidString, worldRect: CGRect, fileName: String, caption: String = "") {
+        self.id = id
+        self.worldRect = worldRect
+        self.fileName = fileName
+        self.caption = caption
+    }
+}
+
+public struct SFGraphCard: Identifiable, Codable, Equatable {
+    public let id: String
+    public var worldRect: CGRect
+    public var title: String
+    public var expressions: [String]
+
+    public init(id: String = UUID().uuidString, worldRect: CGRect, title: String = "函数图像", expressions: [String]) {
+        self.id = id
+        self.worldRect = worldRect
+        self.title = title
+        self.expressions = expressions
+    }
+}
+
+public struct SFTapeMask: Identifiable, Codable, Equatable {
+    public let id: String
+    public var worldRect: CGRect
+    public var revealed: Bool
+    public var label: String
+
+    public init(id: String = UUID().uuidString, worldRect: CGRect, revealed: Bool = false, label: String = "点击揭晓") {
+        self.id = id
+        self.worldRect = worldRect
+        self.revealed = revealed
+        self.label = label
+    }
+}
+
+public struct SFProblemMeta: Identifiable, Codable, Equatable {
+    public let id: String
+    public var title: String
+    public var knowledgeTag: String
+    public var difficulty: Int // 1..=5
+    public var isMistake: Bool
+    public var stage: SFTeachingStage
+    public var pageIndex: Int
+    public var answerHint: String
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        knowledgeTag: String = "函数与导数",
+        difficulty: Int = 3,
+        isMistake: Bool = false,
+        stage: SFTeachingStage = .example,
+        pageIndex: Int = 0,
+        answerHint: String = ""
+    ) {
+        self.id = id
+        self.title = title
+        self.knowledgeTag = knowledgeTag
+        self.difficulty = max(1, min(5, difficulty))
+        self.isMistake = isMistake
+        self.stage = stage
+        self.pageIndex = pageIndex
+        self.answerHint = answerHint
+    }
+}
+
+public enum SFBookCover: String, CaseIterable, Codable {
+    case navy = "深海蓝"
+    case emerald = "松针绿"
+    case burgundy = "酒红"
+    case amber = "琥珀金"
+    case slate = "石板灰"
+}
+
+public struct SFNotebookMeta: Identifiable, Codable, Equatable {
+    public let id: String
+    public var title: String
+    public var subject: String
+    public var cover: SFBookCover
+    public var pageCount: Int
+    public var updatedAt: Date
+    public var paperTheme: SFPaperTheme
+    public var paperStyle: SFPaperStyle
+    public var canvasMode: SFCanvasMode
+
+    public init(
+        id: String,
+        title: String,
+        subject: String = "数学",
+        cover: SFBookCover = .navy,
+        pageCount: Int = 1,
+        updatedAt: Date = Date(),
+        paperTheme: SFPaperTheme = .warmIvory,
+        paperStyle: SFPaperStyle = .grid,
+        canvasMode: SFCanvasMode = .a4Paged
+    ) {
+        self.id = id
+        self.title = title
+        self.subject = subject
+        self.cover = cover
+        self.pageCount = pageCount
+        self.updatedAt = updatedAt
+        self.paperTheme = paperTheme
+        self.paperStyle = paperStyle
+        self.canvasMode = canvasMode
+    }
+}
+
 public struct SFNotebookSummary: Identifiable, Codable, Equatable {
     public let id: String
     public var title: String
@@ -196,9 +392,14 @@ public struct SFNotebookSummary: Identifiable, Codable, Equatable {
 public struct SFBrushState: Equatable {
     public var tool: SFToolType = .pen
     public var nibStyle: SFPenNibStyle = .fountain
+    public var pencilGrade: UInt8 = SFPencilGrade.hb.rawValue
+    public var eraserMode: UInt8 = SFEraserMode.stroke.rawValue
     public var colorARGB: UInt32 = 0xFF0F172A
     public var width: Float = 3.2
     public var alpha: Float = 1.0
+    public var dashed: Bool = false
+    public var filled: Bool = false
+    public var doubleArrow: Bool = false
 
     public init() {}
 }

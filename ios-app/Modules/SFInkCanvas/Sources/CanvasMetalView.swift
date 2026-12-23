@@ -44,10 +44,15 @@ public final class CanvasMetalView: UIView {
 
     private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
+    private var idleSinceTime: CFTimeInterval = 0
     private var strokeSeq: UInt32 = 0
     private var activePencilTouch: UITouch?
     private var needsRedraw = true
     private var hasInitializedCamera = false
+    public var onSelectionChanged: ((CGRect?) -> Void)?
+    public var onTextTapRequested: ((CGPoint) -> Void)?
+    public var activeTool: SFToolType = .pen
+    public var pencilOnlyMode: Bool = false
 
     public init?(frame: CGRect, engine: OpaquePointer, context: MetalContext) {
         guard let compositor = FrameCompositor(context: context, tileCapacity: 256) else {
@@ -65,6 +70,8 @@ public final class CanvasMetalView: UIView {
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         metalLayer.maximumDrawableCount = 3
+        metalLayer.presentsWithTransaction = false
+        metalLayer.allowsNextDrawableTimeout = false
         metalLayer.isOpaque = true
 
         setupInteractions()
@@ -115,18 +122,58 @@ public final class CanvasMetalView: UIView {
 
     public func wakeDisplayLink() {
         needsRedraw = true
+        idleSinceTime = 0
         displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         displayLink?.isPaused = false
     }
 
     public func applyBrush(_ brush: SFBrushState) {
-        sf_engine_set_brush(engine, brush.tool.rawValue, brush.nibStyle.rawValue, brush.colorARGB, brush.width, brush.alpha)
+        activeTool = brush.tool
+        sf_engine_set_brush_ex(
+            engine,
+            brush.tool.rawValue,
+            brush.nibStyle.rawValue,
+            brush.pencilGrade,
+            brush.eraserMode,
+            brush.colorARGB,
+            brush.width,
+            brush.alpha,
+            brush.dashed,
+            brush.filled,
+            brush.doubleArrow
+        )
+        wakeDisplayLink()
     }
 
-    public func applyPaper(style: SFPaperStyle, theme: SFPaperTheme, opacity: UInt8 = 100) {
+    public func applyPaper(style: SFPaperStyle, theme: SFPaperTheme, opacity: UInt8 = 100, densityScale: Float = 1.0) {
         currentTheme = theme
+        compositor.paperStyle = style
+        compositor.paperOpacity = Float(min(opacity, 100)) / 100.0
+        compositor.paperDensityScale = densityScale
         sf_engine_set_paper(engine, style.rawValue, theme.rawValue, opacity)
         wakeDisplayLink()
+    }
+
+    public func applyCanvasMode(_ modeRaw: UInt8) {
+        compositor.canvasMode = UInt32(modeRaw)
+        sf_engine_set_canvas_mode(engine, modeRaw)
+        wakeDisplayLink()
+    }
+
+    public func querySelectionScreenRect() -> CGRect? {
+        var b: [Float] = [0, 0, 0, 0]
+        let count = sf_engine_selection_bounds(engine, &b)
+        guard count > 0 else { return nil }
+        let p0 = physics.worldToScreen(CGPoint(x: CGFloat(b[0]), y: CGFloat(b[1])))
+        let p1 = physics.worldToScreen(CGPoint(x: CGFloat(b[2]), y: CGFloat(b[3])))
+        return CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))
+    }
+
+    public func captureSnapshotImage() -> UIImage? {
+        let renderer = UIGraphicsImageRenderer(bounds: bounds)
+        return renderer.image { ctx in
+            drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
     }
 
     public func handleMemoryWarning() {
@@ -212,10 +259,16 @@ public final class CanvasMetalView: UIView {
 
         let inertiaActive = physics.step(dt: dt)
         guard needsRedraw || inertiaActive || activePencilTouch != nil else {
-            // Step down cleanly when idle to save iPad battery.
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            // Keep 60..120Hz while awake, then pause cleanly after 0.6s idle (zero ramp-up stutter).
+            if idleSinceTime == 0 {
+                idleSinceTime = now
+            } else if now - idleSinceTime >= 0.6 {
+                link.isPaused = true
+                idleSinceTime = 0
+            }
             return
         }
+        idleSinceTime = 0
 
         let contentScale = metalLayer.contentsScale
         let keepAwake = compositor.renderFrame(
@@ -241,8 +294,15 @@ public final class CanvasMetalView: UIView {
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // Prioritize Apple Pencil; reject palm touches when Pencil is active.
-        let target = touches.first(where: { $0.type == .pencil }) ?? (activePencilTouch == nil ? touches.first : nil)
+        let target = touches.first(where: { $0.type == .pencil }) ?? (activePencilTouch == nil && !pencilOnlyMode ? touches.first : nil)
         guard let touch = target, touch.type == .pencil || touches.count == 1 else { return }
+        if activeTool == .text {
+            onTextTapRequested?(physics.screenToWorld(touch.preciseLocation(in: self)))
+            return
+        }
+        if activeTool == .hand {
+            return
+        }
         if touch.type == .pencil {
             activePencilTouch = touch
         }
@@ -273,6 +333,12 @@ public final class CanvasMetalView: UIView {
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
         if touch === activePencilTouch { activePencilTouch = nil }
         wakeDisplayLink()
+        if activeTool == .lasso {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                guard let self = self else { return }
+                self.onSelectionChanged?(self.querySelectionScreenRect())
+            }
+        }
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

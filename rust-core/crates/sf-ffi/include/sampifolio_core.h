@@ -188,10 +188,23 @@ uint64_t sf_input_dropped_count(const SFEngine *engine);
 
 void sf_engine_set_brush(SFEngine *engine, uint8_t tool, uint8_t nib_style,
                          uint32_t color_argb, float width, float alpha);
+void sf_engine_set_brush_ex(SFEngine *engine, uint8_t tool, uint8_t nib_style,
+                            uint8_t pencil_grade, uint8_t eraser_mode,
+                            uint32_t color_argb, float width, float alpha,
+                            bool dashed, bool filled, bool double_arrow);
 void sf_engine_set_paper(SFEngine *engine, uint8_t paper_style,
                          uint8_t paper_theme, uint8_t opacity);
+void sf_engine_set_canvas_mode(SFEngine *engine, uint8_t canvas_mode);
 int32_t sf_engine_add_page(SFEngine *engine, const char *page_id_utf8,
                            uint8_t paper_style, uint8_t opacity);
+uint32_t sf_engine_page_count(const SFEngine *engine);
+bool sf_engine_delete_page(SFEngine *engine, uint32_t page_index);
+bool sf_engine_page_paper_info(const SFEngine *engine, uint32_t page_index,
+                               uint8_t *out_style, uint8_t *out_opacity);
+uint32_t sf_engine_selection_bounds(const SFEngine *engine, float out_bounds[4]);
+uint32_t sf_engine_translate_selection(SFEngine *engine, float dx, float dy);
+uint32_t sf_engine_delete_selection(SFEngine *engine);
+void sf_engine_clear_selection(SFEngine *engine);
 bool sf_engine_undo(SFEngine *engine);
 bool sf_engine_redo(SFEngine *engine);
 uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);

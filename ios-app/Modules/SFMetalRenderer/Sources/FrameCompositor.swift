@@ -21,6 +21,10 @@ public final class FrameCompositor {
     private var visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: 512)
     public var formulas: [SFFormulaItem] = []
     public var hasPDF = false
+    public var paperStyle: SFPaperStyle = .grid
+    public var paperDensityScale: Float = 1.0
+    public var paperOpacity: Float = 1.0
+    public var canvasMode: UInt32 = 0 // 0 = A4_PAGED, 1 = INFINITE
 
     public init?(context: MetalContext, tileCapacity: Int = 256) {
         guard let buffers = UnifiedBufferPool(device: context.device) else {
@@ -69,7 +73,7 @@ public final class FrameCompositor {
         let output = sf_engine_step_frame(engine, req)
 
         if output.has_pending_bake != 0 {
-            bakeScheduler.scheduleIfIdle(engine: engine, onTileReady: onAsyncTileReady)
+            bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx, onTileReady: onAsyncTileReady)
         }
 
         guard let drawable = layer.nextDrawable(),
@@ -98,6 +102,10 @@ public final class FrameCompositor {
             desk_color: sf_float4_t(x: desk.0, y: desk.1, z: desk.2, w: desk.3),
             page_color: sf_float4_t(x: page.0, y: page.1, z: page.2, w: page.3),
             rule_color: sf_float4_t(x: rule.0, y: rule.1, z: rule.2, w: rule.3),
+            paper_style: UInt32(paperStyle.rawValue),
+            paper_density_scale: paperDensityScale,
+            paper_opacity: paperOpacity,
+            canvas_mode: canvasMode,
             _pad: sf_float2_t(x: 0.0, y: 0.0)
         )
 

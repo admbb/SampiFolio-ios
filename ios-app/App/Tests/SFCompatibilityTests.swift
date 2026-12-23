@@ -13,7 +13,7 @@ final class SFCompatibilityTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<SFGpuTileDescriptor>.size, 32)
         XCTAssertEqual(MemoryLayout<SFGpuDrawQuad>.size, 64)
         XCTAssertEqual(MemoryLayout<SFGpuComputeConfig>.size, 64)
-        XCTAssertEqual(MemoryLayout<SFGpuCameraUniform>.size, 96)
+        XCTAssertEqual(MemoryLayout<SFGpuCameraUniform>.size, 112)
         XCTAssertEqual(sf_tile_size_px(), 512)
     }
 

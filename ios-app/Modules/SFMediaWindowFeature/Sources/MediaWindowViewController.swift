@@ -1,13 +1,17 @@
 import UIKit
 import WebKit
 
-/// Pure UIKit floating web window shell for offline GeoGebra / Slidev courseware / Reference.
+/// Full-screen or sheet host for Offline GeoGebra / Slidev courseware / Reference URLs.
 public final class MediaWindowViewController: UIViewController {
-    private let webView = WKWebView(frame: .zero)
     private let initialURL: URL?
+    private let initialCommands: String?
+    public var onSnapshotExported: ((UIImage) -> Void)?
+    private var geoView: GeoGebraWindowView?
+    private var webView: WKWebView?
 
-    public init(initialURL: URL? = nil) {
+    public init(initialURL: URL? = nil, initialCommands: String? = nil) {
         self.initialURL = initialURL
+        self.initialCommands = initialCommands
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -16,22 +20,40 @@ public final class MediaWindowViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "GeoGebra / 课件窗口"
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
-        ])
+        view.backgroundColor = .systemBackground
         if let url = initialURL {
-            webView.load(URLRequest(url: url))
+            title = "课件 / 网页窗口"
+            let wv = WKWebView(frame: .zero)
+            wv.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(wv)
+            NSLayoutConstraint.activate([
+                wv.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                wv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                wv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                wv.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+            wv.load(URLRequest(url: url))
+            self.webView = wv
         } else {
-            webView.loadHTMLString(
-                "<html><body style='font-family:-apple-system;padding:24px;'><h3>SampiFolio 离线媒体窗</h3><p>同步 GeoGebra 与 Slidev 离线资源后可在此交互演示。</p></body></html>",
-                baseURL: nil
-            )
+            title = "GeoGebra（100% 离线）"
+            let gv = GeoGebraWindowView(frame: .zero)
+            gv.translatesAutoresizingMaskIntoConstraints = false
+            gv.onSnapshotExported = { [weak self] img in
+                self?.onSnapshotExported?(img)
+            }
+            view.addSubview(gv)
+            NSLayoutConstraint.activate([
+                gv.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                gv.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                gv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                gv.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+            if let cmds = initialCommands, !cmds.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    gv.evalCommands(cmds)
+                }
+            }
+            self.geoView = gv
         }
     }
 }

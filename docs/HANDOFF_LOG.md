@@ -38,6 +38,21 @@
 - **P3**：`SparseTilePool` 改为分层池——热区 64 槽固定在 `MTLHeap`，溢出槽位用独立 `MTLTexture` 以便内存告警时真正归还 OS 物理内存（避免对仍活跃的 `MTLHeap` 调 `setPurgeableState(.empty)` 破坏热瓦片）。
 - **P4 / P5**：`FormulaAtlasBridge` 增加字节预算 + 项数双重 LRU（`128` 项 / `64 MiB`）与锁内 `inFlightKeys` 异步升档去重，缩放过渡期继续渲染旧低分纹理（零闪烁、不堵 120Hz 主线程）。
 
+## 2026-12-23 — App 图标 / 离线 GeoGebra / 真机流畅度重构 / Android 全功能对齐
+- **随包资产**：
+  1. 依据 Android `ic_launcher_*.xml` 高质量渲染生成 1024×1024 不透明 `AppIcon-1024.png` 并写入 `Contents.json`（修复 GDI+ 渐变回卷边角）。
+  2. 随包内置 100% 离线 GeoGebra（26.27 MB / 122 文件，`geogebra_host.html` + `runtime/`）及 `excalidraw_libs/math.excalidrawlib`，同步更新 `project.yml`（`type: folder`）与 `build-ipa.yml` 校验门槛。
+- **真机卡顿根治**：
+  1. `GpuCameraUniform` / `SFGpuCameraUniform` 从 96 扩至 **112 字节**，`Compositor.metal` (`paper_backdrop_fs`) 实现全部 **11 种底纸 + 无限画布**的 `fwidth` 解析抗锯齿（0ms 切换，空白区零瓦片分配与烘焙）。
+  2. `sf-scene/src/encoder.rs` 移除静态瓦片内底纸线段；`sf_engine_step_frame` 改为真稀疏瓦片（仅 ≥1 条存活笔画才分配/烘焙），A4 模式裁剪至页边界。
+  3. 增加 `pending_bake_stroke_ids` 与 `write_multi_stroke_ribbon`（退化三角形连接），抬笔后在瓦片就绪前保留 Layer A 显示（零闪烁）。
+  4. `UnifiedBufferPool` + `ComputeBakeScheduler` 支持 `maxBatchTiles = 4` 环缓冲批量 Compute 烘焙。
+  5. `CanvasMetalView` 启用 `presentsWithTransaction = false` / `allowsNextDrawableTimeout = false`，保持 `60..120Hz` 并在空闲 `0.6s` 后直接暂停 `CADisplayLink`（消除 15–30Hz 升频抖动）；`CanvasGestureRouter` 约束 `pinch` 仅响应 `.direct` 且关闭 `cancelsTouchesInView` / `delaysTouchesBegan`；1-Euro 滤波调优至 `(4.5, 0.08, 1.0)`；`zoomLabel` 仅在整数百分比变化时刷新。
+- **15 工具完整内核 + 全模块 Android 对齐**：
+  - `sf-ink` 新增 `geometry.rs`（6 几何图形 + 双箭头）、`eraser.rs`（整笔擦 + 像素分割擦）、`lasso.rs`（自由套索选区/平移/删除）、激光笔 1.2s 衰减轨迹；`sf-ffi` / `sampifolio_core.h` 同步新增 9 个导出函数，Rust 单元测试升至 **35/35 全通过**。
+  - 纯 UIKit（零 SwiftUI）补齐全部业务模块：`MovableToolDockView`（15 工具 + 笔尖/硬度/橡皮/几何/笔宽菜单）、`CanvasOverlayLayerView`（文本/图像/函数图卡/遮挡胶带/套索操作条）、`ScratchpadDrawerView` / `ClassroomTimerPillView` / `SpotlightOverlayView`、`OfflineGeoGebraSchemeHandler` + `FloatingWindowContainerView` + `GeoGebraWindowView`（桥接 Android `SampiFolioGeoBridge`）、`FormulaEditorViewController`、`CalculatorPanelViewController` + `GraphViewportView`、`NotebookLibraryStore` + `NotebookShelfViewController` + `PageManagerSheetViewController` + `ProblemBankViewController` + `WebDavSettingsViewController`、`CollabRoomViewController`、`OCRResultViewController`、`AITutorViewController`。
+
+
 
 
 

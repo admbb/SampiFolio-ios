@@ -3,7 +3,10 @@
 //! Layer A live ribbon builder, smart-shape recognizer, spatial index, and CRDT undo.
 
 pub mod curve_fit;
+pub mod eraser;
 pub mod filter;
+pub mod geometry;
+pub mod lasso;
 pub mod live_ribbon;
 pub mod nib;
 pub mod ring_buffer;

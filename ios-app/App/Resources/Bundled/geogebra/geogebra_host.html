@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>SampiFolio Offline GeoGebra Stage</title>
+  <style>
+    :root {
+      --page-background: #ffffff;
+      --status-background: #f5f6f8;
+      --status-text: #172033;
+      --spinner-track: #dfe7ff;
+      --spinner-active: #3157d5;
+      --badge-text: #146c43;
+      --badge-background: #e6f4ed;
+    }
+    :root.dark {
+      --page-background: #131314;
+      --status-background: #1b1b1d;
+      --status-text: #e3e3e3;
+      --spinner-track: #243f83;
+      --spinner-active: #a8c7fa;
+      --badge-text: #8ed9ac;
+      --badge-background: #193729;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--page-background);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Noto Sans SC", sans-serif;
+    }
+    #stage {
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+    #status {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: var(--status-background);
+      color: var(--status-text);
+      font-size: 14px;
+      font-weight: 500;
+      gap: 12px;
+      z-index: 10;
+      padding: 24px;
+      text-align: center;
+    }
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border: 2.5px solid var(--spinner-track);
+      border-top-color: var(--spinner-active);
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    .badge {
+      font-size: 11px;
+      color: var(--badge-text);
+      background: var(--badge-background);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="status">
+    <div class="spinner"></div>
+    <div id="statusText">正在启动内置离线 GeoGebra 引擎…</div>
+    <div class="badge">100% 本地离线 · 支持 2D / 3D / 经典全功能</div>
+  </div>
+  <div id="stage"></div>
+
+  <!-- 100% Local Offline GeoGebra Bundle served via WebViewAssetLoader -->
+  <script src="./runtime/deployggb.js" onerror="onLoadError()"></script>
+  <script>
+    let api = null;
+    let currentMode = "graphing";
+    let pendingActions = [];
+
+    const BUILTIN_TEMPLATES = {
+      parabola: ["a=Slider(-4,4,0.1)", "SetValue(a,1)", "f(x)=a*x^2"],
+      trig: ["A=Slider(0.5,4,0.1)", "w=Slider(0.5,4,0.1)", "SetValue(A,2)", "SetValue(w,1)", "f(x)=A*sin(w*x)"],
+      tangent: ["f(x)=x^2", "a=Slider(-3,3,0.1)", "SetValue(a,1)", "P=(a,f(a))", "Tangent(P,f)"],
+      area: ["b=Slider(0.1,4,0.1)", "SetValue(b,2)", "f(x)=x^2", "Integral(f,0,b)"],
+      circle: ["O=(0,0)", "c=Circle(O,1)", "P=Point(c)", "Segment(O,P)"],
+      triangle: ["A=(-3,-1)", "B=(3,-1)", "C=(1,3)", "Polygon(A,B,C)"],
+      ellipse: ["F_1=(-3,0)", "F_2=(3,0)", "c=Ellipse(F_1,F_2,5)", "P=Point(c)"],
+      solid: ["A=(0,0,0)", "B=(2,0,0)", "Cube(A,B)"],
+      cone: ["Cone((0,0,0),(0,0,3),2)"]
+    };
+
+    function notify(type, payload) {
+      if (window.SampiFolioGeoBridge && window.SampiFolioGeoBridge.onEvent) {
+        window.SampiFolioGeoBridge.onEvent(type, payload || "");
+      }
+    }
+
+    function onLoadError() {
+      const el = document.getElementById("statusText");
+      if (el) el.textContent = "本地 GeoGebra 运行时未找到，可在窗口底部「更多」中选择「原生几何」。";
+      notify("error", "本地离线 GeoGebra 脚本加载失败");
+    }
+
+    let generation = 0;
+    let loadingFile = false;
+    function mountGeoGebra(mode, initialBase64, loaded) {
+      loadingFile = false;
+      const epoch = ++generation;
+      currentMode = mode || "graphing";
+      api = null;
+      const st = document.getElementById("status");
+      const stTxt = document.getElementById("statusText");
+      if (st) st.style.display = "flex";
+      if (stTxt) stTxt.textContent = "正在启动离线 GeoGebra（" + currentMode + "）…";
+
+      if (typeof window.GGBApplet === "undefined") {
+        onLoadError();
+        return;
+      }
+      const stage = document.getElementById("stage");
+      stage.innerHTML = "";
+      const params = {
+        id: "sampiFolioGgb",
+        appName: currentMode,
+        language: "zh-CN",
+        country: "CN",
+        width: Math.max(320, window.innerWidth),
+        height: Math.max(320, window.innerHeight),
+        showToolBar: true,
+        showAlgebraInput: true,
+        showMenuBar: false,
+        showResetIcon: true,
+        enableShiftDragZoom: true,
+        enableRightClick: true,
+        enableLabelDrags: true,
+        enableUndoRedo: true,
+        allowStyleBar: true,
+        useBrowserForJS: false,
+        appletOnLoad: function (instance) {
+          if (epoch !== generation) return;
+          api = instance;
+          if (st) st.style.display = "none";
+          notify("ready", currentMode);
+          if (loaded) loaded();
+          flushPending();
+        }
+      };
+      if (initialBase64) params.ggbBase64 = initialBase64;
+      const applet = new GGBApplet(params, true);
+      // Point explicitly to local offline web3d codebase inside APK assets
+      applet.setHTML5Codebase("./runtime/web3d/");
+      applet.inject("stage");
+    }
+
+    function flushPending() {
+      if (!api) return;
+      const list = pendingActions.slice();
+      pendingActions = [];
+      for (const fn of list) {
+        try { fn(); } catch (e) { notify("error", String(e.message || e)); }
+      }
+    }
+
+    function runWhenReady(fn) {
+      if (api) {
+        try { fn(); } catch (e) { notify("error", String(e.message || e)); }
+      } else {
+        pendingActions.push(fn);
+      }
+    }
+
+    function exportCardPng(targetApi) {
+      try {
+        const hi = targetApi.getPNGBase64(2.5, false, 300);
+        if (hi && hi.length > 0) return hi;
+      } catch (_) {}
+      return targetApi.getPNGBase64(1.5, false, 200);
+    }
+
+    window.SampiFolioGeo = {
+      loadGgbWithMode: function (mode, b64, previewToken) {
+        pendingActions.length = 0;
+        function loaded() {
+          if (previewToken) {
+            try { notify("card_preview_" + previewToken, exportCardPng(api)); }
+            catch (e) { notify("error", String(e)); }
+          }
+        }
+        if (mode === currentMode && api && !loadingFile) {
+          const epoch = ++generation;
+          loadingFile = true;
+          try {
+            api.setBase64(b64, function () {
+              if (epoch !== generation) return;
+              loadingFile = false;
+              notify("ready", currentMode);
+              loaded();
+            });
+          } catch (e) {
+            api = null;
+            notify("error", String(e));
+          }
+        } else {
+          mountGeoGebra(mode, b64, loaded);
+        }
+      },
+      exportGgbAndPreview: function (tag) {
+        if (!api || loadingFile) { notify("error", "GeoGebra 尚未加载完成"); return; }
+        const source = api;
+        const epoch = generation;
+        const mode = currentMode;
+        try {
+          source.getBase64(function (b64) {
+            try {
+              if (source !== api || epoch !== generation) return;
+              const png = exportCardPng(source);
+              notify(tag, JSON.stringify({ mode: mode, b64: b64 || "", png: png || "" }));
+            } catch (e) { notify("error", "导出预览失败：" + (e.message || e)); }
+          });
+        } catch (e) { notify("error", "导出 .ggb 失败：" + (e.message || e)); }
+      },
+      setMode: function (mode) {
+        mountGeoGebra(mode, null);
+      },
+      evalCommands: function (cmdText) {
+        runWhenReady(function () {
+          const lines = String(cmdText || "").split("\n").map(s => s.trim()).filter(Boolean);
+          for (const line of lines) {
+            if (line.startsWith("SetValue(")) {
+              const m = line.match(/^SetValue\(([^,]+),([^)]+)\)$/);
+              if (m) { api.setValue(m[1].trim(), Number(m[2].trim())); continue; }
+            }
+            api.evalCommand(line);
+          }
+          notify("toast", "已执行 GeoGebra 指令");
+        });
+      },
+      loadBuiltinTemplate: function (key, targetMode) {
+        const cmds = BUILTIN_TEMPLATES[key];
+        if (!cmds) return;
+        const doApply = function () {
+          api.reset();
+          for (const c of cmds) {
+            if (c.startsWith("SetValue(")) {
+              const m = c.match(/^SetValue\(([^,]+),([^)]+)\)$/);
+              if (m) { api.setValue(m[1].trim(), Number(m[2].trim())); continue; }
+            }
+            api.evalCommand(c);
+          }
+          notify("toast", "已加载模板：" + key);
+        };
+        if (targetMode && targetMode !== currentMode) {
+          pendingActions.push(doApply);
+          mountGeoGebra(targetMode, null);
+        } else {
+          runWhenReady(doApply);
+        }
+      },
+      loadGgbBase64: function (b64) {
+        runWhenReady(function () {
+          api.setBase64(b64);
+          notify("toast", "已加载 .ggb 构造文件");
+        });
+      },
+      exportPngToCanvas: function () {
+        if (!api) { notify("error", "GeoGebra 尚未加载完成"); return; }
+        try {
+          if (typeof api.getPNGBase64 === "function") {
+            const b64 = api.getPNGBase64(2.0, false, 300);
+            if (b64 && b64.length > 50) {
+              notify("png", b64);
+            } else {
+              notify("error", "未获取到有效图像，请先在画布中构造图形");
+            }
+          }
+        } catch (e) {
+          notify("error", "导出图片失败：" + (e.message || e));
+        }
+      },
+      exportGgbBase64: function (tag) {
+        if (!api) { notify("error", "GeoGebra 尚未加载完成"); return; }
+        try {
+          api.getBase64(function (b64) {
+            notify(tag || "ggb_export", b64 || "");
+          });
+        } catch (e) {
+          notify("error", "导出 .ggb 失败：" + (e.message || e));
+        }
+      },
+      resetBoard: function () {
+        runWhenReady(function () { api.reset(); });
+      }
+    };
+
+    window.addEventListener("resize", function () {
+      if (api && typeof api.setSize === "function") {
+        api.setSize(Math.max(320, window.innerWidth), Math.max(320, window.innerHeight));
+      }
+    });
+
+    window.addEventListener("load", function () {
+      mountGeoGebra("graphing", null);
+    });
+  </script>
+</body>
+</html>

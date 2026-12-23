@@ -3,13 +3,222 @@
 //! Writes `LiveStrokeVertex` records directly into a caller-provided unified-memory
 //! `MTLBuffer` slice (`storageModeShared`) with zero intermediate copy or allocation.
 
-use sf_protocol::model::{argb_to_rgba_f32, ToolType};
+use sf_protocol::model::{argb_to_rgba_f32, InkStroke, StrokePoint, ToolType};
 use sf_scene::gpu_types::{
     LiveStrokeVertex, STYLE_FLAG_HIGHLIGHTER, STYLE_FLAG_PENCIL_GRAIN, STYLE_FLAG_ROUND_CAP,
 };
 
 use crate::curve_fit::ActiveStrokeBuffer;
 use crate::nib::{compute_half_width, BrushParams};
+
+/// Appends a degenerate connector pair so multiple disconnected ribbons can share one
+/// `triangleStrip` draw call in Layer A without visual bridging.
+#[inline]
+unsafe fn append_degenerate_break(
+    dst: *mut LiveStrokeVertex,
+    written: &mut usize,
+    cap: usize,
+    next_pos: [f32; 2],
+) {
+    if *written == 0 || *written + 2 > cap {
+        return;
+    }
+    let last = *dst.add(*written - 1);
+    *dst.add(*written) = LiveStrokeVertex {
+        color: [0.0; 4],
+        ..last
+    };
+    *written += 1;
+    *dst.add(*written) = LiveStrokeVertex {
+        pos: next_pos,
+        color: [0.0; 4],
+        ..last
+    };
+    *written += 1;
+}
+
+/// Style descriptor for a polyline ribbon written into the Layer A shared vertex buffer.
+#[derive(Clone, Copy, Debug)]
+pub struct PolylineRibbon<'a> {
+    pub points: &'a [StrokePoint],
+    pub color: [f32; 4],
+    pub width: f32,
+    pub hardness: f32,
+    pub flags: u32,
+}
+
+/// Appends a polyline ribbon (pending-bake stroke, geometry preview, lasso, or laser trail)
+/// directly into the shared Layer A vertex buffer.
+///
+/// # Safety
+/// Caller must ensure `dst` is valid for `cap` contiguous `LiveStrokeVertex`.
+pub unsafe fn append_polyline_ribbon(
+    ribbon: PolylineRibbon<'_>,
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+    written: &mut usize,
+) {
+    let points = ribbon.points;
+    let color = ribbon.color;
+    let base_width = ribbon.width;
+    let hardness = ribbon.hardness;
+    let flags = ribbon.flags;
+    if dst.is_null() || points.is_empty() || *written + 4 > cap {
+        return;
+    }
+    if *written > 0 {
+        append_degenerate_break(dst, written, cap, [points[0].x, points[0].y]);
+    }
+    if points.len() == 1 {
+        let p = points[0];
+        let r = (base_width * 0.5 * (0.4 + 0.9 * p.pressure.clamp(0.05, 1.0))).max(0.5) + 1.0;
+        let corners = [
+            ([p.x - r, p.y - r], [0.0, -1.0], -1.0),
+            ([p.x - r, p.y + r], [0.0, 1.0], 1.0),
+            ([p.x + r, p.y - r], [1.0, -1.0], -1.0),
+            ([p.x + r, p.y + r], [1.0, 1.0], 1.0),
+        ];
+        for (pos, uv, edge) in corners {
+            if *written >= cap {
+                break;
+            }
+            *dst.add(*written) = LiveStrokeVertex {
+                pos,
+                uv,
+                color,
+                half_width: r,
+                edge_dist: edge,
+                hardness,
+                flags,
+            };
+            *written += 1;
+        }
+        return;
+    }
+
+    let mut arc_len = 0.0_f32;
+    for i in 0..points.len() {
+        if *written + 2 > cap {
+            break;
+        }
+        let curr = points[i];
+        let prev = if i > 0 { points[i - 1] } else { curr };
+        let next = if i + 1 < points.len() {
+            points[i + 1]
+        } else {
+            curr
+        };
+        let mut tx = next.x - prev.x;
+        let mut ty = next.y - prev.y;
+        let tlen = tx.hypot(ty);
+        if tlen > 1e-4 {
+            tx /= tlen;
+            ty /= tlen;
+        } else {
+            tx = 1.0;
+            ty = 0.0;
+        }
+        if i > 0 {
+            arc_len += (curr.x - prev.x).hypot(curr.y - prev.y);
+        }
+        let nx = -ty;
+        let ny = tx;
+        let hw = (base_width * 0.5 * (0.35 + 1.05 * curr.pressure.clamp(0.05, 1.0))).max(0.35);
+        let outer = hw + 1.0;
+
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [curr.x + nx * outer, curr.y + ny * outer],
+            uv: [arc_len, -1.0],
+            color,
+            half_width: hw,
+            edge_dist: -outer / hw.max(0.25),
+            hardness,
+            flags,
+        };
+        *written += 1;
+
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [curr.x - nx * outer, curr.y - ny * outer],
+            uv: [arc_len, 1.0],
+            color,
+            half_width: hw,
+            edge_dist: outer / hw.max(0.25),
+            hardness,
+            flags,
+        };
+        *written += 1;
+    }
+}
+
+/// Renders pending-bake committed strokes, optional active stroke, and optional ephemeral
+/// preview/lasso/laser ribbons into one Layer A triangle strip (zero pen-up blink).
+///
+/// # Safety
+/// Caller must ensure `dst` is either null or valid for `cap` contiguous `LiveStrokeVertex`.
+pub unsafe fn write_multi_stroke_ribbon(
+    pending_strokes: &[&InkStroke],
+    active: Option<(&ActiveStrokeBuffer, BrushParams)>,
+    extra_ribbons: &[PolylineRibbon<'_>],
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+) -> usize {
+    if dst.is_null() || cap < 4 {
+        return 0;
+    }
+    let mut written = 0usize;
+    for st in pending_strokes {
+        if st.is_deleted || st.points.is_empty() {
+            continue;
+        }
+        let mut color = argb_to_rgba_f32(st.color_argb);
+        color[3] *= (st.alpha as f32) / 255.0;
+        let mut flags = STYLE_FLAG_ROUND_CAP;
+        let hardness = match st.tool {
+            ToolType::Pencil => {
+                flags |= STYLE_FLAG_PENCIL_GRAIN;
+                0.55
+            }
+            ToolType::Highlighter => {
+                flags |= STYLE_FLAG_HIGHLIGHTER;
+                0.92
+            }
+            _ => 1.0,
+        };
+        append_polyline_ribbon(
+            PolylineRibbon {
+                points: &st.points,
+                color,
+                width: st.width,
+                hardness,
+                flags,
+            },
+            dst,
+            cap,
+            &mut written,
+        );
+    }
+
+    for ribbon in extra_ribbons {
+        append_polyline_ribbon(*ribbon, dst, cap, &mut written);
+    }
+
+    if let Some((buf, brush)) = active {
+        if buf.total_render_points() > 0 && written + 6 < cap {
+            if written > 0 {
+                let first = buf
+                    .real_points
+                    .first()
+                    .or_else(|| buf.predicted_points.first());
+                if let Some(p) = first {
+                    append_degenerate_break(dst, &mut written, cap, [p.x, p.y]);
+                }
+            }
+            let remaining = cap - written;
+            written += write_live_stroke_ribbon(buf, brush, dst.add(written), remaining);
+        }
+    }
+    written
+}
 
 /// Builds a variable-width anti-aliased triangle strip directly into `dst`.
 /// Returns the number of vertices written (ready for `drawPrimitives(type: .triangleStrip, ...)`).

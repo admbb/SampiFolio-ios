@@ -52,6 +52,9 @@ jobs:
           FONT_COUNT=$(find "$APP" -name "KaTeX_*.ttf" | wc -l | tr -d ' ')
           echo "Bundled KaTeX fonts: $FONT_COUNT"
           test "$FONT_COUNT" -ge 20
+          test -f "$APP/geogebra/geogebra_host.html"
+          test -f "$APP/geogebra/runtime/deployggb.js"
+          test -f "$APP/excalidraw_libs/math.excalidrawlib"
           rm -rf build/Payload && mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           (cd build && zip -qry ../dist/SampiFolio-iPad-unsigned.ipa Payload)

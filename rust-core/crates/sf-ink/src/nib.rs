@@ -1,15 +1,19 @@
 //! Nib width / opacity / calligraphy-tilt response kernel for Apple Pencil 2.
 
-use sf_protocol::model::{PenNibStyle, PencilGrade, ToolType};
+use sf_protocol::model::{EraserMode, PenNibStyle, PencilGrade, ToolType};
 
 #[derive(Clone, Copy, Debug)]
 pub struct BrushParams {
     pub tool: ToolType,
     pub nib_style: PenNibStyle,
     pub pencil_grade: PencilGrade,
+    pub eraser_mode: EraserMode,
     pub color_argb: u32,
     pub base_width: f32,
     pub alpha: f32,
+    pub dashed: bool,
+    pub filled: bool,
+    pub double_arrow: bool,
 }
 
 impl Default for BrushParams {
@@ -18,9 +22,13 @@ impl Default for BrushParams {
             tool: ToolType::Pen,
             nib_style: PenNibStyle::Fountain,
             pencil_grade: PencilGrade::Hb,
+            eraser_mode: EraserMode::Stroke,
             color_argb: 0xFF0F172A,
             base_width: 3.2,
             alpha: 1.0,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
         }
     }
 }

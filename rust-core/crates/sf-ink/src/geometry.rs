@@ -1,0 +1,148 @@
+//! Analytical polyline synthesis for all geometry tools (`LINE`, `ARROW`, `RECT`, `OVAL`,
+//! `TRIANGLE`, `AXES`) with optional dashed / double-arrow styling.
+
+use sf_protocol::model::{StrokePoint, ToolType};
+
+fn append_segment(out: &mut Vec<StrokePoint>, x0: f32, y0: f32, x1: f32, y1: f32, step: f32) {
+    let dist = (x1 - x0).hypot(y1 - y0);
+    let n = ((dist / step.max(2.0)).ceil() as usize).clamp(1, 128);
+    if out.is_empty() {
+        out.push(StrokePoint::new(x0, y0, 0.72, 1.0));
+    }
+    for i in 1..=n {
+        let t = (i as f32) / (n as f32);
+        out.push(StrokePoint::new(
+            x0 + (x1 - x0) * t,
+            y0 + (y1 - y0) * t,
+            0.72,
+            1.0,
+        ));
+    }
+}
+
+fn append_arrow_head(out: &mut Vec<StrokePoint>, tip_x: f32, tip_y: f32, from_x: f32, from_y: f32) {
+    let dx = tip_x - from_x;
+    let dy = tip_y - from_y;
+    let len = dx.hypot(dy);
+    if len < 2.0 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let head = (len * 0.22).clamp(12.0, 26.0);
+    let wing = head * 0.45;
+    let bx = tip_x - ux * head;
+    let by = tip_y - uy * head;
+    let nx = -uy;
+    let ny = ux;
+    let p1x = bx + nx * wing;
+    let p1y = by + ny * wing;
+    let p2x = bx - nx * wing;
+    let p2y = by - ny * wing;
+    out.push(StrokePoint::new(p1x, p1y, 0.72, 1.0));
+    out.push(StrokePoint::new(tip_x, tip_y, 0.72, 1.0));
+    out.push(StrokePoint::new(p2x, p2y, 0.72, 1.0));
+    out.push(StrokePoint::new(tip_x, tip_y, 0.72, 1.0));
+}
+
+/// Synthesizes a clean polyline for the given geometry tool from drag start `(x0, y0)` to `(x1, y1)`.
+pub fn synthesize_geometry(
+    tool: ToolType,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    double_arrow: bool,
+) -> Vec<StrokePoint> {
+    let mut out = Vec::with_capacity(96);
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return out;
+    }
+    match tool {
+        ToolType::Line => {
+            append_segment(&mut out, x0, y0, x1, y1, 18.0);
+        }
+        ToolType::Arrow => {
+            append_segment(&mut out, x0, y0, x1, y1, 18.0);
+            append_arrow_head(&mut out, x1, y1, x0, y0);
+            if double_arrow {
+                append_segment(&mut out, x1, y1, x0, y0, 32.0);
+                append_arrow_head(&mut out, x0, y0, x1, y1);
+            }
+        }
+        ToolType::Rect => {
+            let min_x = x0.min(x1);
+            let max_x = x0.max(x1);
+            let min_y = y0.min(y1);
+            let max_y = y0.max(y1);
+            append_segment(&mut out, min_x, min_y, max_x, min_y, 24.0);
+            append_segment(&mut out, max_x, min_y, max_x, max_y, 24.0);
+            append_segment(&mut out, max_x, max_y, min_x, max_y, 24.0);
+            append_segment(&mut out, min_x, max_y, min_x, min_y, 24.0);
+        }
+        ToolType::Oval => {
+            let cx = (x0 + x1) * 0.5;
+            let cy = (y0 + y1) * 0.5;
+            let rx = (x1 - x0).abs() * 0.5;
+            let ry = (y1 - y0).abs() * 0.5;
+            let segs = 48usize;
+            for i in 0..=segs {
+                let a = (i as f32) * core::f32::consts::TAU / (segs as f32);
+                out.push(StrokePoint::new(
+                    cx + rx * a.cos(),
+                    cy + ry * a.sin(),
+                    0.72,
+                    1.0,
+                ));
+            }
+        }
+        ToolType::Triangle => {
+            let min_x = x0.min(x1);
+            let max_x = x0.max(x1);
+            let min_y = y0.min(y1);
+            let max_y = y0.max(y1);
+            let top_x = (min_x + max_x) * 0.5;
+            append_segment(&mut out, top_x, min_y, max_x, max_y, 24.0);
+            append_segment(&mut out, max_x, max_y, min_x, max_y, 24.0);
+            append_segment(&mut out, min_x, max_y, top_x, min_y, 24.0);
+        }
+        ToolType::Axes => {
+            let min_x = x0.min(x1);
+            let max_x = x0.max(x1);
+            let min_y = y0.min(y1);
+            let max_y = y0.max(y1);
+            let ox = (min_x + max_x) * 0.5;
+            let oy = (min_y + max_y) * 0.5;
+            // X-axis + arrowhead
+            append_segment(&mut out, min_x, oy, max_x, oy, 24.0);
+            append_arrow_head(&mut out, max_x, oy, min_x, oy);
+            // Return to origin then Y-axis upwards + arrowhead
+            out.push(StrokePoint::new(ox, oy, 0.72, 1.0));
+            append_segment(&mut out, ox, max_y, ox, min_y, 24.0);
+            append_arrow_head(&mut out, ox, min_y, ox, max_y);
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthesizes_all_six_geometry_tools() {
+        for tool in [
+            ToolType::Line,
+            ToolType::Arrow,
+            ToolType::Rect,
+            ToolType::Oval,
+            ToolType::Triangle,
+            ToolType::Axes,
+        ] {
+            let pts = synthesize_geometry(tool, 10.0, 20.0, 110.0, 120.0, true);
+            assert!(pts.len() >= 2, "tool {tool:?} should synthesize points");
+            assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        }
+    }
+}

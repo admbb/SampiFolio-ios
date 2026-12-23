@@ -122,6 +122,7 @@ targets:
     dependencies:
       - target: SFModel
       - target: SFStorage
+      - target: SFNetwork
       - target: SFUIKitDesign
       - sdk: UIKit.framework
     settings:
@@ -186,6 +187,7 @@ targets:
       - target: SFNetwork
       - target: SFMath
       - target: SFUIKitDesign
+      - sdk: UIKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.ai
@@ -201,6 +203,8 @@ targets:
       - target: SFUIKitDesign
       - sdk: UIKit.framework
       - sdk: WebKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: PDFKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.mediawindow
@@ -218,6 +222,12 @@ targets:
         type: group
         includes:
           - "*.ttf"
+      - path: ios-app/App/Resources/Bundled/geogebra
+        buildPhase: resources
+        type: folder
+      - path: ios-app/App/Resources/Bundled/excalidraw_libs
+        buildPhase: resources
+        type: folder
       - path: ios-app/Modules/SFMetalRenderer/Shaders
         includes:
           - "*.metal"
