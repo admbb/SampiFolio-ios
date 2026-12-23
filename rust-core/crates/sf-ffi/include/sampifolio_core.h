@@ -197,6 +197,8 @@ void sf_engine_set_brush_ex(SFEngine *engine, uint8_t tool, uint8_t nib_style,
                             bool dashed, bool filled, bool double_arrow);
 void sf_engine_set_paper(SFEngine *engine, uint8_t paper_style,
                          uint8_t paper_theme, uint8_t opacity);
+bool sf_engine_set_page_paper(SFEngine *engine, uint32_t page_index,
+                              uint8_t paper_style, uint8_t opacity);
 uint8_t sf_engine_paper_theme(const SFEngine *engine);
 uint8_t sf_engine_canvas_mode(const SFEngine *engine);
 void sf_engine_set_canvas_mode(SFEngine *engine, uint8_t canvas_mode);

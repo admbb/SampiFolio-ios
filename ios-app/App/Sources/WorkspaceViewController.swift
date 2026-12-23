@@ -1949,7 +1949,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.paperOpacity = opacity
             let total = Int(sf_engine_page_count(eng))
             for i in 0..<max(1, total) {
-                _ = sf_engine_set_paper(eng, UInt32(i), style.rawValue, opacity)
+                _ = sf_engine_set_page_paper(eng, UInt32(i), style.rawValue, opacity)
             }
             self.canvasView?.applyPaper(style: style, theme: theme, opacity: opacity, densityScale: self.density)
             self.showToast("已应用到整本共 \(max(1, total)) 页")

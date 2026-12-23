@@ -1030,6 +1030,30 @@ pub unsafe extern "C" fn sf_engine_set_paper(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_set_page_paper(
+    engine: *mut SFEngine,
+    page_index: u32,
+    paper_style: u8,
+    opacity: u8,
+) -> bool {
+    let Some(eng) = engine.as_mut() else {
+        return false;
+    };
+    let idx = page_index as usize;
+    let Some(page) = eng.doc.pages.get_mut(idx) else {
+        return false;
+    };
+    let clamped_opacity = opacity.min(100);
+    page.paper_style = PaperStyle::from_u8(paper_style);
+    page.paper_options.opacity = clamped_opacity;
+    let page_id_str = page.id.clone();
+    eng.record_page_op(&page_id_str, paper_style, clamped_opacity, 0);
+    eng.tile_manager
+        .invalidate_world_rect(page_index, [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT]);
+    true
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_add_page(
     engine: *mut SFEngine,
     page_id_utf8: *const c_char,
