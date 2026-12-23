@@ -2,7 +2,7 @@ import Foundation
 
 /// Embedded offline HTML5 classroom live viewer — byte-identical to `relay-server/web/viewer.html`.
 enum CollabWebViewerHTML {
-    static let content = ###"
+    static let content = ###"""
 <!doctype html>
 <html lang="zh-CN">
 <head>
@@ -638,5 +638,5 @@ enum CollabWebViewerHTML {
 </script>
 </body>
 </html>
-"###
+"""###
 }
