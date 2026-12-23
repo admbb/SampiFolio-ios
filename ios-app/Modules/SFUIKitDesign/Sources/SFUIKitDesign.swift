@@ -163,6 +163,7 @@ public enum SFDesignTokens {
 
     /// Wraps adjacent floating controls in a native `UIGlassContainerEffect` on iOS 26+,
     /// falling back to a plain transparent `UIView` on older systems or when Reduce Transparency is on.
+    @MainActor
     public static func makeGlassContainer(spacing: CGFloat = 10) -> (container: UIView, contentView: UIView) {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
@@ -180,6 +181,7 @@ public enum SFDesignTokens {
     }
 
     /// A single material behind floating controls. Keep embedded content and document pixels unfiltered.
+    @MainActor
     @discardableResult
     public static func addGlass(to host: UIView, shape: GlassShape, interactive: Bool = false) -> UIVisualEffectView {
         let glass = SFGlassMaterialView(interactive: interactive, shape: shape, showsFallbackBorder: false)

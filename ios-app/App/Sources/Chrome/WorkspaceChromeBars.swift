@@ -3,6 +3,7 @@ import SFModel
 import SFUIKitDesign
 
 /// A true circle centered on the canvas edge. Only the visible arc receives touches.
+@MainActor
 private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool) {
     host.clipsToBounds = true
     let glass = SFDesignTokens.addGlass(to: host, shape: .rounded(radius))
