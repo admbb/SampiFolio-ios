@@ -84,6 +84,7 @@ final class AppSettingsViewController: UIViewController {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.contentInsetAdjustmentBehavior = .never
         panel.contentView.addSubview(scroll)
+        columns.accessibilityIdentifier = "settings.columns"
         columns.axis = .vertical
         columns.spacing = 20
         columns.translatesAutoresizingMaskIntoConstraints = false
