@@ -40,6 +40,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "eraser.fill",
         "exclamationmark.triangle",
         "eyedropper",
+        "eye.slash",
         "flashlight.on.fill",
         "folder",
         "function",
