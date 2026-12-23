@@ -39,6 +39,7 @@ public final class CanvasMetalView: UIView {
         didSet { wakeDisplayLink() }
     }
     public var onZoomChanged: ((CGFloat) -> Void)?
+    public var onCameraChanged: (() -> Void)?
     public var onPencilDoubleTap: ((UIPencilPreferredAction) -> Void)?
     public var onUndoRedoTriggered: ((Bool) -> Void)?
 
@@ -47,8 +48,12 @@ public final class CanvasMetalView: UIView {
     private var idleSinceTime: CFTimeInterval = 0
     private var strokeSeq: UInt32 = 0
     private var activePencilTouch: UITouch?
+    private var activeHandTouch: UITouch?
+    private var handLastPoint: CGPoint = .zero
     private var needsRedraw = true
-    private var hasInitializedCamera = false
+    private var lastViewport = CGSize.zero
+    private var selectionPending = false
+    private var hoverEnded = false
     public var onSelectionChanged: ((CGRect?) -> Void)?
     public var onTextTapRequested: ((CGPoint) -> Void)?
     public var activeTool: SFToolType = .pen
@@ -68,7 +73,7 @@ public final class CanvasMetalView: UIView {
 
         metalLayer.device = context.device
         metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = true
+        metalLayer.framebufferOnly = false
         metalLayer.maximumDrawableCount = 3
         metalLayer.presentsWithTransaction = false
         metalLayer.allowsNextDrawableTimeout = false
@@ -112,10 +117,17 @@ public final class CanvasMetalView: UIView {
             width: max(1, bounds.width * scale),
             height: max(1, bounds.height * scale)
         )
-        if !hasInitializedCamera && bounds.width > 0 {
-            hasInitializedCamera = true
-            physics.fitPageWidth(viewportSize: bounds.size)
+        if bounds.width > 0 && bounds.height > 0 && bounds.size != lastViewport {
+            if lastViewport == .zero {
+                physics.fitPageWidth(viewportSize: bounds.size)
+            } else {
+                let oldCenter = CGPoint(x: lastViewport.width / 2, y: lastViewport.height / 2)
+                physics.zoom(factor: bounds.width / lastViewport.width, anchorScreen: oldCenter)
+                physics.pan(delta: CGPoint(x: bounds.midX - oldCenter.x, y: bounds.midY - oldCenter.y))
+            }
+            lastViewport = bounds.size
             onZoomChanged?(physics.scale)
+            onCameraChanged?()
         }
         wakeDisplayLink()
     }
@@ -170,16 +182,31 @@ public final class CanvasMetalView: UIView {
     }
 
     public func captureSnapshotImage() -> UIImage? {
-        let renderer = UIGraphicsImageRenderer(bounds: bounds)
-        return renderer.image { ctx in
-            drawHierarchy(in: bounds, afterScreenUpdates: false)
-        }
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        var result: UIImage?
+        _ = compositor.renderFrame(layer: metalLayer, engine: engine, viewportSize: bounds.size,
+            contentScale: metalLayer.contentsScale, cameraOffset: physics.offset, cameraScale: physics.scale,
+            pageIndex: currentPageIndex, theme: currentTheme, timestampNs: UInt64(CACurrentMediaTime() * 1e9),
+            onAsyncTileReady: { [weak self] in DispatchQueue.main.async { self?.wakeDisplayLink() } },
+            snapshot: { buffer, width, height, bytesPerRow in
+                let data = Data(bytes: buffer.contents(), count: bytesPerRow * height) as CFData
+                guard let provider = CGDataProvider(data: data),
+                      let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                          bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                          provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return }
+                result = UIImage(cgImage: image, scale: self.metalLayer.contentsScale, orientation: .up)
+            })
+        return result
     }
 
     public func handleMemoryWarning() {
-        _ = sf_engine_trim_tile_pool(engine, 64)
+        // Reject old GPU completions before invalidating all Rust slot assignments.
+        // The scheduler waits for its current GPU batch before starting a new one.
+        compositor.bakeScheduler.invalidatePending()
+        sf_engine_invalidate_all_tiles(engine)
         compositor.tilePool.releaseMemoryUnderPressure(keepCount: 64)
-        compositor.formulaBridge.clear()
+        compositor.clearCaches()
         wakeDisplayLink()
     }
 
@@ -189,6 +216,7 @@ public final class CanvasMetalView: UIView {
         }
         pencilBridge.onHover = { [weak self] screenPt, altitude, visible in
             guard let self = self else { return }
+            self.hoverEnded = !visible
             if visible {
                 let w = self.physics.screenToWorld(screenPt)
                 let sample = SFRawInputSample(
@@ -207,18 +235,23 @@ public final class CanvasMetalView: UIView {
                 )
                 _ = sf_input_push_sample(self.engine, sample)
                 self.wakeDisplayLink()
+            } else {
+                sf_engine_hide_hover(self.engine)
+                self.wakeDisplayLink()
             }
         }
         pencilBridge.attach(to: self)
 
         gestureRouter.onPan = { [weak self] delta in
             self?.physics.pan(delta: delta)
+            self?.onCameraChanged?()
             self?.wakeDisplayLink()
         }
         gestureRouter.onPinch = { [weak self] factor, anchor in
             guard let self = self else { return }
             self.physics.zoom(factor: factor, anchorScreen: anchor)
             self.onZoomChanged?(self.physics.scale)
+            self.onCameraChanged?()
             self.wakeDisplayLink()
         }
         gestureRouter.onInertia = { [weak self] vel in
@@ -258,6 +291,7 @@ public final class CanvasMetalView: UIView {
         lastFrameTime = now
 
         let inertiaActive = physics.step(dt: dt)
+        if inertiaActive { onCameraChanged?() }
         guard needsRedraw || inertiaActive || activePencilTouch != nil else {
             // Keep 60..120Hz between rapid strokes, then pause cleanly after 1.8s idle (zero ramp-up stutter).
             if idleSinceTime == 0 {
@@ -287,32 +321,60 @@ public final class CanvasMetalView: UIView {
                 }
             }
         )
-        needsRedraw = keepAwake || inertiaActive || activePencilTouch != nil
+        let clearReticle = hoverEnded
+        if clearReticle {
+            hoverEnded = false
+            sf_engine_hide_hover(engine)
+        }
+        if selectionPending {
+            selectionPending = false
+            onSelectionChanged?(querySelectionScreenRect())
+        }
+        needsRedraw = clearReticle || keepAwake || inertiaActive || activePencilTouch != nil
     }
 
     // MARK: - Zero-Allocation Direct Touch -> Lock-Free SPSC Ring Buffer
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // Prioritize Apple Pencil; reject palm touches when Pencil is active.
-        let target = touches.first(where: { $0.type == .pencil }) ?? (activePencilTouch == nil && !pencilOnlyMode ? touches.first : nil)
-        guard let touch = target, touch.type == .pencil || touches.count == 1 else { return }
+        if let hand = activeHandTouch {
+            if hand.type != .pencil && touches.contains(where: { $0 !== hand && $0.type == .direct }) { activeHandTouch = nil }
+            return
+        }
+        if let active = activePencilTouch {
+            if active.type != .pencil && touches.contains(where: { $0 !== active && $0.type == .direct }) {
+                pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+                activePencilTouch = nil
+                wakeDisplayLink()
+            }
+            return
+        }
+        guard activeHandTouch == nil,
+              let touch = touches.first(where: { $0.type == .pencil }) ?? (!pencilOnlyMode && touches.count == 1 ? touches.first : nil) else { return }
         if activeTool == .text {
             onTextTapRequested?(physics.screenToWorld(touch.preciseLocation(in: self)))
             return
         }
         if activeTool == .hand {
+            activeHandTouch = touch
+            handLastPoint = touch.location(in: self)
             return
         }
-        if touch.type == .pencil {
-            activePencilTouch = touch
-        }
+        activePencilTouch = touch
         strokeSeq &+= 1
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_BEGAN), extraFlags: 0)
         wakeDisplayLink()
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activePencilTouch ?? touches.first, touches.contains(touch) else { return }
+        if let hand = activeHandTouch, touches.contains(hand) {
+            let point = hand.location(in: self)
+            physics.pan(delta: CGPoint(x: point.x - handLastPoint.x, y: point.y - handLastPoint.y))
+            handLastPoint = point
+            onCameraChanged?()
+            wakeDisplayLink()
+            return
+        }
+        guard let touch = activePencilTouch, touches.contains(touch) else { return }
         if let coalesced = event?.coalescedTouches(for: touch) {
             for c in coalesced {
                 pushTouchSample(c, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_COALESCED))
@@ -329,27 +391,24 @@ public final class CanvasMetalView: UIView {
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activePencilTouch ?? touches.first, touches.contains(touch) else { return }
+        if let hand = activeHandTouch, touches.contains(hand) { activeHandTouch = nil; return }
+        guard let touch = activePencilTouch, touches.contains(touch) else { return }
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
         if touch === activePencilTouch { activePencilTouch = nil }
         wakeDisplayLink()
-        if activeTool == .lasso {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
-                guard let self = self else { return }
-                self.onSelectionChanged?(self.querySelectionScreenRect())
-            }
-        }
+        selectionPending = activeTool == .lasso || activeTool == .pointer
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activePencilTouch ?? touches.first, touches.contains(touch) else { return }
+        if let hand = activeHandTouch, touches.contains(hand) { activeHandTouch = nil; return }
+        guard let touch = activePencilTouch, touches.contains(touch) else { return }
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
         if touch === activePencilTouch { activePencilTouch = nil }
         wakeDisplayLink()
     }
 
     public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
-        for touch in touches {
+        for touch in touches where touch === activePencilTouch {
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_ESTIMATED_PATCH))
         }
     }

@@ -18,6 +18,7 @@ public final class ComputeBakeScheduler {
     private let tilePool: SparseTilePool
     private var inFlight = false
     private var isInvalidated = false
+    private var generation: UInt64 = 0
     private let lock = NSLock()
 
     private struct QueuedTile {
@@ -40,6 +41,12 @@ public final class ComputeBakeScheduler {
         lock.unlock()
     }
 
+    public func invalidatePending() {
+        lock.lock()
+        generation &+= 1
+        lock.unlock()
+    }
+
     /// Attempts to batch up to 4 dirty tiles into a single async Metal Compute command buffer.
     public func scheduleIfIdle(
         engine: OpaquePointer,
@@ -52,6 +59,7 @@ public final class ComputeBakeScheduler {
             return
         }
         inFlight = true
+        let batchGeneration = generation
         lock.unlock()
 
         var encodedTiles: [QueuedTile] = []
@@ -121,6 +129,7 @@ public final class ComputeBakeScheduler {
             encoder.setBuffer(stage.subtileCountsBuffer, offset: 0, index: 2)
             encoder.setBuffer(stage.subtileIndicesBuffer, offset: 0, index: 3)
             encoder.setBytes(&cfg, length: MemoryLayout<SFGpuComputeConfig>.stride, index: 4)
+            encoder.setBuffer(stage.flatCountBuffer, offset: 0, index: 5)
             encoder.setTexture(targetTexture, index: 0)
 
             let tgFine = MTLSize(width: Int(SF_SHADER_SUBTILE_SIZE_PX), height: Int(SF_SHADER_SUBTILE_SIZE_PX), depth: 1)
@@ -150,10 +159,10 @@ public final class ComputeBakeScheduler {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.lock.lock()
-                let cancelled = self.isInvalidated
+                let cancelled = self.isInvalidated || self.generation != batchGeneration
                 self.inFlight = false
                 self.lock.unlock()
-                guard !cancelled else { return }
+                guard !cancelled else { onTileReady(); return }
                 for t in encodedTiles {
                     sf_engine_mark_tile_ready(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty)
                 }

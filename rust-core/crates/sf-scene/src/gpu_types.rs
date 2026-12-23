@@ -18,6 +18,10 @@ pub const STYLE_FLAG_PENCIL_GRAIN: u32 = 1 << 1;
 pub const STYLE_FLAG_HIGHLIGHTER: u32 = 1 << 2;
 pub const STYLE_FLAG_DASHED: u32 = 1 << 3;
 pub const STYLE_FLAG_PAPER_RULE: u32 = 1 << 4;
+// GPU-only primitive tags; no persisted or FFI structure layout change.
+pub const STYLE_FLAG_FILL_RECT: u32 = 1 << 5;
+pub const STYLE_FLAG_FILL_OVAL: u32 = 1 << 6;
+pub const STYLE_FLAG_FILL_TRIANGLE: u32 = 1 << 7;
 
 /// Single camera uniform shared by paper, PDF tiles, static ink tiles, formulas,
 /// Layer A live stroke, and overlays so all layers lock to the exact same frame.

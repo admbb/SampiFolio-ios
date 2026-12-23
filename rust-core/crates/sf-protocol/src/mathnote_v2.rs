@@ -45,6 +45,9 @@ pub fn stroke_to_json(s: &InkStroke) -> JsonValue {
             pm.insert("x".into(), JsonValue::Number(p.x as f64));
             pm.insert("y".into(), JsonValue::Number(p.y as f64));
             pm.insert("pressure".into(), JsonValue::Number(p.pressure as f64));
+            if p.half_width > 0.0 {
+                pm.insert("sfHalfWidth".into(), JsonValue::Number(p.half_width as f64));
+            }
             pm.insert("tilt".into(), JsonValue::Number(p.tilt as f64));
             JsonValue::Object(pm)
         })
@@ -65,6 +68,12 @@ pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
         .and_then(|x| x.as_i64())
         .unwrap_or(0xFF0F172A_u32 as i32 as i64) as i32 as u32;
     let width = v.get("width").and_then(|x| x.as_f64()).unwrap_or(3.0) as f32;
+    if !width.is_finite() || width <= 0.0 || width > 100_000.0 {
+        return Err("invalid stroke width".into());
+    }
+    if !is_safe_id(&id) {
+        return Err("unsafe stroke id".into());
+    }
     let alpha = v
         .get("alpha")
         .and_then(|x| x.as_i64())
@@ -85,15 +94,26 @@ pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
         for p in arr {
             let x = p.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0);
             let y = p.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            if !x.is_finite() || !y.is_finite() {
-                return Err("non-finite stroke coordinate".into());
+            let pressure = p.get("pressure").and_then(|x| x.as_f64()).unwrap_or(0.5);
+            let tilt = p.get("tilt").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            if !x.is_finite()
+                || !y.is_finite()
+                || x.abs() > MAX_COORD
+                || y.abs() > MAX_COORD
+                || !pressure.is_finite()
+                || !(0.0..=1.0).contains(&pressure)
+                || !tilt.is_finite()
+                || tilt.abs() > 6.284
+            {
+                return Err("stroke point out of range".into());
             }
-            points.push(StrokePoint::new(
-                x.clamp(-MAX_COORD, MAX_COORD) as f32,
-                y.clamp(-MAX_COORD, MAX_COORD) as f32,
-                p.get("pressure").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32,
-                p.get("tilt").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
-            ));
+            let radius = p.get("sfHalfWidth").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if !(0.0..=200_000.0).contains(&radius) {
+                return Err("invalid radius".into());
+            }
+            let mut point = StrokePoint::new(x as f32, y as f32, pressure as f32, tilt as f32);
+            point.half_width = radius as f32;
+            points.push(point);
         }
     }
     Ok(InkStroke {
@@ -186,6 +206,9 @@ pub fn page_to_json(p: &NotePage) -> JsonValue {
         JsonValue::Bool(p.paper_options.hide_grid_in_pdf),
     );
     m.insert("paperOptions".into(), JsonValue::Object(opts));
+    if let Ok(overlay) = crate::json::parse(&p.overlay_json) {
+        m.insert("sfOverlay".into(), overlay);
+    }
     m.insert("bookmarked".into(), JsonValue::Bool(p.bookmarked));
     if let Some(pdf) = &p.pdf_file_name {
         m.insert("pdfFileName".into(), JsonValue::String(pdf.clone()));
@@ -208,6 +231,7 @@ pub fn page_to_json(p: &NotePage) -> JsonValue {
     m.insert("images".into(), JsonValue::Array(Vec::new()));
     m.insert("geogebras".into(), JsonValue::Array(Vec::new()));
     m.insert("tapes".into(), JsonValue::Array(Vec::new()));
+    workspace_cards::export(&mut m);
     m.insert("version".into(), JsonValue::Number(p.version as f64));
     m.insert(
         "versionNonce".into(),
@@ -265,6 +289,19 @@ pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
     }
     Ok(NotePage {
         id,
+        overlay_json: v
+            .get("sfOverlay")
+            .map(|x| x.to_json_string())
+            .unwrap_or_else(|| {
+                if v.get("bookmarked")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false)
+                {
+                    "{\"bookmarked\":true,\"cards\":[]}".into()
+                } else {
+                    "{}".into()
+                }
+            }),
         paper_style,
         paper_options,
         bookmarked: v
@@ -321,9 +358,33 @@ pub fn export_mathnote_v2(doc: &NotebookDoc) -> String {
     JsonValue::Object(m).to_json_string()
 }
 
+#[path = "workspace_cards.rs"]
+mod workspace_cards;
+
+/// Translate native v2 cards before the page extension is journaled.
+pub fn import_for_workspace(raw: &str) -> Result<NotebookDoc, String> {
+    let root = json::parse(raw)?;
+    let mut doc = import_root(&root)?;
+    let mut seen = std::collections::HashSet::new();
+    for (page, input) in doc.pages.iter_mut().zip(
+        root.get("pages")
+            .and_then(JsonValue::as_array)
+            .unwrap_or(&[]),
+    ) {
+        if !is_safe_id(&page.id) || !seen.insert(crate::crdt::string_id_to_bytes16(&page.id)) {
+            return Err("unsafe or duplicate page id".into());
+        }
+        workspace_cards::import(page, input, root.get("media_blobs"))?;
+    }
+    Ok(doc)
+}
+
 /// Import an Android `.mathnote` v2 JSON string into `NotebookDoc`.
 pub fn import_mathnote_v2(raw: &str) -> Result<NotebookDoc, String> {
-    let v = json::parse(raw)?;
+    import_root(&json::parse(raw)?)
+}
+
+fn import_root(v: &JsonValue) -> Result<NotebookDoc, String> {
     if let Some(ver) = v.get("sampifolioVersion").and_then(|x| x.as_i64()) {
         if ver != 2 {
             return Err(format!("unsupported sampifolioVersion: {ver}"));
@@ -395,6 +456,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_out_of_range_stroke_fields() {
+        for raw in [
+            r#"{"id":"s","width":-1}"#,
+            r#"{"id":"s","width":1e200}"#,
+            r#"{"id":"s","points":[{"x":1000001}]}"#,
+            r#"{"id":"s","points":[{"pressure":1.1}]}"#,
+            r#"{"id":"s","points":[{"tilt":7}]}"#,
+        ] {
+            assert!(stroke_from_json(&json::parse(raw).unwrap()).is_err());
+        }
+    }
+
+    #[test]
     fn mathnote_v2_round_trip() {
         let mut doc = NotebookDoc::new("book-101", "函数与导数");
         doc.paper_theme = PaperTheme::BlackboardGreen;
@@ -418,6 +492,9 @@ mod tests {
             is_deleted: false,
             layer_id: 0,
         });
+        doc.pages[0].strokes[0].points[0].half_width = 1.375;
+        let restored = import_mathnote_v2(&export_mathnote_v2(&doc)).unwrap();
+        assert_eq!(restored.pages[0].strokes[0].points[0].half_width, 1.375);
         doc.pages[0].formulas.push(FormulaCard {
             id: "f-1".into(),
             x: 120.0,

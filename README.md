@@ -8,7 +8,7 @@
 - **输入层**：64B Cache-Line 对齐无锁 SPSC 环形缓冲区（Lock-Free Ring Buffer），完整适配 Apple Pencil 2（240Hz 合并点、预测尾段、异步压感/倾角回填、双击 `UIPencilInteraction`、悬停 `UIHoverGestureRecognizer`）。
 - **核心墨迹与数学引擎**：零外部依赖纯 `std` Rust Workspace（`sf-protocol`、`sf-ink`、`sf-scene`、`sf-wal`、`sf-math`、`sf-ffi`），产出 `SampiFolioCore.xcframework`，热路径无 ARC / 零拷贝直写共享 `MTLBuffer`。
 - **GPU 渲染层**：Metal 3 + 统一内存零拷贝 + 双层画布（Layer A 实时一笔三角形条带直绘，抬笔异步烘焙进 Layer B）+ Vello/Lyon 思路 3-Stage GPU Compute 解析抗锯齿矢量管线 + 512×512 多级 LOD 统一稀疏瓦片池（底纸、静态笔迹、`CGPDFPage` 异步瓦片、KaTeX 公式高分矢量/纹理同一 `CameraUniform` 同帧锁死）。
-- **存储与同步层**：顺序追加二进制 CRDT-WAL（`.sfwal`：`device_id + lamport_clock + op_id + CRC32C`），支持崩溃自动截断恢复、异步快照压实（`.sfsnap`）、多端无冲突合并，并双向桥接 Android `.mathnote` v2、`PagedStore v2`、`CollabProtocol`（TCP 8787 + `_sampifolio._tcp`）和 WebDAV。
+- **存储与同步层**支持顺序追加 CRDT-WAL、尾帧恢复、刷盘压实、MathNote v2 导入导出、按设备备份及合并 WebDAV 日志。WSS 房间同步目前限支持相同 WAL 扩展的 iPad 客户端，详见 [WAL 规范](docs/WAL_SPEC.md)。
 
 ## 目录概览
 

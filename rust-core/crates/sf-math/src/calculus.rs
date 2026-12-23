@@ -387,6 +387,19 @@ pub fn calculate(raw: &str, op: i32, a: f64, b: f64) -> Result<String, String> {
 mod tests {
     use super::*;
     #[test]
+    fn workbench_degree_conversion_and_variable_evaluation() {
+        let numeric = |expr: &str, x| calculate(expr, 1, x, 0.0).unwrap().parse::<f64>().unwrap();
+        for (expr, expected) in [("sin(x+30)", 1.0), ("sin(asin(0.5))", 0.5)] {
+            let converted = calculate(expr, 10, 0.0, 0.0).unwrap();
+            assert!(
+                (numeric(&converted, 60.0) - expected).abs() < 1e-6,
+                "{converted}"
+            );
+        }
+        assert!((numeric("exp(x)", 1.0) - std::f64::consts::E).abs() < 1e-6);
+    }
+
+    #[test]
     fn syntax() {
         for bad in ["foo(x)", "bad", "x(", "2 5", "sin", "3..4"] {
             assert!(parse_math(bad).is_err());

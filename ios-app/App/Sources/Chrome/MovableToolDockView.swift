@@ -28,7 +28,7 @@ public final class MovableToolDockView: UIView {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
+        translatesAutoresizingMaskIntoConstraints = true
         backgroundColor = SFDesignTokens.surfaceLight
         layer.cornerRadius = 22
         layer.cornerCurve = .continuous
@@ -41,29 +41,64 @@ public final class MovableToolDockView: UIView {
 
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
-
-        stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            stack.heightAnchor.constraint(equalTo: scroll.heightAnchor)
-        ])
-
+        grip.image = UIImage(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+        grip.contentMode = .center
+        grip.isUserInteractionEnabled = true
+        grip.accessibilityLabel = "拖动工具坞"
+        grip.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag(_:))))
+        addSubview(grip)
         buildItems()
         updateActiveHighlight()
+    }
+
+    private let grip = UIImageView()
+    private var dragging = false
+
+    func fit(in area: CGRect) {
+        guard !dragging else { return }
+        let zone = area.insetBy(dx: 8, dy: 8)
+        let vertical = edge == .left || edge == .right
+        stack.axis = vertical ? .vertical : .horizontal
+        let extent = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        if vertical {
+            let h = min(zone.height, extent.height + 52)
+            frame = CGRect(x: edge == .left ? zone.minX : zone.maxX - 56, y: zone.midY - h / 2, width: 56, height: h)
+        } else {
+            let w = min(zone.width, extent.width + 52)
+            frame = CGRect(x: zone.midX - w / 2, y: edge == .top ? zone.minY : zone.maxY - 56, width: w, height: 56)
+        }
+        grip.frame = CGRect(x: 6, y: 6, width: 44, height: 44)
+        scroll.frame = vertical
+            ? CGRect(x: 6, y: 48, width: 44, height: max(0, bounds.height - 56))
+            : CGRect(x: 48, y: 6, width: max(0, bounds.width - 56), height: 44)
+        stack.frame = CGRect(origin: .zero, size: extent)
+        scroll.contentSize = extent
+    }
+
+    @objc private func drag(_ gesture: UIPanGestureRecognizer) {
+        guard let host = superview else { return }
+        let zone = host.safeAreaLayoutGuide.layoutFrame
+        let p = gesture.location(in: host)
+        switch gesture.state {
+        case .began, .changed:
+            dragging = true
+            let delta = gesture.translation(in: host)
+            center = CGPoint(x: center.x + delta.x, y: center.y + delta.y)
+            gesture.setTranslation(.zero, in: host)
+        default:
+            dragging = false
+            let distances: [(SFDockEdge, CGFloat)] = [
+                (.top, p.y - zone.minY), (.bottom, zone.maxY - p.y),
+                (.left, p.x - zone.minX), (.right, zone.maxX - p.x)
+            ]
+            edge = distances.min { $0.1 < $1.1 }?.0 ?? .bottom
+            scroll.contentOffset = .zero
+            fit(in: zone)
+        }
     }
 
     @available(*, unavailable)
@@ -90,6 +125,12 @@ public final class MovableToolDockView: UIView {
             } else if tool == .eraser {
                 btn.menu = makeEraserMenu()
             }
+            if btn.menu != nil {
+                let hint = UIImageView(image: UIImage(systemName: "chevron.down"))
+                hint.frame = CGRect(x: 31, y: 31, width: 10, height: 8)
+                btn.addSubview(hint)
+                btn.accessibilityHint = "长按选择选项"
+            }
             toolButtons[tool] = btn
             stack.addArrangedSubview(btn)
         }
@@ -112,7 +153,7 @@ public final class MovableToolDockView: UIView {
         stack.addArrangedSubview(makeDivider())
 
         // Ink color palette swatches
-        for argb in SFDesignTokens.inkPalette.prefix(6) {
+        for argb in SFDesignTokens.inkPalette {
             let swatch = UIButton(type: .system)
             swatch.backgroundColor = UIColor(
                 red: CGFloat((argb >> 16) & 0xFF) / 255.0,
@@ -120,13 +161,13 @@ public final class MovableToolDockView: UIView {
                 blue: CGFloat(argb & 0xFF) / 255.0,
                 alpha: 1.0
             )
-            swatch.layer.cornerRadius = 10
+            swatch.layer.cornerRadius = 22
             swatch.layer.borderWidth = 1
             swatch.layer.borderColor = UIColor.black.withAlphaComponent(0.18).cgColor
             swatch.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                swatch.widthAnchor.constraint(equalToConstant: 20),
-                swatch.heightAnchor.constraint(equalToConstant: 20)
+                swatch.widthAnchor.constraint(equalToConstant: 44),
+                swatch.heightAnchor.constraint(equalToConstant: 44)
             ])
             swatch.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
@@ -168,6 +209,10 @@ public final class MovableToolDockView: UIView {
     }
 
     private func updateActiveHighlight() {
+        toolButtons[.pen]?.menu = makeNibMenu()
+        toolButtons[.pencil]?.menu = makePencilGradeMenu()
+        toolButtons[.eraser]?.menu = makeEraserMenu()
+        geoButton?.menu = makeGeometryMenu()
         for (tool, btn) in toolButtons {
             let active = (tool == brush.tool)
             btn.backgroundColor = active ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .clear
@@ -192,42 +237,38 @@ public final class MovableToolDockView: UIView {
             swatch.layer.borderColor = selected
                 ? SFDesignTokens.accentBlue.cgColor
                 : UIColor.black.withAlphaComponent(0.18).cgColor
-            swatch.transform = selected ? CGAffineTransform(scaleX: 1.22, y: 1.22) : .identity
         }
     }
 
     private func makeNibMenu() -> UIMenu {
         UIMenu(title: "钢笔笔尖", children: SFPenNibStyle.allCases.map { nib in
-            UIAction(title: nib.displayName) { [weak self] _ in
+            UIAction(title: nib.displayName, state: brush.nibStyle == nib ? .on : .off) { [weak self] _ in
                 guard let self = self else { return }
                 self.brush.tool = .pen
                 self.brush.nibStyle = nib
-                self.updateActiveHighlight()
-                self.onBrushChanged?(self.brush)
+                self.selectTool(self.brush.tool)
             }
         })
     }
 
     private func makePencilGradeMenu() -> UIMenu {
         UIMenu(title: "铅笔硬度", children: SFPencilGrade.allCases.map { g in
-            UIAction(title: g.displayName) { [weak self] _ in
+            UIAction(title: g.displayName, state: brush.pencilGrade == g.rawValue ? .on : .off) { [weak self] _ in
                 guard let self = self else { return }
                 self.brush.tool = .pencil
                 self.brush.pencilGrade = g.rawValue
-                self.updateActiveHighlight()
-                self.onBrushChanged?(self.brush)
+                self.selectTool(self.brush.tool)
             }
         })
     }
 
     private func makeEraserMenu() -> UIMenu {
         UIMenu(title: "橡皮模式", children: SFEraserMode.allCases.map { m in
-            UIAction(title: m.displayName) { [weak self] _ in
+            UIAction(title: m.displayName, state: brush.eraserMode == m.rawValue ? .on : .off) { [weak self] _ in
                 guard let self = self else { return }
                 self.brush.tool = .eraser
                 self.brush.eraserMode = m.rawValue
-                self.updateActiveHighlight()
-                self.onBrushChanged?(self.brush)
+                self.selectTool(self.brush.tool)
             }
         })
     }
@@ -235,18 +276,26 @@ public final class MovableToolDockView: UIView {
     private func makeGeometryMenu() -> UIMenu {
         let shapes: [SFToolType] = [.line, .arrow, .rect, .oval, .triangle, .axes]
         var items = shapes.map { s in
-            UIAction(title: s.displayName, image: UIImage(systemName: s.sfSymbolName)) { [weak self] _ in
+            UIAction(title: s.displayName, image: UIImage(systemName: s.sfSymbolName), state: brush.tool == s ? .on : .off) { [weak self] _ in
                 self?.selectTool(s)
             }
         }
         items.append(UIAction(title: "切换虚线", state: brush.dashed ? .on : .off) { [weak self] _ in
             guard let self = self else { return }
             self.brush.dashed.toggle()
+            self.updateActiveHighlight()
             self.onBrushChanged?(self.brush)
         })
         items.append(UIAction(title: "切换双箭头", state: brush.doubleArrow ? .on : .off) { [weak self] _ in
             guard let self = self else { return }
             self.brush.doubleArrow.toggle()
+            self.updateActiveHighlight()
+            self.onBrushChanged?(self.brush)
+        })
+        items.append(UIAction(title: "填充图形", state: brush.filled ? .on : .off) { [weak self] _ in
+            guard let self else { return }
+            self.brush.filled.toggle()
+            self.updateActiveHighlight()
             self.onBrushChanged?(self.brush)
         })
         return UIMenu(title: "几何图形", children: items)
@@ -282,8 +331,8 @@ public final class MovableToolDockView: UIView {
         b.layer.cornerRadius = 10
         b.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            b.widthAnchor.constraint(equalToConstant: 34),
-            b.heightAnchor.constraint(equalToConstant: 34)
+            b.widthAnchor.constraint(equalToConstant: 44),
+            b.heightAnchor.constraint(equalToConstant: 44)
         ])
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b

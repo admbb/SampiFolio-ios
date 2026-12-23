@@ -18,7 +18,7 @@ use std::path::Path;
 use sf_ink::curve_fit::{ActivePoint, ActiveStrokeBuffer};
 use sf_ink::eraser::{split_stroke_by_circle, stroke_hits_circle};
 use sf_ink::filter::OneEuroFilter2D;
-use sf_ink::geometry::synthesize_geometry;
+use sf_ink::geometry::geometry_paths;
 use sf_ink::lasso::{polygon_aabb, stroke_selected_by_lasso};
 use sf_ink::live_ribbon::{write_multi_stroke_ribbon, PolylineRibbon};
 use sf_ink::nib::BrushParams;
@@ -30,7 +30,7 @@ use sf_ink::ring_buffer::{
 use sf_ink::spatial_index::SpatialIndex;
 use sf_ink::undo::{UndoEntry, UndoStack};
 use sf_protocol::crdt::{string_id_to_bytes16, DeviceId, LamportGenerator};
-use sf_protocol::mathnote_v2::{export_mathnote_v2, import_mathnote_v2};
+use sf_protocol::mathnote_v2::{export_mathnote_v2, import_for_workspace};
 use sf_protocol::model::{
     argb_to_rgba_f32, CanvasMode, EraserMode, InkStroke, NotebookDoc, PaperStyle, PaperTheme,
     PenNibStyle, PencilGrade, StrokePoint, ToolType,
@@ -38,7 +38,7 @@ use sf_protocol::model::{
 use sf_scene::encoder::{encode_tile_scene, write_scene_into_shared_buffers};
 use sf_scene::gpu_types::{
     GpuCubicSegment, GpuStyleRecord, GpuTileDescriptor, LiveStrokeVertex, LAYER_STATIC_INK,
-    STYLE_FLAG_ROUND_CAP, TILE_SIZE_PX,
+    STYLE_FLAG_DASHED, STYLE_FLAG_ROUND_CAP, TILE_SIZE_PX,
 };
 use sf_scene::paper_gen::{A4_LOGICAL_HEIGHT, A4_LOGICAL_WIDTH};
 use sf_scene::tile_manager::{select_lod, SparseTileManager, TileKey};
@@ -47,7 +47,8 @@ use sf_wal::format::{
     decode_stroke_payload, encode_notebook_meta_payload, encode_page_payload,
     encode_stroke_payload, encode_tombstone_payload, OpHeader, WalFileHeader, WalRecord,
     ENCODING_RAW, ENCODING_ZIGZAG_STROKE, OP_FLAG_TOMBSTONE, OP_KIND_ADD_STROKE,
-    OP_KIND_ERASE_TOMBSTONE, OP_KIND_UPDATE_NOTEBOOK_META, OP_KIND_UPSERT_PAGE,
+    OP_KIND_DELETE_PAGE, OP_KIND_ERASE_TOMBSTONE, OP_KIND_REORDER_PAGES,
+    OP_KIND_UPDATE_NOTEBOOK_META, OP_KIND_UPSERT_PAGE, OP_KIND_UPSERT_TEXT,
 };
 use sf_wal::merge::CrdtWalState;
 use sf_wal::reader::recover_wal;
@@ -170,6 +171,8 @@ pub struct SFEngine {
     lamport: LamportGenerator,
     crdt_state: CrdtWalState,
     wal_writer: Option<AsyncWalWriter>,
+    wal_path: Option<std::path::PathBuf>,
+    compact_retry_bytes: u64,
     shared: SFSharedBuffers,
     current_page_index: usize,
     indexed_page_index: usize,
@@ -215,6 +218,8 @@ impl SFEngine {
             lamport: LamportGenerator::new(device_id, 0, 0),
             crdt_state: CrdtWalState::new(),
             wal_writer: None,
+            wal_path: None,
+            compact_retry_bytes: 8 * 1024 * 1024,
             shared: SFSharedBuffers {
                 live_vertex_ptr: ptr::null_mut(),
                 live_vertex_cap: 0,
@@ -287,6 +292,22 @@ impl SFEngine {
             page_lookup.insert(string_id_to_bytes16(&page.id), idx);
         }
 
+        let deleted_pages: HashSet<[u8; 16]> = self
+            .crdt_state
+            .all_records()
+            .filter(|r| r.header.op_kind == OP_KIND_DELETE_PAGE)
+            .map(|r| r.header.page_id)
+            .collect();
+        self.doc
+            .pages
+            .retain(|p| !deleted_pages.contains(&string_id_to_bytes16(&p.id)));
+        page_lookup.clear();
+        for (i, p) in self.doc.pages.iter().enumerate() {
+            page_lookup.insert(string_id_to_bytes16(&p.id), i);
+        }
+        let mut page_order: Option<Vec<String>> = None;
+        let mut explicit_pages = HashSet::new();
+        let mut overlays: HashMap<[u8; 16], String> = HashMap::new();
         let mut grouped: BTreeMap<[u8; 16], Vec<InkStroke>> = BTreeMap::new();
         for rec in self.crdt_state.live_records() {
             match rec.header.op_kind {
@@ -300,7 +321,28 @@ impl SFEngine {
                         };
                     }
                 }
+                OP_KIND_REORDER_PAGES => {
+                    if decode_element_id_from_payload(&rec.payload).ok().as_deref()
+                        == Some("$order")
+                    {
+                        if let Some(raw) = rec
+                            .payload
+                            .get(16..)
+                            .and_then(|p| core::str::from_utf8(p).ok())
+                        {
+                            let ids: Vec<String> = raw
+                                .split("\n")
+                                .filter(|id| sf_protocol::mathnote_v2::is_safe_id(id))
+                                .map(str::to_owned)
+                                .collect();
+                            if !ids.is_empty() && ids.len() <= 2000 {
+                                page_order = Some(ids);
+                            }
+                        }
+                    }
+                }
                 OP_KIND_UPSERT_PAGE => {
+                    explicit_pages.insert(rec.header.page_id);
                     if let Ok((_, page_id_str, style_u8, opacity)) =
                         decode_page_payload(&rec.payload)
                     {
@@ -318,7 +360,24 @@ impl SFEngine {
                         }
                     }
                 }
+                OP_KIND_UPSERT_TEXT
+                    if decode_element_id_from_payload(&rec.payload).ok().as_deref()
+                        == Some("$overlay") =>
+                {
+                    if let Some(raw) = rec
+                        .payload
+                        .get(18..)
+                        .and_then(|v| core::str::from_utf8(v).ok())
+                    {
+                        if sf_protocol::json::parse(raw).is_ok() {
+                            overlays.insert(rec.header.page_id, raw.to_owned());
+                        }
+                    }
+                }
                 OP_KIND_ADD_STROKE => {
+                    if deleted_pages.contains(&rec.header.page_id) {
+                        continue;
+                    }
                     if let Ok((_, stroke)) = decode_stroke_payload(&rec.payload) {
                         grouped.entry(rec.header.page_id).or_default().push(stroke);
                     }
@@ -348,6 +407,68 @@ impl SFEngine {
             dirty_pages.insert(target_idx);
         }
 
+        if let Some(order) = page_order {
+            let active_id = self
+                .doc
+                .pages
+                .get(self.current_page_index)
+                .map(|p| p.id.clone());
+            let ordered_ids: HashSet<[u8; 16]> =
+                order.iter().map(|id| string_id_to_bytes16(id)).collect();
+            // A fresh engine's implicit page-0 is a placeholder when it is absent from
+            // the explicit order and has never received page metadata or content.
+            self.doc.pages.retain(|p| {
+                p.id != "page-0"
+                    || ordered_ids.contains(&string_id_to_bytes16(&p.id))
+                    || explicit_pages.contains(&string_id_to_bytes16(&p.id))
+                    || !p.strokes.is_empty()
+                    || overlays.contains_key(&string_id_to_bytes16(&p.id))
+            });
+            for id in &order {
+                let pid = string_id_to_bytes16(id);
+                if !deleted_pages.contains(&pid)
+                    && !self
+                        .doc
+                        .pages
+                        .iter()
+                        .any(|p| string_id_to_bytes16(&p.id) == pid)
+                {
+                    self.doc.pages.push(sf_protocol::model::NotePage::new(id));
+                }
+            }
+            let rank: HashMap<[u8; 16], usize> = order
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (string_id_to_bytes16(id), i))
+                .collect();
+            self.doc.pages.sort_by_key(|p| {
+                (
+                    rank.get(&string_id_to_bytes16(&p.id))
+                        .copied()
+                        .unwrap_or(usize::MAX),
+                    p.id.clone(),
+                )
+            });
+            self.current_page_index = active_id
+                .and_then(|id| self.doc.pages.iter().position(|p| p.id == id))
+                .unwrap_or(0);
+        }
+        if self.doc.pages.is_empty() {
+            self.doc
+                .pages
+                .push(sf_protocol::model::NotePage::new("page-0"));
+            self.current_page_index = 0;
+        }
+        self.current_page_index = self.current_page_index.min(self.doc.pages.len() - 1);
+        for page in &mut self.doc.pages {
+            if let Some(raw) = overlays.get(&string_id_to_bytes16(&page.id)) {
+                page.overlay_json = raw.clone();
+                page.bookmarked = sf_protocol::json::parse(raw)
+                    .ok()
+                    .and_then(|v| v.get("bookmarked").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+            }
+        }
         self.rebuild_spatial_index();
         for page_idx in dirty_pages {
             self.tile_manager.invalidate_world_rect(
@@ -381,6 +502,54 @@ impl SFEngine {
         self.crdt_state.apply(rec.clone());
         if let Some(writer) = &self.wal_writer {
             let _ = writer.append_async(rec);
+        }
+    }
+
+    fn record_page_order(&mut self) {
+        let mut payload = encode_tombstone_payload("$order", 0);
+        payload.extend_from_slice(
+            self.doc
+                .pages
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .as_bytes(),
+        );
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: self.lamport.tick(),
+                target_op_id: 0,
+                page_id: [0; 16],
+                op_kind: OP_KIND_REORDER_PAGES,
+                payload_encoding: ENCODING_RAW,
+                flags: 0,
+            },
+            payload,
+        };
+        self.crdt_state.apply(rec.clone());
+        if let Some(w) = &self.wal_writer {
+            let _ = w.append_async(rec);
+        }
+    }
+
+    fn record_overlay(&mut self, page_id: &str, raw: &str) {
+        let mut payload = encode_tombstone_payload("$overlay", 0);
+        payload.extend_from_slice(raw.as_bytes());
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: self.lamport.tick(),
+                target_op_id: 0,
+                page_id: string_id_to_bytes16(page_id),
+                op_kind: OP_KIND_UPSERT_TEXT,
+                payload_encoding: ENCODING_RAW,
+                flags: 0,
+            },
+            payload,
+        };
+        self.crdt_state.apply(rec.clone());
+        if let Some(w) = &self.wal_writer {
+            let _ = w.append_async(rec);
         }
     }
 
@@ -432,13 +601,26 @@ impl SFEngine {
         let op = self.lamport.tick();
         let (version, nonce) = op.to_collab_stamp();
         let mut stroke_id = String::with_capacity(32);
-        let _ = write!(&mut stroke_id, "st-{}-{}", op.clock, op.seq);
+        let _ = write!(
+            &mut stroke_id,
+            "st-{}-{}-{}",
+            op.device_id.to_hex(),
+            op.clock,
+            op.seq
+        );
         let stroke = InkStroke {
             id: stroke_id.clone(),
             tool: self.brush.tool,
             color_argb: self.brush.color_argb,
             width: self.brush.base_width,
-            alpha: (self.brush.alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            alpha: (self.brush.alpha.clamp(0.0, 1.0)
+                * 255.0
+                * if self.brush.tool == ToolType::Pencil {
+                    self.brush.pencil_grade.alpha()
+                } else {
+                    1.0
+                })
+            .round() as u8,
             points: pts,
             nib_style: self.brush.nib_style,
             dashed: self.brush.dashed,
@@ -570,7 +752,13 @@ impl SFEngine {
                 let op = self.lamport.tick();
                 let (version, nonce) = op.to_collab_stamp();
                 let mut new_id = String::with_capacity(32);
-                let _ = write!(&mut new_id, "st-{}-{}", op.clock, op.seq);
+                let _ = write!(
+                    &mut new_id,
+                    "st-{}-{}-{}",
+                    op.device_id.to_hex(),
+                    op.clock,
+                    op.seq
+                );
                 let mut frag = orig.clone();
                 frag.id = new_id.clone();
                 frag.points = run;
@@ -614,7 +802,7 @@ impl SFEngine {
     }
 
     fn commit_active_stroke(&mut self, timestamp_ns: u64) {
-        let pts = self.active_stroke.finalize_points();
+        let pts = self.active_stroke.finalize_with_brush(self.brush);
         self.active_in_flight = false;
         self.filter.reset();
         self.persist_new_stroke(pts, timestamp_ns, true);
@@ -764,6 +952,15 @@ pub unsafe extern "C" fn sf_engine_set_brush_ex(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_paper_theme(engine: *const SFEngine) -> u8 {
+    engine.as_ref().map_or(0, |e| e.doc.paper_theme as u8)
+}
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_canvas_mode(engine: *const SFEngine) -> u8 {
+    engine.as_ref().map_or(0, |e| e.doc.mode as u8)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_set_canvas_mode(engine: *mut SFEngine, canvas_mode: u8) {
     if let Some(eng) = engine.as_mut() {
         eng.doc.mode = if canvas_mode == 1 {
@@ -861,9 +1058,99 @@ pub unsafe extern "C" fn sf_engine_add_page(
     };
 
     eng.record_page_op(page_id_str, paper_style, clamped_opacity, 0);
+    eng.record_page_order();
     eng.tile_manager
         .invalidate_world_rect(idx as u32, [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT]);
     idx as i32
+}
+
+/// Duplicate a page with a caller-supplied unique page ID; returns its index or -1.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_duplicate_page(
+    engine: *mut SFEngine,
+    source: u32,
+    new_id: *const c_char,
+) -> i32 {
+    let (Some(eng), Some(id)) = (engine.as_mut(), cstr_to_str(new_id)) else {
+        return -1;
+    };
+    if !sf_protocol::mathnote_v2::is_safe_id(id) || eng.page_index_by_id(id).is_some() {
+        return -1;
+    }
+    let Some(mut page) = eng.doc.pages.get(source as usize).cloned() else {
+        return -1;
+    };
+    page.id = id.to_owned();
+    eng.record_page_op(id, page.paper_style as u8, page.paper_options.opacity, 0);
+    eng.record_overlay(id, &page.overlay_json);
+    for (i, stroke) in page
+        .strokes
+        .iter_mut()
+        .filter(|s| !s.is_deleted)
+        .enumerate()
+    {
+        stroke.id = format!("{}-{}", id, i);
+        eng.record_stroke_op(id, stroke, 0);
+    }
+    page.strokes.retain(|s| !s.is_deleted);
+    let idx = eng.doc.pages.len();
+    eng.doc.pages.push(page);
+    eng.record_page_order();
+    idx as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_set_page_overlay(
+    engine: *mut SFEngine,
+    index: u32,
+    json: *const c_char,
+) -> bool {
+    let (Some(eng), Some(raw)) = (engine.as_mut(), cstr_to_str(json)) else {
+        return false;
+    };
+    if raw.len() > 1024 * 1024 || sf_protocol::json::parse(raw).is_err() {
+        return false;
+    }
+    let Some(page) = eng.doc.pages.get_mut(index as usize) else {
+        return false;
+    };
+    page.overlay_json = raw.to_owned();
+    page.bookmarked = sf_protocol::json::parse(raw)
+        .ok()
+        .and_then(|v| v.get("bookmarked").and_then(|x| x.as_bool()))
+        .unwrap_or(false);
+    let id = page.id.clone();
+    eng.record_overlay(&id, raw);
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_page_bookmarked(engine: *const SFEngine, index: u32) -> bool {
+    engine
+        .as_ref()
+        .and_then(|e| e.doc.pages.get(index as usize))
+        .is_some_and(|p| p.bookmarked)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_hide_hover(engine: *mut SFEngine) {
+    if let Some(eng) = engine.as_mut() {
+        eng.hover_visible = false;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_page_overlay(
+    engine: *const SFEngine,
+    index: u32,
+) -> SFStringResult {
+    match engine
+        .as_ref()
+        .and_then(|e| e.doc.pages.get(index as usize))
+    {
+        Some(p) => ok_string(p.overlay_json.clone()),
+        None => err_string("invalid page"),
+    }
 }
 
 #[no_mangle]
@@ -883,7 +1170,32 @@ pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index
     if eng.doc.pages.len() <= 1 || idx >= eng.doc.pages.len() {
         return false;
     }
+    let page_id = eng.doc.pages[idx].id.clone();
+    let op = eng.lamport.tick();
+    let rec = WalRecord {
+        header: OpHeader {
+            op_id: op,
+            target_op_id: 0,
+            page_id: string_id_to_bytes16(&page_id),
+            op_kind: OP_KIND_DELETE_PAGE,
+            payload_encoding: ENCODING_RAW,
+            flags: OP_FLAG_TOMBSTONE,
+        },
+        payload: encode_tombstone_payload("$page", 0),
+    };
+    eng.crdt_state.apply(rec.clone());
+    if let Some(w) = &eng.wal_writer {
+        let _ = w.append_async(rec);
+    }
     eng.doc.pages.remove(idx);
+    eng.record_page_order();
+    eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+    eng.pending_bake_key = None;
+    eng.pending_bake_strokes.clear();
+    eng.undo_stack = UndoStack::new();
+    if idx < eng.current_page_index {
+        eng.current_page_index -= 1;
+    }
     if eng.current_page_index >= eng.doc.pages.len() {
         eng.current_page_index = eng.doc.pages.len() - 1;
     }
@@ -991,6 +1303,7 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
         });
     }
     let count = moved.len() as u32;
+    let moved_ids: Vec<String> = moved.iter().map(|m| m.stroke.id.clone()).collect();
     for mut item in moved {
         if let Some(b) = item.old_aabb {
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
@@ -1001,6 +1314,12 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
         eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
     }
     if count > 0 {
+        eng.undo_stack.push(UndoEntry::Translate {
+            page_id: page_id_str,
+            ids: moved_ids,
+            dx_bits: dx.to_bits(),
+            dy_bits: dy.to_bits(),
+        });
         eng.rebuild_spatial_index();
     }
     count
@@ -1019,6 +1338,7 @@ pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u3
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
     let ids: Vec<String> = eng.selected_stroke_ids.drain().collect();
     let mut count = 0u32;
+    eng.undo_stack.begin_group();
     for id in ids {
         let mut dirty = None;
         for st in &mut eng.doc.pages[page_idx].strokes {
@@ -1043,6 +1363,7 @@ pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u3
             eng.record_tombstone_op(&page_id_str, &id, ts_ms);
         }
     }
+    eng.undo_stack.finish_group();
     count
 }
 
@@ -1054,6 +1375,37 @@ pub unsafe extern "C" fn sf_engine_clear_selection(engine: *mut SFEngine) {
     }
 }
 
+fn apply_translation_history(
+    eng: &mut SFEngine,
+    page_id: &str,
+    ids: &[String],
+    dx: f32,
+    dy: f32,
+) -> bool {
+    let Some(idx) = eng.page_index_by_id(page_id) else {
+        return false;
+    };
+    let mut changes = Vec::new();
+    for st in &mut eng.doc.pages[idx].strokes {
+        if !st.is_deleted && ids.contains(&st.id) {
+            let old = st.aabb();
+            for p in &mut st.points {
+                p.x += dx;
+                p.y += dy;
+            }
+            changes.push((old, st.aabb(), st.clone()));
+        }
+    }
+    for (old, new, mut st) in changes {
+        for b in [old, new].into_iter().flatten() {
+            eng.tile_manager.invalidate_world_rect(idx as u32, b);
+        }
+        eng.record_stroke_op(page_id, &mut st, 0);
+    }
+    eng.rebuild_spatial_index();
+    true
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
     let Some(eng) = engine.as_mut() else {
@@ -1062,7 +1414,31 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
     let Some(entry) = eng.undo_stack.pop_undo() else {
         return false;
     };
+    apply_undo_entry(eng, entry)
+}
+
+fn apply_undo_entry(eng: &mut SFEngine, entry: UndoEntry) -> bool {
     match entry {
+        UndoEntry::Batch(entries) => {
+            let mut ok = true;
+            for item in entries.into_iter().rev() {
+                ok &= apply_undo_entry(eng, item);
+            }
+            ok
+        }
+        UndoEntry::Translate {
+            page_id,
+            ids,
+            dx_bits,
+            dy_bits,
+        } => apply_translation_history(
+            eng,
+            &page_id,
+            &ids,
+            -f32::from_bits(dx_bits),
+            -f32::from_bits(dy_bits),
+        ),
+
         UndoEntry::AddStroke { page_id, stroke_id } => {
             let Some(page_idx) = eng.page_index_by_id(&page_id) else {
                 return false;
@@ -1133,7 +1509,31 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
     let Some(entry) = eng.undo_stack.pop_redo() else {
         return false;
     };
+    apply_redo_entry(eng, entry)
+}
+
+fn apply_redo_entry(eng: &mut SFEngine, entry: UndoEntry) -> bool {
     match entry {
+        UndoEntry::Batch(entries) => {
+            let mut ok = true;
+            for item in entries.into_iter() {
+                ok &= apply_redo_entry(eng, item);
+            }
+            ok
+        }
+        UndoEntry::Translate {
+            page_id,
+            ids,
+            dx_bits,
+            dy_bits,
+        } => apply_translation_history(
+            eng,
+            &page_id,
+            &ids,
+            f32::from_bits(dx_bits),
+            f32::from_bits(dy_bits),
+        ),
+
         UndoEntry::AddStroke { page_id, stroke_id } => {
             // N2 + N2b fix: resolve origin page by `page_id` and persist resurrection with higher OpId.
             let Some(page_idx) = eng.page_index_by_id(&page_id) else {
@@ -1195,6 +1595,14 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
             eng.record_tombstone_op(&page_id, &stroke_id, 0);
             true
         }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_invalidate_all_tiles(engine: *mut SFEngine) {
+    if let Some(eng) = engine.as_mut() {
+        eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+        eng.pending_bake_key = None;
     }
 }
 
@@ -1269,11 +1677,13 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                 match s.phase {
                     SAMPLE_PHASE_BEGAN => {
                         eng.eraser_touched_ids.clear();
+                        eng.undo_stack.begin_group();
                         eng.apply_eraser_at(s.x, s.y, s.timestamp_ns);
                     }
                     SAMPLE_PHASE_MOVED => eng.apply_eraser_at(s.x, s.y, s.timestamp_ns),
                     SAMPLE_PHASE_ENDED | SAMPLE_PHASE_CANCELLED => {
                         eng.eraser_touched_ids.clear();
+                        eng.undo_stack.finish_group();
                     }
                     _ => {}
                 }
@@ -1344,9 +1754,16 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                     {
                         eng.drag_current = None;
                         eng.active_in_flight = false;
-                        let pts =
-                            synthesize_geometry(tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow);
-                        eng.persist_new_stroke(pts, s.timestamp_ns, true);
+                        let pts = geometry_paths(tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow);
+                        if tool == ToolType::Axes {
+                            eng.undo_stack.begin_group();
+                        }
+                        for path in pts {
+                            eng.persist_new_stroke(path, s.timestamp_ns, true);
+                        }
+                        if tool == ToolType::Axes {
+                            eng.undo_stack.finish_group();
+                        }
                     }
                 }
                 SAMPLE_PHASE_CANCELLED => {
@@ -1355,6 +1772,23 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                     eng.active_in_flight = false;
                 }
                 _ => {}
+            }
+            continue;
+        }
+
+        if tool == ToolType::Pointer {
+            if s.phase == SAMPLE_PHASE_BEGAN {
+                eng.selected_stroke_ids.clear();
+                if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
+                    if let Some(st) = page
+                        .strokes
+                        .iter()
+                        .rev()
+                        .find(|st| stroke_hits_circle(st, s.x, s.y, 8.0))
+                    {
+                        eng.selected_stroke_ids.insert(st.id.clone());
+                    }
+                }
             }
             continue;
         }
@@ -1389,6 +1823,11 @@ pub unsafe extern "C" fn sf_engine_step_frame(
             }
             SAMPLE_PHASE_ENDED => {
                 if eng.active_in_flight {
+                    let (fx, fy) = eng.filter.filter(s.x, s.y, s.timestamp_ns);
+                    let mut filtered = *s;
+                    filtered.x = fx;
+                    filtered.y = fy;
+                    eng.active_stroke.push_real(filtered);
                     eng.commit_active_stroke(s.timestamp_ns);
                 }
             }
@@ -1424,9 +1863,9 @@ pub unsafe extern "C" fn sf_engine_step_frame(
 
     let geo_preview_pts = match (eng.drag_start, eng.drag_current) {
         (Some(a), Some(b)) if eng.brush.tool.is_geometry() => {
-            synthesize_geometry(eng.brush.tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow)
+            geometry_paths(eng.brush.tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow)
         }
-        _ => Vec::new(),
+        _ => [Vec::new(), Vec::new()],
     };
     let lasso_preview_pts: Vec<StrokePoint> = eng
         .lasso_polygon
@@ -1440,15 +1879,20 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         .collect();
 
     let mut extras: Vec<PolylineRibbon<'_>> = Vec::new();
-    if !geo_preview_pts.is_empty() {
+    for path in geo_preview_pts.iter().filter(|path| !path.is_empty()) {
         let mut c = argb_to_rgba_f32(eng.brush.color_argb);
         c[3] *= eng.brush.alpha.clamp(0.0, 1.0);
         extras.push(PolylineRibbon {
-            points: &geo_preview_pts,
+            points: path,
             color: c,
             width: eng.brush.base_width,
             hardness: 1.0,
-            flags: STYLE_FLAG_ROUND_CAP,
+            flags: STYLE_FLAG_ROUND_CAP
+                | if eng.brush.dashed {
+                    STYLE_FLAG_DASHED
+                } else {
+                    0
+                },
         });
     }
     if lasso_preview_pts.len() >= 2 {
@@ -1591,18 +2035,16 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
     let Some(page) = eng.doc.pages.get(key.page_index as usize) else {
         return SFBakeBatchOutput::default();
     };
-    let mut query_hits = Vec::new();
-    eng.spatial_index.query(bounds, &mut query_hits);
-    let mut strokes: Vec<&InkStroke> = Vec::with_capacity(query_hits.len());
-    for sid in query_hits {
-        if let Some(&pos) = eng.stroke_index_map.get(&sid) {
-            if let Some(st) = page.strokes.get(pos) {
-                if !st.is_deleted {
-                    strokes.push(st);
-                }
-            }
-        }
-    }
+    let strokes: Vec<&InkStroke> = page
+        .strokes
+        .iter()
+        .filter(|st| {
+            !st.is_deleted
+                && st.aabb().is_some_and(|a| {
+                    a[0] <= bounds[2] && a[2] >= bounds[0] && a[1] <= bounds[3] && a[3] >= bounds[1]
+                })
+        })
+        .collect();
 
     let scene = encode_tile_scene(
         page.paper_style,
@@ -1774,53 +2216,372 @@ pub unsafe extern "C" fn sf_wal_open(
         return false;
     };
     let wal_path = Path::new(path_str);
+    let mut backup = wal_path.as_os_str().to_os_string();
+    backup.push(".precompact-backup");
+    if !wal_path.exists()
+        && Path::new(&backup).exists()
+        && std::fs::copy(&backup, wal_path).is_err()
+    {
+        return false;
+    }
     let nb_bytes = string_id_to_bytes16(nb_str);
 
-    if wal_path.exists() {
-        if let Ok(report) = recover_wal(wal_path, true) {
-            eng.lamport.observe(report.max_clock);
-            eng.crdt_state.merge_records(report.records);
-            eng.rebuild_pages_from_crdt();
+    if let Some(w) = &eng.wal_writer {
+        if w.flush().is_err() {
+            return false;
         }
     }
-
+    let report = if wal_path.exists() && wal_path.metadata().map(|m| m.len() > 0).unwrap_or(true) {
+        match recover_wal(wal_path, false) {
+            Ok(r) if r.header.notebook_id == nb_bytes && r.corrupted_offset.is_none() => Some(r),
+            Ok(r)
+                if r.header.notebook_id == nb_bytes
+                    && matches!(
+                        r.corrupted_reason.as_deref(),
+                        Some("truncated trailing frame" | "incomplete trailing header bytes")
+                    ) =>
+            {
+                match recover_wal(wal_path, true) {
+                    Ok(repaired) => Some(repaired),
+                    Err(_) => return false,
+                }
+            }
+            _ => return false,
+        }
+    } else {
+        None
+    };
     let hdr = WalFileHeader {
         notebook_id: nb_bytes,
         created_at_ms: 0,
-        base_clock: eng.lamport.current_clock(),
+        base_clock: 0,
         flags: 0,
     };
-    match AsyncWalWriter::open(wal_path, hdr) {
-        Ok(w) => {
-            eng.wal_writer = Some(w);
-            true
-        }
-        Err(_) => false,
+    let writer = match AsyncWalWriter::open(wal_path, hdr) {
+        Ok(w) => w,
+        Err(_) => return false,
+    };
+    let cfg = SFEngineConfig {
+        device_id: eng.lamport.device_id().0,
+        tile_pool_capacity: eng.tile_manager.capacity(),
+        max_live_vertices: 0,
+        max_compute_cubics: 0,
+        max_compute_styles: 0,
+    };
+    let shared = eng.shared;
+    let mut fresh = SFEngine::new(cfg);
+    fresh.shared = shared;
+    fresh.doc.id = nb_str.to_owned();
+    if let Some(report) = report {
+        fresh.lamport.observe(report.max_clock);
+        fresh.crdt_state.merge_records(report.records);
+        fresh.rebuild_pages_from_crdt();
     }
+    fresh.wal_writer = Some(writer);
+    fresh.wal_path = Some(wal_path.to_path_buf());
+    *eng = fresh;
+    true
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
-    match engine.as_ref().and_then(|e| e.wal_writer.as_ref()) {
-        Some(w) => w.flush().is_ok(),
-        None => true,
+    let Some(eng) = engine.as_mut() else {
+        return false;
+    };
+    if eng.wal_path.is_some() && eng.wal_writer.is_none() {
+        return false;
     }
+    if let Some(w) = &eng.wal_writer {
+        if w.flush().is_err() {
+            return false;
+        }
+    }
+    let Some(path) = eng.wal_path.clone() else {
+        return true;
+    };
+    if path
+        .metadata()
+        .map(|m| m.len() < eng.compact_retry_bytes)
+        .unwrap_or(true)
+    {
+        return true;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".compact-tmp");
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".precompact-backup");
+    // Never overwrite an old interrupted attempt or a backup.
+    if Path::new(&tmp).exists() {
+        return false;
+    }
+    use std::io::Write;
+    let mut output = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+    {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let header = WalFileHeader {
+        notebook_id: string_id_to_bytes16(&eng.doc.id),
+        created_at_ms: 0,
+        base_clock: eng.lamport.current_clock(),
+        flags: 1,
+    };
+    if output.write_all(&header.encode()).is_err() {
+        return false;
+    }
+    for rec in eng.crdt_state.all_records() {
+        if output.write_all(&rec.encode_frame()).is_err() {
+            return false;
+        }
+    }
+    if output.sync_all().is_err() {
+        return false;
+    }
+    drop(output);
+    let Ok(report) = recover_wal(Path::new(&tmp), false) else {
+        return false;
+    };
+    if report.corrupted_offset.is_some() {
+        return false;
+    }
+    let old_len = match path.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return false,
+    };
+    let compact_len = match Path::new(&tmp).metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return false,
+    };
+    // Require at least 25% space saving; do not archive an already compact large document.
+    if compact_len >= old_len.saturating_sub(old_len / 4) {
+        eng.compact_retry_bytes = old_len.saturating_add(1024 * 1024);
+        return std::fs::remove_file(&tmp).is_ok();
+    }
+    // The current WAL and verified temporary file are intact before rotating the one backup.
+    if Path::new(&backup).exists() && std::fs::remove_file(&backup).is_err() {
+        return false;
+    }
+    // Drop joins the writer so the OS closes its handle before renames on Windows.
+    eng.wal_writer.take();
+    if std::fs::rename(&path, &backup).is_err() {
+        eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+        return false;
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        if std::fs::copy(&backup, &path).is_ok() {
+            eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+        }
+        return false;
+    }
+    eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+    eng.compact_retry_bytes = (8 * 1024 * 1024).max(compact_len.saturating_add(1024 * 1024));
+    eng.wal_writer.is_some()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_wal_merge_file(engine: *mut SFEngine, path: *const c_char) -> u32 {
-    let (Some(eng), Some(path_str)) = (engine.as_mut(), cstr_to_str(path)) else {
+    if engine.is_null() {
+        return 0;
+    }
+    let Some(path_str) = cstr_to_str(path) else {
         return 0;
     };
-    let Ok(report) = recover_wal(Path::new(path_str), false) else {
+    let Ok(meta) = std::fs::metadata(path_str) else {
         return 0;
     };
-    eng.lamport.observe(report.max_clock);
-    let applied = eng.crdt_state.merge_records(report.records);
+    if meta.len() > 64 * 1024 * 1024 {
+        return 0;
+    }
+    let Ok(bytes) = std::fs::read(path_str) else {
+        return 0;
+    };
+    sf_wal_merge_bytes(engine, bytes.as_ptr(), bytes.len())
+}
+
+/// Monotonically changes after local operations and observed remote clocks.
+#[no_mangle]
+pub unsafe extern "C" fn sf_wal_revision(engine: *const SFEngine) -> u64 {
+    engine.as_ref().map_or(0, |e| e.lamport.current_clock())
+}
+
+/// Returns required size; copies only when capacity is sufficient.
+#[no_mangle]
+pub unsafe extern "C" fn sf_wal_export_bytes(
+    engine: *const SFEngine,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let Some(eng) = engine.as_ref() else {
+        return 0;
+    };
+    let header = WalFileHeader {
+        notebook_id: string_id_to_bytes16(&eng.doc.id),
+        created_at_ms: 0,
+        base_clock: eng.lamport.current_clock(),
+        flags: 0,
+    };
+    let mut bytes = header.encode().to_vec();
+    for rec in eng.crdt_state.all_records() {
+        bytes.extend_from_slice(&rec.encode_frame());
+    }
+    if !out.is_null() && capacity >= bytes.len() {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+    }
+    bytes.len()
+}
+
+/// Validates a complete WAL buffer before merging and appending winning records.
+#[no_mangle]
+pub unsafe extern "C" fn sf_wal_merge_bytes(
+    engine: *mut SFEngine,
+    input: *const u8,
+    len: usize,
+) -> u32 {
+    use sf_wal::format::{MAX_FRAME_LEN, OP_HEADER_SIZE, WAL_HEADER_SIZE};
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if input.is_null() || !(WAL_HEADER_SIZE..=64 * 1024 * 1024).contains(&len) {
+        return 0;
+    }
+    let bytes = core::slice::from_raw_parts(input, len);
+    let Ok(header) = WalFileHeader::decode(&bytes[..WAL_HEADER_SIZE]) else {
+        return 0;
+    };
+    if header.base_clock >= 9_007_199_254_740_990
+        || header.notebook_id != string_id_to_bytes16(&eng.doc.id)
+    {
+        return 0;
+    }
+    let mut pos = WAL_HEADER_SIZE;
+    let mut records = Vec::new();
+    let mut max_clock = header.base_clock;
+    while pos < len {
+        if len - pos < 8 {
+            return 0;
+        }
+        let n = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let crc = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap());
+        pos += 8;
+        if !(OP_HEADER_SIZE..=MAX_FRAME_LEN).contains(&n) || n > len - pos {
+            return 0;
+        }
+        let body = &bytes[pos..pos + n];
+        if sf_wal::crc32c::crc32c(body) != crc {
+            return 0;
+        }
+        let Ok(hdr) = OpHeader::decode(&body[..OP_HEADER_SIZE]) else {
+            return 0;
+        };
+        let payload = body[OP_HEADER_SIZE..].to_vec();
+        let Ok(element) = decode_element_id_from_payload(&payload) else {
+            return 0;
+        };
+        let valid = match hdr.op_kind {
+            OP_KIND_ADD_STROKE => {
+                sf_protocol::mathnote_v2::is_safe_id(&element)
+                    && decode_stroke_payload(&payload).is_ok()
+            }
+            OP_KIND_ERASE_TOMBSTONE => {
+                sf_protocol::mathnote_v2::is_safe_id(&element) && hdr.flags & OP_FLAG_TOMBSTONE != 0
+            }
+            OP_KIND_UPSERT_PAGE => {
+                element == "$page"
+                    && decode_page_payload(&payload).is_ok_and(|(_, id, _, _)| {
+                        sf_protocol::mathnote_v2::is_safe_id(&id)
+                            && hdr.page_id == string_id_to_bytes16(&id)
+                    })
+            }
+            OP_KIND_DELETE_PAGE => element == "$page" && hdr.flags & OP_FLAG_TOMBSTONE != 0,
+            OP_KIND_UPDATE_NOTEBOOK_META => {
+                element == sf_wal::format::RESERVED_DOC_ELEMENT_ID
+                    && decode_notebook_meta_payload(&payload).is_ok()
+            }
+            OP_KIND_UPSERT_TEXT if element == "$overlay" => {
+                payload.get(18..).is_some_and(|bytes| {
+                    bytes.len() <= 1_048_576
+                        && core::str::from_utf8(bytes).is_ok_and(|raw| {
+                            sf_protocol::json::parse(raw)
+                                .is_ok_and(|value| value.as_object().is_some())
+                        })
+                })
+            }
+            OP_KIND_REORDER_PAGES => {
+                element == "$order"
+                    && payload.get(16..).is_some_and(|bytes| {
+                        bytes.len() <= 129 * 2000
+                            && core::str::from_utf8(bytes).is_ok_and(|ids| {
+                                ids.lines().count() <= 2000
+                                    && ids.lines().all(sf_protocol::mathnote_v2::is_safe_id)
+                            })
+                    })
+            }
+            _ => false,
+        };
+        if !valid || hdr.op_id.clock >= 9_007_199_254_740_990 {
+            return 0;
+        }
+        max_clock = max_clock.max(hdr.op_id.clock);
+        records.push(WalRecord {
+            header: hdr,
+            payload,
+        });
+        pos += n;
+    }
+    let mut applied = 0u32;
+    for rec in records {
+        if eng.crdt_state.apply(rec.clone()) {
+            if let Some(w) = &eng.wal_writer {
+                if w.append_async(rec).is_err() {
+                    return 0;
+                }
+            }
+            applied = applied.saturating_add(1);
+        }
+    }
     if applied > 0 {
+        eng.lamport.observe(max_clock);
+        eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+        eng.pending_bake_key = None;
+        eng.pending_bake_strokes.clear();
         eng.rebuild_pages_from_crdt();
     }
-    applied as u32
+    applied
+}
+
+/// Exports the winning CRDT state as a standalone WAL; never overwrites a file.
+#[no_mangle]
+pub unsafe extern "C" fn sf_wal_export_file(engine: *const SFEngine, path: *const c_char) -> bool {
+    use std::io::Write;
+    let (Some(eng), Some(path)) = (engine.as_ref(), cstr_to_str(path)) else {
+        return false;
+    };
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let header = WalFileHeader {
+        notebook_id: string_id_to_bytes16(&eng.doc.id),
+        created_at_ms: 0,
+        base_clock: eng.lamport.current_clock(),
+        flags: 0,
+    };
+    if f.write_all(&header.encode()).is_err() {
+        return false;
+    }
+    for rec in eng.crdt_state.all_records() {
+        if f.write_all(&rec.encode_frame()).is_err() {
+            return false;
+        }
+    }
+    f.sync_all().is_ok()
 }
 
 #[no_mangle]
@@ -1839,10 +2600,66 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
     let (Some(eng), Some(raw)) = (engine.as_mut(), cstr_to_str(json_utf8)) else {
         return false;
     };
-    let Ok(doc) = import_mathnote_v2(raw) else {
+    let Ok(doc) = import_for_workspace(raw) else {
         return false;
     };
+    let old_pages = eng.doc.pages.clone();
+    for page in &old_pages {
+        for stroke in page.strokes.iter().filter(|s| !s.is_deleted) {
+            eng.record_tombstone_op(&page.id, &stroke.id, 0);
+        }
+        let rec = WalRecord {
+            header: OpHeader {
+                op_id: eng.lamport.tick(),
+                target_op_id: 0,
+                page_id: string_id_to_bytes16(&page.id),
+                op_kind: OP_KIND_DELETE_PAGE,
+                payload_encoding: ENCODING_RAW,
+                flags: OP_FLAG_TOMBSTONE,
+            },
+            payload: encode_tombstone_payload("$page", 0),
+        };
+        eng.crdt_state.apply(rec.clone());
+        if let Some(w) = &eng.wal_writer {
+            let _ = w.append_async(rec);
+        }
+    }
+    let mut doc = doc;
+    // The open WAL owns notebook identity; imported content replaces its pages.
+    doc.id = eng.doc.id.clone();
+    for page in &mut doc.pages {
+        eng.record_page_op(
+            &page.id,
+            page.paper_style as u8,
+            page.paper_options.opacity,
+            0,
+        );
+        eng.record_overlay(&page.id, &page.overlay_json);
+        for stroke in page.strokes.iter_mut().filter(|s| !s.is_deleted) {
+            eng.record_stroke_op(&page.id, stroke, 0);
+        }
+    }
     eng.doc = doc;
+    eng.record_page_order();
+    let rec = WalRecord {
+        header: OpHeader {
+            op_id: eng.lamport.tick(),
+            target_op_id: 0,
+            page_id: [0; 16],
+            op_kind: OP_KIND_UPDATE_NOTEBOOK_META,
+            payload_encoding: ENCODING_RAW,
+            flags: 0,
+        },
+        payload: encode_notebook_meta_payload(eng.doc.paper_theme as u8, eng.doc.mode as u8, 0),
+    };
+    eng.crdt_state.apply(rec.clone());
+    if let Some(w) = &eng.wal_writer {
+        let _ = w.append_async(rec);
+    }
+    eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+    eng.pending_bake_key = None;
+    eng.pending_bake_strokes.clear();
+    eng.undo_stack = UndoStack::new();
     eng.current_page_index = eng.doc.active_page_index;
     eng.rebuild_spatial_index();
     eng.tile_manager.invalidate_world_rect(
@@ -1910,6 +2727,248 @@ pub unsafe extern "C" fn sf_bytes_free(res: SFBytesResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_deletion_of_all_pages_preserves_a_usable_page() {
+        let cfg = SFEngineConfig {
+            device_id: [8; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        let mut e = SFEngine::new(cfg);
+        let op = e.lamport.tick();
+        e.crdt_state.apply(WalRecord {
+            header: OpHeader {
+                op_id: op,
+                target_op_id: 0,
+                page_id: string_id_to_bytes16("page-0"),
+                op_kind: OP_KIND_DELETE_PAGE,
+                payload_encoding: ENCODING_RAW,
+                flags: OP_FLAG_TOMBSTONE,
+            },
+            payload: encode_tombstone_payload("$page", 0),
+        });
+        e.rebuild_pages_from_crdt();
+        assert!(!e.doc.pages.is_empty());
+        assert!(e.current_page_index < e.doc.pages.len());
+    }
+
+    #[test]
+    fn page_order_and_imported_theme_survive_reopen() {
+        let dir = std::env::temp_dir().join(format!("sf_order_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = CString::new(dir.join("o.wal").to_str().unwrap()).unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [25; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, p.as_ptr(), c"book".as_ptr()));
+            assert_eq!(sf_engine_add_page(e, c"z".as_ptr(), 0, 100), 1);
+            assert_eq!(sf_engine_add_page(e, c"a".as_ptr(), 0, 100), 2);
+            assert_eq!(sf_engine_duplicate_page(e, 1, c"m".as_ptr()), 3);
+            assert!(sf_engine_delete_page(e, 0));
+            assert_eq!(sf_engine_add_page(e, c"z".as_ptr(), 1, 80), 0);
+            assert!(sf_wal_flush(e));
+            sf_engine_destroy(e);
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, p.as_ptr(), c"book".as_ptr()));
+            assert_eq!(
+                (&*e)
+                    .doc
+                    .pages
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["z", "a", "m"]
+            );
+            let mut imported = NotebookDoc::new("other", "test");
+            imported.pages = vec![
+                sf_protocol::model::NotePage::new("p-z"),
+                sf_protocol::model::NotePage::new("p-a"),
+            ];
+            imported.paper_theme = PaperTheme::BlackboardGreen;
+            imported.mode = CanvasMode::Infinite;
+            let json = CString::new(export_mathnote_v2(&imported)).unwrap();
+            assert!(sf_import_mathnote_v2(e, json.as_ptr()));
+            assert!(sf_wal_flush(e));
+            sf_engine_destroy(e);
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, p.as_ptr(), c"book".as_ptr()));
+            assert_eq!(
+                (&*e)
+                    .doc
+                    .pages
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["p-z", "p-a"]
+            );
+            assert_eq!(sf_engine_paper_theme(e), PaperTheme::BlackboardGreen as u8);
+            assert_eq!(sf_engine_canvas_mode(e), CanvasMode::Infinite as u8);
+            sf_engine_destroy(e);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn torn_tail_is_backed_up_before_repair() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("sf_torn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.wal");
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [23; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, cpath.as_ptr(), c"torn".as_ptr()));
+            assert!(sf_engine_set_page_overlay(
+                e,
+                0,
+                c"{\"bookmarked\":true}".as_ptr()
+            ));
+            assert!(sf_wal_flush(e));
+            sf_engine_destroy(e);
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&[1, 2, 3])
+                .unwrap();
+            let len = path.metadata().unwrap().len();
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, cpath.as_ptr(), c"torn".as_ptr()));
+            assert!(sf_engine_page_bookmarked(e, 0));
+            assert_eq!(
+                dir.join("data.wal.corrupt-backup")
+                    .metadata()
+                    .unwrap()
+                    .len(),
+                len
+            );
+            assert_eq!(path.metadata().unwrap().len(), len - 3);
+            sf_engine_destroy(e);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn compact_wal_preserves_backup_and_reopens() {
+        let dir = std::env::temp_dir().join(format!("sf_compact_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.wal");
+        let cpath = CString::new(path.to_str().unwrap()).unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [22; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, cpath.as_ptr(), c"compact".as_ptr()));
+            for i in 0..10 {
+                let json = CString::new(format!(
+                    "{{\"v\":{},\"data\":\"{}\"}}",
+                    i,
+                    "a".repeat(900_000)
+                ))
+                .unwrap();
+                assert!(sf_engine_set_page_overlay(e, 0, json.as_ptr()));
+            }
+            assert!(sf_wal_flush(e));
+            assert!(path.metadata().unwrap().len() < 2_000_000);
+            assert!(
+                dir.join("data.wal.precompact-backup")
+                    .metadata()
+                    .unwrap()
+                    .len()
+                    > 8_000_000
+            );
+            sf_engine_destroy(e);
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, cpath.as_ptr(), c"compact".as_ptr()));
+            assert!((&*e).doc.pages[0].overlay_json.starts_with("{\"v\":9"));
+            sf_engine_destroy(e);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn notebook_isolation_overlay_duplicate_delete_and_merge_recover() {
+        let dir = std::env::temp_dir().join(format!("sf_isolation_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |s: &str| CString::new(dir.join(s).to_str().unwrap()).unwrap();
+        let a = path("a.wal");
+        let b = path("b.wal");
+        let transfer = path("transfer.wal");
+        let cfg = SFEngineConfig {
+            device_id: [42; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, a.as_ptr(), c"book".as_ptr()));
+            assert!(sf_engine_set_page_overlay(
+                e,
+                0,
+                c"{\"items\":[1,2]}".as_ptr()
+            ));
+            assert_eq!(sf_engine_duplicate_page(e, 0, c"copy".as_ptr()), 1);
+            assert!(sf_wal_flush(e));
+            let need = sf_wal_export_bytes(e, core::ptr::null_mut(), 0);
+            let mut bytes = vec![0u8; need];
+            assert_eq!(
+                sf_wal_export_bytes(e, bytes.as_mut_ptr(), bytes.len()),
+                need
+            );
+            let revision = sf_wal_revision(e);
+            assert_eq!(sf_wal_merge_bytes(e, bytes.as_ptr(), bytes.len()), 0);
+            assert_eq!(sf_wal_revision(e), revision);
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            assert_eq!(sf_wal_merge_bytes(e, bytes.as_ptr(), bytes.len()), 0);
+            assert_eq!(sf_wal_revision(e), revision);
+            assert!(sf_wal_export_file(e, transfer.as_ptr()));
+            assert!(sf_wal_open(e, b.as_ptr(), c"book".as_ptr()));
+            assert_eq!((*e).doc.pages.len(), 1);
+            assert_eq!((&(*e).doc.pages)[0].overlay_json, "{}");
+            assert!(sf_wal_merge_file(e, transfer.as_ptr()) > 0);
+            assert_eq!((*e).doc.pages.len(), 2);
+            assert_eq!((&(*e).doc.pages)[1].overlay_json, r#"{"items":[1,2]}"#);
+            assert!(sf_engine_delete_page(e, 1));
+            assert!(sf_wal_flush(e));
+            sf_engine_destroy(e);
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, b.as_ptr(), c"book".as_ptr()));
+            assert_eq!((*e).doc.pages.len(), 1);
+            assert_eq!((&(*e).doc.pages)[0].overlay_json, r#"{"items":[1,2]}"#);
+            assert!(!sf_wal_open(e, a.as_ptr(), c"wrong-book".as_ptr()));
+            assert_eq!((*e).doc.pages.len(), 1);
+            sf_engine_destroy(e);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn ffi_end_to_end_ring_buffer_bake_and_wal() {
@@ -2405,6 +3464,11 @@ mod tests {
                 1
             );
             assert!((moved_bounds[0] - (bounds[0] + 50.0)).abs() < 1e-3);
+            assert!(sf_engine_undo(eng));
+            let mut undone = [0.0; 4];
+            sf_engine_selection_bounds(eng, undone.as_mut_ptr());
+            assert!((undone[0] - bounds[0]).abs() < 1e-3);
+            assert!(sf_engine_redo(eng));
             assert_eq!(sf_engine_delete_selection(eng), 1);
             assert_eq!((&*eng).live_stroke_count, 0);
 
@@ -2787,6 +3851,10 @@ mod tests {
                 },
             );
             assert_eq!(split_out.total_strokes, 2);
+            assert!(sf_engine_undo(eng));
+            assert_eq!((&*eng).live_stroke_count, 1);
+            assert!(sf_engine_redo(eng));
+            assert_eq!((&*eng).live_stroke_count, 2);
             assert!(sf_wal_flush(eng));
             sf_engine_destroy(eng);
 

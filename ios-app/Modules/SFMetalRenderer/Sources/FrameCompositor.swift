@@ -38,6 +38,19 @@ public final class FrameCompositor {
         self.formulaBridge = FormulaAtlasBridge(device: context.device)
     }
 
+    public func resetDocument() {
+        bakeScheduler.invalidatePending()
+        pdfRasterizer.closePDF()
+        formulaBridge.clear()
+        formulas.removeAll()
+        hasPDF = false
+    }
+
+    public func clearCaches() {
+        pdfRasterizer.clearCache()
+        formulaBridge.clear()
+    }
+
     public func renderFrame(
         layer: CAMetalLayer,
         engine: OpaquePointer,
@@ -48,7 +61,8 @@ public final class FrameCompositor {
         pageIndex: UInt32,
         theme: SFPaperTheme,
         timestampNs: UInt64,
-        onAsyncTileReady: @escaping () -> Void
+        onAsyncTileReady: @escaping () -> Void,
+        snapshot: ((MTLBuffer, Int, Int, Int) -> Void)? = nil
     ) -> Bool {
         // M7 fix: honor semaphore timeout instead of encoding past the triple-buffer limit.
         guard frameSemaphore.wait(timeout: .now() + .milliseconds(16)) == .success else {
@@ -136,29 +150,35 @@ public final class FrameCompositor {
         let maxY = minY + Float(viewportSize.height) * invScale
 
         if hasPDF {
-            let lod = Int(output.target_lod)
+            let lod = max(-1, min(3, Int(output.target_lod)))
             let ext = CGFloat(SF_SHADER_TILE_SIZE_PX) / pow(2.0, CGFloat(lod))
-            let tx0 = Int(floor(CGFloat(minX) / ext))
-            let ty0 = Int(floor(CGFloat(minY) / ext))
-            let tx1 = Int(ceil(CGFloat(maxX) / ext))
-            let ty1 = Int(ceil(CGFloat(maxY) / ext))
-            for ty in ty0...ty1 {
-                for tx in tx0...tx1 {
-                    if let pdfTex = pdfRasterizer.requestTile(
-                        pageIndex: Int(pageIndex), lodLevel: lod, tileX: tx, tileY: ty, onReady: onAsyncTileReady
-                    ) {
-                        var q = SFGpuDrawQuad(
-                            world_rect: sf_float4_t(x: Float(CGFloat(tx) * ext), y: Float(CGFloat(ty) * ext), z: Float(ext), w: Float(ext)),
-                            uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
-                            tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
-                            texture_id: 0,
-                            kind: 0,
-                            opacity: 1.0,
-                            _pad: 0
-                        )
-                        enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
-                        enc.setFragmentTexture(pdfTex, index: 0)
-                        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            let pageSize = pdfRasterizer.pageSize(at: Int(pageIndex))
+            let pageHeight = min(10_000_000, 1190.0 * pageSize.height / max(pageSize.width, 1))
+            let left = max(0, CGFloat(minX)), top = max(0, CGFloat(minY))
+            let right = min(1190, CGFloat(maxX)), bottom = min(pageHeight, CGFloat(maxY))
+            if ext.isFinite && ext > 0 && left.isFinite && top.isFinite && right.isFinite && bottom.isFinite && right > left && bottom > top {
+                let tx0 = Int(floor(left / ext))
+                let ty0 = Int(floor(top / ext))
+                let tx1 = Int(ceil(right / ext)) - 1
+                let ty1 = min(Int(ceil(bottom / ext)) - 1, ty0 + 255)
+                for ty in ty0...ty1 {
+                    for tx in tx0...tx1 {
+                        if let pdfTex = pdfRasterizer.requestTile(
+                            pageIndex: Int(pageIndex), lodLevel: lod, tileX: tx, tileY: ty, onReady: onAsyncTileReady
+                        ) {
+                            var q = SFGpuDrawQuad(
+                                world_rect: sf_float4_t(x: Float(CGFloat(tx) * ext), y: Float(CGFloat(ty) * ext), z: Float(ext), w: Float(ext)),
+                                uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                                tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
+                                texture_id: 0,
+                                kind: 0,
+                                opacity: 1.0,
+                                _pad: 0
+                            )
+                            enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
+                            enc.setFragmentTexture(pdfTex, index: 0)
+                            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                        }
                     }
                 }
             }
@@ -202,7 +222,9 @@ public final class FrameCompositor {
 
         // 3. Formula cards rendered in the exact same Metal frame
         let effScale = cameraScale * contentScale
-        for item in formulas {
+        let viewport = CGRect(x: CGFloat(minX), y: CGFloat(minY),
+                              width: CGFloat(maxX - minX), height: CGFloat(maxY - minY))
+        for item in formulas where item.worldRect.intersects(viewport) {
             guard let tex = formulaBridge.texture(for: item, effectiveScale: effScale, onReady: onAsyncTileReady) else { continue }
             var q = SFGpuDrawQuad(
                 world_rect: sf_float4_t(x: Float(item.worldRect.origin.x), y: Float(item.worldRect.origin.y),
@@ -242,8 +264,27 @@ public final class FrameCompositor {
         }
 
         enc.endEncoding()
+        var snapshotBuffer: MTLBuffer?
+        let width = drawable.texture.width
+        let height = drawable.texture.height
+        let bytesPerRow = ((width * 4 + 255) / 256) * 256
+        if snapshot != nil,
+           let buffer = context.device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared),
+           let blit = cmdBuffer.makeBlitCommandEncoder() {
+            blit.copy(from: drawable.texture, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                      sourceSize: MTLSize(width: width, height: height, depth: 1),
+                      to: buffer, destinationOffset: 0, destinationBytesPerRow: bytesPerRow,
+                      destinationBytesPerImage: bytesPerRow * height)
+            blit.endEncoding()
+            snapshotBuffer = buffer
+        }
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
+        if let snapshot = snapshot, let buffer = snapshotBuffer {
+            cmdBuffer.waitUntilCompleted()
+            if cmdBuffer.status == .completed { snapshot(buffer, width, height, bytesPerRow) }
+        }
 
         return output.active_stroke_in_flight != 0 || output.has_pending_bake != 0
     }

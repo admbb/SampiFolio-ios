@@ -26,6 +26,10 @@ typedef struct { float x, y, z, w; } sf_float4_t;
 #define SF_SHADER_FLAG_HIGHLIGHTER  (1u << 2)
 #define SF_SHADER_FLAG_DASHED       (1u << 3)
 #define SF_SHADER_FLAG_PAPER_RULE   (1u << 4)
+#define SF_SHADER_FLAG_FILL_RECT    (1u << 5)
+#define SF_SHADER_FLAG_FILL_OVAL    (1u << 6)
+#define SF_SHADER_FLAG_FILL_TRIANGLE (1u << 7)
+#define SF_SHADER_FLAG_FILL_MASK (SF_SHADER_FLAG_FILL_RECT | SF_SHADER_FLAG_FILL_OVAL | SF_SHADER_FLAG_FILL_TRIANGLE)
 
 #define SF_SHADER_TILE_SIZE_PX 512u
 #define SF_SHADER_SUBTILE_SIZE_PX 16u

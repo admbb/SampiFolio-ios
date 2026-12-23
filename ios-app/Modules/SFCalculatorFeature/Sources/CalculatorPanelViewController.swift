@@ -72,8 +72,8 @@ public final class GraphViewportView: UIView {
             var started = false
             for i in 0...steps {
                 let x = xMin + (xMax - xMin) * Double(i) / Double(steps)
-                let sub = expr.replacingOccurrences(of: "x", with: "(\(String(format: "%.4f", x)))")
-                guard case .success(let valStr) = RustMathBridge.calculate(sub, op: 1),
+
+                guard case .success(let valStr) = RustMathBridge.calculate(expr, op: 1, a: x),
                       let y = Double(valStr.trimmingCharacters(in: .whitespacesAndNewlines)),
                       y.isFinite, abs(y) < 1e4 else {
                     started = false
@@ -139,8 +139,8 @@ public final class CalculatorPanelViewController: UIViewController {
         // All symbolic ops mapped to Rust sf-math
         let opRows: [[(String, Int32)]] = [
             [("化简", 0), ("数值", 1), ("展开", 2), ("求导", 3)],
-            [("二阶导", 4), ("定积分", 5), ("零点", 6), ("切线(a)", 7)],
-            [("极值", 8), ("原函数", 9), ("LaTeX", 10), ("绘函数", -1)]
+            [("二阶导", 4), ("定积分", 6), ("零点", 5), ("切线(a)", 9)],
+            [("极值", 11), ("原函数", 8), ("LaTeX", 7), ("绘函数", -1)]
         ]
         let opsStack = UIStackView()
         opsStack.axis = .vertical
@@ -159,7 +159,8 @@ public final class CalculatorPanelViewController: UIViewController {
                 btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
                 btn.addAction(UIAction { [weak self] _ in
                     if op == -1 {
-                        self?.graphView.expressions = [self?.inputField.text ?? ""]
+                        guard let self, let expr = self.expression() else { return }
+                        self.graphView.expressions = [expr]
                     } else {
                         self?.runCalc(op: op)
                     }
@@ -180,8 +181,7 @@ public final class CalculatorPanelViewController: UIViewController {
         }
         let insertGraphBtn = makeActionButton("插入图像卡", color: .systemTeal) { [weak self] in
             guard let self = self else { return }
-            let expr = self.inputField.text ?? ""
-            guard !expr.isEmpty else { return }
+            guard let expr = self.expression(), !expr.isEmpty else { return }
             self.onInsertGraphCard?(SFGraphCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240), title: "f(x) = \(expr)", expressions: [expr]))
             self.dismiss(animated: true)
         }
@@ -206,12 +206,13 @@ public final class CalculatorPanelViewController: UIViewController {
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
         scroll.addSubview(stack)
         view.addSubview(scroll)
 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 16),
@@ -234,13 +235,21 @@ public final class CalculatorPanelViewController: UIViewController {
         return b
     }
 
-    private func runCalc(op: Int32) {
+    private func expression() -> String? {
         var expr = inputField.text ?? ""
-        if angleSeg.selectedSegmentIndex == 1 && op == 1 {
-            expr = expr.replacingOccurrences(of: "sin(", with: "sin((pi/180)*")
-                .replacingOccurrences(of: "cos(", with: "cos((pi/180)*")
-                .replacingOccurrences(of: "tan(", with: "tan((pi/180)*")
+        if angleSeg.selectedSegmentIndex == 1 {
+            if case .success(let converted) = RustMathBridge.calculate(expr, op: 10) {
+                expr = converted
+            } else {
+                outputLabel.text = "错误：无法转换角度表达式"
+                return nil
+            }
         }
+        return expr
+    }
+
+    private func runCalc(op: Int32) {
+        guard let expr = expression() else { return }
         let a = Double(paramAField.text ?? "") ?? 0
         let b = Double(paramBField.text ?? "") ?? 0
         switch RustMathBridge.calculate(expr, op: op, a: a, b: b) {

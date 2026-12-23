@@ -58,6 +58,14 @@
 | 14 | `UpdatePaper` | 修改底纸样式/密度/透明度/主题 |
 | 15 | `UpdateNotebookMeta` | 修改笔记本标题/科目/画布模式 |
 
+## iPad 工作区扩展
+
+- `AddStroke` 的 `style_flags & 0x08` 非零时，原有点集后追加每点一个小端 `f32`，记录笔尖实际半径。旧帧没有此表时按压力曲线恢复。MathNote 点对象使用可选的 `sfHalfWidth`。铅笔硬度对应的透明度已计入笔划的 alpha。
+- `UpsertText` 的保留元素 `$overlay` 在时间戳和元素 ID 后存放 UTF-8 JSON。每页最多 512 张卡片、合计 1 MiB，包含书签及卡片内容。MathNote 使用 `sfOverlay`，并映射公式、文本、图片、函数图和胶带的 v2 数组。同一页的卡片按整页扩展进行 LWW 合并。
+- `ReorderPages` 使用零页面 ID 和保留元素 `$order`，载荷为换行符分隔的页面 ID 列表。
+- 刷盘时，日志达到 8 MiB 且压实至少节省 25% 才替换。压实保留墓碑与一份 `.precompact-backup`。尾部半帧修复前保留 `.corrupt-backup`，CRC 不匹配时拒绝打开原日志。
+- iPad 协作使用 WSS 中继，加入后通过 `sync_vector` 声明 `sfWalV1` 和笔记本 ID，定向 `delta_batch` 携带相同 ID 及 Base64 编码的 WAL 状态。仅发送给同 ID 且支持此扩展的对端。中继消息须小于 2 MiB。Android 原生增量载荷尚未接入。
+
 ## CRDT 合并规则
 
 - 每条操作拥有全局唯一全序键：`OpId = (lamport_clock, device_id, op_id)`。
@@ -69,4 +77,4 @@
 
 - `CollabProtocol.Stamp.version` ← `lamport_clock.min(9_007_199_254_740_990)`
 - `CollabProtocol.Stamp.versionNonce` ← `fnv1a_32(device_id || op_id) & 0x7FFF_FFFF`
-- WebDAV 同步路径：保留既有 `blobs/<sha256>` 与 `notebooks/<id>/manifest.json`，新增 `notebooks/<id>/wal/<device_id_hex>.sfwal`。
+- WebDAV 同步路径：保留既有 `blobs/<sha256>` 与 `notebooks/<id>/manifest.json`，新增 `notebooks/<id>/wal/<device_uuid>.sfwal`。

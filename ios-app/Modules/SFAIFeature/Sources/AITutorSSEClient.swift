@@ -31,6 +31,9 @@ public final class AITutorSSEClient {
         bodyJSON: Data,
         onDelta: @escaping (String) -> Void
     ) async throws {
+        guard endpoint.scheme?.lowercased() == "https", endpoint.host != nil else {
+            throw URLError(.secureConnectionFailed)
+        }
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.timeoutInterval = timeoutInterval

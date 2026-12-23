@@ -116,6 +116,7 @@ public final class PageManagerSheetViewController: UIViewController {
 
 /// Problem bank / teaching stage / mistake book manager aligned with Android `ProblemBankDialog`.
 public final class ProblemBankViewController: UIViewController {
+    public var notebookId: String = "default-ipad-notebook"
     private let library = NotebookLibraryStore()
     private var problems: [SFProblemMeta] = []
     private var filterMistakeOnly = false
@@ -127,7 +128,7 @@ public final class ProblemBankViewController: UIViewController {
         super.viewDidLoad()
         title = "题库与错题本"
         view.backgroundColor = .systemGroupedBackground
-        problems = library.loadProblems()
+        problems = library.loadProblems(notebookId: notebookId)
 
         let filterSeg = UISegmentedControl(items: ["全部题目", "仅错题"])
         filterSeg.selectedSegmentIndex = 0
@@ -196,6 +197,10 @@ public final class ProblemBankViewController: UIViewController {
                 self?.onJumpToPage?(item.pageIndex)
                 self?.dismiss(animated: true)
             }, for: .touchUpInside)
+            card.menu = UIMenu(children: [
+                UIAction(title: "编辑", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editProblem(item) },
+                UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteProblem(item) }
+            ])
             listStack.addArrangedSubview(card)
         }
     }
@@ -217,8 +222,35 @@ public final class ProblemBankViewController: UIViewController {
     private func saveProblem(title: String, tag: String, mistake: Bool) {
         let meta = SFProblemMeta(title: title.isEmpty ? "未命名题目" : title, knowledgeTag: tag.isEmpty ? "数学" : tag, difficulty: 3, isMistake: mistake, stage: mistake ? .mistake : .example, pageIndex: currentPageIndex)
         problems.insert(meta, at: 0)
-        library.saveProblems(problems)
+        library.saveProblems(problems, notebookId: notebookId)
         reloadList()
+    }
+
+    private func editProblem(_ item: SFProblemMeta) {
+        let alert = UIAlertController(title: "编辑题目", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = item.title; $0.placeholder = "题目标题" }
+        alert.addTextField { $0.text = item.knowledgeTag; $0.placeholder = "知识点" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let self = self, let index = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
+            self.problems[index].title = alert.textFields?[0].text ?? item.title
+            self.problems[index].knowledgeTag = alert.textFields?[1].text ?? item.knowledgeTag
+            self.library.saveProblems(self.problems, notebookId: self.notebookId)
+            self.reloadList()
+        })
+        present(alert, animated: true)
+    }
+
+    private func deleteProblem(_ item: SFProblemMeta) {
+        let alert = UIAlertController(title: "删除题目？", message: item.title, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.problems.removeAll { $0.id == item.id }
+            self.library.saveProblems(self.problems, notebookId: self.notebookId)
+            self.reloadList()
+        })
+        present(alert, animated: true)
     }
 }
 
@@ -229,6 +261,7 @@ public final class WebDavSettingsViewController: UIViewController {
     private let passField = UITextField()
     private let statusLabel = UILabel()
     public var onBackupRequested: ((WebDavSyncClient, String, String) async -> String)?
+    public var onMergeRequested: ((WebDavSyncClient, String, String, String) async -> String)?
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -249,7 +282,13 @@ public final class WebDavSettingsViewController: UIViewController {
         passField.placeholder = "密码（加密存入 Keychain）"
         passField.isSecureTextEntry = true
         passField.borderStyle = .roundedRect
-        if let saved = KeychainStore.load(account: "webdav-password") {
+        urlField.addAction(UIAction { [weak self] _ in
+            self?.passField.text = nil
+        }, for: .editingChanged)
+        if let address = urlField.text, !address.isEmpty,
+           let saved = KeychainStore.read(key: "webdav-password." + address) ??
+               (UserDefaults.standard.string(forKey: "sf.webdav.url") == address &&
+                !UserDefaults.standard.bool(forKey: "sf.webdav.url.scoped") ? KeychainStore.read(key: "webdav-password") : nil) {
             passField.text = saved
         }
 
@@ -264,32 +303,48 @@ public final class WebDavSettingsViewController: UIViewController {
         let backupBtn = makeBtn("立即上传备份当前笔记本", color: .systemGreen) { [weak self] in
             self?.triggerBackup()
         }
+        let mergeBtn = makeBtn("下载并合并设备日志", color: .systemIndigo) { [weak self] in
+            self?.promptMerge()
+        }
 
-        let stack = UIStackView(arrangedSubviews: [urlField, userField, passField, testBtn, backupBtn, statusLabel])
+        let stack = UIStackView(arrangedSubviews: [urlField, userField, passField, testBtn, backupBtn, mergeBtn, statusLabel])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
         ])
     }
 
     private func saveCredentials() -> (URL, String, String)? {
         let raw = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let url = URL(string: raw), (url.scheme == "https" || url.scheme == "http") else {
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             statusLabel.text = "请输入有效的 WebDAV HTTPS 地址"
             return nil
         }
         let user = userField.text ?? ""
         let pass = passField.text ?? ""
+        UserDefaults.standard.set(true, forKey: "sf.webdav.url.scoped")
         UserDefaults.standard.set(raw, forKey: "sf.webdav.url")
         UserDefaults.standard.set(user, forKey: "sf.webdav.user")
         if !pass.isEmpty {
-            KeychainStore.save(account: "webdav-password", secret: pass)
+            KeychainStore.save(key: "webdav-password." + raw, value: pass)
+        } else {
+            KeychainStore.delete(key: "webdav-password." + raw)
         }
         return (url, user, pass)
     }
@@ -316,6 +371,22 @@ public final class WebDavSettingsViewController: UIViewController {
             let msg = await handler(client, user, pass)
             statusLabel.text = msg
         }
+    }
+
+    private func promptMerge() {
+        let alert = UIAlertController(title: "合并设备日志", message: "输入来源设备 UUID", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "设备 UUID"; $0.autocapitalizationType = .none }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "合并", style: .default) { [weak self] _ in
+            guard let self = self, let id = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), UUID(uuidString: id) != nil,
+                  let (url, user, pass) = self.saveCredentials(), let handler = self.onMergeRequested else {
+                self?.statusLabel.text = "请输入有效的设备 UUID，并配置合并回调"
+                return
+            }
+            self.statusLabel.text = "正在下载并合并…"
+            Task { @MainActor in self.statusLabel.text = await handler(WebDavSyncClient(endpoint: url), user, pass, id) }
+        })
+        present(alert, animated: true)
     }
 
     private func makeBtn(_ title: String, color: UIColor, action: @escaping () -> Void) -> UIButton {

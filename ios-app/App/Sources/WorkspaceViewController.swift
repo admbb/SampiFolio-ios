@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 import SFModel
 import SFMetalRenderer
@@ -20,6 +21,20 @@ import CSampiFolioCore
 /// Rust math workbench + plotter, multi-notebook shelf, .mathnote v2 I/O, WebDAV,
 /// Problem Bank, LAN Collab, Vision OCR, SSE AI Tutor, Study Tape, Spotlight, Timer, Scratchpad.
 final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate {
+    private static let workspaces = NSHashTable<WorkspaceViewController>.weakObjects()
+    private static func isOpen(_ id: String) -> Bool {
+        workspaces.allObjects.contains { $0.engine != nil && $0.activeNotebookId == id }
+    }
+    static weak var presentationSource: WorkspaceViewController?
+    var presentationCanvas: CanvasMetalView? { canvasView }
+    var presentationCards: [OverlayCard] { pageOverlay.cards }
+    private(set) var presentationRevision = UUID()
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        Self.presentationSource = self
+    }
+
     private var engine: OpaquePointer?
     private var metalContext: MetalContext?
     private var canvasView: CanvasMetalView?
@@ -37,21 +52,37 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     private var paperOpacity: UInt8 = 100
     private var canvasMode: SFCanvasMode = .a4Paged
     private var activeNotebookId = "default-ipad-notebook"
-    private var bookmarkedPages: Set<Int> = []
+    private var pageOverlay = PageOverlay()
+    private var overlayRevision = UUID()
+    private var overlayReadable = true
+    private var deferredRemote: Data?
+    private var density: Float {
+        UserDefaults.standard.object(forKey: "sf.paper.density.\(activeNotebookId)") as? Float ?? 1
+    }
+    private let collaboration = CollabRoomViewController()
+    private lazy var roomSync = RoomSync(collaboration)
+    private let deviceID = UIDevice.current.identifierForVendor ?? UUID()
 
     private let zoomLabel = UILabel()
     private let pageLabel = UILabel()
     private var lastZoomPercent = -1
-    private var pickingMathnote = false
+    private enum Pick { case mathnote, pdf, video, image }
+    private var picking: Pick = .pdf
     private weak var geoFloatingWindow: FloatingWindowContainerView?
     private weak var geoWindowView: GeoGebraWindowView?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 0.90, green: 0.89, blue: 0.86, alpha: 1.0)
+        let books = library.loadNotebooks()
+        let last = UserDefaults.standard.string(forKey: "sf.lastNotebook")
+        let available = books.filter { !Self.isOpen($0.id) }
+        activeNotebookId = (available.first { $0.id == last } ?? available.first
+            ?? library.createNotebook(title: "新窗口笔记")).id
+        Self.workspaces.add(self)
         setupEngineAndCanvas()
         setupFloatingChrome()
-        seedDemoFormula()
+        switchPage(to: 0)
     }
 
     deinit {
@@ -62,6 +93,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             _ = sf_wal_flush(engine)
             sf_engine_destroy(engine)
         }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        dock.fit(in: view.safeAreaLayoutGuide.layoutFrame)
+        for case let window as FloatingWindowContainerView in view.subviews { window.fitInsideParent() }
+        syncOverlayCards()
     }
 
     override func didReceiveMemoryWarning() {
@@ -75,9 +113,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         }
     }
 
-    private func setupEngineAndCanvas() {
-        var uuid = UIDevice.current.identifierForVendor?.uuid ?? UUID().uuid
-        let cfg = withUnsafeBytes(of: &uuid) { raw -> SFEngineConfig in
+    private func engineConfiguration() -> SFEngineConfig {
+        var uuid = deviceID.uuid
+        return withUnsafeBytes(of: &uuid) { raw -> SFEngineConfig in
             var devId: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                         UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
             withUnsafeMutableBytes(of: &devId) { dst in dst.copyBytes(from: raw.prefix(16)) }
@@ -90,10 +128,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             )
         }
 
-        let eng = sf_engine_create(cfg)
+    }
+
+    private func setupEngineAndCanvas() {
+        let eng = sf_engine_create(engineConfiguration())
         self.engine = eng
         if let eng = eng {
-            walStore.openNotebook(engine: eng, notebookId: activeNotebookId)
+            guard walStore.openNotebook(engine: eng, notebookId: activeNotebookId) else {
+                sf_engine_destroy(eng)
+                engine = nil
+                pageLabel.text = "无法打开笔记"
+                return
+            }
         }
 
         guard let ctx = MetalContext(),
@@ -116,10 +162,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         self.canvasView = canvas
         canvas.translatesAutoresizingMaskIntoConstraints = false
         canvas.applyBrush(brush)
-        canvas.applyPaper(style: paperStyle, theme: paperTheme, opacity: paperOpacity)
-        canvas.applyCanvasMode(canvasMode.rawValue)
 
         // Zero-thrash zoom label update (only updates when integer percentage changes)
+        canvas.onCameraChanged = { [weak self] in self?.syncOverlayCards() }
         canvas.onZoomChanged = { [weak self] scale in
             guard let self = self else { return }
             let pct = Int((scale * 100.0).rounded())
@@ -127,13 +172,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
                 self.lastZoomPercent = pct
                 self.zoomLabel.text = "\(pct)%"
             }
-            self.syncOverlayCards()
+        }
+        canvas.pencilBridge.onSqueeze = { [weak self] in
+            guard let self, self.presentedViewController == nil else { return }
+            self.showQuickMenu()
         }
         canvas.onPencilDoubleTap = { [weak self] action in
             guard let self = self else { return }
             self.brush.tool = (action == .switchEraser)
                 ? (self.brush.tool == .eraser ? .pen : .eraser)
                 : (self.brush.tool == .pen ? .highlighter : .pen)
+            self.overlayView.editingCards = self.brush.tool == .pointer
             self.dock.syncBrush(self.brush)
             self.canvasView?.applyBrush(self.brush)
         }
@@ -163,6 +212,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             sf_engine_clear_selection(eng)
             self.overlayView.lassoScreenRect = nil
         }
+        overlayView.onChange = { [weak self] i, card in
+            guard let self, self.pageOverlay.cards.indices.contains(i) else { return }
+            var next = self.pageOverlay
+            next.cards[i] = card
+            self.store(next)
+        }
+        overlayView.onEdit = { [weak self] in self?.editCard($0) }
         view.addSubview(overlayView)
 
         NSLayoutConstraint.activate([
@@ -177,22 +233,115 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         ])
     }
 
-    private func seedDemoFormula() {
-        canvasView?.compositor.formulas = [
-            SFFormulaItem(
-                worldRect: CGRect(x: 90, y: 72, width: 420, height: 68),
-                latex: "∫ f(x) dx = F(x) + C",
-                fontSize: 34,
-                tintARGB: 0xFF0F172A
-            )
-        ]
-    }
-
     private func syncOverlayCards() {
         guard let canvas = canvasView else { return }
-        overlayView.rebuild(worldToScreen: { [weak canvas] pt in
-            canvas?.physics.worldToScreen(pt) ?? pt
-        }, scale: canvas.physics.scale)
+        overlayView.position(worldToScreen: canvas.physics.worldToScreen, scale: canvas.physics.scale)
+        if overlayView.lassoScreenRect != nil { overlayView.lassoScreenRect = canvas.querySelectionScreenRect() }
+    }
+
+    private func showOverlay(_ page: PageOverlay) {
+        presentationRevision = UUID()
+        pageOverlay = page
+        canvasView?.compositor.formulas = page.cards.compactMap {
+            if case .formula(let item) = $0 { return item }
+            return nil
+        }
+        overlayView.display(page.cards)
+        syncOverlayCards()
+        canvasView?.wakeDisplayLink()
+    }
+
+    private func report(_ message: String) {
+        let alert = UIAlertController(title: "SampiFolio", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        (presentedViewController ?? self).present(alert, animated: true)
+    }
+
+    private func readOverlay(at index: UInt32, completion: @escaping (PageOverlay) -> Void) {
+        guard let engine else { return }
+        let result = sf_engine_page_overlay(engine, index)
+        defer { sf_string_free(result.ptr) }
+        guard result.ok, let ptr = result.ptr else { return }
+        let raw = String(cString: ptr)
+        let revision = overlayRevision
+        DispatchQueue.global(qos: .userInitiated).async {
+            let page = raw == "{}" ? PageOverlay() : try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8))
+            DispatchQueue.main.async { [weak self] in
+                guard let self, revision == self.overlayRevision else { return }
+                guard let page, page.valid else {
+                    self.report("此页卡片格式不受支持，已保留原数据。")
+                    return
+                }
+                completion(page)
+            }
+        }
+    }
+
+    private func store(_ page: PageOverlay, at otherPage: UInt32? = nil) {
+        guard let canvas = canvasView, overlayReadable else { return }
+        let index = otherPage ?? canvas.currentPageIndex
+        let revision = overlayRevision
+        // Keep structural changes out of this short encode/commit interval.
+        view.isUserInteractionEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async {
+            let encoded = page.valid ? try? JSONEncoder().encode(page) : nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.view.isUserInteractionEnabled = true
+                defer {
+                    if let remote = self.deferredRemote {
+                        self.deferredRemote = nil
+                        _ = self.merge(remote)
+                    }
+                }
+                guard revision == self.overlayRevision, let engine = self.engine else { return }
+                guard let encoded, encoded.count <= 1_048_576,
+                      String(decoding: encoded, as: UTF8.self).withCString({ sf_engine_set_page_overlay(engine, index, $0) }) else {
+                    self.showOverlay(self.pageOverlay)
+                    self.report("无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。")
+                    return
+                }
+                if index == self.canvasView?.currentPageIndex { self.showOverlay(page) }
+            }
+        }
+    }
+
+    private func insert(_ item: OverlayCard, at point: CGPoint? = nil) {
+        guard let canvas = canvasView else { return }
+        var card = item
+        let center = canvas.physics.screenToWorld(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
+        let delta = CGFloat(pageOverlay.cards.count % 11) * 22 / canvas.physics.scale
+        var rect = card.rect
+        rect.origin = point ?? CGPoint(x: center.x - rect.width / 2 + delta, y: center.y - rect.height / 2 + delta)
+        while pageOverlay.cards.contains(where: { $0.rect.origin == rect.origin }) {
+            rect.origin.y += 24
+        }
+        card.rect = rect
+        var next = pageOverlay
+        next.cards.append(card)
+        store(next)
+    }
+
+    private func editCard(_ index: Int) {
+        guard pageOverlay.cards.indices.contains(index) else { return }
+        let revision = overlayRevision
+        let card = pageOverlay.cards[index]
+        let alert = UIAlertController(title: "编辑卡片", message: "拖动可移动，双指捏合可缩放。多条函数用英文分号分隔。", preferredStyle: .alert)
+        alert.addTextField { $0.text = card.content }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self, self.overlayRevision == revision else { return }
+            var page = self.pageOverlay
+            page.cards.remove(at: index)
+            self.store(page)
+        })
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self, self.overlayRevision == revision, let value = alert?.textFields?.first?.text else { return }
+            var page = self.pageOverlay
+            page.cards[index].content = value
+            self.store(page)
+        })
+        present(alert, animated: true)
     }
 
     private func setupFloatingChrome() {
@@ -203,7 +352,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         zoomLabel.text = "100%"
         zoomLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         zoomLabel.textColor = .secondaryLabel
-        pageLabel.text = "P1/1"
+        if engine != nil { pageLabel.text = "P1/1" }
         pageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         pageLabel.textColor = .secondaryLabel
         let hzBadge = UILabel()
@@ -221,6 +370,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             }
         }
         dock.onBrushChanged = { [weak self] b in
+            self?.overlayView.editingCards = b.tool == .pointer
             self?.brush = b
             self?.canvasView?.applyBrush(b)
         }
@@ -235,6 +385,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
 
         timerPill.translatesAutoresizingMaskIntoConstraints = false
         timerPill.isHidden = true
+        timerPill.onFinish = { [weak self] in self?.report("倒计时结束") }
         view.addSubview(timerPill)
 
         spotlight.translatesAutoresizingMaskIntoConstraints = false
@@ -246,12 +397,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             topPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             timerPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
             timerPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            dock.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
-            dock.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            dock.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            dock.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             scratchpad.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            scratchpad.bottomAnchor.constraint(equalTo: dock.topAnchor, constant: -12),
+            scratchpad.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -72),
             scratchpad.widthAnchor.constraint(equalToConstant: 290),
             scratchpad.heightAnchor.constraint(equalToConstant: 220),
             spotlight.topAnchor.constraint(equalTo: view.topAnchor),
@@ -259,6 +406,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             spotlight.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             spotlight.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
+    }
+
+    private func captureCanvas() -> UIImage? {
+        guard let canvas = canvasView, let image = canvas.captureSnapshotImage() else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(bounds: canvas.bounds, format: format).image { context in
+            image.draw(in: canvas.bounds)
+            overlayView.layer.render(in: context.cgContext)
+        }
     }
 
     private func handleDockAction(_ action: MovableToolDockView.DockAction) {
@@ -274,19 +431,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         case .formula:
             let vc = FormulaEditorViewController()
             vc.onInsertFormula = { [weak self] item in
-                self?.canvasView?.compositor.formulas.append(item)
-                self?.canvasView?.wakeDisplayLink()
+                self?.insert(.formula(item))
             }
             presentSheet(vc)
         case .calculator:
             let vc = CalculatorPanelViewController()
             vc.onInsertFormula = { [weak self] item in
-                self?.canvasView?.compositor.formulas.append(item)
-                self?.canvasView?.wakeDisplayLink()
+                self?.insert(.formula(item))
             }
             vc.onInsertGraphCard = { [weak self] card in
-                self?.overlayView.graphCards.append(card)
-                self?.syncOverlayCards()
+                self?.insert(.graph(card))
             }
             vc.onSendToGeoGebra = { [weak self] cmds in
                 self?.openOfflineGeoGebraWindow(initialCommands: cmds)
@@ -295,15 +449,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         case .geogebra:
             openOfflineGeoGebraWindow(initialCommands: nil)
         case .ocr:
-            guard let img = canvasView?.captureSnapshotImage() else { return }
+            guard let img = captureCanvas() else { return }
             let vc = OCRResultViewController(sourceImage: img)
             vc.onInsertFormula = { [weak self] item in
-                self?.canvasView?.compositor.formulas.append(item)
-                self?.canvasView?.wakeDisplayLink()
+                self?.insert(.formula(item))
             }
             vc.onInsertText = { [weak self] card in
-                self?.overlayView.textCards.append(card)
-                self?.syncOverlayCards()
+                self?.insert(.text(card))
             }
             vc.onSendToGeoGebra = { [weak self] latex in
                 self?.openOfflineGeoGebraWindow(initialCommands: latex)
@@ -311,33 +463,81 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             presentSheet(vc)
         case .ai:
             let vc = AITutorViewController()
-            vc.attachedSnapshot = canvasView?.captureSnapshotImage()
+            vc.attachedSnapshot = captureCanvas()
             vc.onInsertAnswerCard = { [weak self] card in
-                self?.overlayView.textCards.append(card)
-                self?.syncOverlayCards()
+                self?.insert(.text(card))
             }
             presentSheet(vc)
         case .collab:
-            presentSheet(CollabRoomViewController())
+            presentCollaboration()
         case .quickWheel:
             showQuickMenu()
         }
     }
 
+    private func presentCollaboration() {
+        roomSync.configure(notebook: activeNotebookId)
+        roomSync.revision = { [weak self] in
+            guard let engine = self?.engine else { return nil }
+            return sf_wal_revision(engine)
+        }
+        roomSync.snapshot = { [weak self] in
+            guard let self, let engine = self.engine else { return nil }
+            let count = sf_wal_export_bytes(engine, nil, 0)
+            guard count > 0, count < 1_570_000 else {
+                self.collaboration.showStatus("当前笔记超过协作消息上限，请使用 WebDAV 备份。")
+                return nil
+            }
+            var data = Data(count: count)
+            let written = data.withUnsafeMutableBytes { bytes in
+                sf_wal_export_bytes(engine, bytes.bindMemory(to: UInt8.self).baseAddress, count)
+            }
+            guard written == count else { return nil }
+            return (sf_wal_revision(engine), data)
+        }
+        roomSync.receive = { [weak self] data in
+            guard let self else { return }
+            if !self.view.isUserInteractionEnabled { self.deferredRemote = data }
+            else { _ = self.merge(data) }
+        }
+        presentSheet(collaboration)
+    }
+
+    private func merge(_ data: Data) -> UInt32 {
+        guard let engine, !data.isEmpty else { return 0 }
+        let count = data.withUnsafeBytes { raw in
+            sf_wal_merge_bytes(engine, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        }
+        if count > 0 {
+            canvasView?.compositor.bakeScheduler.invalidatePending()
+            canvasView?.compositor.clearCaches()
+            switchPage(to: Int(canvasView?.currentPageIndex ?? 0))
+        }
+        return count
+    }
+
     private func showQuickMenu() {
         let sheet = UIAlertController(title: "课堂辅助工具", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "插入图片", style: .default) { [weak self] _ in
+            self?.picking = .image
+            self?.openFilePicker(types: [.image])
+        })
+        sheet.addAction(UIAlertAction(title: "打开视频浮窗", style: .default) { [weak self] _ in
+            self?.picking = .video
+            self?.openFilePicker(types: [.movie])
+        })
         sheet.addAction(UIAlertAction(title: "随堂草稿纸", style: .default) { [weak self] _ in
             self?.scratchpad.isHidden.toggle()
         })
         sheet.addAction(UIAlertAction(title: "课堂计时器", style: .default) { [weak self] _ in
             self?.timerPill.isHidden.toggle()
+            if self?.timerPill.isHidden == true { self?.timerPill.pause() }
         })
         sheet.addAction(UIAlertAction(title: "聚光灯演示", style: .default) { [weak self] _ in
             self?.spotlight.isHidden.toggle()
         })
         sheet.addAction(UIAlertAction(title: "放置记忆遮挡胶带", style: .default) { [weak self] _ in
-            self?.overlayView.tapeMasks.append(SFTapeMask(worldRect: CGRect(x: 160, y: 260, width: 220, height: 56)))
-            self?.syncOverlayCards()
+            self?.insert(.tape(SFTapeMask(worldRect: CGRect(x: 0, y: 0, width: 220, height: 56))))
         })
         sheet.addAction(UIAlertAction(title: "切换仅 Pencil 书写", style: .default) { [weak self] _ in
             self?.canvasView?.pencilOnlyMode.toggle()
@@ -363,8 +563,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         gv.translatesAutoresizingMaskIntoConstraints = false
         gv.onSnapshotExported = { [weak self] img in
             let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot.png", caption: "GeoGebra")
-            self?.overlayView.imageCards.append((card, img))
-            self?.syncOverlayCards()
+            guard let self else { return }
+            let revision = self.overlayRevision
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let data = img.jpegData(compressionQuality: 0.8) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.overlayRevision == revision else { return }
+                    self.insert(.image(card, data))
+                }
+            }
         }
         win.contentContainer.addSubview(gv)
         NSLayoutConstraint.activate([
@@ -386,6 +593,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     private func presentNotebookShelf() {
         let vc = NotebookShelfViewController()
         vc.activeNotebookId = activeNotebookId
+        vc.isOpenInWorkspace = Self.isOpen
         vc.currentStyle = paperStyle
         vc.currentTheme = paperTheme
         vc.currentOpacity = paperOpacity
@@ -395,7 +603,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             self.paperStyle = style
             self.paperTheme = theme
             self.paperOpacity = opacity
-            self.canvasView?.applyPaper(style: style, theme: theme, opacity: opacity)
+            self.canvasView?.applyPaper(style: style, theme: theme, opacity: opacity, densityScale: self.density)
+        }
+        vc.onDensityChanged = { [weak self] value in
+            self?.canvasView?.compositor.paperDensityScale = value
+            self?.canvasView?.wakeDisplayLink()
         }
         vc.onSelectMode = { [weak self] mode in
             self?.canvasMode = mode
@@ -405,18 +617,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             self?.switchNotebook(to: meta)
         }
         vc.onImportPDF = { [weak self] in
-            self?.pickingMathnote = false
+            self?.picking = .pdf
             self?.openFilePicker(types: [.pdf])
         }
         vc.onImportMathnote = { [weak self] in
-            self?.pickingMathnote = true
-            self?.openFilePicker(types: [.json])
+            self?.picking = .mathnote
+            self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
         }
         vc.onExportMathnote = { [weak self] in
             self?.exportMathnoteShare()
         }
         vc.onOpenProblemBank = { [weak self] in
             let pb = ProblemBankViewController()
+            pb.notebookId = self?.activeNotebookId ?? "default-ipad-notebook"
             pb.currentPageIndex = Int(self?.canvasView?.currentPageIndex ?? 0)
             pb.onJumpToPage = { [weak self] idx in self?.switchPage(to: idx) }
             self?.presentSheet(pb)
@@ -428,13 +641,23 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
                       let url = self.walStore.walURL(for: self.activeNotebookId) else {
                     return "未找到当前 `.sfwal` 文件"
                 }
-                self.flushWAL()
+                guard let engine = self.engine, sf_wal_flush(engine) else { return "笔记保存失败，已停止上传" }
                 do {
-                    try await client.uploadFile(localURL: url, remotePath: "notebooks/\(self.activeNotebookId)/wal/ipad.sfwal", username: user, password: pass)
-                    return "✅ 已上传备份 \(self.activeNotebookId).sfwal"
+                    try await client.uploadFile(localURL: url, remotePath: "notebooks/\(self.activeNotebookId)/wal/\(self.deviceID.uuidString).sfwal", username: user, password: pass)
+                    return "✅ 已上传设备 \(self.deviceID.uuidString) 的备份"
                 } catch {
                     return "❌ 上传失败：\(error.localizedDescription)"
                 }
+            }
+            wv.onMergeRequested = { [weak self] client, user, pass, device in
+                guard let self else { return "笔记已关闭" }
+                let book = self.activeNotebookId
+                do {
+                    let data = try await client.downloadFile(remotePath: "notebooks/\(book)/wal/\(device).sfwal", username: user, password: pass)
+                    guard book == self.activeNotebookId else { return "当前笔记已改变" }
+                    let count = self.merge(data)
+                    return count > 0 ? "已合并 \(count) 条记录" : "没有可合并的更新，请确认备份有效且属于当前笔记。"
+                } catch { return "下载失败：\(error.localizedDescription)" }
             }
             self?.presentSheet(wv)
         }
@@ -447,30 +670,35 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         let vc = PageManagerSheetViewController()
         vc.pageCount = max(1, count)
         vc.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
-        vc.bookmarkedPages = bookmarkedPages
+        vc.bookmarkedPages = Set((0..<count).filter { sf_engine_page_bookmarked(eng, UInt32($0)) })
         vc.onSelectPage = { [weak self] idx in self?.switchPage(to: idx) }
         vc.onAddPage = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
-            let id = "page-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(4).lowercased())"
+            let id = UUID().uuidString
             let idx = id.withCString { sf_engine_add_page(eng, $0, self.paperStyle.rawValue, self.paperOpacity) }
             if idx >= 0 { self.switchPage(to: Int(idx)) }
         }
-        vc.onDuplicatePage = { [weak self] _ in
-            guard let self = self, let eng = self.engine else { return }
-            let id = "page-dup-\(Int(Date().timeIntervalSince1970))"
-            let idx = id.withCString { sf_engine_add_page(eng, $0, self.paperStyle.rawValue, self.paperOpacity) }
+        vc.onDuplicatePage = { [weak self] source in
+            guard let self, let eng = self.engine else { return }
+            let id = UUID().uuidString
+            let idx = id.withCString { sf_engine_duplicate_page(eng, UInt32(source), $0) }
             if idx >= 0 { self.switchPage(to: Int(idx)) }
         }
         vc.onDeletePage = { [weak self] idx in
             guard let self = self, let eng = self.engine else { return }
             if sf_engine_delete_page(eng, UInt32(idx)) {
+                self.canvasView?.compositor.bakeScheduler.invalidatePending()
+                self.canvasView?.compositor.clearCaches()
                 self.switchPage(to: max(0, idx - 1))
             }
         }
         vc.onToggleBookmark = { [weak self] idx in
             guard let self = self else { return }
-            if self.bookmarkedPages.contains(idx) { self.bookmarkedPages.remove(idx) }
-            else { self.bookmarkedPages.insert(idx) }
+            self.readOverlay(at: UInt32(idx)) { [weak self] page in
+                var updated = page
+                updated.bookmarked.toggle()
+                self?.store(updated, at: UInt32(idx))
+            }
         }
         presentSheet(vc)
     }
@@ -479,33 +707,67 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         guard let eng = engine else { return }
         let count = max(1, Int(sf_engine_page_count(eng)))
         let safe = max(0, min(count - 1, idx))
-        canvasView?.currentPageIndex = UInt32(safe)
+        overlayRevision = UUID()
+        overlayReadable = false
+        sf_engine_clear_selection(eng)
+        overlayView.lassoScreenRect = nil
+        let page = UInt32(safe)
+        var style: UInt8 = 0
+        var opacity: UInt8 = 100
+        if sf_engine_page_paper_info(eng, page, &style, &opacity) {
+            paperStyle = SFPaperStyle(rawValue: style) ?? .grid
+            paperOpacity = opacity
+        }
+        paperTheme = SFPaperTheme(rawValue: sf_engine_paper_theme(eng)) ?? .warmIvory
+        canvasMode = SFCanvasMode(rawValue: sf_engine_canvas_mode(eng)) ?? .a4Paged
+        canvasView?.currentTheme = paperTheme
+        canvasView?.compositor.paperStyle = paperStyle
+        canvasView?.compositor.paperOpacity = Float(paperOpacity) / 100
+        canvasView?.compositor.paperDensityScale = density
+        canvasView?.compositor.canvasMode = UInt32(canvasMode.rawValue)
+        canvasView?.currentPageIndex = page
+        showOverlay(PageOverlay())
+        readOverlay(at: UInt32(safe)) { [weak self] page in
+            self?.overlayReadable = true
+            self?.showOverlay(page)
+        }
         pageLabel.text = "P\(safe + 1)/\(count)"
         canvasView?.wakeDisplayLink()
     }
 
     private func switchNotebook(to meta: SFNotebookMeta) {
-        guard let eng = engine else { return }
-        walStore.flush(engine: eng)
+        guard let eng = engine, activeNotebookId != meta.id else { return }
+        guard !Self.isOpen(meta.id) else { report("这本笔记已在另一个窗口打开。"); return }
+        guard sf_wal_flush(eng) else { report("当前笔记保存失败，未切换。"); return }
+        guard walStore.openNotebook(engine: eng, notebookId: meta.id) else {
+            report("无法打开笔记，已保留当前笔记。")
+            return
+        }
+        deferredRemote = nil
+        roomSync.stop()
+        collaboration.disconnect()
+        canvasView?.compositor.resetDocument()
         activeNotebookId = meta.id
-        paperStyle = meta.paperStyle
-        paperTheme = meta.paperTheme
-        canvasMode = meta.canvasMode
-        walStore.openNotebook(engine: eng, notebookId: meta.id)
-        canvasView?.applyPaper(style: paperStyle, theme: paperTheme, opacity: paperOpacity)
-        canvasView?.applyCanvasMode(canvasMode.rawValue)
+        UserDefaults.standard.set(meta.id, forKey: "sf.lastNotebook")
+        canvasView?.applyBrush(brush)
+        if let canvas = canvasView {
+            canvas.physics.resetZoom(viewportSize: canvas.bounds.size)
+            zoomLabel.text = "\(Int((canvas.physics.scale * 100).rounded()))%"
+            lastZoomPercent = -1
+        }
         switchPage(to: 0)
     }
 
     private func promptTextCard(at worldPt: CGPoint) {
+        let revision = overlayRevision
         let alert = UIAlertController(title: "插入文本卡片", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "输入笔记要点或批注" }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "插入", style: .default) { [weak self] _ in
-            let txt = alert.textFields?.first?.text ?? ""
+        alert.addAction(UIAlertAction(title: "插入", style: .default) { [weak self, weak alert] _ in
+            guard self?.overlayRevision == revision else { return }
+            let txt = alert?.textFields?.first?.text ?? ""
             guard !txt.isEmpty else { return }
-            self?.overlayView.textCards.append(SFTextCard(worldRect: CGRect(x: worldPt.x, y: worldPt.y, width: 320, height: 84), text: txt))
-            self?.syncOverlayCards()
+            self?.insert(.text(SFTextCard(worldRect: CGRect(x: worldPt.x, y: worldPt.y, width: 320, height: 84), text: txt)), at: worldPt)
         })
         present(alert, animated: true)
     }
@@ -528,23 +790,99 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
 
     private func exportMathnoteShare() {
         guard let eng = engine, let json = walStore.exportMathnoteV2(engine: eng) else { return }
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("\(activeNotebookId).mathnote")
-        try? json.write(to: out, atomically: true, encoding: .utf8)
-        let share = UIActivityViewController(activityItems: [out], applicationActivities: nil)
-        share.popoverPresentationController?.sourceView = dock
-        present(share, animated: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let out = directory.appendingPathComponent("\(activeNotebookId).mathnote")
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                try json.write(to: out, atomically: true, encoding: .utf8)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let share = UIActivityViewController(activityItems: [out], applicationActivities: nil)
+                    share.popoverPresentationController?.sourceView = self.dock
+                    share.popoverPresentationController?.sourceRect = self.dock.bounds
+                    share.completionWithItemsHandler = { _, _, _, _ in
+                        DispatchQueue.global().async { try? FileManager.default.removeItem(at: directory) }
+                    }
+                    self.present(share, animated: true)
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in self?.report("导出失败：\(error.localizedDescription)") }
+            }
+        }
+    }
+
+    /// Parse and persist in a separate engine before offering the new notebook.
+    /// A failed import never replaces or truncates the open notebook.
+    func importDocument(_ url: URL) {
+        let cfg = engineConfiguration()
+        let store = walStore
+        let id = UUID().uuidString
+        let title = url.deletingPathExtension().lastPathComponent
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let success: Bool = {
+                guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+                defer { try? file.close() }
+                let limit = 64 * 1024 * 1024
+                guard let data = try? file.read(upToCount: limit + 1), data.count <= limit,
+                      !data.contains(0), let json = String(data: data, encoding: .utf8),
+                      let temporary = sf_engine_create(cfg) else { return false }
+                defer { sf_engine_destroy(temporary) }
+                return store.openNotebook(engine: temporary, notebookId: id)
+                    && store.importMathnoteV2(engine: temporary, json: json)
+                    && sf_wal_flush(temporary)
+            }()
+            if !success, let file = store.walURL(for: id) { try? FileManager.default.removeItem(at: file) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard success else {
+                    self.report("无法导入。请检查文件是否为有效的 MathNote v2，且不超过 64 MiB。")
+                    return
+                }
+                let meta = SFNotebookMeta(id: id, title: title)
+                self.library.saveNotebooks([meta] + self.library.loadNotebooks())
+                self.switchNotebook(to: meta)
+            }
+        }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first, let canvas = canvasView else { return }
-        if pickingMathnote {
-            if let eng = engine, let json = try? String(contentsOf: url, encoding: .utf8) {
-                if walStore.importMathnoteV2(engine: eng, json: json) {
-                    switchPage(to: 0)
+        switch picking {
+        case .mathnote:
+            importDocument(url)
+            return
+        case .video:
+            let window = FloatingWindowContainerView(title: url.lastPathComponent, frame: CGRect(x: 32, y: 90, width: 580, height: 380))
+            let player = VideoPlayerWindowView(url: url, frame: window.contentContainer.bounds)
+            player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.contentContainer.addSubview(player)
+            view.addSubview(window)
+            window.fitInsideParent()
+            return
+        case .image:
+            let revision = overlayRevision
+            DispatchQueue.global(qos: .userInitiated).async {
+                let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                               kCGImageSourceCreateThumbnailWithTransform: true,
+                               kCGImageSourceThumbnailMaxPixelSize: 1200] as CFDictionary
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+                      let data = UIImage(cgImage: thumb).jpegData(compressionQuality: 0.72) else {
+                    DispatchQueue.main.async { [weak self] in self?.report("无法读取这张图片。") }
+                    return
+                }
+                let factor = 400 / CGFloat(max(thumb.width, thumb.height))
+                let rect = CGRect(x: 0, y: 0, width: CGFloat(thumb.width) * factor, height: CGFloat(thumb.height) * factor)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.overlayRevision == revision else { return }
+                    self.insert(.image(SFImageCard(worldRect: rect, fileName: url.lastPathComponent), data))
                 }
             }
-            pickingMathnote = false
             return
+        case .pdf: break
         }
         let pages = canvas.compositor.pdfRasterizer.loadPDF(url: url)
         if pages > 0 {

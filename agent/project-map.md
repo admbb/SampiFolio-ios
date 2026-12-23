@@ -8,7 +8,7 @@
 SampiFolio-ios/
 ├── AGENTS.md                  # 薄入口（<=25 行）
 ├── README.md                  # 架构摘要、本地验证、GitHub Actions 出包指南
-├── project.yml                # XcodeGen 单一工程定义（iPadOS 16.0+, Swift 5.9, Metal 3.0）
+├── project.yml                # XcodeGen 单一工程定义（iPadOS 16.0+, Swift 5 语言模式, Metal 3.0）
 ├── .github/workflows/         # ci.yml（检查+Sim 测试）、build-ipa.yml（未签名/签名 .ipa）
 ├── agent/                     # 按需查阅规则、任务卡、测试指南、流程与模板
 ├── docs/                      # ARCHITECTURE.md、WAL_SPEC.md、ADR/、HANDOFF_LOG.md

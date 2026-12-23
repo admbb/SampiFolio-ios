@@ -11,20 +11,82 @@ final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let win = UIWindow(windowScene: windowScene)
-        let vc = UIViewController()
-        vc.view.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.13, alpha: 1.0)
-        let label = UILabel()
-        label.text = "SampiFolio 课堂投影视图"
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 32, weight: .semibold)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        vc.view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: vc.view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: vc.view.centerYAnchor)
-        ])
-        win.rootViewController = vc
-        win.makeKeyAndVisible()
+        win.rootViewController = ProjectionController()
+        win.isHidden = false
         self.window = win
+    }
+}
+
+private final class ProjectionView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+}
+
+/// Reuse the workspace compositor and texture pool. Keep the teacher's controls private.
+private final class ProjectionController: UIViewController {
+    private let projection = ProjectionView()
+    private let cards = CanvasOverlayLayerView()
+    private var timer: Timer?
+    private weak var source: WorkspaceViewController?
+    private var revision: UUID?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        view.addSubview(projection)
+        view.addSubview(cards)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            self?.render()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        timer?.invalidate()
+    }
+
+    deinit { timer?.invalidate() }
+
+    private func render() {
+        guard let workspace = WorkspaceViewController.presentationSource,
+              let canvas = workspace.presentationCanvas,
+              let layer = projection.layer as? CAMetalLayer,
+              canvas.bounds.width > 0, canvas.bounds.height > 0,
+              view.bounds.width > 0, view.bounds.height > 0 else {
+            projection.isHidden = true
+            cards.isHidden = true
+            return
+        }
+        projection.isHidden = false
+        cards.isHidden = false
+        let ratio = min(view.bounds.width / canvas.bounds.width, view.bounds.height / canvas.bounds.height)
+        let size = CGSize(width: canvas.bounds.width * ratio, height: canvas.bounds.height * ratio)
+        projection.bounds = CGRect(origin: .zero, size: size)
+        projection.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        cards.frame = projection.frame
+        cards.clipsToBounds = true
+        if source !== workspace {
+            source = workspace
+            layer.device = canvas.metalLayer.device
+            layer.pixelFormat = canvas.metalLayer.pixelFormat
+            revision = nil
+        }
+        if revision != workspace.presentationRevision {
+            revision = workspace.presentationRevision
+            cards.display(workspace.presentationCards)
+        }
+        let scale = view.window?.screen.scale ?? 1
+        let pixels = CGSize(width: size.width * scale, height: size.height * scale)
+        if layer.drawableSize != pixels { layer.drawableSize = pixels }
+        let offset = CGPoint(x: canvas.physics.offset.x * ratio, y: canvas.physics.offset.y * ratio)
+        let zoom = canvas.physics.scale * ratio
+        cards.position(worldToScreen: { CGPoint(x: $0.x * zoom + offset.x, y: $0.y * zoom + offset.y) }, scale: zoom)
+        _ = canvas.compositor.renderFrame(layer: layer, engine: canvas.engine, viewportSize: size,
+            contentScale: scale, cameraOffset: offset, cameraScale: zoom, pageIndex: canvas.currentPageIndex,
+            theme: canvas.currentTheme, timestampNs: UInt64(CACurrentMediaTime() * 1e9),
+            onAsyncTileReady: { [weak canvas] in DispatchQueue.main.async { canvas?.wakeDisplayLink() } })
     }
 }

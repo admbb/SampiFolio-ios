@@ -11,7 +11,10 @@ public final class AITutorViewController: UIViewController {
     private let apiKeyField = UITextField()
     private let promptField = UITextView()
     private let responseView = UITextView()
+    private let snapshotSwitch = UISwitch()
+    private let modelField = UITextField()
     private var streamTask: Task<Void, Never>?
+    private var requestID = UUID()
     private var selectedStage: SFTeachingStage = .example
 
     public var attachedSnapshot: UIImage?
@@ -33,7 +36,17 @@ public final class AITutorViewController: UIViewController {
         apiKeyField.placeholder = "API Key（加密存入 Keychain）"
         apiKeyField.isSecureTextEntry = true
         apiKeyField.borderStyle = .roundedRect
-        if let saved = KeychainStore.load(account: "ai-api-key") {
+        modelField.borderStyle = .roundedRect
+        modelField.placeholder = "模型名称（需支持图片输入）"
+        modelField.text = "gpt-4o-mini"
+        modelField.autocapitalizationType = .none
+        endpointField.addAction(UIAction { [weak self] _ in
+            self?.apiKeyField.text = nil
+        }, for: .editingChanged)
+        if let address = endpointField.text, !address.isEmpty,
+           let saved = KeychainStore.read(key: "ai-api-key." + address) ??
+               (UserDefaults.standard.string(forKey: "sf.ai.endpoint") == address &&
+                !UserDefaults.standard.bool(forKey: "sf.ai.endpoint.scoped") ? KeychainStore.read(key: "ai-api-key") : nil) {
             apiKeyField.text = saved
         }
 
@@ -47,7 +60,15 @@ public final class AITutorViewController: UIViewController {
         responseView.font = .systemFont(ofSize: 15)
         responseView.layer.cornerRadius = 10
         responseView.backgroundColor = .secondarySystemGroupedBackground
-        responseView.text = attachedSnapshot == nil ? "等待提问…" : "已附带当前画布截图上下文，点击「开始解答」流式输出。"
+        responseView.text = "等待提问…"
+        let snapshotLabel = UILabel()
+        snapshotLabel.text = attachedSnapshot == nil ? "未提供画布截图" : "发送画布截图（需多模态模型）"
+        snapshotLabel.font = .preferredFont(forTextStyle: .footnote)
+        snapshotLabel.numberOfLines = 0
+        snapshotSwitch.isEnabled = attachedSnapshot != nil
+        snapshotSwitch.isOn = false
+        let snapshotRow = UIStackView(arrangedSubviews: [snapshotLabel, snapshotSwitch])
+        snapshotRow.spacing = 8
 
         let sendBtn = makeBtn("开始解答（SSE）", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.sendPrompt()
@@ -63,47 +84,81 @@ public final class AITutorViewController: UIViewController {
         btnRow.spacing = 8
         btnRow.distribution = .fillEqually
 
-        let stack = UIStackView(arrangedSubviews: [providerSeg, endpointField, apiKeyField, promptField, btnRow, responseView])
+        let stack = UIStackView(arrangedSubviews: [providerSeg, endpointField, modelField, apiKeyField, promptField, snapshotRow, btnRow, responseView])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
+        let fit = stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor, constant: -28)
+        fit.priority = .defaultLow
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -14),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+            responseView.heightAnchor.constraint(greaterThanOrEqualToConstant: 130), fit
         ])
+        let toolbar = UIToolbar()
+        toolbar.items = [UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(endEditing))]
+        toolbar.sizeToFit()
+        promptField.inputAccessoryView = toolbar
     }
 
+    @objc private func endEditing() { view.endEditing(true) }
+
     private func applyProviderDefaults() {
+        apiKeyField.text = nil
         switch providerSeg.selectedSegmentIndex {
-        case 1: endpointField.text = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-        case 2: endpointField.text = "http://192.168.100.159:8000/v1/chat/completions"
-        default: endpointField.text = "https://api.openai.com/v1/chat/completions"
+        case 1: endpointField.text = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"; modelField.text = "gemini-2.5-flash"
+        case 2: endpointField.text = "https://localhost:8000/v1/chat/completions"; modelField.text = ""
+        default: endpointField.text = "https://api.openai.com/v1/chat/completions"; modelField.text = "gpt-4o-mini"
         }
     }
 
     private func sendPrompt() {
         streamTask?.cancel()
+        let id = UUID()
+        requestID = id
         let rawURL = endpointField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let url = URL(string: rawURL) else {
+        guard let url = URL(string: rawURL), url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             responseView.text = "无效的 API 地址"
             return
         }
         let key = apiKeyField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        UserDefaults.standard.set(true, forKey: "sf.ai.endpoint.scoped")
         UserDefaults.standard.set(rawURL, forKey: "sf.ai.endpoint")
         if !key.isEmpty {
-            KeychainStore.save(account: "ai-api-key", secret: key)
+            KeychainStore.save(key: "ai-api-key." + rawURL, value: key)
+        } else {
+            KeychainStore.delete(key: "ai-api-key." + rawURL)
         }
 
+        let model = modelField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !model.isEmpty else { responseView.text = "请输入服务使用的模型名称"; return }
+        var userContent: Any = promptField.text ?? ""
+        if snapshotSwitch.isOn {
+            guard let image = attachedSnapshot, let jpeg = image.jpegData(compressionQuality: 0.8) else {
+                responseView.text = "无法编码画布截图"
+                return
+            }
+            userContent = [["type": "text", "text": promptField.text ?? ""],
+                           ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]]] as [[String: Any]]
+        }
         let payload: [String: Any] = [
-            "model": providerSeg.selectedSegmentIndex == 1 ? "gemini-2.5-flash" : "gpt-4o-mini",
+            "model": model,
             "stream": true,
             "messages": [
                 ["role": "system", "content": "你是 SampiFolio 数学助教，当前教学阶段：\(selectedStage.rawValue)。"],
-                ["role": "user", "content": promptField.text ?? ""]
+                ["role": "user", "content": userContent]
             ]
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
@@ -114,7 +169,7 @@ public final class AITutorViewController: UIViewController {
             do {
                 try await self.sseClient.streamPrompt(endpoint: url, apiKey: key, bodyJSON: body) { [weak self] chunk in
                     DispatchQueue.main.async {
-                        guard let self = self else { return }
+                        guard let self = self, self.requestID == id else { return }
                         if let data = chunk.data(using: .utf8),
                            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                            let choices = json["choices"] as? [[String: Any]],
@@ -125,7 +180,7 @@ public final class AITutorViewController: UIViewController {
                     }
                 }
             } catch {
-                self.responseView.text.append("\n[错误] \(error.localizedDescription)")
+                if self.requestID == id && !Task.isCancelled { self.responseView.text.append("\n[错误] \(error.localizedDescription)") }
             }
         }
     }

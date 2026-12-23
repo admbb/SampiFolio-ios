@@ -75,8 +75,17 @@ public final class WebDavSyncClient {
     private let session: URLSession
 
     public init(endpoint: URL, session: URLSession = .shared) {
-        self.endpoint = endpoint
+        self.endpoint = endpoint.hasDirectoryPath ? endpoint : endpoint.appendingPathComponent("", isDirectory: true)
         self.session = session
+    }
+
+    private func remoteURL(_ path: String) -> URL? {
+        guard endpoint.scheme?.lowercased() == "https", endpoint.host != nil,
+              endpoint.user == nil, endpoint.password == nil, !path.hasPrefix("/"),
+              !path.contains("%"), !path.contains("\\"), !path.contains("?"), !path.contains("#"),
+              !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
+              let relative = URL(string: path), relative.scheme == nil, relative.host == nil else { return nil }
+        return URL(string: path, relativeTo: endpoint)?.absoluteURL
     }
 
     private func applyAuth(_ req: inout URLRequest, username: String?, password: String?) {
@@ -87,6 +96,7 @@ public final class WebDavSyncClient {
 
     /// Distinguishes reachable (2xx), authRequired (401), and unreachable states (L6 fix).
     public func checkReachability(username: String? = nil, password: String? = nil) async -> WebDavReachability {
+        guard endpoint.scheme?.lowercased() == "https", endpoint.host != nil else { return .unreachable("HTTPS required") }
         var req = URLRequest(url: endpoint)
         req.httpMethod = "PROPFIND"
         req.setValue("0", forHTTPHeaderField: "Depth")
@@ -106,8 +116,23 @@ public final class WebDavSyncClient {
     }
 
     public func uploadFile(localURL: URL, remotePath: String, username: String?, password: String?) async throws {
-        guard let target = URL(string: remotePath, relativeTo: endpoint) else {
+        guard let target = remoteURL(remotePath) else {
             throw URLError(.badURL)
+        }
+        let components = remotePath.split(separator: "/")
+        if components.count > 1 {
+            var directory = ""
+            for component in components.dropLast() {
+                directory += String(component) + "/"
+                guard let url = remoteURL(directory) else { throw URLError(.badURL) }
+                var mkdir = URLRequest(url: url)
+                mkdir.httpMethod = "MKCOL"
+                applyAuth(&mkdir, username: username, password: password)
+                let (_, response) = try await session.data(for: mkdir)
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 405 else {
+                    throw URLError(.badServerResponse)
+                }
+            }
         }
         var req = URLRequest(url: target)
         req.httpMethod = "PUT"
@@ -121,17 +146,20 @@ public final class WebDavSyncClient {
     }
 
     public func downloadFile(remotePath: String, username: String?, password: String?) async throws -> Data {
-        guard let target = URL(string: remotePath, relativeTo: endpoint) else {
+        guard let target = remoteURL(remotePath) else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: target)
         req.httpMethod = "GET"
         req.timeoutInterval = 60
         applyAuth(&req, username: username, password: password)
-        let (data, resp) = try await session.data(for: req)
+        let (temporary, resp) = try await session.download(for: req)
+        defer { try? FileManager.default.removeItem(at: temporary) }
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        return data
+        let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard (1...64 * 1024 * 1024).contains(size) else { throw URLError(.dataLengthExceedsMaximum) }
+        return try Data(contentsOf: temporary, options: .mappedIfSafe)
     }
 }

@@ -238,13 +238,20 @@ impl<'a> Parser<'a> {
                                 if self.bytes[self.pos..].starts_with(b"\\u") {
                                     self.pos += 2;
                                     let low = self.parse_hex4()?;
+                                    if !(0xDC00..=0xDFFF).contains(&low) {
+                                        return Err("invalid low surrogate".into());
+                                    }
                                     let scalar = 0x10000
                                         + (((code - 0xD800) as u32) << 10)
                                         + ((low - 0xDC00) as u32);
                                     if let Some(ch) = char::from_u32(scalar) {
                                         out.push(ch);
                                     }
+                                } else {
+                                    return Err("missing low surrogate".into());
                                 }
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err("unexpected low surrogate".into());
                             } else if let Some(ch) = char::from_u32(code as u32) {
                                 out.push(ch);
                             }
@@ -376,6 +383,13 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_surrogate_pairs() {
+        assert!(parse(r#""\uD800\u0041""#).is_err());
+        assert!(parse(r#""\uD800""#).is_err());
+        assert!(parse(r#""\uDC00""#).is_err());
+    }
 
     #[test]
     fn json_unicode_and_round_trip() {

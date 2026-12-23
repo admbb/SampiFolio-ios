@@ -22,6 +22,10 @@ public final class FormulaEditorViewController: UIViewController {
         latexView.backgroundColor = .secondarySystemGroupedBackground
         latexView.autocapitalizationType = .none
         latexView.autocorrectionType = .no
+        let keyboardBar = UIToolbar()
+        keyboardBar.sizeToFit()
+        keyboardBar.items = [UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil), UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))]
+        latexView.inputAccessoryView = keyboardBar
         latexView.heightAnchor.constraint(equalToConstant: 88).isActive = true
 
         previewLabel.numberOfLines = 0
@@ -111,7 +115,7 @@ public final class FormulaEditorViewController: UIViewController {
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -14),
             symStack.topAnchor.constraint(equalTo: symScroll.topAnchor),
             symStack.bottomAnchor.constraint(equalTo: symScroll.bottomAnchor),
             symStack.leadingAnchor.constraint(equalTo: symScroll.leadingAnchor),
@@ -128,6 +132,8 @@ public final class FormulaEditorViewController: UIViewController {
             self, selector: #selector(handleTextChange), name: UITextView.textDidChangeNotification, object: latexView
         )
     }
+
+    @objc private func dismissKeyboard() { view.endEditing(true) }
 
     @objc private func handleTextChange() { updatePreview() }
 

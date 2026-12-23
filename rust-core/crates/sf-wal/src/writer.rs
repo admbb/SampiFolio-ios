@@ -148,8 +148,8 @@ fn flush_with_sticky_err(
     if let Err(e) = file.sync_data() {
         *last_err = Some(format!("WAL sync_data failed: {e}"));
     }
-    match last_err.take() {
-        Some(err) => Err(err),
+    match last_err.as_ref() {
+        Some(err) => Err(err.clone()),
         None => Ok(()),
     }
 }

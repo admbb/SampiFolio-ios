@@ -4,6 +4,14 @@ import AVFoundation
 import PDFKit
 import SFUIKitDesign
 
+private final class WeakGeoScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 /// Draggable, resizable pure UIKit floating window container used on the main canvas
 /// for Offline GeoGebra, Reference PDF/Images, Slidev Courseware, and AVPlayer video.
 public final class FloatingWindowContainerView: UIView {
@@ -91,6 +99,15 @@ public final class FloatingWindowContainerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public func fitInsideParent() {
+        guard let area = superview?.safeAreaLayoutGuide.layoutFrame, area.width > 0, area.height > 0 else { return }
+        let width = min(frame.width, area.width)
+        let height = min(frame.height, area.height)
+        frame = CGRect(x: min(max(frame.minX, area.minX), area.maxX - width),
+                       y: min(max(frame.minY, area.minY), area.maxY - height),
+                       width: width, height: height)
+    }
+
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {
         guard let parent = superview else { return }
         if gr.state == .began {
@@ -99,6 +116,7 @@ public final class FloatingWindowContainerView: UIView {
         } else if gr.state == .changed {
             let t = gr.translation(in: parent)
             center = CGPoint(x: dragStartCenter.x + t.x, y: dragStartCenter.y + t.y)
+            fitInsideParent()
         }
     }
 
@@ -109,14 +127,16 @@ public final class FloatingWindowContainerView: UIView {
             let t = gr.translation(in: superview)
             let w = max(280, min(1100, resizeStartSize.width + t.x))
             let h = max(220, min(860, resizeStartSize.height + t.y))
-            bounds.size = CGSize(width: w, height: h)
+            guard let area = superview?.safeAreaLayoutGuide.layoutFrame else { return }
+            frame = CGRect(origin: frame.origin, size: CGSize(width: min(w, max(1, area.maxX - frame.minX)),
+                                                             height: min(h, max(1, area.maxY - frame.minY))))
         }
     }
 }
 
 /// Offline GeoGebra host view supporting Graphing / Geometry / 3D / Classic, built-in templates,
 /// LaTeX command injection, and PNG snapshot insertion back onto the SampiFolio canvas.
-public final class GeoGebraWindowView: UIView, WKScriptMessageHandler {
+public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigationDelegate {
     private let webView: WKWebView
     private let statusLabel = UILabel()
     public var onSnapshotExported: ((UIImage) -> Void)?
@@ -138,7 +158,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler {
         config.userContentController.addUserScript(script)
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
-        config.userContentController.add(self, name: "sfGeoBridge")
+        config.userContentController.add(WeakGeoScriptHandler(target: self), name: "sfGeoBridge")
+        webView.navigationDelegate = self
 
         let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
         modeBar.selectedSegmentIndex = 0
@@ -216,6 +237,15 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfGeoBridge")
     }
 
+    public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url,
+              url.scheme == OfflineGeoGebraSchemeHandler.scheme, url.host == "local" else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
     public func setMode(_ mode: String) {
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.setMode('\(mode)');", completionHandler: nil)
     }
@@ -286,6 +316,10 @@ public final class ReferencePDFWindowView: UIView {
 public final class VideoPlayerWindowView: UIView {
     private let player: AVPlayer
     private let playerLayer: AVPlayerLayer
+    private let playButton = UIButton(type: .system)
+    private let muteButton = UIButton(type: .system)
+    private let seekSlider = UISlider()
+    private var timeObserver: Any?
 
     public init(url: URL, frame: CGRect) {
         self.player = AVPlayer(url: url)
@@ -293,6 +327,40 @@ public final class VideoPlayerWindowView: UIView {
         super.init(frame: frame)
         playerLayer.videoGravity = .resizeAspect
         layer.addSublayer(playerLayer)
+        playButton.setTitle("暂停", for: .normal)
+        playButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            if self.player.rate == 0 { self.player.play(); self.playButton.setTitle("暂停", for: .normal) }
+            else { self.player.pause(); self.playButton.setTitle("播放", for: .normal) }
+        }, for: .touchUpInside)
+        muteButton.setTitle("静音", for: .normal)
+        muteButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.player.isMuted.toggle()
+            self.muteButton.setTitle(self.player.isMuted ? "取消静音" : "静音", for: .normal)
+        }, for: .touchUpInside)
+        seekSlider.minimumValue = 0
+        seekSlider.maximumValue = 1
+        seekSlider.addAction(UIAction { [weak self] _ in
+            guard let self = self, let duration = self.player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
+            self.player.seek(to: CMTime(seconds: duration * Double(self.seekSlider.value), preferredTimescale: 600))
+        }, for: .valueChanged)
+        let controls = UIStackView(arrangedSubviews: [playButton, seekSlider, muteButton])
+        controls.spacing = 8
+        controls.alignment = .center
+        controls.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.85)
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(controls)
+        NSLayoutConstraint.activate([
+            controls.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            controls.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            controls.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            controls.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            guard let self = self, !self.seekSlider.isTracking, let duration = self.player.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return }
+            self.seekSlider.value = Float(max(0, min(1, time.seconds / duration)))
+        }
         player.play()
     }
 
@@ -305,6 +373,7 @@ public final class VideoPlayerWindowView: UIView {
     }
 
     deinit {
+        if let observer = timeObserver { player.removeTimeObserver(observer) }
         player.pause()
     }
 }

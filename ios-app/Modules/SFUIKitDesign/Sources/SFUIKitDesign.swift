@@ -5,7 +5,7 @@ public enum SFDesignTokens {
     public static let cornerPill: CGFloat = 20
     public static let cornerPanel: CGFloat = 18
     public static let accentBlue = UIColor(red: 0.16, green: 0.42, blue: 0.96, alpha: 1.0)
-    public static let surfaceLight = UIColor(white: 1.0, alpha: 0.88)
+    public static let surfaceLight = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
     public static let surfaceDark = UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.88)
     public static let inkPalette: [UInt32] = [
         0xFF0F172A, // 曜石黑

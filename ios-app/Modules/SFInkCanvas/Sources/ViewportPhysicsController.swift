@@ -31,6 +31,10 @@ public final class ViewportPhysicsController {
         CGPoint(x: (p.x - offset.x) / max(scale, 0.001), y: (p.y - offset.y) / max(scale, 0.001))
     }
 
+    public func worldToScreen(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: p.x * scale + offset.x, y: p.y * scale + offset.y)
+    }
+
     public func pan(delta: CGPoint) {
         offset.x += delta.x
         offset.y += delta.y

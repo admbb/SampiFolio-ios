@@ -101,6 +101,23 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
 
     let truncated_tail_bytes = file_len.saturating_sub(offset);
     if truncate_corrupt_tail && truncated_tail_bytes > 0 {
+        // Preserve the complete original before any destructive recovery.
+        let mut backup_path = path.as_os_str().to_os_string();
+        backup_path.push(".corrupt-backup");
+        let mut backup = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup_path)
+            .map_err(|e| format!("create WAL backup failed: {e}"))?;
+        let mut original = OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|e| format!("open WAL backup source failed: {e}"))?;
+        std::io::copy(&mut original, &mut backup)
+            .map_err(|e| format!("copy WAL backup failed: {e}"))?;
+        backup
+            .sync_all()
+            .map_err(|e| format!("sync WAL backup failed: {e}"))?;
         file.set_len(offset)
             .map_err(|e| format!("truncate torn WAL tail failed: {e}"))?;
         let _ = file.sync_data();

@@ -3,14 +3,28 @@
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoEntry {
-    AddStroke { page_id: String, stroke_id: String },
-    EraseStroke { page_id: String, stroke_id: String },
+    AddStroke {
+        page_id: String,
+        stroke_id: String,
+    },
+    EraseStroke {
+        page_id: String,
+        stroke_id: String,
+    },
+    Batch(Vec<UndoEntry>),
+    Translate {
+        page_id: String,
+        ids: Vec<String>,
+        dx_bits: u32,
+        dy_bits: u32,
+    },
 }
 
 #[derive(Default, Debug)]
 pub struct UndoStack {
     undo: Vec<UndoEntry>,
     redo: Vec<UndoEntry>,
+    group: Option<Vec<UndoEntry>>,
 }
 
 impl UndoStack {
@@ -18,7 +32,23 @@ impl UndoStack {
         Self::default()
     }
 
+    pub fn begin_group(&mut self) {
+        self.finish_group();
+        self.group = Some(Vec::new());
+    }
+    pub fn finish_group(&mut self) {
+        if let Some(entries) = self.group.take() {
+            if !entries.is_empty() {
+                self.undo.push(UndoEntry::Batch(entries));
+                self.redo.clear();
+            }
+        }
+    }
     pub fn push(&mut self, entry: UndoEntry) {
+        if let Some(group) = &mut self.group {
+            group.push(entry);
+            return;
+        }
         self.undo.push(entry);
         self.redo.clear();
     }

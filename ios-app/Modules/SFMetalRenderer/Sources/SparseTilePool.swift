@@ -1,8 +1,8 @@
 import Metal
 import CSampiFolioCore
 
-/// Unified 512×512 sparse tile texture pool backing BOTH `STATIC_INK` (Metal Compute)
-/// and `PDF_BG` (`CGPDFPage` async rasterizer).
+/// 512×512 sparse texture pool for Rust-owned static ink slots.
+/// PDF uploads allocate independent textures and never occupy these slots.
 ///
 /// Tiered allocation strategy (P3 fix):
 /// - Hot slots `0..<hotHeapSlots` (~64MB) live inside a fixed private `MTLHeap` for fast
@@ -57,23 +57,9 @@ public final class SparseTilePool {
         return created
     }
 
-    /// Creates a shared-storage RGBA8 texture for zero-copy CGPDFPage upload.
-    public func sharedUploadTexture(forSlot slot: Int) -> MTLTexture? {
-        guard slot >= 0 && slot < capacity else { return nil }
-        if let existing = textures[slot], existing.storageMode == .shared {
-            return existing
-        }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm,
-            width: tileSize,
-            height: tileSize,
-            mipmapped: false
-        )
-        desc.usage = [.shaderRead]
-        desc.storageMode = .shared
-        let tex = device.makeTexture(descriptor: desc)
-        textures[slot] = tex
-        return tex
+    /// PDF textures are separate from the Rust-owned static ink slots.
+    public func makePDFTexture(descriptor: MTLTextureDescriptor) -> MTLTexture? {
+        device.makeTexture(descriptor: descriptor)
     }
 
     /// Truly frees all standalone overflow textures (`hotHeapSlots..<capacity`) plus references past `keepCount`.

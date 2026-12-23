@@ -7,6 +7,7 @@ import SFUIKitDesign
 /// A4/Infinite canvas toggle, and `.mathnote` v2 import/export hub.
 public final class NotebookShelfViewController: UIViewController {
     private let library = NotebookLibraryStore()
+    public var isOpenInWorkspace: ((String) -> Bool)?
     public var activeNotebookId: String = "default-ipad-notebook"
     public var currentStyle: SFPaperStyle = .grid
     public var currentTheme: SFPaperTheme = .warmIvory
@@ -21,11 +22,15 @@ public final class NotebookShelfViewController: UIViewController {
     public var onExportMathnote: (() -> Void)?
     public var onOpenProblemBank: (() -> Void)?
     public var onOpenWebDav: (() -> Void)?
+    public var onDensityChanged: ((Float) -> Void)?
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "笔记书架与底纸"
         view.backgroundColor = .systemGroupedBackground
+        let densityKey = "sf.paper.density.\(activeNotebookId)"
+        let storedDensity = UserDefaults.standard.object(forKey: densityKey) as? Float ?? 1.0
+        onDensityChanged?(storedDensity)
 
         let scroll = UIScrollView()
         let stack = UIStackView()
@@ -39,17 +44,17 @@ public final class NotebookShelfViewController: UIViewController {
         // Quick actions row
         let actions = UIStackView(arrangedSubviews: [
             makeBtn("新建笔记", color: SFDesignTokens.accentBlue) { [weak self] in self?.promptNewNotebook() },
-            makeBtn("导入 PDF", color: .systemIndigo) { [weak self] in self?.dismiss(animated: true); self?.onImportPDF?() },
-            makeBtn("题库", color: .systemOrange) { [weak self] in self?.dismiss(animated: true); self?.onOpenProblemBank?() },
-            makeBtn("WebDAV", color: .systemTeal) { [weak self] in self?.dismiss(animated: true); self?.onOpenWebDav?() }
+            makeBtn("导入 PDF", color: .systemIndigo) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onImportPDF) },
+            makeBtn("题库", color: .systemOrange) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onOpenProblemBank) },
+            makeBtn("WebDAV", color: .systemTeal) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onOpenWebDav) }
         ])
         actions.spacing = 8
         actions.distribution = .fillEqually
         stack.addArrangedSubview(actions)
 
         let mathnoteRow = UIStackView(arrangedSubviews: [
-            makeBtn("导入 .mathnote", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in self?.dismiss(animated: true); self?.onImportMathnote?() },
-            makeBtn("导出 .mathnote", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in self?.dismiss(animated: true); self?.onExportMathnote?() }
+            makeBtn("导入 .mathnote", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onImportMathnote) },
+            makeBtn("导出 .mathnote", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in guard let self = self else { return }; self.dismiss(animated: true, completion: self.onExportMathnote) }
         ])
         mathnoteRow.spacing = 8
         mathnoteRow.distribution = .fillEqually
@@ -80,6 +85,10 @@ public final class NotebookShelfViewController: UIViewController {
                 self?.onSelectNotebook?(meta)
                 self?.dismiss(animated: true)
             }, for: .touchUpInside)
+            b.menu = UIMenu(children: [
+                UIAction(title: "重命名", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameNotebook(meta) },
+                UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteNotebook(meta) }
+            ])
             stack.addArrangedSubview(b)
         }
 
@@ -108,7 +117,8 @@ public final class NotebookShelfViewController: UIViewController {
         stack.addArrangedSubview(themeRow)
 
         // Opacity slider
-        stack.addArrangedSubview(makeHeader("网格透明度：\(currentOpacity)%"))
+        let opacityHeader = makeHeader("网格透明度：\(currentOpacity)%")
+        stack.addArrangedSubview(opacityHeader)
         let opSlider = UISlider()
         opSlider.minimumValue = 0
         opSlider.maximumValue = 100
@@ -116,9 +126,22 @@ public final class NotebookShelfViewController: UIViewController {
         opSlider.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.currentOpacity = UInt8(opSlider.value.rounded())
+            opacityHeader.text = "网格透明度：\(self.currentOpacity)%"
             self.onSelectPaper?(self.currentStyle, self.currentTheme, self.currentOpacity)
         }, for: .valueChanged)
         stack.addArrangedSubview(opSlider)
+
+        stack.addArrangedSubview(makeHeader("纸张密度"))
+        let density = UISegmentedControl(items: ["紧凑", "标准", "宽松"])
+        let values: [Float] = [0.75, 1.0, 1.25]
+        density.selectedSegmentIndex = values.enumerated().min(by: { abs($0.element - storedDensity) < abs($1.element - storedDensity) })?.offset ?? 1
+        density.addAction(UIAction { [weak self] _ in
+            guard values.indices.contains(density.selectedSegmentIndex) else { return }
+            let value = values[density.selectedSegmentIndex]
+            UserDefaults.standard.set(value, forKey: densityKey)
+            self?.onDensityChanged?(value)
+        }, for: .valueChanged)
+        stack.addArrangedSubview(density)
 
         // 11 Paper styles
         stack.addArrangedSubview(makeHeader("11 种数学底纸（解析抗锯齿 fwidth）"))
@@ -183,6 +206,37 @@ public final class NotebookShelfViewController: UIViewController {
             let meta = self.library.createNotebook(title: title, subject: subj.isEmpty ? "数学" : subj)
             self.onSelectNotebook?(meta)
             self.dismiss(animated: true)
+        })
+        present(alert, animated: true)
+    }
+
+    private func renameNotebook(_ meta: SFNotebookMeta) {
+        let alert = UIAlertController(title: "重命名笔记本", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = meta.title }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let self = self, let title = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return }
+            var books = self.library.loadNotebooks()
+            guard let index = books.firstIndex(where: { $0.id == meta.id }) else { return }
+            books[index].title = title
+            self.library.saveNotebooks(books)
+            self.dismiss(animated: true)
+        })
+        present(alert, animated: true)
+    }
+
+    private func deleteNotebook(_ meta: SFNotebookMeta) {
+        guard meta.id != activeNotebookId, isOpenInWorkspace?(meta.id) != true else {
+            let alert = UIAlertController(title: "笔记本仍在使用", message: "请先在所有窗口中关闭此笔记本。", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "好", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        let alert = UIAlertController(title: "删除笔记本？", message: "将删除“\(meta.title)”的本地笔记、题库和日志备份。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            self?.library.deleteNotebook(id: meta.id)
+            self?.dismiss(animated: true)
         })
         present(alert, animated: true)
     }

@@ -37,6 +37,9 @@ extern "C" {
 #define SF_STYLE_FLAG_HIGHLIGHTER (1u << 2)
 #define SF_STYLE_FLAG_DASHED (1u << 3)
 #define SF_STYLE_FLAG_PAPER_RULE (1u << 4)
+#define SF_STYLE_FLAG_FILL_RECT (1u << 5)
+#define SF_STYLE_FLAG_FILL_OVAL (1u << 6)
+#define SF_STYLE_FLAG_FILL_TRIANGLE (1u << 7)
 
 /* ============================================================================
  * Opaque Engine Handle
@@ -194,9 +197,16 @@ void sf_engine_set_brush_ex(SFEngine *engine, uint8_t tool, uint8_t nib_style,
                             bool dashed, bool filled, bool double_arrow);
 void sf_engine_set_paper(SFEngine *engine, uint8_t paper_style,
                          uint8_t paper_theme, uint8_t opacity);
+uint8_t sf_engine_paper_theme(const SFEngine *engine);
+uint8_t sf_engine_canvas_mode(const SFEngine *engine);
 void sf_engine_set_canvas_mode(SFEngine *engine, uint8_t canvas_mode);
 int32_t sf_engine_add_page(SFEngine *engine, const char *page_id_utf8,
                            uint8_t paper_style, uint8_t opacity);
+int32_t sf_engine_duplicate_page(SFEngine *engine, uint32_t source_page_index, const char *new_page_id);
+bool sf_engine_set_page_overlay(SFEngine *engine, uint32_t page_index, const char *json);
+bool sf_engine_page_bookmarked(const SFEngine *engine, uint32_t page_index);
+void sf_engine_hide_hover(SFEngine *engine);
+SFStringResult sf_engine_page_overlay(const SFEngine *engine, uint32_t page_index);
 uint32_t sf_engine_page_count(const SFEngine *engine);
 bool sf_engine_delete_page(SFEngine *engine, uint32_t page_index);
 bool sf_engine_page_paper_info(const SFEngine *engine, uint32_t page_index,
@@ -207,6 +217,7 @@ uint32_t sf_engine_delete_selection(SFEngine *engine);
 void sf_engine_clear_selection(SFEngine *engine);
 bool sf_engine_undo(SFEngine *engine);
 bool sf_engine_redo(SFEngine *engine);
+void sf_engine_invalidate_all_tiles(SFEngine *engine);
 uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);
 
 SFFrameOutput sf_engine_step_frame(SFEngine *engine, SFFrameRequest req);
@@ -226,6 +237,10 @@ uint32_t sf_engine_collect_visible_tiles(const SFEngine *engine,
 
 bool sf_wal_open(SFEngine *engine, const char *path, const char *notebook_id_utf8);
 bool sf_wal_flush(SFEngine *engine);
+uint64_t sf_wal_revision(const SFEngine *engine);
+size_t sf_wal_export_bytes(const SFEngine *engine, uint8_t *out, size_t capacity);
+uint32_t sf_wal_merge_bytes(SFEngine *engine, const uint8_t *input, size_t len);
+bool sf_wal_export_file(const SFEngine *engine, const char *path);
 uint32_t sf_wal_merge_file(SFEngine *engine, const char *path);
 
 SFStringResult sf_export_mathnote_v2(const SFEngine *engine);

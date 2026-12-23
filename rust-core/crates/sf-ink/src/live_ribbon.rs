@@ -5,7 +5,8 @@
 
 use sf_protocol::model::{argb_to_rgba_f32, InkStroke, StrokePoint, ToolType};
 use sf_scene::gpu_types::{
-    LiveStrokeVertex, STYLE_FLAG_HIGHLIGHTER, STYLE_FLAG_PENCIL_GRAIN, STYLE_FLAG_ROUND_CAP,
+    LiveStrokeVertex, STYLE_FLAG_DASHED, STYLE_FLAG_HIGHLIGHTER, STYLE_FLAG_PENCIL_GRAIN,
+    STYLE_FLAG_ROUND_CAP,
 };
 
 use crate::curve_fit::ActiveStrokeBuffer;
@@ -71,7 +72,13 @@ pub unsafe fn append_polyline_ribbon(
     }
     if points.len() == 1 {
         let p = points[0];
-        let r = (base_width * 0.5 * (0.4 + 0.9 * p.pressure.clamp(0.05, 1.0))).max(0.5) + 1.0;
+        let r = if p.half_width > 0.0 {
+            p.half_width + 1.0
+        } else if flags & STYLE_FLAG_HIGHLIGHTER != 0 {
+            base_width * 1.9 + 1.0
+        } else {
+            (base_width * 0.5 * (0.4 + 0.9 * p.pressure.clamp(0.05, 1.0))).max(0.5) + 1.0
+        };
         let corners = [
             ([p.x - r, p.y - r], [0.0, -1.0], -1.0),
             ([p.x - r, p.y + r], [0.0, 1.0], 1.0),
@@ -123,7 +130,13 @@ pub unsafe fn append_polyline_ribbon(
         }
         let nx = -ty;
         let ny = tx;
-        let hw = (base_width * 0.5 * (0.35 + 1.05 * curr.pressure.clamp(0.05, 1.0))).max(0.35);
+        let hw = if curr.half_width > 0.0 {
+            curr.half_width
+        } else if flags & STYLE_FLAG_HIGHLIGHTER != 0 {
+            base_width * 1.9
+        } else {
+            (base_width * 0.5 * (0.35 + 1.05 * curr.pressure.clamp(0.05, 1.0))).max(0.35)
+        };
         let outer = hw + 1.0;
 
         *dst.add(*written) = LiveStrokeVertex {
@@ -173,6 +186,9 @@ pub unsafe fn write_multi_stroke_ribbon(
         let mut color = argb_to_rgba_f32(st.color_argb);
         color[3] *= (st.alpha as f32) / 255.0;
         let mut flags = STYLE_FLAG_ROUND_CAP;
+        if st.dashed {
+            flags |= STYLE_FLAG_DASHED;
+        }
         let hardness = match st.tool {
             ToolType::Pencil => {
                 flags |= STYLE_FLAG_PENCIL_GRAIN;
@@ -242,6 +258,9 @@ pub unsafe fn write_live_stroke_ribbon(
     let mut color = argb_to_rgba_f32(brush.color_argb);
     color[3] *= brush.alpha.clamp(0.0, 1.0);
     let mut flags = STYLE_FLAG_ROUND_CAP;
+    if brush.dashed {
+        flags |= STYLE_FLAG_DASHED;
+    }
     let hardness = match brush.tool {
         ToolType::Pencil => {
             flags |= STYLE_FLAG_PENCIL_GRAIN;

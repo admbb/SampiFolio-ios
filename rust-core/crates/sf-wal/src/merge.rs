@@ -216,6 +216,18 @@ mod tests {
     }
 
     #[test]
+    fn stroke_payload_rejects_extreme_values() {
+        for (x, pressure, tilt) in [(1_000_001.0, 0.5, 0.0), (0.0, 1.1, 0.0), (0.0, 0.5, 7.0)] {
+            let mut stroke = sample_stroke("bad", 0.0);
+            stroke.points = vec![StrokePoint::new(x, 0.0, pressure, tilt)];
+            assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
+        }
+        let mut stroke = sample_stroke("bad", 0.0);
+        stroke.width = f32::NAN;
+        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
+    }
+
+    #[test]
     fn crafted_oversized_stroke_point_count_is_rejected() {
         let mut payload = vec![0u8; 8]; // timestamp
         payload.extend_from_slice(&1u16.to_le_bytes()); // id len

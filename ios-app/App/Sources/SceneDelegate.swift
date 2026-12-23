@@ -13,9 +13,27 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = WorkspaceViewController()
         window.makeKeyAndVisible()
         self.window = window
+        if let url = connectionOptions.urlContexts.first?.url { open(url) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        if let url = contexts.first?.url { open(url) }
+    }
+
+    private func open(_ url: URL) {
+        guard url.isFileURL, url.pathExtension.lowercased() == "mathnote" else { return }
+        DispatchQueue.main.async { [weak self] in
+            (self?.window?.rootViewController as? WorkspaceViewController)?.importDocument(url)
+        }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        WorkspaceViewController.presentationSource = window?.rootViewController as? WorkspaceViewController
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
-        (window?.rootViewController as? WorkspaceViewController)?.flushWAL()
+        let workspace = window?.rootViewController as? WorkspaceViewController
+        if WorkspaceViewController.presentationSource === workspace { WorkspaceViewController.presentationSource = nil }
+        workspace?.flushWAL()
     }
 }

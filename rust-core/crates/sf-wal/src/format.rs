@@ -165,6 +165,9 @@ fn read_varint_u64(data: &[u8], pos: &mut usize) -> Result<u64, String> {
     loop {
         let byte = *data.get(*pos).ok_or("truncated varint")?;
         *pos += 1;
+        if shift == 63 && byte & 0x7e != 0 {
+            return Err("varint overflow".into());
+        }
         result |= ((byte & 0x7f) as u64) << shift;
         if byte & 0x80 == 0 {
             return Ok(result);
@@ -206,6 +209,11 @@ pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
     if stroke.double_arrow {
         style_flags |= 4;
     }
+    // Older readers stop after the four original coordinate streams.
+    let has_radii = stroke.points.iter().any(|p| p.half_width > 0.0);
+    if has_radii {
+        style_flags |= 8;
+    }
     out.push(style_flags);
     out.extend_from_slice(&stroke.color_argb.to_le_bytes());
     out.extend_from_slice(&stroke.width.to_le_bytes());
@@ -226,6 +234,11 @@ pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
         py = qy;
         pp = qp;
         pt = qt;
+    }
+    if has_radii {
+        for p in &stroke.points {
+            out.extend_from_slice(&p.half_width.to_le_bytes());
+        }
     }
     out
 }
@@ -251,11 +264,15 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
     pos += 4;
     let color_argb = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
     let width = f32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
+    if !width.is_finite() || width <= 0.0 || width > 100_000.0 {
+        return Err("invalid stroke width".into());
+    }
     let layer_id = i32::from_le_bytes(data[pos + 8..pos + 12].try_into().unwrap());
     pos += 12;
 
     const MAX_POINTS_PER_STROKE: usize = 100_000;
-    let count = read_varint_u64(data, &mut pos)? as usize;
+    let count = usize::try_from(read_varint_u64(data, &mut pos)?)
+        .map_err(|_| "stroke point count overflow")?;
     if count > MAX_POINTS_PER_STROKE {
         return Err("stroke point count exceeds limit".into());
     }
@@ -263,10 +280,25 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
     let mut points = Vec::with_capacity(count.min(4096));
     let (mut qx, mut qy, mut qp, mut qt) = (0i64, 0i64, 0i64, 0i64);
     for _ in 0..count {
-        qx += zigzag_decode(read_varint_u64(data, &mut pos)?);
-        qy += zigzag_decode(read_varint_u64(data, &mut pos)?);
-        qp += zigzag_decode(read_varint_u64(data, &mut pos)?);
-        qt += zigzag_decode(read_varint_u64(data, &mut pos)?);
+        qx = qx
+            .checked_add(zigzag_decode(read_varint_u64(data, &mut pos)?))
+            .ok_or("stroke delta overflow")?;
+        qy = qy
+            .checked_add(zigzag_decode(read_varint_u64(data, &mut pos)?))
+            .ok_or("stroke delta overflow")?;
+        qp = qp
+            .checked_add(zigzag_decode(read_varint_u64(data, &mut pos)?))
+            .ok_or("stroke delta overflow")?;
+        qt = qt
+            .checked_add(zigzag_decode(read_varint_u64(data, &mut pos)?))
+            .ok_or("stroke delta overflow")?;
+        if !(-100_000_000..=100_000_000).contains(&qx)
+            || !(-100_000_000..=100_000_000).contains(&qy)
+            || !(0..=1000).contains(&qp)
+            || !(-6284..=6284).contains(&qt)
+        {
+            return Err("stroke point out of range".into());
+        }
         points.push(StrokePoint::new(
             qx as f32 * 0.01,
             qy as f32 * 0.01,
@@ -275,6 +307,19 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
         ));
     }
 
+    if style_flags & 8 != 0 {
+        let radii = data
+            .get(pos..)
+            .filter(|r| r.len() == count * 4)
+            .ok_or("invalid radius table")?;
+        for (point, bytes) in points.iter_mut().zip(radii.chunks_exact(4)) {
+            let radius = f32::from_le_bytes(bytes.try_into().unwrap());
+            if !(0.0..=200_000.0).contains(&radius) {
+                return Err("invalid nib radius".into());
+            }
+            point.half_width = radius;
+        }
+    }
     Ok((
         timestamp_ms,
         InkStroke {
@@ -398,4 +443,44 @@ pub fn decode_page_payload(payload: &[u8]) -> Result<(i64, String, u8, u8), Stri
     let paper_style = payload[pos];
     let paper_opacity = payload[pos + 1].min(100);
     Ok((timestamp_ms, id, paper_style, paper_opacity))
+}
+
+#[cfg(test)]
+mod radius_tests {
+    use super::*;
+    #[test]
+    fn radius_extension_is_optional_bounded_and_round_trips() {
+        let mut stroke = InkStroke {
+            id: "ink".into(),
+            tool: ToolType::Pen,
+            color_argb: 0xff000000,
+            width: 3.0,
+            alpha: 255,
+            points: vec![StrokePoint::new(2.0, 4.0, 0.5, 1.0)],
+            nib_style: PenNibStyle::Calligraphy,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 0,
+            version_nonce: 0,
+            is_deleted: false,
+            layer_id: 0,
+        };
+        let old = encode_stroke_payload(&stroke, 0);
+        assert_eq!(
+            decode_stroke_payload(&old).unwrap().1.points[0].half_width,
+            0.0
+        );
+        stroke.points[0].half_width = 1.234;
+        let mut raw = encode_stroke_payload(&stroke, 0);
+        assert_eq!(raw.len(), old.len() + 4);
+        assert_eq!(
+            decode_stroke_payload(&raw).unwrap().1.points[0].half_width,
+            1.234
+        );
+        raw.truncate(raw.len() - 4);
+        assert!(decode_stroke_payload(&raw).is_err());
+        raw.extend_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_stroke_payload(&raw).is_err());
+    }
 }

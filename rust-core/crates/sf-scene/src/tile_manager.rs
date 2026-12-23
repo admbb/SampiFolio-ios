@@ -64,6 +64,7 @@ impl TileSlot {
 pub struct SparseTileManager {
     capacity: u32,
     next_free_slot: u32,
+    free_slots: Vec<u32>,
     entries: HashMap<TileKey, TileSlot>,
     lru: VecDeque<TileKey>,
     dirty_queue: VecDeque<TileKey>,
@@ -75,6 +76,7 @@ impl SparseTileManager {
         Self {
             capacity: capacity.max(16),
             next_free_slot: 0,
+            free_slots: Vec::new(),
             entries: HashMap::new(),
             lru: VecDeque::new(),
             dirty_queue: VecDeque::new(),
@@ -103,7 +105,8 @@ impl SparseTileManager {
         let mut evicted = Vec::new();
         while self.entries.len() > target_count {
             if let Some(oldest) = self.lru.pop_front() {
-                if self.entries.remove(&oldest).is_some() {
+                if let Some(slot) = self.entries.remove(&oldest) {
+                    self.free_slots.push(slot.slot_index);
                     evicted.push(oldest);
                 }
             } else {
@@ -118,9 +121,14 @@ impl SparseTileManager {
     pub fn acquire_slot(&mut self, key: TileKey) -> TileSlot {
         if let Some(slot) = self.entries.get_mut(&key) {
             slot.last_used_frame = self.frame_counter;
-            return *slot;
+            let result = *slot;
+            self.lru.retain(|k| *k != key);
+            self.lru.push_back(key);
+            return result;
         }
-        let slot_index = if self.next_free_slot < self.capacity {
+        let slot_index = if let Some(s) = self.free_slots.pop() {
+            s
+        } else if self.next_free_slot < self.capacity {
             let s = self.next_free_slot;
             self.next_free_slot += 1;
             s
@@ -218,6 +226,9 @@ impl SparseTileManager {
         if x1 < x0 || y1 < y0 {
             return None;
         }
+        if (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1) > 4096 {
+            return None;
+        }
         Some((x0, y0, x1, y1))
     }
 
@@ -251,27 +262,34 @@ impl SparseTileManager {
 
     /// Invalidates all static-ink tiles overlapping `world_aabb` across every cached LOD.
     pub fn invalidate_world_rect(&mut self, page_index: u32, world_aabb: [f32; 4]) {
-        for lod in MIN_LOD..=MAX_LOD {
-            let ext = TileKey::world_extent(lod);
-            let Some((x0, y0, x1, y1)) = Self::tile_coord_bounds(world_aabb, ext) else {
-                return;
-            };
-            for ty in y0..=y1 {
-                for tx in x0..=x1 {
-                    let key = TileKey {
-                        page_index,
-                        layer_kind: LAYER_STATIC_INK,
-                        lod_level: lod,
-                        tile_x: tx,
-                        tile_y: ty,
-                    };
-                    if let Some(slot) = self.entries.get_mut(&key) {
-                        slot.dirty = true;
-                        slot.generation = slot.generation.saturating_add(1);
-                        self.enqueue_dirty(key);
-                    }
+        if !world_aabb.iter().all(|v| v.is_finite())
+            || world_aabb[2] < world_aabb[0]
+            || world_aabb[3] < world_aabb[1]
+        {
+            return;
+        }
+        let keys: Vec<TileKey> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|key| {
+                if key.page_index != page_index || key.layer_kind != LAYER_STATIC_INK {
+                    return false;
                 }
+                let origin = key.world_origin();
+                let extent = TileKey::world_extent(key.lod_level);
+                origin[0] <= world_aabb[2]
+                    && origin[0] + extent >= world_aabb[0]
+                    && origin[1] <= world_aabb[3]
+                    && origin[1] + extent >= world_aabb[1]
+            })
+            .collect();
+        for key in keys {
+            if let Some(slot) = self.entries.get_mut(&key) {
+                slot.dirty = true;
+                slot.generation = slot.generation.saturating_add(1);
             }
+            self.enqueue_dirty(key);
         }
     }
 

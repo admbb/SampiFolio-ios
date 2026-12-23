@@ -100,6 +100,36 @@ impl ActiveStrokeBuffer {
     }
 
     /// Commits only real points (discarding predictions) into a persistable `Vec<StrokePoint>`.
+    /// Resolve tilt, direction and azimuth while the original samples are still available.
+    pub fn finalize_with_brush(&mut self, brush: crate::nib::BrushParams) -> Vec<StrokePoint> {
+        let samples = &self.real_points;
+        let mut points = Vec::with_capacity(samples.len());
+        for (i, sample) in samples.iter().enumerate() {
+            let prev = samples[i.saturating_sub(1)];
+            let next = samples[(i + 1).min(samples.len() - 1)];
+            let (dx, dy) = (next.x - prev.x, next.y - prev.y);
+            let len = dx.hypot(dy);
+            let (tx, ty) = if len > 1e-4 {
+                (dx / len, dy / len)
+            } else {
+                (1.0, 0.0)
+            };
+            let mut point = sample.to_stroke_point();
+            point.half_width = crate::nib::compute_half_width(
+                brush,
+                sample.force,
+                sample.altitude,
+                tx,
+                ty,
+                sample.azimuth_x,
+                sample.azimuth_y,
+            );
+            points.push(point);
+        }
+        self.clear();
+        points
+    }
+
     pub fn finalize_points(&mut self) -> Vec<StrokePoint> {
         self.predicted_points.clear();
         self.real_points
@@ -116,6 +146,42 @@ impl ActiveStrokeBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finalized_radius_preserves_nib_direction_and_pencil_grade() {
+        use crate::nib::BrushParams;
+        use sf_protocol::model::{PenNibStyle, PencilGrade, ToolType};
+        let radius = |brush, azimuth_x| {
+            let mut buf = ActiveStrokeBuffer::new();
+            buf.begin(RawInputSample {
+                force: 0.7,
+                altitude: 0.45,
+                azimuth_x,
+                ..Default::default()
+            });
+            buf.finalize_with_brush(brush)[0].half_width
+        };
+        let calligraphy = BrushParams {
+            nib_style: PenNibStyle::Calligraphy,
+            ..Default::default()
+        };
+        assert!(radius(calligraphy, 0.0) > radius(calligraphy, 1.0));
+        let pencil = BrushParams {
+            tool: ToolType::Pencil,
+            pencil_grade: PencilGrade::B4,
+            ..Default::default()
+        };
+        assert!(
+            radius(pencil, 1.0)
+                > radius(
+                    BrushParams {
+                        pencil_grade: PencilGrade::H2,
+                        ..pencil
+                    },
+                    1.0
+                )
+        );
+    }
 
     #[test]
     fn predicted_tail_replaced_and_estimated_patched() {

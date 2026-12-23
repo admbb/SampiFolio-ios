@@ -45,6 +45,29 @@ fn append_arrow_head(out: &mut Vec<StrokePoint>, tip_x: f32, tip_y: f32, from_x:
     out.push(StrokePoint::new(tip_x, tip_y, 0.72, 1.0));
 }
 
+/// The two axes are disconnected paths. Retain the lower endpoint and never retrace
+/// the lower Y half or connect the X arrowhead to the next path.
+pub fn geometry_paths(
+    tool: ToolType,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    double_arrow: bool,
+) -> [Vec<StrokePoint>; 2] {
+    if tool != ToolType::Axes {
+        return [
+            synthesize_geometry(tool, x0, y0, x1, y1, double_arrow),
+            Vec::new(),
+        ];
+    }
+    let (ox, oy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    [
+        synthesize_geometry(ToolType::Arrow, x0.min(x1), oy, x0.max(x1), oy, false),
+        synthesize_geometry(ToolType::Arrow, ox, y0.max(y1), ox, y0.min(y1), false),
+    ]
+}
+
 /// Synthesizes a clean polyline for the given geometry tool from drag start `(x0, y0)` to `(x1, y1)`.
 pub fn synthesize_geometry(
     tool: ToolType,
@@ -129,6 +152,15 @@ pub fn synthesize_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axes_have_distinct_paths_and_full_extents() {
+        let [horizontal, vertical] = geometry_paths(ToolType::Axes, 100., 200., 0., 0., false);
+        assert_eq!((horizontal[0].x, horizontal[0].y), (0., 100.));
+        assert_eq!((vertical[0].x, vertical[0].y), (50., 200.));
+        assert_eq!(vertical.iter().filter(|p| p.y == 200.).count(), 1);
+        assert_eq!(vertical.last().unwrap().y, 0.);
+    }
 
     #[test]
     fn synthesizes_all_six_geometry_tools() {

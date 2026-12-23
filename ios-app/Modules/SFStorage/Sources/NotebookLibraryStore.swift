@@ -54,19 +54,29 @@ public final class NotebookLibraryStore {
         }
         saveNotebooks(list)
         let wal = rootURL.appendingPathComponent("\(id).sfwal")
-        try? FileManager.default.removeItem(at: wal)
+        for suffix in ["", ".precompact-backup", ".compact-tmp", ".corrupt-backup"] {
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: wal.path + suffix))
+        }
+        if let file = problemURL(notebookId: id) { try? FileManager.default.removeItem(at: file) }
+        UserDefaults.standard.removeObject(forKey: "sf.paper.density.\(id)")
     }
 
-    public func loadProblems() -> [SFProblemMeta] {
-        guard let data = try? Data(contentsOf: problemsURL),
+    private func problemURL(notebookId: String) -> URL? {
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else { return nil }
+        if notebookId == "default-ipad-notebook" { return problemsURL }
+        return rootURL.appendingPathComponent("problems-\(notebookId).json")
+    }
+
+    public func loadProblems(notebookId: String = "default-ipad-notebook") -> [SFProblemMeta] {
+        guard let url = problemURL(notebookId: notebookId), let data = try? Data(contentsOf: url),
               let list = try? JSONDecoder().decode([SFProblemMeta].self, from: data) else {
             return []
         }
         return list
     }
 
-    public func saveProblems(_ list: [SFProblemMeta]) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: problemsURL, options: [.atomic])
+    public func saveProblems(_ list: [SFProblemMeta], notebookId: String = "default-ipad-notebook") {
+        guard let url = problemURL(notebookId: notebookId), let data = try? JSONEncoder().encode(list) else { return }
+        try? data.write(to: url, options: [.atomic])
     }
 }

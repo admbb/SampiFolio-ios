@@ -125,10 +125,15 @@ public enum CollabSecurityPolicy {
         if host == "localhost" || host == "127.0.0.1" || host == "::1" {
             return true
         }
-        if host.hasSuffix(".local") || host.hasSuffix(".ts.net") {
+        if host.hasSuffix(".local") {
             return true
         }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count == 4, labels.allSatisfy({ label in
+            !label.isEmpty && label.count <= 3 && (label.count == 1 || label.first != "0") &&
+                label.utf8.allSatisfy { (48...57).contains($0) }
+        }) else { return false }
+        let parts = labels.compactMap { Int($0) }
         guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else {
             return false
         }
@@ -167,12 +172,16 @@ public enum CollabSecurityPolicy {
 }
 
 /// Hardened WebSocket collaboration client speaking Android 8787 JSON protocol (H3 fix).
-public final class CollabWebSocketClient: NSObject, URLSessionDelegate {
+public final class CollabWebSocketClient: NSObject {
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
     private var pinnedCertSha256Hex: String?
+    private var connectionID = UUID()
+    private var connected = false
     public var onMessage: ((String) -> Void)?
     public var onError: ((String) -> Void)?
+    public var onConnected: (() -> Void)?
+    public var onDisconnected: (() -> Void)?
 
     public override init() {
         super.init()
@@ -188,10 +197,28 @@ public final class CollabWebSocketClient: NSObject, URLSessionDelegate {
             onError?("Refused insecure non-LAN WebSocket endpoint")
             return false
         }
-        self.pinnedCertSha256Hex = pinnedCertSha256Hex?.lowercased()
+        guard url.scheme?.lowercased() == "wss" || (authToken ?? "").isEmpty else {
+            onError?("Bearer token requires wss")
+            return false
+        }
+        disconnect()
+        let id = UUID()
+        connectionID = id
+        self.pinnedCertSha256Hex = pinnedCertSha256Hex?.isEmpty == false ? pinnedCertSha256Hex?.lowercased() : nil
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        let delegate = CollabTrustDelegate(pin: self.pinnedCertSha256Hex)
+        delegate.onOpen = { [weak self] in DispatchQueue.main.async {
+            guard let self = self, self.connectionID == id else { return }
+            self.connected = true
+            self.onConnected?()
+        } }
+        delegate.onClose = { [weak self] in DispatchQueue.main.async {
+            guard let self = self, self.connectionID == id, self.connected else { return }
+            self.connected = false
+            self.onDisconnected?()
+        } }
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         self.session = session
 
         var request = URLRequest(url: url)
@@ -211,31 +238,81 @@ public final class CollabWebSocketClient: NSObject, URLSessionDelegate {
             onError?("Refused invalid or oversized collaboration payload")
             return
         }
+        let id = connectionID
         task?.send(.string(text)) { [weak self] err in
             if let err = err {
-                DispatchQueue.main.async { self?.onError?(err.localizedDescription) }
+                DispatchQueue.main.async {
+                    guard let self = self, self.connectionID == id else { return }
+                    self.onError?(err.localizedDescription)
+                }
             }
         }
     }
 
     public func disconnect() {
+        connectionID = UUID()
+        if connected { connected = false; onDisconnected?() }
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         session?.invalidateAndCancel()
         session = nil
     }
 
-    public func urlSession(
+    private func receiveLoop() {
+        guard let currentTask = task else { return }
+        currentTask.receive { [weak self, weak currentTask] result in
+            DispatchQueue.main.async {
+                guard let self = self, let currentTask = currentTask, self.task === currentTask else { return }
+                switch result {
+                case .success(.string(let msg)):
+                    guard CollabSecurityPolicy.isValidJsonEnvelope(msg) else {
+                        self.onError?("Dropped malformed collaboration frame")
+                        self.receiveLoop()
+                        return
+                    }
+                    self.onMessage?(msg)
+                    self.receiveLoop()
+                case .success(.data):
+                    self.receiveLoop()
+                case .failure(let err):
+                    self.onError?(err.localizedDescription)
+                    if self.connected { self.connected = false; self.onDisconnected?() }
+                @unknown default:
+                    self.receiveLoop()
+                }
+            }
+        }
+    }
+
+    deinit { disconnect() }
+}
+
+private final class CollabTrustDelegate: NSObject, URLSessionWebSocketDelegate {
+    private let pin: String?
+    var onOpen: (() -> Void)?
+    var onClose: (() -> Void)?
+    init(pin: String?) { self.pin = pin }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) { onOpen?() }
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) { onClose?() }
+
+    func urlSession(
         _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        guard let expectedPin = pinnedCertSha256Hex,
-              challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust,
+        guard let expectedPin = pin, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let trust = challenge.protectionSpace.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
               let leaf = chain.first else {
-            completionHandler(.performDefaultHandling, nil)
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        guard SecTrustEvaluateWithError(trust, nil) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
         let certData = SecCertificateCopyData(leaf) as Data
@@ -247,25 +324,4 @@ public final class CollabWebSocketClient: NSObject, URLSessionDelegate {
         }
     }
 
-    private func receiveLoop() {
-        task?.receive { [weak self] result in
-            guard let self = self else { return }
-            switch result {
-            case .success(.string(let msg)):
-                guard CollabSecurityPolicy.isValidJsonEnvelope(msg) else {
-                    DispatchQueue.main.async { self.onError?("Dropped malformed collaboration frame") }
-                    self.receiveLoop()
-                    return
-                }
-                DispatchQueue.main.async { self.onMessage?(msg) }
-                self.receiveLoop()
-            case .success(.data):
-                self.receiveLoop()
-            case .failure(let err):
-                DispatchQueue.main.async { self.onError?(err.localizedDescription) }
-            @unknown default:
-                self.receiveLoop()
-            }
-        }
-    }
 }

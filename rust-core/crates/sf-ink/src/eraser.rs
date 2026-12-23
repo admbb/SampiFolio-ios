@@ -48,17 +48,54 @@ pub fn split_stroke_by_circle(
     let thresh = radius + stroke.width * 0.5;
     let mut runs: Vec<Vec<StrokePoint>> = Vec::new();
     let mut current: Vec<StrokePoint> = Vec::new();
-
-    for p in &stroke.points {
-        let hit = (p.x - cx).hypot(p.y - cy) <= thresh;
-        if hit {
-            if current.len() >= 2 {
+    let interp = |a: StrokePoint, b: StrokePoint, t: f32| {
+        let mut point = StrokePoint::new(
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.pressure + (b.pressure - a.pressure) * t,
+            a.tilt + (b.tilt - a.tilt) * t,
+        );
+        point.half_width = a.half_width + (b.half_width - a.half_width) * t;
+        point
+    };
+    for pair in stroke.points.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let fx = a.x - cx;
+        let fy = a.y - cy;
+        let aa = dx * dx + dy * dy;
+        let bb = 2.0 * (fx * dx + fy * dy);
+        let cc = fx * fx + fy * fy - thresh * thresh;
+        let disc = bb * bb - 4.0 * aa * cc;
+        let mut cuts = vec![0.0f32, 1.0];
+        if aa > 1e-12 && disc >= 0.0 {
+            let root = disc.sqrt();
+            for t in [(-bb - root) / (2.0 * aa), (-bb + root) / (2.0 * aa)] {
+                if t > 0.0 && t < 1.0 {
+                    cuts.push(t);
+                }
+            }
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        for interval in cuts.windows(2) {
+            let mid = interp(a, b, (interval[0] + interval[1]) * 0.5);
+            if (mid.x - cx).hypot(mid.y - cy) >= thresh {
+                let from = interp(a, b, interval[0]);
+                let to = interp(a, b, interval[1]);
+                if current
+                    .last()
+                    .is_none_or(|p| (p.x - from.x).hypot(p.y - from.y) > 1e-4)
+                {
+                    current.push(from);
+                }
+                current.push(to);
+            } else if current.len() >= 2 {
                 runs.push(core::mem::take(&mut current));
             } else {
                 current.clear();
             }
-        } else {
-            current.push(*p);
         }
     }
     if current.len() >= 2 {

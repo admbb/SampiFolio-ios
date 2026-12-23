@@ -8,7 +8,7 @@ options:
 
 settings:
   base:
-    SWIFT_VERSION: "5.9"
+    SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "2"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     SWIFT_INCLUDE_PATHS: "$(SRCROOT)/ios-app/Modules/CSampiFolioCore/include"
@@ -37,6 +37,8 @@ targets:
     dependencies:
       - target: SFModel
       - sdk: Metal.framework
+      - sdk: WebKit.framework
+      - sdk: UIKit.framework
       - sdk: QuartzCore.framework
       - sdk: CoreGraphics.framework
       - sdk: CoreText.framework
@@ -222,6 +224,9 @@ targets:
         type: group
         includes:
           - "*.ttf"
+      - path: ios-app/App/Resources/Bundled/katex
+        buildPhase: resources
+        type: folder
       - path: ios-app/App/Resources/Bundled/geogebra
         buildPhase: resources
         type: folder

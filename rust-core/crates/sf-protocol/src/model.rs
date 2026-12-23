@@ -372,6 +372,8 @@ pub struct StrokePoint {
     pub y: f32,
     pub pressure: f32,
     pub tilt: f32,
+    /// Resolved nib radius in world units. Zero uses the legacy pressure curve.
+    pub half_width: f32,
 }
 
 impl StrokePoint {
@@ -381,6 +383,7 @@ impl StrokePoint {
             y,
             pressure,
             tilt,
+            half_width: 0.0,
         }
     }
 }
@@ -410,7 +413,9 @@ impl InkStroke {
         let mut min_y = first.y;
         let mut max_x = first.x;
         let mut max_y = first.y;
+        let mut radius = first.half_width;
         for p in &self.points[1..] {
+            radius = radius.max(p.half_width);
             if p.x < min_x {
                 min_x = p.x;
             }
@@ -424,7 +429,15 @@ impl InkStroke {
                 max_y = p.y;
             }
         }
-        let pad = (self.width * 1.5).max(2.0);
+        let pad = (self.width
+            * if self.tool == ToolType::Highlighter {
+                1.9
+            } else {
+                1.5
+            })
+        .max(2.0)
+        .max(radius)
+            + 1.0;
         Some([min_x - pad, min_y - pad, max_x + pad, max_y + pad])
     }
 }
@@ -488,6 +501,7 @@ pub struct GraphCard {
 #[derive(Clone, PartialEq, Debug)]
 pub struct NotePage {
     pub id: String,
+    pub overlay_json: String,
     pub paper_style: PaperStyle,
     pub paper_options: PaperOptions,
     pub bookmarked: bool,
@@ -507,6 +521,7 @@ impl NotePage {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            overlay_json: "{}".into(),
             paper_style: PaperStyle::Grid,
             paper_options: PaperOptions::default(),
             bookmarked: false,

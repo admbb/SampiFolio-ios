@@ -13,6 +13,7 @@ struct LiveVaryings {
     float4 color;
     float edge_dist;
     float hardness;
+    float half_width;
     uint flags [[flat]];
 };
 
@@ -42,6 +43,7 @@ vertex LiveVaryings live_stroke_vs(
     out.color = float4(v.color);
     out.edge_dist = v.edge_dist;
     out.hardness = v.hardness;
+    out.half_width = v.half_width;
     out.flags = v.flags;
     return out;
 }
@@ -56,7 +58,13 @@ fragment float4 live_stroke_fs(LiveVaryings in [[stage_in]]) {
         discard_fragment();
     }
 
+    if ((in.flags & SF_SHADER_FLAG_DASHED) != 0u) {
+        // Geometry preview uses pressure 0.72: half-width is 0.553 * base width.
+        float width = max(in.half_width / 0.553, 0.5);
+        if (fmod(max(in.uv.x, 0.0), width * 5.0) >= width * 3.0) discard_fragment();
+    }
     float alpha = in.color.a * coverage;
+    if ((in.flags & SF_SHADER_FLAG_HIGHLIGHTER) != 0u) alpha *= 0.45;
     if ((in.flags & SF_SHADER_FLAG_PENCIL_GRAIN) != 0u) {
         float grain = hash21(floor(in.uv * float2(1.4, 16.0)));
         alpha *= mix(0.62, 1.05, grain);

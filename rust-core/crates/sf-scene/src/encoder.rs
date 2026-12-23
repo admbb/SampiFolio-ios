@@ -6,8 +6,9 @@ use sf_protocol::model::{
 };
 
 use crate::gpu_types::{
-    GpuCubicSegment, GpuStyleRecord, STYLE_FLAG_DASHED, STYLE_FLAG_HIGHLIGHTER,
-    STYLE_FLAG_PENCIL_GRAIN, STYLE_FLAG_ROUND_CAP,
+    GpuCubicSegment, GpuStyleRecord, STYLE_FLAG_DASHED, STYLE_FLAG_FILL_OVAL, STYLE_FLAG_FILL_RECT,
+    STYLE_FLAG_FILL_TRIANGLE, STYLE_FLAG_HIGHLIGHTER, STYLE_FLAG_PENCIL_GRAIN,
+    STYLE_FLAG_ROUND_CAP,
 };
 
 pub struct EncodedScene {
@@ -65,7 +66,16 @@ pub fn encode_tile_scene(
             ToolType::Highlighter => flags |= STYLE_FLAG_HIGHLIGHTER,
             _ => {}
         }
-        if stroke.dashed {
+        let geometry = matches!(
+            stroke.tool,
+            ToolType::Line
+                | ToolType::Arrow
+                | ToolType::Rect
+                | ToolType::Oval
+                | ToolType::Triangle
+                | ToolType::Axes
+        );
+        if stroke.dashed && !geometry {
             flags |= STYLE_FLAG_DASHED;
         }
         styles.push(GpuStyleRecord {
@@ -87,7 +97,13 @@ pub fn encode_tile_scene(
         let pts = &stroke.points;
         if pts.len() == 1 {
             let p = pts[0];
-            let r = (stroke.width * 0.5 * (0.4 + 0.9 * p.pressure)).max(0.5);
+            let r = if p.half_width > 0.0 {
+                p.half_width
+            } else if stroke.tool == ToolType::Highlighter {
+                (stroke.width * 1.9).max(0.5)
+            } else {
+                (stroke.width * 0.5 * (0.4 + 0.9 * p.pressure)).max(0.5)
+            };
             if cubics.len() < max_cubics {
                 cubics.push(GpuCubicSegment {
                     p0: [p.x, p.y],
@@ -101,6 +117,118 @@ pub fn encode_tile_scene(
                 });
             } else {
                 truncated_cubics += 1;
+            }
+            continue;
+        }
+
+        // GPU-only primitive holds the shape bounds without changing persisted strokes.
+        let fill_flag = if stroke.filled {
+            match stroke.tool {
+                ToolType::Rect => STYLE_FLAG_FILL_RECT,
+                ToolType::Oval => STYLE_FLAG_FILL_OVAL,
+                ToolType::Triangle => STYLE_FLAG_FILL_TRIANGLE,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        if fill_flag != 0 {
+            let mut min = [f32::INFINITY; 2];
+            let mut max = [f32::NEG_INFINITY; 2];
+            for point in pts {
+                min[0] = min[0].min(point.x);
+                min[1] = min[1].min(point.y);
+                max[0] = max[0].max(point.x);
+                max[1] = max[1].max(point.y);
+            }
+            if min[0].is_finite() && min[1].is_finite() && max[0] > min[0] && max[1] > min[1] {
+                if cubics.len() < max_cubics {
+                    cubics.push(GpuCubicSegment {
+                        p0: min,
+                        p1: min,
+                        p2: max,
+                        p3: max,
+                        r0: 0.001,
+                        r1: 0.001,
+                        style_index,
+                        flags: flags | fill_flag,
+                    });
+                } else {
+                    truncated_cubics += 1;
+                }
+            }
+        }
+
+        // Geometry consists of explicit straight edges; never smooth its corners.
+        // Split dashes in world space from the start of the full path, so each tile
+        // receives the same phase without changing the GPU ABI.
+        if geometry {
+            let dash = (stroke.width * 3.0).max(0.1);
+            let gap = (stroke.width * 2.0).max(0.1);
+            let mut distance = 0.0f32;
+            for pair in pts.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                let length = (b.x - a.x).hypot(b.y - a.y);
+                if length <= 1e-6 {
+                    continue;
+                }
+                if !length.is_finite() {
+                    continue;
+                }
+                let mut x = 0.0f32;
+                let mut iterations = 0usize;
+                while x < length {
+                    iterations += 1;
+                    if iterations > max_cubics.saturating_mul(2).saturating_add(4) {
+                        truncated_cubics += 1;
+                        break;
+                    }
+                    let phase = distance.rem_euclid(dash + gap);
+                    let draw = !stroke.dashed || phase < dash;
+                    let remaining = if !stroke.dashed {
+                        length - x
+                    } else if draw {
+                        dash - phase
+                    } else {
+                        dash + gap - phase
+                    };
+                    let step = remaining.max(1e-4).min(length - x);
+                    if draw {
+                        if cubics.len() >= max_cubics {
+                            truncated_cubics += 1;
+                            break;
+                        }
+                        let t0 = x / length;
+                        let t1 = (x + step) / length;
+                        let point = |t: f32| [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t];
+                        let p0 = point(t0);
+                        let p3 = point(t1);
+                        let p1 = point(t0 + (t1 - t0) / 3.0);
+                        let p2 = point(t0 + 2.0 * (t1 - t0) / 3.0);
+                        let radius = (stroke.width * 0.5).max(0.35);
+                        cubics.push(GpuCubicSegment {
+                            p0,
+                            p1,
+                            p2,
+                            p3,
+                            r0: radius,
+                            r1: radius,
+                            style_index,
+                            flags,
+                        });
+                    }
+                    let next = x + step;
+                    if next <= x {
+                        truncated_cubics += 1;
+                        break;
+                    }
+                    x = next;
+                    distance += step;
+                }
+                if cubics.len() >= max_cubics {
+                    break;
+                }
             }
             continue;
         }
@@ -121,8 +249,23 @@ pub fn encode_tile_scene(
             let c2x = p2.x - (p3.x - p1.x) / 6.0;
             let c2y = p2.y - (p3.y - p1.y) / 6.0;
 
-            let r0 = (stroke.width * 0.5 * (0.35 + 1.05 * p1.pressure.clamp(0.05, 1.0))).max(0.35);
-            let r1 = (stroke.width * 0.5 * (0.35 + 1.05 * p2.pressure.clamp(0.05, 1.0))).max(0.35);
+            let radius = |pressure: f32| {
+                if stroke.tool == ToolType::Highlighter {
+                    (stroke.width * 1.9).max(0.35)
+                } else {
+                    (stroke.width * 0.5 * (0.35 + 1.05 * pressure.clamp(0.05, 1.0))).max(0.35)
+                }
+            };
+            let r0 = if p1.half_width > 0.0 {
+                p1.half_width
+            } else {
+                radius(p1.pressure)
+            };
+            let r1 = if p2.half_width > 0.0 {
+                p2.half_width
+            } else {
+                radius(p2.pressure)
+            };
 
             cubics.push(GpuCubicSegment {
                 p0: [p1.x, p1.y],
@@ -155,8 +298,14 @@ pub unsafe fn write_scene_into_shared_buffers(
     style_dst: *mut GpuStyleRecord,
     style_cap: usize,
 ) -> (usize, usize) {
-    let n_cubics = scene.cubics.len().min(cubic_cap);
     let n_styles = scene.styles.len().min(style_cap);
+    // The GPU indexes styles directly. Never emit a segment referencing a truncated style.
+    let n_cubics = scene
+        .cubics
+        .iter()
+        .take(cubic_cap)
+        .take_while(|segment| (segment.style_index as usize) < n_styles)
+        .count();
     if !cubic_dst.is_null() && n_cubics > 0 {
         core::ptr::copy_nonoverlapping(scene.cubics.as_ptr(), cubic_dst, n_cubics);
     }
@@ -164,4 +313,89 @@ pub unsafe fn write_scene_into_shared_buffers(
         core::ptr::copy_nonoverlapping(scene.styles.as_ptr(), style_dst, n_styles);
     }
     (n_cubics, n_styles)
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+    use sf_protocol::model::{PenNibStyle, StrokePoint};
+
+    fn stroke(tool: ToolType, filled: bool) -> InkStroke {
+        InkStroke {
+            id: "shape".into(),
+            tool,
+            color_argb: 0xff224466,
+            width: 4.0,
+            alpha: 255,
+            points: vec![
+                StrokePoint::new(10.0, 20.0, 0.72, 1.0),
+                StrokePoint::new(110.0, 220.0, 0.72, 1.0),
+                StrokePoint::new(10.0, 20.0, 0.72, 1.0),
+            ],
+            nib_style: PenNibStyle::Fountain,
+            dashed: false,
+            filled,
+            double_arrow: false,
+            version: 0,
+            version_nonce: 0,
+            is_deleted: false,
+            layer_id: 0,
+        }
+    }
+
+    #[test]
+    fn filled_shapes_emit_single_tagged_bounds_and_keep_outline() {
+        for (tool, flag) in [
+            (ToolType::Rect, STYLE_FLAG_FILL_RECT),
+            (ToolType::Oval, STYLE_FLAG_FILL_OVAL),
+            (ToolType::Triangle, STYLE_FLAG_FILL_TRIANGLE),
+        ] {
+            let item = stroke(tool, true);
+            let scene = encode_tile_scene(
+                PaperStyle::Blank,
+                PaperOptions::default(),
+                PaperTheme::WarmIvory,
+                [0.0; 4],
+                &[&item],
+                100,
+            );
+            let shapes: Vec<_> = scene
+                .cubics
+                .iter()
+                .filter(|c| c.flags & flag != 0)
+                .collect();
+            assert_eq!(shapes.len(), 1);
+            assert_eq!(shapes[0].p0, [10.0, 20.0]);
+            assert_eq!(shapes[0].p3, [110.0, 220.0]);
+            assert!(scene.cubics.iter().any(|c| c.flags & flag == 0));
+            let unfilled = stroke(tool, false);
+            let scene = encode_tile_scene(
+                PaperStyle::Blank,
+                PaperOptions::default(),
+                PaperTheme::WarmIvory,
+                [0.0; 4],
+                &[&unfilled],
+                100,
+            );
+            assert!(scene.cubics.iter().all(|c| c.flags & flag == 0));
+        }
+    }
+
+    #[test]
+    fn highlighter_uses_same_radius_as_live_stroke() {
+        let item = stroke(ToolType::Highlighter, false);
+        let scene = encode_tile_scene(
+            PaperStyle::Blank,
+            PaperOptions::default(),
+            PaperTheme::WarmIvory,
+            [0.0; 4],
+            &[&item],
+            100,
+        );
+        assert!(!scene.cubics.is_empty());
+        assert!(scene
+            .cubics
+            .iter()
+            .all(|c| (c.r0 - 7.6).abs() < 1e-5 && (c.r1 - 7.6).abs() < 1e-5));
+    }
 }

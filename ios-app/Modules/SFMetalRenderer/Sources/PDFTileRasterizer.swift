@@ -4,7 +4,7 @@ import Metal
 import CSampiFolioCore
 
 /// Asynchronous `CGPDFPage` tile rasterizer writing 512×512 RGBA8 tiles into the
-/// exact same `SparseTilePool` coordinate space (`SF_LAYER_PDF_BG`) so PDF, paper,
+/// separate PDF textures in the same world coordinate space so PDF, paper,
 /// formulas, and ink lock pixel-exact during pinch-zoom and inertia scrolling.
 public final class PDFTileRasterizer {
     private let tilePool: SparseTilePool
@@ -12,9 +12,10 @@ public final class PDFTileRasterizer {
     private let queue = DispatchQueue(label: "com.sampifolio.pdf.tiler", qos: .utility)
     private var document: CGPDFDocument?
     private let lock = NSLock()
-    private var cachedSlots: [TileCoord: Int] = [:]
+    private var cachedTextures: [TileCoord: MTLTexture] = [:]
+    private var cacheOrder: [TileCoord] = []
+    private var generation: UInt64 = 0
     private var inFlight: Set<TileCoord> = []
-    private var nextSlotOffset: Int
 
     public struct TileCoord: Hashable {
         public let pageIndex: Int
@@ -25,17 +26,36 @@ public final class PDFTileRasterizer {
 
     public init(tilePool: SparseTilePool) {
         self.tilePool = tilePool
-        // Partition upper half of pool capacity for PDF background tiles.
-        self.nextSlotOffset = max(16, tilePool.capacity / 2)
     }
 
     public func loadPDF(url: URL) -> Int {
         lock.lock()
         defer { lock.unlock() }
         document = CGPDFDocument(url as CFURL)
-        cachedSlots.removeAll()
+        generation &+= 1
+        cachedTextures.removeAll()
+        cacheOrder.removeAll()
         inFlight.removeAll()
         return document?.numberOfPages ?? 0
+    }
+
+    public func closePDF() {
+        lock.lock()
+        document = nil
+        generation &+= 1
+        cachedTextures.removeAll()
+        cacheOrder.removeAll()
+        inFlight.removeAll()
+        lock.unlock()
+    }
+
+    public func clearCache() {
+        lock.lock()
+        generation &+= 1
+        cachedTextures.removeAll()
+        cacheOrder.removeAll()
+        inFlight.removeAll()
+        lock.unlock()
     }
 
     public func pageSize(at index: Int) -> CGSize {
@@ -58,20 +78,18 @@ public final class PDFTileRasterizer {
     ) -> MTLTexture? {
         let coord = TileCoord(pageIndex: pageIndex, lodLevel: lodLevel, tileX: tileX, tileY: tileY)
         lock.lock()
-        if let slot = cachedSlots[coord] {
+        if let texture = cachedTextures[coord] {
+            cacheOrder.removeAll { $0 == coord }
+            cacheOrder.append(coord)
             lock.unlock()
-            return tilePool.sharedUploadTexture(forSlot: slot)
+            return texture
         }
         guard !inFlight.contains(coord), let doc = document, let page = doc.page(at: pageIndex + 1) else {
             lock.unlock()
             return nil
         }
         inFlight.insert(coord)
-        let slot = nextSlotOffset
-        nextSlotOffset += 1
-        if nextSlotOffset >= tilePool.capacity {
-            nextSlotOffset = max(16, tilePool.capacity / 2)
-        }
+        let requestGeneration = generation
         lock.unlock()
 
         queue.async { [weak self] in
@@ -109,11 +127,15 @@ public final class PDFTileRasterizer {
                 ctx.translateBy(x: 0, y: CGFloat(size))
                 ctx.scaleBy(x: lodScale, y: -lodScale)
                 ctx.translateBy(x: -worldOriginX, y: -worldOriginY)
-                ctx.scaleBy(x: pdfScale, y: pdfScale)
+                ctx.scaleBy(x: pdfScale, y: -pdfScale)
+                ctx.translateBy(x: -mediaBox.minX, y: -mediaBox.maxY)
                 ctx.drawPDFPage(page)
             }
 
-            if let tex = self.tilePool.sharedUploadTexture(forSlot: slot) {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false)
+            desc.storageMode = .shared
+            desc.usage = [.shaderRead]
+            if let tex = self.tilePool.makePDFTexture(descriptor: desc) {
                 pixels.withUnsafeBytes { rawBuf in
                     if let base = rawBuf.baseAddress {
                         tex.replace(
@@ -125,13 +147,18 @@ public final class PDFTileRasterizer {
                     }
                 }
                 self.lock.lock()
-                self.cachedSlots[coord] = slot
+                guard self.generation == requestGeneration else { self.lock.unlock(); return }
+                self.cachedTextures[coord] = tex
+                self.cacheOrder.append(coord)
+                while self.cacheOrder.count > 128 {
+                    self.cachedTextures.removeValue(forKey: self.cacheOrder.removeFirst())
+                }
                 self.inFlight.remove(coord)
                 self.lock.unlock()
                 onReady()
             } else {
                 self.lock.lock()
-                self.inFlight.remove(coord)
+                if self.generation == requestGeneration { self.inFlight.remove(coord) }
                 self.lock.unlock()
             }
         }

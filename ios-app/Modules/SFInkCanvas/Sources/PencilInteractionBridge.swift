@@ -20,6 +20,11 @@ public final class PencilInteractionBridge: NSObject, UIPencilInteractionDelegat
         onDoubleTap?(UIPencilInteraction.preferredTapAction)
     }
 
+    @available(iOS 17.5, *)
+    public func pencilInteraction(_ interaction: UIPencilInteraction, didReceive squeeze: UIPencilInteraction.Squeeze) {
+        if squeeze.phase == .ended { onSqueeze?() }
+    }
+
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         guard let view = gesture.view else { return }
         let pt = gesture.location(in: view)

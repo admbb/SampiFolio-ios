@@ -18,7 +18,7 @@ public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
 
     public func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let root = rootDirectory,
-              let url = urlSchemeTask.request.url else {
+              let url = urlSchemeTask.request.url, url.scheme == Self.scheme, url.host == "local" else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
@@ -29,17 +29,24 @@ public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didFailWithError(URLError(.noPermissionsToReadFile))
             return
         }
-        guard let data = try? Data(contentsOf: target) else {
+        guard var data = try? Data(contentsOf: target) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
+        if target.lastPathComponent == "geogebra_host.html", let html = String(data: data, encoding: .utf8) {
+            // The bundled runtime needs inline scripts/styles, WASM and blob workers; remote origins remain blocked.
+            let csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src sampifolio-ggb: 'unsafe-inline' 'unsafe-eval' blob:; style-src sampifolio-ggb: 'unsafe-inline'; img-src sampifolio-ggb: data: blob:; font-src sampifolio-ggb: data:; connect-src sampifolio-ggb:; worker-src blob: sampifolio-ggb:; frame-src sampifolio-ggb: blob:; object-src 'none'; base-uri 'none'\">"
+            data = Data(html.replacingOccurrences(of: "<head>", with: "<head>\n" + csp).utf8)
+        }
         let mime = Self.mimeType(for: target.pathExtension.lowercased())
-        let response = URLResponse(
-            url: url,
-            mimeType: mime,
-            expectedContentLength: data.count,
-            textEncodingName: mime.hasPrefix("text/") || mime.contains("javascript") || mime.contains("json") ? "utf-8" : nil
-        )
+        let textual = mime.hasPrefix("text/") || mime.contains("javascript") || mime.contains("json")
+        let headers = ["Content-Type": textual ? mime + "; charset=utf-8" : mime,
+                       "Content-Length": String(data.count)]
+        guard let response = HTTPURLResponse(url: url, statusCode: 200,
+                                             httpVersion: "HTTP/1.1", headerFields: headers) else {
+            urlSchemeTask.didFailWithError(URLError(.badServerResponse))
+            return
+        }
         urlSchemeTask.didReceive(response)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()

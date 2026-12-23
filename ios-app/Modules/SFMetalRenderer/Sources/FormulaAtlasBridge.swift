@@ -10,7 +10,7 @@ import SFModel
 ///
 /// Optimizations (P4 + P5):
 /// - Byte-budgeted LRU cache (`maxEntries = 128`, `maxBytes = 64 MiB`).
-/// - Async background rasterization with lock-guarded `inFlightKeys` deduplication so
+/// - Async WebKit rasterization with lock-guarded `inFlightKeys` deduplication so
 ///   pinch-zoom LOD upgrades never stall the 120Hz render thread or duplicate work.
 public final class FormulaAtlasBridge {
     private struct CacheEntry {
@@ -24,11 +24,14 @@ public final class FormulaAtlasBridge {
     public let maxBytes: Int
 
     private let device: MTLDevice
-    private let renderQueue = DispatchQueue(label: "com.sampifolio.formula.atlas", qos: .userInitiated)
+    // WebKit must be created and used on the main thread.
+    private var renderTasks: [String: KaTeXRenderTask] = [:]
     private var cache: [String: CacheEntry] = [:]
     private var inFlightKeys: Set<String> = []
     private var totalBytes: Int = 0
     private var tick: UInt64 = 0
+    private var generation: UInt64 = 0
+    private var failed: Set<String> = []
     private let lock = NSLock()
 
     public init(
@@ -43,43 +46,53 @@ public final class FormulaAtlasBridge {
 
     /// Returns a cached texture immediately when available.
     /// When `onReady` is supplied, missing or lower-LOD textures are rasterized asynchronously
-    /// with in-flight deduplication so the 120Hz frame loop never blocks on CoreText/CGContext.
+    /// with in-flight deduplication so the frame loop does not wait for KaTeX layout.
     public func texture(
         for item: SFFormulaItem,
         effectiveScale: CGFloat,
         onReady: (() -> Void)? = nil
     ) -> MTLTexture? {
         let bucket = max(1, min(4, Int(ceil(effectiveScale))))
-        let flightKey = "\(item.id)@\(bucket)"
+        let cacheKey = "\(item.id)|\(item.latex)|\(item.fontSize)|\(item.tintARGB)|\(item.worldRect.width)|\(item.worldRect.height)"
+        let flightKey = "\(cacheKey)@\(bucket)"
 
         lock.lock()
         tick &+= 1
-        let existing = cache[item.id]
+        let existing = cache[cacheKey]
         if let hit = existing, hit.scaleBucket >= bucket {
-            cache[item.id]?.lastUsedTick = tick
+            cache[cacheKey]?.lastUsedTick = tick
             lock.unlock()
             return hit.texture
         }
         if let hit = existing {
-            cache[item.id]?.lastUsedTick = tick
+            cache[cacheKey]?.lastUsedTick = tick
         }
 
         if let onReady = onReady {
-            let shouldStart = inFlightKeys.insert(flightKey).inserted
+            let shouldStart = !failed.contains(flightKey) && inFlightKeys.count < 2 && inFlightKeys.insert(flightKey).inserted
+            let requestGeneration = generation
+            let taskKey = "\(flightKey)#\(requestGeneration)"
             lock.unlock()
             if shouldStart {
-                renderQueue.async { [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
-                    let rendered = self.rasterize(item: item, bucket: bucket)
-                    self.lock.lock()
-                    self.inFlightKeys.remove(flightKey)
-                    if let (tex, bytes) = rendered {
-                        self.storeLocked(id: item.id, texture: tex, bucket: bucket, byteSize: bytes)
-                    }
-                    self.lock.unlock()
-                    if rendered != nil {
+                    let task = KaTeXRenderTask(item: item, bucket: bucket) { [weak self] image in
+                        guard let self = self else { return }
+                        self.renderTasks.removeValue(forKey: taskKey)
+                        let rendered = image.flatMap { self.makeTexture(from: $0) }
+                        self.lock.lock()
+                        guard self.generation == requestGeneration else { self.lock.unlock(); return }
+                        self.inFlightKeys.remove(flightKey)
+                        if let (tex, bytes) = rendered {
+                            self.storeLocked(id: cacheKey, texture: tex, bucket: bucket, byteSize: bytes)
+                        } else {
+                            self.failed.insert(flightKey)
+                        }
+                        self.lock.unlock()
                         onReady()
                     }
+                    self.renderTasks[taskKey] = task
+                    task.start()
                 }
             }
             // Return existing lower-LOD texture if present (zero blank flash during zoom upgrade).
@@ -87,19 +100,16 @@ public final class FormulaAtlasBridge {
         }
         lock.unlock()
 
-        // Synchronous fallback when no async callback is provided.
-        guard let (tex, bytes) = rasterize(item: item, bucket: bucket) else {
-            return existing?.texture
-        }
-        lock.lock()
-        storeLocked(id: item.id, texture: tex, bucket: bucket, byteSize: bytes)
-        lock.unlock()
-        return tex
+        // Formula rendering requires the asynchronous WebKit callback.
+        return existing?.texture
     }
 
     public func clear() {
         lock.lock()
+        generation &+= 1
         cache.removeAll()
+        inFlightKeys.removeAll()
+        failed.removeAll()
         totalBytes = 0
         lock.unlock()
     }
@@ -132,55 +142,31 @@ public final class FormulaAtlasBridge {
         }
     }
 
-    private func rasterize(item: SFFormulaItem, bucket: Int) -> (MTLTexture, Int)? {
-        let w = max(64, Int(ceil(item.worldRect.width * CGFloat(bucket))))
-        let h = max(32, Int(ceil(item.worldRect.height * CGFloat(bucket))))
+    private func makeTexture(from image: CGImage) -> (MTLTexture, Int)? {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0, w <= 8192, h <= 8192, w * h <= maxBytes / 4 else { return nil }
         let bytesPerRow = w * 4
         let byteSize = bytesPerRow * h
         var buffer = [UInt8](repeating: 0, count: byteSize)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-
-        buffer.withUnsafeMutableBytes { raw in
+        let ok = buffer.withUnsafeMutableBytes { raw -> Bool in
             guard let ptr = raw.baseAddress,
-                  let ctx = CGContext(
-                    data: ptr,
-                    width: w,
-                    height: h,
-                    bitsPerComponent: 8,
-                    bytesPerRow: bytesPerRow,
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) else { return }
-
-            ctx.scaleBy(x: CGFloat(bucket), y: CGFloat(bucket))
-            let (r, g, b, a) = SFColorUtil.rgbaTuple(argb: item.tintARGB)
-            let fontName = "KaTeX_Main-Regular"
-            let font = CTFontCreateWithName(fontName as CFString, item.fontSize, nil)
-            let attr: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(
-                    red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: CGFloat(a)
-                )
-            ]
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: item.latex, attributes: attr))
-            ctx.textPosition = CGPoint(x: 8, y: max(8, item.worldRect.height * 0.30))
-            CTLineDraw(line, ctx)
+                  let ctx = CGContext(data: ptr, width: w, height: h, bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            return true
         }
-
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false
-        )
+        guard ok else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
         desc.usage = [.shaderRead]
         desc.storageMode = .shared
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
         buffer.withUnsafeBytes { raw in
             if let ptr = raw.baseAddress {
-                tex.replace(
-                    region: MTLRegionMake2D(0, 0, w, h),
-                    mipmapLevel: 0,
-                    withBytes: ptr,
-                    bytesPerRow: bytesPerRow
-                )
+                tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
+                            withBytes: ptr, bytesPerRow: bytesPerRow)
             }
         }
         return (tex, byteSize)

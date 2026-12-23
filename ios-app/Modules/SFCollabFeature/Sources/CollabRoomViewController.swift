@@ -8,32 +8,51 @@ public final class CollabRoomViewController: UIViewController {
     private let discovery = LanDiscoveryService()
     private let client = CollabWebSocketClient()
     private let endpointField = UITextField()
+    private let allowEdits = UISwitch()
+    public private(set) var permitRoomEdits = false
     private let roomCodeField = UITextField()
     private let tokenField = UITextField()
     private let statusLabel = UILabel()
     private let listStack = UIStackView()
 
     public var onRemoteEnvelope: ((Data) -> Void)?
+    public var onConnected: ((String) -> Void)?
+    public var onDisconnected: (() -> Void)?
+    public private(set) var roomCode: String = ""
+
+    public func send(_ data: Data) {
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        client.send(text)
+    }
+
+    public func disconnect() { client.disconnect() }
+    public func showStatus(_ text: String) { statusLabel.text = text }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "局域网协作（兼容 Android 8787）"
+        title = "iPad 协作（WSS 中继）"
         view.backgroundColor = .systemGroupedBackground
 
-        endpointField.placeholder = "ws://192.168.x.x:8787/ws 或 wss://..."
+        endpointField.placeholder = "wss://teacher.local:8787/"
         endpointField.text = UserDefaults.standard.string(forKey: "sf.collab.endpoint") ?? ""
         endpointField.borderStyle = .roundedRect
         endpointField.autocapitalizationType = .none
         endpointField.keyboardType = .URL
 
-        roomCodeField.placeholder = "6 位房间码（如 884210）"
+        roomCodeField.placeholder = "6 位房间码；留空创建房间"
         roomCodeField.borderStyle = .roundedRect
         roomCodeField.keyboardType = .numberPad
 
         tokenField.placeholder = "房间 Token（加密存入 Keychain）"
         tokenField.isSecureTextEntry = true
         tokenField.borderStyle = .roundedRect
-        if let saved = KeychainStore.load(account: "collab-token") {
+        endpointField.addAction(UIAction { [weak self] _ in
+            self?.tokenField.text = nil
+        }, for: .editingChanged)
+        if let address = endpointField.text, !address.isEmpty,
+           let saved = KeychainStore.read(key: "collab-token." + address) ??
+               (UserDefaults.standard.string(forKey: "sf.collab.endpoint") == address &&
+                !UserDefaults.standard.bool(forKey: "sf.collab.endpoint.scoped") ? KeychainStore.read(key: "collab-token") : nil) {
             tokenField.text = saved
         }
 
@@ -61,26 +80,47 @@ public final class CollabRoomViewController: UIViewController {
 
         statusLabel.numberOfLines = 0
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
-        statusLabel.text = "正在扫描局域网 _sampifolio._tcp 服务…（仅允许公网 wss:// 或局域网 ws://）"
+        statusLabel.text = "加入后将同步当前整本笔记（含删除标记）。仅限相同笔记本 ID 的兼容 iPad 客户端；服务端须支持 TLS/WSS。房间码留空可创建房间。"
 
         listStack.axis = .vertical
         listStack.spacing = 8
 
-        let stack = UIStackView(arrangedSubviews: [endpointField, roomCodeField, tokenField, btnRow, statusLabel, listStack])
+        let editLabel = UILabel()
+        editLabel.text = "创建房间时允许成员修改笔记"
+        editLabel.numberOfLines = 0
+        let editRow = UIStackView(arrangedSubviews: [editLabel, allowEdits])
+        let stack = UIStackView(arrangedSubviews: [endpointField, roomCodeField, tokenField, editRow, btnRow, statusLabel, listStack])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)
         ])
 
         client.onMessage = { [weak self] data in
-            self?.onRemoteEnvelope?(data)
+            self?.onRemoteEnvelope?(Data(data.utf8))
         }
+        client.onConnected = { [weak self] in
+            guard let self = self else { return }
+            self.statusLabel.text = "已建立 WSS 连接"
+            self.onConnected?(self.roomCode)
+        }
+        client.onDisconnected = { [weak self] in self?.onDisconnected?() }
+        client.onError = { [weak self] message in self?.statusLabel.text = message }
 
         discovery.onServersChanged = { [weak self] services in
             guard let self = self else { return }
@@ -97,7 +137,8 @@ public final class CollabRoomViewController: UIViewController {
                     b.layer.cornerRadius = 10
                     b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
                     b.addAction(UIAction { [weak self] _ in
-                        self?.endpointField.text = "ws://\(s.name).local:8787/ws"
+                        self?.tokenField.text = nil
+                        self?.endpointField.text = "wss://\(s.name).local:8787/ws"
                     }, for: .touchUpInside)
                     self.listStack.addArrangedSubview(b)
                 }
@@ -108,17 +149,27 @@ public final class CollabRoomViewController: UIViewController {
 
     private func connectManual() {
         let raw = endpointField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let url = URL(string: raw), CollabSecurityPolicy.isAllowedEndpoint(url) else {
-            statusLabel.text = "地址被安全策略拒绝：公网必须使用 wss://，局域网可使用 ws://"
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "wss", url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, CollabSecurityPolicy.isAllowedEndpoint(url) else {
+            statusLabel.text = "请输入有效的 wss:// 地址"
             return
         }
+        let code = roomCodeField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard code.isEmpty || (code.count == 6 && code.allSatisfy({ $0.isASCII && $0.isNumber })) else {
+            statusLabel.text = "请输入 6 位房间码，或留空创建房间"
+            return
+        }
+        permitRoomEdits = code.isEmpty && allowEdits.isOn
+        roomCode = code
         let token = tokenField.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(true, forKey: "sf.collab.endpoint.scoped")
         UserDefaults.standard.set(raw, forKey: "sf.collab.endpoint")
         if let t = token, !t.isEmpty {
-            KeychainStore.save(account: "collab-token", secret: t)
+            KeychainStore.save(key: "collab-token." + raw, value: t)
+        } else {
+            KeychainStore.delete(key: "collab-token." + raw)
         }
-        if client.connect(url: url, bearerToken: token) {
-            statusLabel.text = "✅ 已发起加密 WebSocket 连接：\(raw)"
+        if client.connect(to: url, authToken: token) {
+            statusLabel.text = "已发起 WebSocket 连接：\(raw)"
         } else {
             statusLabel.text = "❌ 连接被拒绝，请检查 URL 或 TLS 策略"
         }

@@ -46,6 +46,19 @@ kernel void path_flatten_cs(
         return;
     }
 
+    // Filled geometry is one bounding-box primitive, not a Bézier segment.
+    if ((c.flags & SF_SHADER_FLAG_FILL_MASK) != 0u) {
+        uint idx = atomic_fetch_add_explicit(flat_count, 1u, memory_order_relaxed);
+        if (idx < cfg.max_flat_segments) {
+            SFShaderFlatSegment shape;
+            shape.a = p0; shape.b = p3;
+            shape.r0 = 0.001; shape.r1 = 0.001;
+            shape.style_index = c.style_index; shape.flags = c.flags;
+            flat_segments[idx] = shape;
+        }
+        return;
+    }
+
     // Wang's formula for cubic Bézier subdivision count.
     float2 d0 = p0 - 2.0 * p1 + p2;
     float2 d1 = p1 - 2.0 * p2 + p3;
