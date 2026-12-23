@@ -118,7 +118,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var currentPageCount = 1
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
     private var picking: Pick = .pdf
-    private weak var geoFloatingWindow: FloatingWindowContainerView?
+    private var geoWindowID: SFFloatingWindowID {
+        SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .geogebra)
+    }
+    private var geoExpanded: Bool { floatingWindows.entries[geoWindowID]?.record.mode == .expanded }
     private weak var geoWindowView: GeoGebraWindowView?
     private weak var calcFloatingWindow: FloatingWindowContainerView?
     private var autoBackupTimer: Timer?
@@ -576,7 +579,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.syncTopChrome()
         }
         topRightPill.onOpenAI = { [weak self] in self?.presentAITutor(attachCanvas: true) }
-        topRightPill.onToggleGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: nil) }
+        topRightPill.onToggleGeoGebra = { [weak self] in
+            guard let self else { return }
+            if self.geoExpanded {
+                self.floatingWindows.minimizeToTab(self.geoWindowID)
+            } else {
+                self.openOfflineGeoGebraWindow(initialCommands: nil)
+            }
+        }
         topRightPill.onToggleBookmark = { [weak self] in self?.toggleCurrentPageBookmark() }
         topRightPill.onOpenMore = { [weak self] in self?.presentMoreHub() }
         view.addSubview(topRightPill)
@@ -866,7 +876,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let title = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? "数学讲义"
         topLeftPill.update(title: title, mode: canvasMode)
         topRightPill.updateBookmark(pageOverlay.bookmarked)
-        let geoVisible = (geoFloatingWindow?.superview != nil && geoFloatingWindow?.isHidden == false)
+        let geoVisible = geoExpanded
         topRightPill.updateGeoGebraActive(geoVisible)
         topRightPill.updateCompareActive(splitCompare.isOpen)
         quickWheel.isHidden = focusMode || geoVisible || sidePanel.isShowing
@@ -1531,7 +1541,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topRightPill.isHidden = focusMode
         pagePill.isHidden = focusMode
         dock.isHidden = focusMode
-        let geoVisible = (geoFloatingWindow?.superview != nil && geoFloatingWindow?.isHidden == false)
+        let geoVisible = geoExpanded
         quickWheel.isHidden = focusMode || geoVisible || sidePanel.isShowing
         focusExitPill.isHidden = !focusMode
         if focusMode {
@@ -1977,59 +1987,37 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
-        if let existing = geoFloatingWindow, existing.superview != nil {
-            if let cmds = initialCommands, !cmds.isEmpty {
-                existing.isHidden = false
-                view.bringSubviewToFront(existing)
-                geoWindowView?.evalCommands(cmds)
-            } else {
-                existing.isHidden.toggle()
-                if !existing.isHidden { view.bringSubviewToFront(existing) }
-            }
-            syncTopChrome()
-            return
-        }
-        let w = min(680, view.bounds.width - 48)
-        let h = min(520, view.bounds.height - 140)
-        let defaultFrame = CGRect(x: 40, y: 90, width: w, height: h)
-        let savedFrame = WindowLayoutStore.load(key: "geogebra", defaultFrame: defaultFrame, within: view.safeAreaLayoutGuide.layoutFrame)
-        let win = FloatingWindowContainerView(title: "GeoGebra（100% 离线）", frame: savedFrame)
-        win.onFrameCommitted = { WindowLayoutStore.save($0, key: "geogebra") }
-        let gv = GeoGebraWindowView(frame: .zero)
-        gv.translatesAutoresizingMaskIntoConstraints = false
-        gv.onRequestPresenter = { [weak self] in self }
-        gv.onSnapshotExported = { [weak self] img in
-            let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot.png", caption: "GeoGebra")
-            guard let self else { return }
-            let revision = self.overlayRevision
-            DispatchQueue.global(qos: .userInitiated).async {
-                guard let data = img.jpegData(compressionQuality: 0.8) else { return }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.overlayRevision == revision else { return }
-                    self.insert(.image(card, data))
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let initial = CGRect(x: safe.minX + 32, y: safe.minY + 72,
+                             width: min(800, max(360, safe.width - 64)),
+                             height: min(600, max(360, safe.height - 104)))
+        let frame = WindowLayoutStore.load(key: "geogebra", defaultFrame: initial, within: safe)
+        floatingWindows.openOrRecall(
+            kind: .geogebra, title: "GeoGebra", defaultFrame: frame,
+            minSize: CGSize(width: 352, height: 360),
+            onCloseCleanup: { [weak self] in self?.geoWindowView = nil }
+        ) {
+            let controller = UIViewController()
+            let gv = GeoGebraWindowView(frame: .zero)
+            controller.view = gv
+            self.geoWindowView = gv
+            gv.onRequestPresenter = { [weak self] in self }
+            gv.onSnapshotExported = { [weak self] img in
+                let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot.png", caption: "GeoGebra")
+                guard let self else { return }
+                let revision = self.overlayRevision
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let data = img.jpegData(compressionQuality: 0.8) else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.overlayRevision == revision else { return }
+                        self.insert(.image(card, data))
+                    }
                 }
             }
+            return controller
         }
-        win.contentContainer.addSubview(gv)
-        NSLayoutConstraint.activate([
-            gv.topAnchor.constraint(equalTo: win.contentContainer.topAnchor),
-            gv.bottomAnchor.constraint(equalTo: win.contentContainer.bottomAnchor),
-            gv.leadingAnchor.constraint(equalTo: win.contentContainer.leadingAnchor),
-            gv.trailingAnchor.constraint(equalTo: win.contentContainer.trailingAnchor)
-        ])
-        win.onClose = { [weak self] in
-            self?.geoFloatingWindow = nil
-            self?.geoWindowView = nil
-            self?.syncTopChrome()
-        }
-        view.addSubview(win)
-        self.geoFloatingWindow = win
-        self.geoWindowView = gv
-        syncTopChrome()
-        if let cmds = initialCommands, !cmds.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                gv.evalCommands(cmds)
-            }
+        if let commands = initialCommands, !commands.isEmpty {
+            geoWindowView?.evalCommands(commands)
         }
     }
 
@@ -2446,9 +2434,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
                     self.openOfflineGeoGebraWindow(initialCommands: nil)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                        self?.geoWindowView?.loadGgbBase64(b64)
-                    }
+                    self.geoWindowView?.loadGgbBase64(b64)
                     self.showToast("正在加载：\(url.lastPathComponent)")
                 }
             }

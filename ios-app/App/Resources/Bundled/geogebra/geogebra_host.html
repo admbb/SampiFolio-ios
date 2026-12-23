@@ -10,19 +10,21 @@
       --status-background: #f5f6f8;
       --status-text: #172033;
       --spinner-track: #dfe7ff;
-      --spinner-active: #3157d5;
+      --spinner-active: #007aff;
       --badge-text: #146c43;
       --badge-background: #e6f4ed;
     }
-    :root.dark {
+    @media (prefers-color-scheme: dark) { :root {
       --page-background: #131314;
       --status-background: #1b1b1d;
       --status-text: #e3e3e3;
       --spinner-track: #243f83;
-      --spinner-active: #a8c7fa;
+      --spinner-active: #409cff;
       --badge-text: #8ed9ac;
       --badge-background: #193729;
     }
+    }
+    @media (prefers-reduced-motion: reduce) { #status .spinner { animation: none; } }
     html, body {
       margin: 0;
       padding: 0;
@@ -76,12 +78,12 @@
   <div id="status">
     <div class="spinner"></div>
     <div id="statusText">正在启动内置离线 GeoGebra 引擎…</div>
-    <div class="badge">100% 本地离线 · 支持 2D / 3D / 经典全功能</div>
+    <div class="badge">本地离线</div>
   </div>
   <div id="stage"></div>
 
   <!-- 100% Local Offline GeoGebra Bundle served via WebViewAssetLoader -->
-  <script src="./runtime/deployggb.js" onerror="onLoadError()"></script>
+  <script src="./runtime/deployggb.js"></script>
   <script>
     let api = null;
     let currentMode = "graphing";
@@ -107,7 +109,7 @@
 
     function onLoadError() {
       const el = document.getElementById("statusText");
-      if (el) el.textContent = "本地 GeoGebra 运行时未找到，可在窗口底部「更多」中选择「原生几何」。";
+      if (el) el.textContent = "未找到离线资源，请重新安装完整应用。";
       notify("error", "本地离线 GeoGebra 脚本加载失败");
     }
 
@@ -121,7 +123,7 @@
       const st = document.getElementById("status");
       const stTxt = document.getElementById("statusText");
       if (st) st.style.display = "flex";
-      if (stTxt) stTxt.textContent = "正在启动离线 GeoGebra（" + currentMode + "）…";
+      if (stTxt) stTxt.textContent = "正在准备绘图区…";
 
       if (typeof window.GGBApplet === "undefined") {
         onLoadError();
@@ -134,12 +136,12 @@
         appName: currentMode,
         language: "zh-CN",
         country: "CN",
-        width: Math.max(320, window.innerWidth),
-        height: Math.max(320, window.innerHeight),
+        width: Math.max(1, window.innerWidth),
+        height: Math.max(1, window.innerHeight),
         showToolBar: true,
         showAlgebraInput: true,
         showMenuBar: false,
-        showResetIcon: true,
+        showResetIcon: false,
         enableShiftDragZoom: true,
         enableRightClick: true,
         enableLabelDrags: true,
@@ -149,6 +151,7 @@
         appletOnLoad: function (instance) {
           if (epoch !== generation) return;
           api = instance;
+          resizeStage();
           if (st) st.style.display = "none";
           notify("ready", currentMode);
           if (loaded) loaded();
@@ -257,7 +260,7 @@
             }
             api.evalCommand(c);
           }
-          notify("toast", "已加载模板：" + key);
+          notify("toast", "已加载数学模板");
         };
         if (targetMode && targetMode !== currentMode) {
           pendingActions.push(doApply);
@@ -302,11 +305,12 @@
       }
     };
 
-    window.addEventListener("resize", function () {
+    function resizeStage() {
       if (api && typeof api.setSize === "function") {
-        api.setSize(Math.max(320, window.innerWidth), Math.max(320, window.innerHeight));
+        api.setSize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight));
       }
-    });
+    }
+    window.addEventListener("resize", resizeStage);
 
     window.addEventListener("load", function () {
       mountGeoGebra("graphing", null);

@@ -2,6 +2,7 @@ import UIKit
 import XCTest
 import SFUIKitDesign
 import SFModel
+import SFMediaWindowFeature
 @testable import SampiFolioApp
 
 @MainActor
@@ -183,7 +184,26 @@ final class WorkspaceAppearanceTests: XCTestCase {
         page.textColor = .secondaryLabel
         page.text = String(repeating: "数学讲义     ∫ f(x) dx       导数与微积分应用          矩阵特征值       y = sin(x)\n\n", count: 32)
         host.view.addSubview(page)
+        func geoPanel(compact: Bool) -> UIViewController {
+            let demo = UIViewController()
+            demo.modalPresentationStyle = .overFullScreen
+            let width = min(compact ? CGFloat(352) : 760, host.view.bounds.width - 32)
+            let frame = CGRect(x: (host.view.bounds.width - width) / 2, y: 90, width: width, height: compact ? 420 : 570)
+            let panel = SFFloatingToolWindow(
+                id: SFFloatingWindowID(workspaceId: "demo", kind: .geogebra),
+                title: "GeoGebra", record: SFFloatingWindowRecord(lastExpandedFrame: frame)
+            )
+            demo.view.addSubview(panel)
+            panel.layoutIfNeeded()
+            let geo = GeoGebraWindowView(frame: panel.contentContainer.bounds)
+            geo.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            panel.contentContainer.addSubview(geo)
+            geo.evalCommands("f(x)=sin(x)\nA=(1,sin(1))")
+            return demo
+        }
         let captures: [(String, Bool, () -> UIViewController)] = [
+            ("GeoGebra-light", false, { geoPanel(compact: false) }),
+            ("GeoGebra-dark", true, { geoPanel(compact: true) }),
             ("Delete-light", false, {
                 let dialog = SFGlassDialog(title: "删除页面", message: "确认删除当前页面？", preferredStyle: .alert)
                 dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
@@ -246,6 +266,18 @@ final class WorkspaceAppearanceTests: XCTestCase {
             let controller = makeController()
             host.present(controller, animated: false)
             try await Task.sleep(nanoseconds: 650_000_000)
+            if name.hasPrefix("GeoGebra-") {
+                let controls = descendants(controller.view)
+                let insert = try XCTUnwrap(controls.first { $0.accessibilityIdentifier == "geo.insert" } as? UIButton)
+                let modes = try XCTUnwrap(controls.compactMap { $0 as? UISegmentedControl }.first)
+                XCTAssertEqual(modes.isHidden, dark)
+                XCTAssertGreaterThanOrEqual(insert.bounds.width, 44)
+                for _ in 0..<150 {
+                    if insert.isEnabled { break }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                try await Task.sleep(nanoseconds: 700_000_000)
+            }
             XCTAssertTrue(controller.view.window === window)
             let marker = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).ready")
             try Data().write(to: marker)

@@ -220,7 +220,19 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     public var onSnapshotExported: ((UIImage) -> Void)?
     public var onRequestPresenter: (() -> UIViewController?)?
     private var pendingTemplateName: String?
-    private var isGeoReady = false
+    private let modes = ["graphing", "geometry", "3d", "classic"]
+    private let names = ["函数", "几何", "3D", "经典"]
+    private let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
+    private let modeMenu = UIButton(type: .system)
+    private let insertButton = UIButton(type: .system)
+    private let resetButton = UIButton(type: .system)
+    private let statusIcon = UIImageView()
+    private var pendingFile: String?
+    private var isGeoReady = false {
+        didSet {
+            [modeBar, modeMenu, tplBtn, insertButton, resetButton].forEach { $0.isEnabled = isGeoReady }
+        }
+    }
     private var pendingCommands: [String] = []
 
     public override init(frame: CGRect) {
@@ -243,63 +255,118 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         config.userContentController.add(WeakGeoScriptHandler(target: self), name: "sfGeoBridge")
         webView.navigationDelegate = self
 
-        let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
+        tintColor = SFDesignTokens.brandAccent
         modeBar.selectedSegmentIndex = 0
+        modeBar.selectedSegmentTintColor = SFDesignTokens.primaryFill
+        modeBar.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
         modeBar.addAction(UIAction { [weak self] _ in
-            let modes = ["graphing", "geometry", "3d", "classic"]
-            self?.setMode(modes[max(0, min(3, modeBar.selectedSegmentIndex))])
+            guard let self, self.modes.indices.contains(self.modeBar.selectedSegmentIndex) else { return }
+            self.setMode(self.modes[self.modeBar.selectedSegmentIndex])
         }, for: .valueChanged)
-
-        let snapBtn = UIButton(type: .system)
-        snapBtn.setTitle("插图", for: .normal)
-        snapBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        snapBtn.addAction(UIAction { [weak self] _ in
-            self?.exportSnapshotToCanvas()
-        }, for: .touchUpInside)
-
-        let resetBtn = UIButton(type: .system)
-        resetBtn.setTitle("重置", for: .normal)
-        resetBtn.titleLabel?.font = .systemFont(ofSize: 13)
-        resetBtn.addAction(UIAction { [weak self] _ in
-            self?.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
-        }, for: .touchUpInside)
-
-        tplBtn.setTitle("模板", for: .normal)
-        tplBtn.titleLabel?.font = .systemFont(ofSize: 13)
+        modeMenu.showsMenuAsPrimaryAction = true
+        selectMode("graphing")
         tplBtn.showsMenuAsPrimaryAction = true
         refreshTemplateMenu()
-
-        let toolbar = UIStackView(arrangedSubviews: [modeBar, tplBtn, snapBtn, resetBtn])
-        toolbar.spacing = 8
-        toolbar.alignment = .center
-        toolbar.translatesAutoresizingMaskIntoConstraints = false
-
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.text = "离线引擎加载中…"
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(toolbar)
-        addSubview(webView)
-        addSubview(statusLabel)
-
-        NSLayoutConstraint.activate([
-            toolbar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            toolbar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            toolbar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            toolbar.heightAnchor.constraint(equalToConstant: 32),
-            webView.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 4),
-            webView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: statusLabel.topAnchor),
-            statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            statusLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            statusLabel.heightAnchor.constraint(equalToConstant: 18)
+        resetButton.showsMenuAsPrimaryAction = true
+        resetButton.menu = UIMenu(title: "重置将清除当前构造", children: [
+            UIAction(title: "确认重置", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.webView.evaluateJavaScript("window.SampiFolioGeo.resetBoard();", completionHandler: nil)
+            }
         ])
-
+        insertButton.addAction(UIAction { [weak self] _ in self?.exportSnapshotToCanvas() }, for: .touchUpInside)
+        insertButton.accessibilityIdentifier = "geo.insert"
+        statusLabel.font = .preferredFont(forTextStyle: .caption1)
+        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.textColor = .secondaryLabel
+        statusIcon.contentMode = .scaleAspectFit
+        statusIcon.isAccessibilityElement = false
+        webView.layer.cornerCurve = .continuous
+        webView.layer.cornerRadius = 15
+        webView.clipsToBounds = true
+        webView.layer.borderWidth = 0.5
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.isScrollEnabled = false
+        [modeBar, modeMenu, tplBtn, resetButton, insertButton, webView, statusIcon, statusLabel].forEach { addSubview($0) }
+        isGeoReady = false
+        showStatus("正在启动离线引擎", symbol: "hourglass")
         webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
+    }
+
+    private func configure(_ button: UIButton, _ title: String, _ icon: String, hideTitle: Bool = false) {
+        button.accessibilityLabel = title
+        var style = UIButton.Configuration.filled()
+        let primary = button === insertButton
+        style.baseBackgroundColor = primary ? SFDesignTokens.primaryFill : SFDesignTokens.selectionFill
+        style.baseForegroundColor = primary ? .white : SFDesignTokens.brandText
+        style.cornerStyle = .capsule
+        style.image = UIImage(systemName: icon)
+        style.preferredSymbolConfigurationForImage = .init(pointSize: 15, weight: .medium)
+        style.imagePadding = hideTitle ? 0 : 6
+        style.contentInsets = .zero
+        if !hideTitle {
+            style.title = title
+            style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var attributes = incoming
+                attributes.font = .systemFont(ofSize: 14, weight: .semibold)
+                return attributes
+            }
+        }
+        button.configuration = style
+    }
+
+    private var toolbarStyle: Int?
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let style = w >= 540 ? 2 : (w >= 404 ? 1 : 0)
+        if toolbarStyle != style {
+            toolbarStyle = style
+            configure(tplBtn, "模板", "square.grid.2x2", hideTitle: style == 0)
+            configure(resetButton, "重置构造", "arrow.counterclockwise", hideTitle: true)
+            configure(insertButton, "插入画布", "photo.badge.plus", hideTitle: style == 0)
+        }
+        let gap: CGFloat = 8
+        let inset: CGFloat = 10
+        var x = w - inset
+        func place(_ button: UIButton, width: CGFloat) {
+            x -= width
+            button.frame = CGRect(x: x, y: 5, width: width, height: 44)
+            x -= gap
+        }
+        place(insertButton, width: style == 0 ? 44 : 112)
+        place(resetButton, width: 44)
+        place(tplBtn, width: style == 0 ? 44 : 80)
+        modeBar.isHidden = style < 2
+        modeMenu.isHidden = !modeBar.isHidden
+        modeBar.frame = CGRect(x: inset, y: 9, width: min(300, max(0, x - inset)), height: 36)
+        modeMenu.frame = CGRect(x: inset, y: 5, width: min(114, max(0, x - inset)), height: 44)
+        let footer = min(42, max(30, ceil(statusLabel.font.lineHeight) + 10))
+        let bottom = bounds.height - footer
+        webView.frame = CGRect(x: inset, y: 54, width: max(0, w - 2 * inset), height: max(0, bottom - 54))
+        webView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        statusIcon.frame = CGRect(x: 16, y: bottom, width: 14, height: footer)
+        statusLabel.frame = CGRect(x: 36, y: bottom, width: max(0, w - 84), height: footer)
+    }
+
+    private func selectMode(_ mode: String) {
+        guard let index = modes.firstIndex(of: mode) else { return }
+        modeBar.selectedSegmentIndex = index
+        configure(modeMenu, names[index], "chevron.down")
+        modeMenu.menu = UIMenu(children: modes.enumerated().map { i, key in
+            UIAction(title: names[i], state: i == index ? .on : .off) { [weak self] _ in
+                self?.setMode(key)
+            }
+        })
+    }
+
+    private func showStatus(_ message: String, symbol: String = "checkmark.circle.fill", error: Bool = false) {
+        statusLabel.text = message
+        statusIcon.image = UIImage(systemName: symbol)
+        statusIcon.tintColor = error ? .systemRed : SFDesignTokens.brandText
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showStatus("离线引擎加载失败", symbol: "exclamationmark.triangle", error: true)
     }
 
     @available(*, unavailable)
@@ -319,6 +386,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func setMode(_ mode: String) {
+        guard modes.contains(mode) else { return }
+        selectMode(mode)
+        isGeoReady = false
+        showStatus("正在切换视图", symbol: "hourglass")
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.setMode('\(mode)');", completionHandler: nil)
     }
 
@@ -343,6 +414,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadGgbBase64(_ base64: String) {
+        guard isGeoReady else {
+            pendingFile = base64
+            return
+        }
         let escaped = base64
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
@@ -396,6 +471,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             UIAction(title: "三角函数振幅/频率") { [weak self] _ in self?.loadTemplate("trig", mode: "graphing") },
             UIAction(title: "动态切线") { [weak self] _ in self?.loadTemplate("tangent", mode: "graphing") },
             UIAction(title: "定积分面积") { [weak self] _ in self?.loadTemplate("area", mode: "graphing") },
+            UIAction(title: "三角形", image: UIImage(systemName: "triangle")) { [weak self] _ in self?.loadTemplate("triangle", mode: "geometry") },
             UIAction(title: "单位圆与动点") { [weak self] _ in self?.loadTemplate("circle", mode: "geometry") },
             UIAction(title: "椭圆定义") { [weak self] _ in self?.loadTemplate("ellipse", mode: "geometry") },
             UIAction(title: "3D 正方体") { [weak self] _ in self?.loadTemplate("solid", mode: "3d") },
@@ -473,7 +549,12 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         switch type {
         case "ready":
             isGeoReady = true
-            statusLabel.text = "100% 本地离线 GeoGebra 已就绪（\(payload)）"
+            selectMode(payload)
+            showStatus("离线就绪")
+            if let file = pendingFile {
+                pendingFile = nil
+                loadGgbBase64(file)
+            }
             if !pendingCommands.isEmpty {
                 let queued = pendingCommands
                 pendingCommands.removeAll()
@@ -482,9 +563,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                 }
             }
         case "toast":
-            statusLabel.text = payload
+            showStatus(payload)
         case "error":
-            statusLabel.text = "错误: \(payload)"
+            showStatus(payload, symbol: "exclamationmark.triangle", error: true)
         case "save_template":
             let name = pendingTemplateName ?? "未命名构造"
             pendingTemplateName = nil
@@ -501,7 +582,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                 list.insert(CustomTemplate(id: id, name: name, createdAt: Date(), fileName: fileName), at: 0)
                 saveCustomTemplates(list)
                 refreshTemplateMenu()
-                statusLabel.text = "✅ 已保存自定义模板：\(name)"
+                statusLabel.text = "已保存自定义模板：\(name)"
             } catch {
                 statusLabel.text = "保存模板失败：\(error.localizedDescription)"
             }
