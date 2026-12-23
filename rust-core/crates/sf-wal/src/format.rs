@@ -312,8 +312,8 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
             .get(pos..)
             .filter(|r| r.len() == count * 4)
             .ok_or("invalid radius table")?;
-        for (point, bytes) in points.iter_mut().zip(radii.chunks_exact(4)) {
-            let radius = f32::from_le_bytes(bytes.try_into().unwrap());
+        for (point, bytes) in points.iter_mut().zip(radii.as_chunks::<4>().0) {
+            let radius = f32::from_le_bytes(*bytes);
             if !(0.0..=200_000.0).contains(&radius) {
                 return Err("invalid nib radius".into());
             }
