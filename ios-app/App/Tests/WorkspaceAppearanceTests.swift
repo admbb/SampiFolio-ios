@@ -165,6 +165,51 @@ final class WorkspaceAppearanceTests: XCTestCase {
         }
     }
 
+    /// UIKit's offline drawHierarchy omits the compositor's glass backdrop.
+    /// Let CI capture the actual display while each panel is on screen.
+    func testVisibleGlassPanels() async throws {
+        #if targetEnvironment(simulator)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.windowLevel = .alert
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let page = UILabel(frame: host.view.bounds.insetBy(dx: 40, dy: 20))
+        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        page.numberOfLines = 0
+        page.font = .preferredFont(forTextStyle: .title2)
+        page.textColor = .secondaryLabel
+        page.text = String(repeating: "数学讲义     ∫ f(x) dx       导数与微积分应用          矩阵特征值       y = sin(x)\n\n", count: 32)
+        host.view.addSubview(page)
+        for dark in [false, true] {
+            window.overrideUserInterfaceStyle = dark ? .dark : .light
+            host.view.backgroundColor = .systemGroupedBackground
+            let controller: SFGlassPanelController
+            if dark {
+                controller = SFGlassPanelController(root: MoreHubViewController())
+            } else {
+                let dialog = SFGlassDialog(title: "删除页面", message: "确认删除当前页面？", preferredStyle: .alert)
+                dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
+                dialog.addAction(SFDialogAction(title: "删除", style: .destructive))
+                controller = dialog
+            }
+            host.present(controller, animated: false)
+            try await Task.sleep(nanoseconds: 650_000_000)
+            XCTAssertTrue(controller.view.window === window)
+            let marker = FileManager.default.temporaryDirectory.appendingPathComponent(dark ? "More-dark.ready" : "Delete-light.ready")
+            try Data().write(to: marker)
+            for _ in 0..<40 {
+                if !FileManager.default.fileExists(atPath: marker.path) { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            try? FileManager.default.removeItem(at: marker)
+            host.dismiss(animated: false)
+        }
+        #endif
+    }
+
     func testDialogDispatchesOnlySelectedAction() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

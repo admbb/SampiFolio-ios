@@ -84,12 +84,31 @@ jobs:
           sys.exit(1)
           ')
           echo "Using iPad Simulator UDID: $DEST_ID"
+          # Only capture test-owned scenes explicitly marked by the test.
+          mkdir -p "$RUNNER_TEMP/display"
+          (
+            shopt -s nullglob
+            apps="$HOME/Library/Developer/CoreSimulator/Devices/$DEST_ID/data/Containers/Data/Application"
+            while sleep 0.3; do
+              for marker in "$apps"/*/tmp/{Delete-light,More-dark}.ready; do
+                name=$(basename "$marker" .ready)
+                xcrun simctl io "$DEST_ID" screenshot "$RUNNER_TEMP/display/$name.png"
+                rm -f "$marker"
+              done
+            done
+          ) &
+          capture_pid=$!
+          trap 'kill "$capture_pid" 2>/dev/null || true' EXIT
           xcodebuild test \
             -project SampiFolio.xcodeproj \
             -resultBundlePath "$RUNNER_TEMP/SampiUI.xcresult" \
             -scheme SampiFolioApp \
             -destination "platform=iOS Simulator,id=$DEST_ID" \
             CODE_SIGNING_ALLOWED=NO
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iPad-display
+          path: ${{ runner.temp }}/display/*.png
       - name: Export test panel previews
         run: |
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/SampiUI.xcresult" --output-path "$RUNNER_TEMP/previews"
