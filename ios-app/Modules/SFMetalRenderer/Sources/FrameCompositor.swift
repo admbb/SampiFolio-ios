@@ -26,6 +26,7 @@ public final class FrameCompositor {
     public var paperStyle: SFPaperStyle = .grid
     public var paperDensityScale: Float = 1.0
     public var paperOpacity: Float = 1.0
+    public var isDarkAppearance: Bool = false
     public var canvasMode: UInt32 = 0 // 0 = A4_PAGED, 1 = INFINITE
     public var hoverBrush: SFBrushState = SFBrushState()
 
@@ -103,9 +104,10 @@ public final class FrameCompositor {
             self?.frameSemaphore.signal()
         }
 
-        let desk = SFColorUtil.rgbaTuple(argb: theme.deskARGB)
-        let page = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
-        let rule = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
+        let resolvedTheme = theme.resolvedColors(darkMode: isDarkAppearance)
+        let desk = SFColorUtil.rgbaTuple(argb: resolvedTheme.desk)
+        let page = SFColorUtil.rgbaTuple(argb: resolvedTheme.page)
+        let rule = SFColorUtil.rgbaTuple(argb: resolvedTheme.rule)
         let invScale = Float(1.0 / max(cameraScale, 0.001))
 
         var cam = SFGpuCameraUniform(
@@ -397,9 +399,10 @@ public final class FrameCompositor {
                 return
             }
 
-            let desk = SFColorUtil.rgbaTuple(argb: theme.deskARGB)
-            let page = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
-            let rule = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
+            let resolvedTheme = theme.resolvedColors(darkMode: self.isDarkAppearance)
+            let desk = SFColorUtil.rgbaTuple(argb: resolvedTheme.desk)
+            let page = SFColorUtil.rgbaTuple(argb: resolvedTheme.page)
+            let rule = SFColorUtil.rgbaTuple(argb: resolvedTheme.rule)
             let cameraScale = Float(renderScale)
             let invScale = Float(1.0 / max(renderScale, 0.001))
             var cam = SFGpuCameraUniform(

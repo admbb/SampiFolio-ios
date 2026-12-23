@@ -78,7 +78,7 @@ final class WorkspaceSplitCompareController {
             dLead,
             compareDivider.topAnchor.constraint(equalTo: hostView.topAnchor),
             compareDivider.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
-            compareDivider.widthAnchor.constraint(equalToConstant: 14),
+            compareDivider.widthAnchor.constraint(equalToConstant: 24),
 
             compareHeader.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor, constant: 60),
             compareHeader.centerXAnchor.constraint(equalTo: compareContainer.centerXAnchor)
@@ -96,7 +96,7 @@ final class WorkspaceSplitCompareController {
             overlayTrailing?.constant = 0
             return
         }
-        let dividerW: CGFloat = 14
+        let dividerW: CGFloat = 24
         let splitX = (hostView.bounds.width * compareFraction).rounded()
         primaryTrailing?.constant = -(hostView.bounds.width - splitX)
         overlayTrailing?.constant = -(hostView.bounds.width - splitX)

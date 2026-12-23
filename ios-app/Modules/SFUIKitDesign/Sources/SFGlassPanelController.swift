@@ -18,12 +18,12 @@ public final class SFGlassPanelView: UIVisualEffectView {
     @objc private func refreshMaterial() {
         let opaque = UIAccessibility.isReduceTransparencyEnabled
         effect = opaque ? nil : SFDesignTokens.floatingControlEffect()
-        contentView.backgroundColor = opaque ? .systemGroupedBackground : .clear
+        contentView.backgroundColor = opaque ? SFDesignTokens.formBackground.resolvedColor(with: traitCollection) : .clear
         layer.cornerCurve = .continuous
-        SFDesignTokens.configureGlassShape(self, shape: .rounded(34))
+        SFDesignTokens.configureGlassShape(self, shape: .rounded(24))
         if opaque {
             clipsToBounds = true
-            layer.cornerRadius = 34
+            layer.cornerRadius = 24
         }
     }
 }

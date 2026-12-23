@@ -8,11 +8,12 @@ public enum SFDesignTokens {
         case clear
     }
 
-    /// Adaptive subtle neutral tint for `.clear` glass on large floating discs.
+    /// Adaptive subtle neutral tint for `.clear` glass on large floating discs,
+    /// calibrated to match top-pill brightness/hue across light and dark modes (V16 §II.3).
     public static let clearGlassTint = UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor.black.withAlphaComponent(0.18)
-            : UIColor.white.withAlphaComponent(0.22)
+            ? UIColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 0.42)
+            : UIColor(white: 1.0, alpha: 0.22)
     }
 
     /// Native glass on recent SDKs and systems, with a material fallback for older builds.
@@ -145,8 +146,8 @@ public enum SFDesignTokens {
         return label
     }
     public static let cornerPill: CGFloat = 24
-    public static let cornerPanel: CGFloat = 26
-    public static let cornerCard: CGFloat = 19
+    public static let cornerPanel: CGFloat = 24
+    public static let cornerCard: CGFloat = 14
     public static let cornerControl: CGFloat = 13
 
     // Global Brand Blue palette (Brief v1 §02, sRGB).
@@ -181,15 +182,19 @@ public enum SFDesignTokens {
     }
     public static let accent = brandAccent
     public static let switchTint = brandAccent
+    // Unified neutral cool-charcoal dark scale (V16 §II.1):
+    // formBackground: #121417 / #F2F3F1, workspace: #16181C / #EAE9E4,
+    // surfaceElevated: #23262C / #FFFFFF, surfaceSecondary: white@8% / black@5%,
+    // hairlineBorder: white@10% / black@8%.
     public static let workspace = UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.105, green: 0.115, blue: 0.125, alpha: 1)
-            : UIColor(red: 0.922, green: 0.919, blue: 0.902, alpha: 1)
+            ? UIColor(red: 0x16 / 255.0, green: 0x18 / 255.0, blue: 0x1C / 255.0, alpha: 1.0)
+            : UIColor(red: 0xEA / 255.0, green: 0xE9 / 255.0, blue: 0xE4 / 255.0, alpha: 1.0)
     }
     public static let formBackground = UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.075, green: 0.082, blue: 0.09, alpha: 1)
-            : UIColor(red: 0.947, green: 0.951, blue: 0.945, alpha: 1)
+            ? UIColor(red: 0x12 / 255.0, green: 0x14 / 255.0, blue: 0x17 / 255.0, alpha: 1.0)
+            : UIColor(red: 0xF2 / 255.0, green: 0xF3 / 255.0, blue: 0xF1 / 255.0, alpha: 1.0)
     }
 
     /// Keep existing titles, images and state-specific colors when applying directional padding.
@@ -269,20 +274,28 @@ public enum SFDesignTokens {
 
     public static let accentSoft = selectionFill
 
-    /// Dynamic adaptive frosted surface (pure warm white in Light, deep slate in Dark).
+    /// Dynamic adaptive frosted surface (pure white in Light, neutral charcoal #23262C in Dark).
     public static let surfaceLight = UIColor.secondarySystemBackground
 
     public static let surfaceElevated = UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.155, green: 0.166, blue: 0.18, alpha: 1)
+            ? UIColor(red: 0x23 / 255.0, green: 0x26 / 255.0, blue: 0x2C / 255.0, alpha: 1.0)
             : UIColor.white
     }
 
-    public static let surfaceDark = UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.90)
+    public static let surfaceSecondary = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.08)
+            : UIColor.black.withAlphaComponent(0.05)
+    }
 
-    public static let hairlineBorder = UIColor.separator
+    public static let hairlineBorder = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.10)
+            : UIColor.black.withAlphaComponent(0.08)
+    }
 
-    public static let subtleFill = UIColor.secondarySystemFill
+    public static let subtleFill = surfaceSecondary
 
     public static let inkPalette: [UInt32] = [
         0xFF0F172A, // 曜石黑

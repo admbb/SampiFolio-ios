@@ -34,8 +34,7 @@ public final class CanvasMetalView: UIView {
 
     public var currentTheme: SFPaperTheme = .warmIvory {
         didSet {
-            equalsGuide.isDarkTheme = currentTheme.isDark
-            wakeDisplayLink()
+            syncAppearance()
         }
     }
     public var currentPageIndex: UInt32 = 0 {
@@ -136,10 +135,46 @@ public final class CanvasMetalView: UIView {
 
         equalsGuide.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         equalsGuide.frame = bounds
-        equalsGuide.isDarkTheme = currentTheme.isDark
+        syncAppearance()
         addSubview(equalsGuide)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePaperAppearanceNotification),
+            name: .sfPaperFollowSystemDarkDidChange,
+            object: nil
+        )
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: CanvasMetalView, _) in
+                view.syncAppearance()
+            }
+        }
         setupInteractions()
         setupDisplayLink()
+    }
+
+    @objc private func handlePaperAppearanceNotification() {
+        syncAppearance()
+    }
+
+    public func syncAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        compositor.isDarkAppearance = isDark
+        equalsGuide.isDarkTheme = currentTheme.resolvedColors(darkMode: isDark).isDark
+        wakeDisplayLink()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            syncAppearance()
+        }
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            syncAppearance()
+        }
     }
 
     @available(*, unavailable)
@@ -252,8 +287,9 @@ public final class CanvasMetalView: UIView {
         compositor.paperStyle = style
         compositor.paperOpacity = Float(min(opacity, 100)) / 100.0
         compositor.paperDensityScale = densityScale
+        compositor.isDarkAppearance = (traitCollection.userInterfaceStyle == .dark)
         sf_engine_set_paper(engine, style.rawValue, theme.rawValue, opacity)
-        wakeDisplayLink()
+        syncAppearance()
     }
 
     public func applyCanvasMode(_ modeRaw: UInt8) {

@@ -642,31 +642,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addSubview(topLeftPill)
 
-        // Top-right: references, bookmark, Math Toolbox, and minimal More hub (V15 §24–25).
+        NotificationCenter.default.addObserver(
+            forName: .sfPaperFollowSystemDarkDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleAppearanceOrPaperThemeChanged()
+        }
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (vc: WorkspaceViewController, _) in
+                vc.handleAppearanceOrPaperThemeChanged()
+            }
+        }
+        // Top-right: references, bookmark, Math Toolbox custom glass hub, and minimal More hub (V16 §I).
         topRightPill.onOpenReference = { [weak self] in self?.presentReferenceShelf() }
         topRightPill.onToggleBookmark = { [weak self] in self?.toggleCurrentPageBookmark() }
-        topRightPill.onOCRFormula = { [weak self] in self?.presentOCR(mode: .formula) }
-        topRightPill.onOCRText = { [weak self] in self?.presentOCR(mode: .text) }
-        topRightPill.onOpenAI = { [weak self] in self?.presentAITutor(attachCanvas: true) }
-        topRightPill.onToggleGeoGebra = { [weak self] in
-            guard let self else { return }
-            if self.geoExpanded {
-                self.floatingWindows.minimize(self.geoWindowID)
-            } else {
-                self.openOfflineGeoGebraWindow(initialCommands: nil)
-            }
-        }
-        topRightPill.onToggleScratchpad = { [weak self] in
-            guard let self else { return }
-            if self.scratchpadExpanded {
-                self.floatingWindows.minimize(self.scratchpadWindowID)
-            } else {
-                self.openHandwritingScratchpad()
-            }
-            self.syncTopChrome()
-        }
-        topRightPill.onOpenScientificCalc = { [weak self] in self?.openFloatingScientificCalculator() }
-        topRightPill.onOpenExcalidraw = { [weak self] in self?.presentExcalidrawLibrary() }
+        topRightPill.onOpenTools = { [weak self] in self?.presentMathToolboxHub() }
         topRightPill.onOpenMore = { [weak self] in self?.presentMoreHub() }
         view.addSubview(topRightPill)
 
@@ -1496,6 +1487,61 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         if useSideDock {
             sidePanel.show(vc, title: "插入到画布", in: self, style: .insertOnly)
+        } else {
+            presentSheet(vc)
+        }
+    }
+
+    private func handleAppearanceOrPaperThemeChanged() {
+        canvasView?.applyPaper(style: paperStyle, theme: paperTheme, opacity: paperOpacity, densityScale: density)
+        splitCompare.compareCanvasView?.syncAppearance()
+        thumbnailService.invalidateNotebook(activeNotebookId)
+        refreshActiveReferenceShelf()
+    }
+
+    private func presentMathToolboxHub() {
+        let vc = MathToolboxHubViewController()
+        let useSideDock = view.safeAreaLayoutGuide.layoutFrame.width >= 900
+        vc.isEmbedded = useSideDock
+        vc.isCompact = topRightPill.isCompact
+        vc.bookmarked = pageOverlay.bookmarked
+        vc.geoActive = geoExpanded
+        vc.scratchpadActive = scratchpadExpanded
+        vc.onAction = { [weak self] action in
+            guard let self else { return }
+            if useSideDock { self.sidePanel.hide() }
+            switch action {
+            case .openReference:
+                self.presentReferenceShelf()
+            case .toggleBookmark:
+                self.toggleCurrentPageBookmark()
+            case .ocrFormula:
+                self.presentOCR(mode: .formula)
+            case .ocrText:
+                self.presentOCR(mode: .text)
+            case .openAI:
+                self.presentAITutor(attachCanvas: true)
+            case .toggleGeoGebra:
+                if self.geoExpanded {
+                    self.floatingWindows.minimize(self.geoWindowID)
+                } else {
+                    self.openOfflineGeoGebraWindow(initialCommands: nil)
+                }
+            case .toggleScratchpad:
+                if self.scratchpadExpanded {
+                    self.floatingWindows.minimize(self.scratchpadWindowID)
+                } else {
+                    self.openHandwritingScratchpad()
+                }
+                self.syncTopChrome()
+            case .openScientificCalc:
+                self.openFloatingScientificCalculator()
+            case .openExcalidraw:
+                self.presentExcalidrawLibrary()
+            }
+        }
+        if useSideDock {
+            sidePanel.show(vc, title: "数学工具箱", in: self, style: .minimal)
         } else {
             presentSheet(vc)
         }

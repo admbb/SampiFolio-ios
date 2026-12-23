@@ -56,9 +56,10 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         themeRow.distribution = .fillEqually
         adaptiveRows.append(themeRow)
         for theme in SFPaperTheme.allCases {
-            let pageRGB = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
-            let ruleRGB = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
-            let ruleColor = UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: 1)
+            let resolved = theme.resolvedColors(darkMode: traitCollection.userInterfaceStyle == .dark)
+            let pageRGB = SFColorUtil.rgbaTuple(argb: resolved.page)
+            let ruleRGB = SFColorUtil.rgbaTuple(argb: resolved.rule)
+            let ruleColor = UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: max(0.28, CGFloat(ruleRGB.3)))
             let tb = UIButton(type: .system)
             tb.accessibilityLabel = theme.displayName
             tb.accessibilityTraits = theme == currentTheme ? [.button, .selected] : .button
@@ -144,6 +145,24 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         stack.addArrangedSubview(makeHeader("纸张作用范围"))
         stack.addArrangedSubview(scopeSeg)
 
+        let followDarkLabel = UILabel()
+        followDarkLabel.text = "纸张随系统深色模式"
+        followDarkLabel.font = .preferredFont(forTextStyle: .body)
+        followDarkLabel.adjustsFontForContentSizeCategory = true
+        followDarkLabel.numberOfLines = 0
+        let followDarkSwitch = UISwitch()
+        followDarkSwitch.onTintColor = SFDesignTokens.switchTint
+        followDarkSwitch.accessibilityLabel = "纸张随系统深色模式"
+        followDarkSwitch.isOn = SFPaperAppearance.followSystemDark()
+        followDarkSwitch.addAction(UIAction { [weak self] _ in
+            SFPaperAppearance.setFollowSystemDark(followDarkSwitch.isOn)
+            self?.refreshThemeSwatches()
+            self?.paperGrid?.reloadData()
+        }, for: .valueChanged)
+        let followDarkRow = UIStackView(arrangedSubviews: [followDarkLabel, UIView(), followDarkSwitch])
+        followDarkRow.alignment = .center
+        stack.addArrangedSubview(followDarkRow)
+
         let hideGridLabel = UILabel()
         hideGridLabel.text = "导出 PDF 时隐藏辅助网格"
         hideGridLabel.font = .preferredFont(forTextStyle: .body)
@@ -195,12 +214,18 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
     }
 
     private func refreshThemeSwatches() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
         let resolvedAccent = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
         for entry in themeSwatches {
+            let resolved = entry.theme.resolvedColors(darkMode: isDark)
+            let pageRGB = SFColorUtil.rgbaTuple(argb: resolved.page)
+            let ruleRGB = SFColorUtil.rgbaTuple(argb: resolved.rule)
+            entry.swatch.backgroundColor = UIColor(red: CGFloat(pageRGB.0), green: CGFloat(pageRGB.1), blue: CGFloat(pageRGB.2), alpha: 1)
+            let borderRule = UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: max(0.28, CGFloat(ruleRGB.3)))
             let selected = entry.theme == currentTheme
             entry.button.accessibilityTraits = selected ? [.button, .selected] : .button
             entry.swatch.layer.borderWidth = selected ? 2 : 1
-            entry.swatch.layer.borderColor = selected ? resolvedAccent : entry.ruleColor.cgColor
+            entry.swatch.layer.borderColor = selected ? resolvedAccent : borderRule.cgColor
         }
     }
 
@@ -252,8 +277,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
     private func makeHeader(_ text: String) -> UILabel {
         let l = UILabel()
         l.text = text
-        l.font = .preferredFont(forTextStyle: .subheadline)
-        l.adjustsFontForContentSizeCategory = true
+        l.font = .systemFont(ofSize: 12, weight: .semibold)
         l.numberOfLines = 0
         l.textColor = .secondaryLabel
         return l
@@ -269,8 +293,10 @@ private final class PaperPreviewCell: UICollectionViewCell {
         super.init(frame: frame)
         preview.cellStep = 12
         preview.drawsBackgroundFill = true
-        preview.layer.cornerRadius = 10
+        preview.layer.cornerRadius = 14
         preview.layer.cornerCurve = .continuous
+        preview.layer.borderWidth = 0.5
+        preview.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         preview.clipsToBounds = true
         preview.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false

@@ -242,9 +242,10 @@ public final class CalculatorPanelViewController: UIViewController {
                 let btn = UIButton(type: .system)
                 btn.setTitle(label, for: .normal)
                 SFDesignTokens.styleActionButton(btn)
-                btn.backgroundColor = SFDesignTokens.surfaceElevated
-                btn.setTitleColor(op == -1 ? SFDesignTokens.accent : .label, for: .normal)
-                btn.layer.cornerRadius = SFDesignTokens.cornerControl
+                let isPlot = (op == -1)
+                btn.backgroundColor = isPlot ? SFDesignTokens.brandAccent : SFDesignTokens.surfaceElevated
+                btn.setTitleColor(isPlot ? .white : .label, for: .normal)
+                btn.layer.cornerRadius = SFDesignTokens.cornerCard
                 btn.layer.cornerCurve = .continuous
                 btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 btn.addAction(UIAction { [weak self] _ in

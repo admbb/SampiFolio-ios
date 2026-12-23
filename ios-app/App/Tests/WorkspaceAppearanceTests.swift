@@ -855,33 +855,68 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -100, y: 0), velocity: CGPoint(x: 200, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: true, canGoNext: true), 0)
         XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -200, y: 0), velocity: CGPoint(x: -1000, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: false, canGoNext: false), 0)
 
-        // 7. SideDockedPanelHostView insert-only header preserves pin state
+        // 7. SideDockedPanelHostView unified minimal header (no Pin, no divider, V16 §I)
         let hostVC = UIViewController()
         let panel = SideDockedPanelHostView()
-        let other = UIViewController()
-        panel.show(other, title: "其他", in: hostVC, style: .standard)
-        let pinBtn = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
-        pinBtn.sendActions(for: .touchUpInside)
-        XCTAssertTrue(panel.isPinned)
         panel.show(InsertHubViewController(), title: "插入到画布", in: hostVC, style: .insertOnly)
-        XCTAssertTrue(pinBtn.isHidden)
+        XCTAssertNil(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
         XCTAssertFalse(panel.isPinned)
         panel.hide()
-        XCTAssertTrue(panel.isPinned)
-        XCTAssertFalse(pinBtn.isHidden)
+        XCTAssertTrue(panel.isHidden)
     }
 
     func testV15MoreHubToolboxReferenceShelfAndProjection() throws {
-        // 1. Math Toolbox on WorkspaceTopRightPill (strictly 2 inline sections, no projection/compare/bookmark)
+        // 1. Math Toolbox on WorkspaceTopRightPill uses custom glass hub (NO native UIMenu, V16 §I)
         let topRight = WorkspaceTopRightPill()
         XCTAssertEqual(topRight.toolsButtonForTesting.accessibilityLabel, "数学工具箱")
-        let rootMenu = try XCTUnwrap(topRight.toolsMenuForTesting)
-        let sections = rootMenu.children.compactMap { $0 as? UIMenu }
-        XCTAssertEqual(sections.count, 2)
-        XCTAssertEqual(sections[0].title, "手写识别")
-        XCTAssertEqual(sections[0].children.compactMap { ($0 as? UIAction)?.title }, ["手写转公式", "手写转文字"])
-        XCTAssertEqual(sections[1].title, "学习浮窗")
-        XCTAssertEqual(sections[1].children.compactMap { ($0 as? UIAction)?.title }, ["AI 数学助教", "GeoGebra", "随堂草稿纸", "科学计算器", "图形元件库"])
+        XCTAssertNil(topRight.toolsMenuForTesting)
+        XCTAssertFalse(topRight.toolsButtonForTesting.showsMenuAsPrimaryAction)
+        var toolsTapped = false
+        topRight.onOpenTools = { toolsTapped = true }
+        topRight.toolsButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertTrue(toolsTapped)
+
+        // Verify MathToolboxHubViewController layout, actions, and compact row
+        let toolbox = MathToolboxHubViewController()
+        toolbox.isEmbedded = true
+        toolbox.isCompact = false
+        toolbox.geoActive = true
+        toolbox.loadViewIfNeeded()
+        let tbButtons = descendants(toolbox.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
+        XCTAssertTrue(tbButtons.contains("手写转公式"))
+        XCTAssertTrue(tbButtons.contains("手写转文字"))
+        XCTAssertTrue(tbButtons.contains("AI 数学助教"))
+        XCTAssertTrue(tbButtons.contains("GeoGebra"))
+        XCTAssertTrue(tbButtons.contains("随堂草稿纸"))
+        XCTAssertTrue(tbButtons.contains("科学计算器"))
+        XCTAssertTrue(tbButtons.contains("图形元件库"))
+        XCTAssertFalse(tbButtons.contains("资料预览"))
+        let tbCompact = MathToolboxHubViewController()
+        tbCompact.isEmbedded = true
+        tbCompact.isCompact = true
+        tbCompact.loadViewIfNeeded()
+        let tbCompactButtons = descendants(tbCompact.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
+        XCTAssertTrue(tbCompactButtons.contains("资料预览"))
+        XCTAssertTrue(tbCompactButtons.contains("添加书签"))
+
+        // V16 dark mode token & paper auto-adaptation checks
+        let lightResolved = SFPaperTheme.warmIvory.resolvedColors(darkMode: true, followSystemDark: true)
+        XCTAssertEqual(lightResolved.desk, 0xFF16181C)
+        XCTAssertEqual(lightResolved.page, 0xFF1E2126)
+        XCTAssertEqual(lightResolved.rule, 0x17FFFFFF)
+        XCTAssertTrue(lightResolved.isDark)
+        let lightOff = SFPaperTheme.warmIvory.resolvedColors(darkMode: true, followSystemDark: false)
+        XCTAssertEqual(lightOff.page, SFPaperTheme.warmIvory.pageARGB)
+        XCTAssertFalse(lightOff.isDark)
+        let boardDark = SFPaperTheme.blackboardGreen.resolvedColors(darkMode: true, followSystemDark: true)
+        XCTAssertEqual(boardDark.desk, 0xFF16181C)
+        XCTAssertEqual(boardDark.page, SFPaperTheme.blackboardGreen.pageARGB)
+        XCTAssertTrue(boardDark.isDark)
+
+        // V16 CompareDividerView uses transparent background
+        let divider = CompareDividerView(frame: CGRect(x: 0, y: 0, width: 24, height: 400))
+        divider.layoutIfNeeded()
+        XCTAssertEqual(divider.backgroundColor, .clear)
 
         // 2. MoreHubViewController minimal grid, conditional tape bar, export & projection menus
         let moreNoTape = MoreHubViewController()
@@ -964,25 +999,20 @@ final class WorkspaceAppearanceTests: XCTestCase {
         thumbs.invalidate(notebookId: "nb1", pageId: "p1")
         XCTAssertEqual(thumbs.revision(for: "nb1", pageId: "p1"), 1)
 
-        // 5. SideDockedPanelHostView minimal header with trailing action preserves prior pin
+        // 5. SideDockedPanelHostView unified minimal header with trailing action (no Pin, V16 §I)
         let hostVC = UIViewController()
         let panel = SideDockedPanelHostView()
-        panel.show(UIViewController(), title: "标准", in: hostVC, style: .standard)
-        let pinBtn = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
-        pinBtn.sendActions(for: .touchUpInside)
-        XCTAssertTrue(panel.isPinned)
         var settingsTapped = false
         panel.show(MoreHubViewController(), title: "更多", in: hostVC, style: .minimal, trailingAction: .init(symbol: "gearshape.fill", accessibilityLabel: "应用设置") {
             settingsTapped = true
         })
-        XCTAssertTrue(pinBtn.isHidden)
+        XCTAssertNil(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
         XCTAssertFalse(panel.isPinned)
         let gearBtn = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "应用设置" })
         gearBtn.sendActions(for: .touchUpInside)
         XCTAssertTrue(settingsTapped)
         panel.hide()
-        XCTAssertTrue(panel.isPinned)
-        XCTAssertFalse(pinBtn.isHidden)
+        XCTAssertTrue(panel.isHidden)
     }
 
     func testDialogDispatchesOnlySelectedAction() async throws {

@@ -161,6 +161,25 @@ public enum SFPaperStyle: UInt8, CaseIterable, Codable {
     }
 }
 
+public extension Notification.Name {
+    static let sfPaperFollowSystemDarkDidChange = Notification.Name("sf.paper.followSystemDark.didChange")
+}
+
+/// Persisted preference controlling whether light paper themes auto-adapt in system dark mode (V16 §II.2).
+public enum SFPaperAppearance {
+    public static let followSystemDarkKey = "sf.paper.followSystemDark"
+
+    public static func followSystemDark(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: followSystemDarkKey) == nil { return true }
+        return defaults.bool(forKey: followSystemDarkKey)
+    }
+
+    public static func setFollowSystemDark(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: followSystemDarkKey)
+        NotificationCenter.default.post(name: .sfPaperFollowSystemDarkDidChange, object: nil)
+    }
+}
+
 public enum SFPaperTheme: UInt8, CaseIterable, Codable {
     case warmIvory = 0
     case pureWhite = 1
@@ -183,8 +202,8 @@ public enum SFPaperTheme: UInt8, CaseIterable, Codable {
         case .warmIvory: return 0xFFE6E3DC
         case .pureWhite: return 0xFFE5E7EB
         case .eyeGreen: return 0xFFDCE6DD
-        case .darkSlate: return 0xFF111318
-        case .blackboardGreen: return 0xFF101F1A
+        case .darkSlate: return 0xFF16181C
+        case .blackboardGreen: return 0xFF16181C
         }
     }
 
@@ -193,7 +212,7 @@ public enum SFPaperTheme: UInt8, CaseIterable, Codable {
         case .warmIvory: return 0xFFFAF8F2
         case .pureWhite: return 0xFFFFFFFF
         case .eyeGreen: return 0xFFEFF6EE
-        case .darkSlate: return 0xFF1C2028
+        case .darkSlate: return 0xFF1E2126
         case .blackboardGreen: return 0xFF18352B
         }
     }
@@ -203,13 +222,30 @@ public enum SFPaperTheme: UInt8, CaseIterable, Codable {
         case .warmIvory: return 0xFFD8D3C8
         case .pureWhite: return 0xFFD1D5DB
         case .eyeGreen: return 0xFFC2D6C4
-        case .darkSlate: return 0xFF2E3442
+        case .darkSlate: return 0x17FFFFFF
         case .blackboardGreen: return 0xFF487367
         }
     }
 
     public var isDark: Bool {
         self == .darkSlate || self == .blackboardGreen
+    }
+
+    /// Resolves effective rendering colors for the current system appearance without mutating stored theme.
+    public func resolvedColors(
+        darkMode: Bool,
+        followSystemDark: Bool = SFPaperAppearance.followSystemDark()
+    ) -> (desk: UInt32, page: UInt32, rule: UInt32, isDark: Bool) {
+        if darkMode {
+            if isDark {
+                return (desk: 0xFF16181C, page: pageARGB, rule: ruleARGB, isDark: true)
+            }
+            if followSystemDark {
+                // Desk #16181C, Page #1E2126, Rule rgba(255,255,255,0.09)
+                return (desk: 0xFF16181C, page: 0xFF1E2126, rule: 0x17FFFFFF, isDark: true)
+            }
+        }
+        return (desk: deskARGB, page: pageARGB, rule: ruleARGB, isDark: isDark)
     }
 }
 

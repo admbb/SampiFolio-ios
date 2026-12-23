@@ -417,23 +417,17 @@ final class WorkspaceTopRightPill: UIView {
     private let bookmarkBtn = UIButton(type: .system)
     private let toolsBtn = UIButton(type: .system)
     private let moreBtn = UIButton(type: .system)
-    private var isCompact = false
+    private(set) var isCompact = false
     private var bookmarked = false
     private var geoActive = false
     private var scratchpadVisible = false
 
     var onOpenReference: (() -> Void)?
     var onToggleBookmark: (() -> Void)?
-    var onOCRFormula: (() -> Void)?
-    var onOCRText: (() -> Void)?
-    var onOpenAI: (() -> Void)?
-    var onToggleGeoGebra: (() -> Void)?
-    var onToggleScratchpad: (() -> Void)?
-    var onOpenScientificCalc: (() -> Void)?
-    var onOpenExcalidraw: (() -> Void)?
+    var onOpenTools: (() -> Void)?
     var onOpenMore: (() -> Void)?
 
-    // Exposed read-only for unit tests (V15 §25)
+    // Exposed read-only for unit tests (V16 §I)
     var toolsMenuForTesting: UIMenu? { toolsBtn.menu }
     var toolsButtonForTesting: UIButton { toolsBtn }
 
@@ -448,7 +442,7 @@ final class WorkspaceTopRightPill: UIView {
         configure(bookmarkBtn, symbol: "bookmark", label: "书签")
         bookmarkBtn.addAction(UIAction { [weak self] _ in self?.onToggleBookmark?() }, for: .touchUpInside)
         configure(toolsBtn, symbol: "square.grid.2x2", label: "数学工具箱")
-        toolsBtn.showsMenuAsPrimaryAction = true
+        toolsBtn.addAction(UIAction { [weak self] _ in self?.onOpenTools?() }, for: .touchUpInside)
         configure(moreBtn, symbol: "ellipsis", label: "更多操作")
         moreBtn.addAction(UIAction { [weak self] _ in self?.onOpenMore?() }, for: .touchUpInside)
         [referenceBtn, bookmarkBtn, toolsBtn, moreBtn].forEach { pill.contentStack.addArrangedSubview($0) }
@@ -458,7 +452,6 @@ final class WorkspaceTopRightPill: UIView {
             pill.leadingAnchor.constraint(equalTo: leadingAnchor),
             pill.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
-        refreshMenu()
     }
 
     @available(*, unavailable)
@@ -483,32 +476,15 @@ final class WorkspaceTopRightPill: UIView {
         bookmarkBtn.isHidden = isCompact
     }
 
-    /// Strictly two `.displayInline` sections: `手写识别` and `学习浮窗` (V15 §25).
-    private func refreshMenu() {
-        let ocr = UIMenu(title: "手写识别", options: .displayInline, children: [
-            UIAction(title: "手写转公式", image: UIImage(systemName: "function")) { [weak self] _ in self?.onOCRFormula?() },
-            UIAction(title: "手写转文字", image: UIImage(systemName: "text.viewfinder")) { [weak self] _ in self?.onOCRText?() }
-        ])
-        let windows = UIMenu(title: "学习浮窗", options: .displayInline, children: [
-            UIAction(title: "AI 数学助教", image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.onOpenAI?() },
-            UIAction(title: "GeoGebra", image: UIImage(systemName: "globe"), state: geoActive ? .on : .off) { [weak self] _ in self?.onToggleGeoGebra?() },
-            UIAction(title: "随堂草稿纸", image: UIImage(systemName: "note.text"), state: scratchpadVisible ? .on : .off) { [weak self] _ in self?.onToggleScratchpad?() },
-            UIAction(title: "科学计算器", image: UIImage(systemName: "plus.slash.minus")) { [weak self] _ in self?.onOpenScientificCalc?() },
-            UIAction(title: "图形元件库", image: UIImage(systemName: "square.on.circle")) { [weak self] _ in self?.onOpenExcalidraw?() }
-        ])
-        toolsBtn.menu = UIMenu(children: [ocr, windows])
-    }
-
     func updateBookmark(_ bookmarked: Bool) {
         self.bookmarked = bookmarked
         bookmarkBtn.setImage(UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark"), for: .normal)
         bookmarkBtn.tintColor = bookmarked ? .systemOrange : .label
         bookmarkBtn.accessibilityValue = bookmarked ? "已添加" : "未添加"
     }
-    func updateGeoGebraActive(_ active: Bool) { geoActive = active; refreshMenu() }
+    func updateGeoGebraActive(_ active: Bool) { geoActive = active }
     func updateClassroomStates(scratchpadVisible: Bool) {
         self.scratchpadVisible = scratchpadVisible
-        refreshMenu()
     }
 }
 

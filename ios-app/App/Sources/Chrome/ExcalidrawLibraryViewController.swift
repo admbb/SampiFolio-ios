@@ -849,17 +849,45 @@ final class ExcalidrawLibraryViewController: UIViewController {
         return button
     }
 
-    // MARK: - Uninstall Flow
+    // MARK: - Uninstall Flow (lightweight inline confirmation bar, no UIAlertController)
+
+    private var uninstallConfirmBar: UIView?
 
     private func confirmUninstall(_ lib: ExcalidrawMarketStore.InstalledLibrary) {
-        let alert = UIAlertController(
-            title: "卸载「\(lib.name)」？",
-            message: "卸载后将删除本地元件库文件；如来自官方市场，可随时重新安装。",
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "卸载", style: .destructive) { [weak self] _ in
+        uninstallConfirmBar?.removeFromSuperview()
+        let bar = UIView()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.backgroundColor = SFDesignTokens.surfaceElevated
+        bar.layer.cornerRadius = 14
+        bar.layer.cornerCurve = .continuous
+        bar.layer.borderWidth = 0.5
+        bar.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.applyFloatingShadow(to: bar, opacity: 0.16, radius: 12, offsetY: 4)
+
+        let msg = UILabel()
+        msg.text = "卸载「\(lib.name)」？"
+        msg.font = .systemFont(ofSize: 13, weight: .medium)
+        msg.textColor = .label
+        msg.numberOfLines = 1
+        msg.lineBreakMode = .byTruncatingMiddle
+
+        let cancelBtn = UIButton(type: .system)
+        cancelBtn.setTitle("取消", for: .normal)
+        cancelBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        cancelBtn.setTitleColor(.secondaryLabel, for: .normal)
+        cancelBtn.addAction(UIAction { [weak self] _ in
+            self?.uninstallConfirmBar?.removeFromSuperview()
+            self?.uninstallConfirmBar = nil
+        }, for: .touchUpInside)
+
+        let delBtn = UIButton(type: .system)
+        delBtn.setTitle("卸载", for: .normal)
+        delBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        delBtn.setTitleColor(.systemRed, for: .normal)
+        delBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            self.uninstallConfirmBar?.removeFromSuperview()
+            self.uninstallConfirmBar = nil
             ExcalidrawMarketStore.uninstall(id: lib.id)
             self.installedItemsCache.removeValue(forKey: lib.id)
             self.installedLibs = ExcalidrawMarketStore.loadInstalled()
@@ -869,8 +897,24 @@ final class ExcalidrawLibraryViewController: UIViewController {
             }
             self.refreshVisibleData(resetScroll: false)
             self.showToast("已卸载「\(lib.name)」")
-        })
-        present(alert, animated: true)
+        }, for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [msg, UIView(), cancelBtn, delBtn])
+        row.alignment = .center
+        row.spacing = 12
+        row.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(row)
+        view.addSubview(bar)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: bar.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14)
+        ])
+        uninstallConfirmBar = bar
     }
 
     // MARK: - Official Market Fetch & Install
@@ -1067,9 +1111,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         } catch {
             let message = error.localizedDescription
             setStatus("导入失败：\(message)", icon: "exclamationmark.triangle", tint: .systemRed)
-            let alert = UIAlertController(title: "无法导入元件库", message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "知道了", style: .default))
-            present(alert, animated: true)
+            showToast("导入失败：\(message)")
         }
     }
 

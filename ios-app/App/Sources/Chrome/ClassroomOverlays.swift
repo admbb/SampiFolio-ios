@@ -336,11 +336,22 @@ final class CanvasOverlayLayerView: UIView {
                 let label = UILabel()
                 label.textAlignment = .center
                 label.font = .systemFont(ofSize: 13, weight: .semibold)
-                label.textColor = t.revealed ? SFDesignTokens.accentAmber : UIColor(red: 0.45, green: 0.28, blue: 0.04, alpha: 1)
+                // Dynamic study tape palette: soft warm yellow in light mode, calm dark amber in dark mode (V16 §II.4).
+                let tapeBg = UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor(red: 0x3D / 255.0, green: 0x30 / 255.0, blue: 0x18 / 255.0, alpha: 0.92)
+                        : UIColor(red: 0.996, green: 0.875, blue: 0.560, alpha: 0.96)
+                }
+                let tapeFg = UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor(red: 0xF5 / 255.0, green: 0xC7 / 255.0, blue: 0x6B / 255.0, alpha: 1.0)
+                        : UIColor(red: 0.45, green: 0.28, blue: 0.04, alpha: 1.0)
+                }
+                label.textColor = t.revealed ? SFDesignTokens.accentAmber : tapeFg
                 label.text = t.revealed ? "轻触重新遮盖" : t.label
                 label.backgroundColor = t.revealed
-                    ? SFDesignTokens.accentAmber.withAlphaComponent(0.12)
-                    : UIColor(red: 0.996, green: 0.875, blue: 0.560, alpha: 0.96)
+                    ? SFDesignTokens.accentAmber.withAlphaComponent(0.14)
+                    : tapeBg
                 v = label
             case .formula:
                 // The actual formula is drawn by Metal. This view is a transparent hit target.

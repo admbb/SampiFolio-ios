@@ -355,6 +355,12 @@ final class AppSettingsViewController: UIViewController {
         right.setCustomSpacing(20, after: right.arrangedSubviews.last!)
         right.addArrangedSubview(section("书写与显示", icon: "slider.horizontal.3"))
         right.addArrangedSubview(card([
+            toggle("纸张随系统深色模式", icon: "doc.richtext",
+                   subtitle: "深色模式下浅色纸张自动适配为深炭灰底与柔和格线，不改变原笔记本主题",
+                   value: SFPaperAppearance.followSystemDark(),
+                   hint: "开启后浅色纸张随系统深色模式自动变暗") { on in
+                SFPaperAppearance.setFollowSystemDark(on)
+            },
             navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
             navigation("AI 教学助教配置", icon: "sparkles", onOpenAITutor),
             navigation("局域网课堂协作", icon: "person.2", onOpenCollab)

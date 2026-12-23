@@ -1,25 +1,43 @@
 import UIKit
 import SFUIKitDesign
 
-/// Draggable center divider separating left primary notebook and right comparison notebook.
+/// Draggable center divider separating left primary notebook and right comparison notebook (V16 §IV).
+/// Visual: centered `1 pt` hairline + centered `6 × 40 pt` capsule (expands to `8 pt` accent while dragging).
+/// Hit target: `24 pt` wide, fully transparent background.
 final class CompareDividerView: UIView {
     var onDragDelta: ((CGFloat) -> Void)?
+    private let hairline = UIView()
+    private let grip = UIView()
+    private var gripWidthConstraint: NSLayoutConstraint!
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.separator.withAlphaComponent(0.12)
+        backgroundColor = .clear
         isUserInteractionEnabled = true
 
-        let grip = UIView()
-        grip.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.5)
-        grip.layer.cornerRadius = 2.5
+        hairline.backgroundColor = SFDesignTokens.hairlineBorder
+        hairline.isUserInteractionEnabled = false
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hairline)
+
+        grip.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.35)
+        grip.layer.cornerRadius = 3
+        grip.layer.cornerCurve = .continuous
+        grip.isUserInteractionEnabled = false
         grip.translatesAutoresizingMaskIntoConstraints = false
         addSubview(grip)
+
+        gripWidthConstraint = grip.widthAnchor.constraint(equalToConstant: 6)
         NSLayoutConstraint.activate([
+            hairline.centerXAnchor.constraint(equalTo: centerXAnchor),
+            hairline.topAnchor.constraint(equalTo: topAnchor),
+            hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+            hairline.widthAnchor.constraint(equalToConstant: 1),
+
             grip.centerXAnchor.constraint(equalTo: centerXAnchor),
             grip.centerYAnchor.constraint(equalTo: centerYAnchor),
-            grip.widthAnchor.constraint(equalToConstant: 5),
-            grip.heightAnchor.constraint(equalToConstant: 44)
+            gripWidthConstraint,
+            grip.heightAnchor.constraint(equalToConstant: 40)
         ])
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -29,11 +47,36 @@ final class CompareDividerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private func setActive(_ active: Bool) {
+        gripWidthConstraint.constant = active ? 8 : 6
+        let apply = {
+            self.grip.layer.cornerRadius = active ? 4 : 3
+            self.grip.backgroundColor = active
+                ? SFDesignTokens.brandAccent
+                : UIColor.secondaryLabel.withAlphaComponent(0.35)
+            self.layoutIfNeeded()
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            apply()
+        } else {
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: apply)
+        }
+    }
+
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
-        guard gr.state == .changed, let host = superview else { return }
-        let dx = gr.translation(in: host).x
-        gr.setTranslation(.zero, in: host)
-        onDragDelta?(dx)
+        guard let host = superview else { return }
+        switch gr.state {
+        case .began:
+            setActive(true)
+        case .changed:
+            let dx = gr.translation(in: host).x
+            gr.setTranslation(.zero, in: host)
+            onDragDelta?(dx)
+        case .ended, .cancelled, .failed:
+            setActive(false)
+        default:
+            break
+        }
     }
 }
 

@@ -40,6 +40,16 @@ public final class SFPaperPatternView: UIView {
         backgroundColor = .clear
         isOpaque = false
         contentMode = .redraw
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppearancePreferenceChanged),
+            name: .sfPaperFollowSystemDarkDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handleAppearancePreferenceChanged() {
+        setNeedsDisplay()
     }
 
     @available(*, unavailable)
@@ -56,18 +66,26 @@ public final class SFPaperPatternView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(),
               rect.width > 0, rect.height > 0 else { return }
 
+        let isDark = traitCollection.userInterfaceStyle == .dark
         let (pageColor, ruleColor): (UIColor, UIColor) = {
             if let theme {
-                let page = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
-                let rule = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
+                let resolved = theme.resolvedColors(darkMode: isDark)
+                let page = SFColorUtil.rgbaTuple(argb: resolved.page)
+                let rule = SFColorUtil.rgbaTuple(argb: resolved.rule)
                 return (
                     UIColor(red: CGFloat(page.0), green: CGFloat(page.1), blue: CGFloat(page.2), alpha: 1.0),
                     UIColor(red: CGFloat(rule.0), green: CGFloat(rule.1), blue: CGFloat(rule.2), alpha: CGFloat(rule.3) * ruleOpacity)
                 )
             }
+            if isDark {
+                return (
+                    UIColor(red: 0x1E / 255.0, green: 0x21 / 255.0, blue: 0x26 / 255.0, alpha: 1.0),
+                    UIColor.white.withAlphaComponent(0.09 * ruleOpacity)
+                )
+            }
             return (
-                UIColor.secondarySystemGroupedBackground.withAlphaComponent(0.36),
-                UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.65 * ruleOpacity)
+                SFDesignTokens.surfaceElevated.resolvedColor(with: traitCollection),
+                SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).withAlphaComponent(0.85 * ruleOpacity)
             )
         }()
 

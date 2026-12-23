@@ -215,8 +215,7 @@ final class BookshelfDrawerView: UIView {
         }
         let heading = UILabel()
         heading.text = query.isEmpty ? "我的笔记本  ·  \(books.count)" : "搜索结果  ·  \(books.count)"
-        heading.font = .preferredFont(forTextStyle: .subheadline)
-        heading.adjustsFontForContentSizeCategory = true
+        heading.font = .systemFont(ofSize: 12, weight: .semibold)
         heading.textColor = .secondaryLabel
         listStack.addArrangedSubview(heading)
 
@@ -242,6 +241,8 @@ final class BookshelfDrawerView: UIView {
             cover.backgroundColor = Self.coverColor(meta.cover)
             cover.layer.cornerRadius = 7
             cover.layer.cornerCurve = .continuous
+            cover.layer.borderWidth = 0.5
+            cover.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
             cover.widthAnchor.constraint(equalToConstant: 38).isActive = true
             cover.heightAnchor.constraint(equalToConstant: 50).isActive = true
 
@@ -317,8 +318,10 @@ final class BookshelfDrawerView: UIView {
             let rowContainer = UIStackView(arrangedSubviews: [row, menuButton])
             rowContainer.alignment = .center
             rowContainer.spacing = 4
-            rowContainer.backgroundColor = isCurrent ? SFDesignTokens.accent.withAlphaComponent(0.14) : .clear
-            rowContainer.layer.cornerRadius = 16
+            rowContainer.backgroundColor = isCurrent
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.14)
+                : SFDesignTokens.surfaceElevated.withAlphaComponent(0.6)
+            rowContainer.layer.cornerRadius = 14
             rowContainer.layer.cornerCurve = .continuous
             listStack.addArrangedSubview(rowContainer)
         }
@@ -1346,6 +1349,298 @@ final class MoreHubViewController: UIViewController {
 
 /// Non-modal right-edge docked panel host aligned with Android `sideSheet` on wide landscape iPads.
 /// Keeps the Metal canvas interactive beside it and supports pinning while inserting multiple items.
+/// Custom Liquid Glass hub for the top-right `⊞` Math Toolbox button (V16 §I).
+/// Shares identical concentric `24 pt` / `14 pt` geometry, single-layer glass, no Pin,
+/// no header divider, and zero overlap with `MoreHubViewController`.
+final class MathToolboxHubViewController: UIViewController {
+    enum Action: Equatable {
+        case openReference
+        case toggleBookmark
+        case ocrFormula
+        case ocrText
+        case openAI
+        case toggleGeoGebra
+        case toggleScratchpad
+        case openScientificCalc
+        case openExcalidraw
+    }
+
+    var isEmbedded = false
+    var isCompact = false
+    var bookmarked = false
+    var geoActive = false
+    var scratchpadActive = false
+    var onAction: ((Action) -> Void)?
+
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "数学工具箱"
+        preferredContentSize = CGSize(width: 360, height: isCompact ? 378 : 322)
+        view.backgroundColor = .clear
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.showsVerticalScrollIndicator = false
+
+        contentStack.axis = .vertical
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(contentStack)
+
+        // Optional compact quick row (ONLY when top-right pill hid 资料预览 / 书签)
+        if isCompact {
+            let refRow = makeCompactCard(title: "资料预览", symbol: "folder", active: false) { [weak self] in
+                self?.dispatch(.openReference)
+            }
+            let bmRow = makeCompactCard(title: bookmarked ? "取消书签" : "添加书签", symbol: bookmarked ? "bookmark.fill" : "bookmark", active: bookmarked) { [weak self] in
+                self?.dispatch(.toggleBookmark)
+            }
+            let quickRow = UIStackView(arrangedSubviews: [refRow, bmRow])
+            quickRow.axis = .horizontal
+            quickRow.spacing = 8
+            quickRow.distribution = .fillEqually
+            contentStack.addArrangedSubview(quickRow)
+        }
+
+        // Section 1: 手写识别 (2-column equal tiles)
+        contentStack.addArrangedSubview(makeSectionLabel("手写识别"))
+        let ocrFormula = makeTile(title: "手写转公式", symbol: "function") { [weak self] in
+            self?.dispatch(.ocrFormula)
+        }
+        let ocrText = makeTile(title: "手写转文字", symbol: "text.viewfinder") { [weak self] in
+            self?.dispatch(.ocrText)
+        }
+        let ocrRow = UIStackView(arrangedSubviews: [ocrFormula, ocrText])
+        ocrRow.axis = .horizontal
+        ocrRow.spacing = 8
+        ocrRow.distribution = .fillEqually
+        contentStack.addArrangedSubview(ocrRow)
+
+        // Section 2: 学习浮窗 (2-column compact 48pt cards)
+        contentStack.addArrangedSubview(makeSectionLabel("学习浮窗"))
+        let aiCard = makeCompactCard(title: "AI 数学助教", symbol: "sparkles", active: false) { [weak self] in
+            self?.dispatch(.openAI)
+        }
+        let geoCard = makeCompactCard(title: "GeoGebra", symbol: "globe", active: geoActive) { [weak self] in
+            self?.dispatch(.toggleGeoGebra)
+        }
+        let scratchCard = makeCompactCard(title: "随堂草稿纸", symbol: "note.text", active: scratchpadActive) { [weak self] in
+            self?.dispatch(.toggleScratchpad)
+        }
+        let calcCard = makeCompactCard(title: "科学计算器", symbol: "plus.slash.minus", active: false) { [weak self] in
+            self?.dispatch(.openScientificCalc)
+        }
+        let excalCard = makeCompactCard(title: "图形元件库", symbol: "square.on.circle", active: false) { [weak self] in
+            self?.dispatch(.openExcalidraw)
+        }
+        let spacer = UIView()
+        let winRow1 = UIStackView(arrangedSubviews: [aiCard, geoCard])
+        winRow1.axis = .horizontal
+        winRow1.spacing = 8
+        winRow1.distribution = .fillEqually
+        let winRow2 = UIStackView(arrangedSubviews: [scratchCard, calcCard])
+        winRow2.axis = .horizontal
+        winRow2.spacing = 8
+        winRow2.distribution = .fillEqually
+        let winRow3 = UIStackView(arrangedSubviews: [excalCard, spacer])
+        winRow3.axis = .horizontal
+        winRow3.spacing = 8
+        winRow3.distribution = .fillEqually
+        contentStack.addArrangedSubview(winRow1)
+        contentStack.addArrangedSubview(winRow2)
+        contentStack.addArrangedSubview(winRow3)
+
+        if !isEmbedded {
+            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.isUserInteractionEnabled = false
+            view.addSubview(glass)
+
+            let titleLabel = UILabel()
+            titleLabel.text = "数学工具箱"
+            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.textColor = .label
+            titleLabel.accessibilityTraits = .header
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            let closeBtn = makeHeaderCloseBtn()
+            view.addSubview(titleLabel)
+            view.addSubview(closeBtn)
+            view.addSubview(scrollView)
+
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: view.topAnchor),
+                glass.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                glass.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                glass.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+                titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                titleLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                titleLabel.heightAnchor.constraint(equalToConstant: 52),
+
+                closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+                closeBtn.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                closeBtn.widthAnchor.constraint(equalToConstant: 44),
+                closeBtn.heightAnchor.constraint(equalToConstant: 44),
+
+                scrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        } else {
+            view.addSubview(scrollView)
+            NSLayoutConstraint.activate([
+                scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        }
+
+        NSLayoutConstraint.activate([
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -10),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -10),
+            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -20)
+        ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let needsScroll = scrollView.bounds.height > 0 && contentStack.bounds.height + 10 > scrollView.bounds.height + 2
+        if scrollView.isScrollEnabled != needsScroll { scrollView.isScrollEnabled = needsScroll }
+        if scrollView.alwaysBounceVertical != needsScroll { scrollView.alwaysBounceVertical = needsScroll }
+    }
+
+    private func dispatch(_ action: Action) {
+        if !isEmbedded {
+            let cb = onAction
+            dismiss(animated: true) { cb?(action) }
+        } else {
+            onAction?(action)
+        }
+    }
+
+    private func makeSectionLabel(_ text: String) -> UILabel {
+        let l = UILabel()
+        l.text = text
+        l.font = .systemFont(ofSize: 12, weight: .semibold)
+        l.textColor = .secondaryLabel
+        l.accessibilityTraits = .header
+        return l
+    }
+
+    private func makeHeaderCloseBtn() -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.accessibilityLabel = "关闭数学工具箱"
+        let bg = UIView()
+        bg.isUserInteractionEnabled = false
+        bg.backgroundColor = SFDesignTokens.surfaceSecondary
+        bg.layer.cornerRadius = 16
+        bg.layer.cornerCurve = .continuous
+        bg.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        icon.tintColor = .secondaryLabel
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(bg)
+        bg.addSubview(icon)
+        NSLayoutConstraint.activate([
+            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            bg.widthAnchor.constraint(equalToConstant: 32),
+            bg.heightAnchor.constraint(equalToConstant: 32),
+            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
+        ])
+        btn.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+        return btn
+    }
+
+    private func makeTile(title: String, symbol: String, handler: @escaping () -> Void) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.backgroundColor = SFDesignTokens.surfaceElevated
+        btn.layer.cornerRadius = 14
+        btn.layer.cornerCurve = .continuous
+        btn.accessibilityLabel = title
+        btn.heightAnchor.constraint(equalToConstant: 68).isActive = true
+
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)))
+        icon.tintColor = SFDesignTokens.brandAccent
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = .label
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = UIStackView(arrangedSubviews: [icon, label])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: btn.centerYAnchor)
+        ])
+        btn.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+        return btn
+    }
+
+    private func makeCompactCard(title: String, symbol: String, active: Bool, handler: @escaping () -> Void) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.backgroundColor = active ? SFDesignTokens.brandAccent.withAlphaComponent(0.14) : SFDesignTokens.surfaceElevated
+        btn.layer.cornerRadius = 14
+        btn.layer.cornerCurve = .continuous
+        if active {
+            btn.layer.borderWidth = 1
+            btn.layer.borderColor = SFDesignTokens.brandAccent.withAlphaComponent(0.45).cgColor
+        }
+        btn.accessibilityLabel = title
+        btn.accessibilityTraits = active ? [.button, .selected] : .button
+        btn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)))
+        icon.tintColor = active ? SFDesignTokens.brandAccent : .label
+        icon.contentMode = .scaleAspectFit
+        icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        icon.isUserInteractionEnabled = false
+
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = active ? SFDesignTokens.brandText : .label
+        label.lineBreakMode = .byTruncatingTail
+        label.isUserInteractionEnabled = false
+
+        let row = UIStackView(arrangedSubviews: [icon, label])
+        row.alignment = .center
+        row.spacing = 8
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: btn.trailingAnchor, constant: -10),
+            row.centerYAnchor.constraint(equalTo: btn.centerYAnchor)
+        ])
+        btn.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+        return btn
+    }
+}
+
 final class SideDockedPanelHostView: UIView {
     enum HeaderStyle {
         case standard
@@ -1361,23 +1656,14 @@ final class SideDockedPanelHostView: UIView {
 
     private let glass = SFGlassPanelView()
     private let titleLabel = UILabel()
-    private let pinBtn = UIButton(type: .system)
     private let extraBtn = UIButton(type: .system)
     private let closeBtn = UIButton(type: .system)
-    private let sep = UIView()
     private let contentContainer = UIView()
     private var headerStyle: HeaderStyle = .standard
-    private var savedPinState: Bool = false
     private var extraHandler: (() -> Void)?
     private weak var embeddedVC: UIViewController?
 
-    private(set) var isPinned = false {
-        didSet {
-            pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin"), for: .normal)
-            pinBtn.tintColor = isPinned ? SFDesignTokens.accent : .secondaryLabel
-            pinBtn.accessibilityValue = isPinned ? "已固定" : "未固定"
-        }
-    }
+    var isPinned: Bool { false }
     var isShowing: Bool { !isHidden }
     var onVisibilityChanged: ((Bool) -> Void)?
 
@@ -1387,28 +1673,17 @@ final class SideDockedPanelHostView: UIView {
         isHidden = true
         backgroundColor = .clear
         if !SFDesignTokens.usesNativeGlass {
-            layer.cornerRadius = 34
+            layer.cornerRadius = 24
             layer.cornerCurve = .continuous
             SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.10, radius: 18, offsetY: 6)
         }
         addSubview(glass)
 
-        titleLabel.font = .preferredFont(forTextStyle: .title3)
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.minimumScaleFactor = 0.72
-        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
         titleLabel.accessibilityTraits = .header
-
-        pinBtn.setImage(UIImage(systemName: "pin"), for: .normal)
-        pinBtn.tintColor = .secondaryLabel
-        pinBtn.accessibilityLabel = "固定侧边面板"
-        pinBtn.accessibilityValue = "未固定"
-        pinBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        pinBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        pinBtn.addAction(UIAction { [weak self] _ in
-            self?.isPinned.toggle()
-        }, for: .touchUpInside)
 
         extraBtn.isHidden = true
         extraBtn.tintColor = .secondaryLabel
@@ -1425,21 +1700,18 @@ final class SideDockedPanelHostView: UIView {
         Self.installMinimalCircle(on: closeBtn, symbol: "xmark")
         closeBtn.addAction(UIAction { [weak self] _ in self?.hide() }, for: .touchUpInside)
 
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), pinBtn, extraBtn, closeBtn])
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), extraBtn, closeBtn])
         header.alignment = .center
         header.spacing = 2
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        sep.backgroundColor = UIColor.separator.withAlphaComponent(0.4)
-        sep.translatesAutoresizingMaskIntoConstraints = false
-
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        contentContainer.layer.cornerRadius = SFDesignTokens.cornerCard
+        contentContainer.layer.cornerRadius = 14
+        contentContainer.layer.cornerCurve = .continuous
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
         glass.contentView.addSubview(header)
-        glass.contentView.addSubview(sep)
         glass.contentView.addSubview(contentContainer)
 
         NSLayoutConstraint.activate([
@@ -1452,12 +1724,7 @@ final class SideDockedPanelHostView: UIView {
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             header.heightAnchor.constraint(equalToConstant: 48),
 
-            sep.topAnchor.constraint(equalTo: header.bottomAnchor),
-            sep.leadingAnchor.constraint(equalTo: leadingAnchor),
-            sep.trailingAnchor.constraint(equalTo: trailingAnchor),
-            sep.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
-
-            contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor),
+            contentContainer.topAnchor.constraint(equalTo: header.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
@@ -1468,7 +1735,7 @@ final class SideDockedPanelHostView: UIView {
         let bg = UIView()
         bg.tag = 901
         bg.isUserInteractionEnabled = false
-        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        bg.backgroundColor = SFDesignTokens.surfaceSecondary
         bg.layer.cornerRadius = 16
         bg.layer.cornerCurve = .continuous
         bg.translatesAutoresizingMaskIntoConstraints = false
@@ -1499,20 +1766,7 @@ final class SideDockedPanelHostView: UIView {
         style: HeaderStyle = .standard,
         trailingAction: TrailingHeaderAction? = nil
     ) {
-        let wasMinimal = (headerStyle != .standard)
-        let nextMinimal = (style != .standard)
-        if !wasMinimal && nextMinimal {
-            savedPinState = isPinned
-            isPinned = false
-        } else if wasMinimal && !nextMinimal {
-            isPinned = savedPinState
-        }
         headerStyle = style
-        pinBtn.isHidden = nextMinimal
-        sep.isHidden = nextMinimal
-        titleLabel.font = nextMinimal
-            ? .systemFont(ofSize: 17, weight: .semibold)
-            : .preferredFont(forTextStyle: .title3)
 
         if let trailingAction {
             extraHandler = trailingAction.handler
@@ -1547,13 +1801,7 @@ final class SideDockedPanelHostView: UIView {
 
     func hide() {
         guard !isHidden else { return }
-        if headerStyle != .standard {
-            headerStyle = .standard
-            isPinned = savedPinState
-            pinBtn.isHidden = false
-            sep.isHidden = false
-            titleLabel.font = .preferredFont(forTextStyle: .title3)
-        }
+        headerStyle = .standard
         extraHandler = nil
         extraBtn.isHidden = true
         clearEmbedded()
@@ -1562,7 +1810,7 @@ final class SideDockedPanelHostView: UIView {
     }
 
     func hideIfUnpinned() {
-        if !isPinned { hide() }
+        hide()
     }
 
     private func clearEmbedded() {

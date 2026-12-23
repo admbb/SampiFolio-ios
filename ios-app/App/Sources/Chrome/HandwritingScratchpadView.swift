@@ -32,10 +32,26 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
     private var templateCollection: UICollectionView!
 
     private let inkSwatches: [(name: String, color: UIColor)] = [
-        ("墨黑", UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1)),
-        ("教学蓝", UIColor(red: 0.11, green: 0.31, blue: 0.85, alpha: 1)),
-        ("批注红", UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1)),
-        ("松针绿", UIColor(red: 0.02, green: 0.59, blue: 0.41, alpha: 1))
+        ("主墨色", UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0xEC / 255.0, green: 0xEE / 255.0, blue: 0xF2 / 255.0, alpha: 1.0)
+                : UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)
+        }),
+        ("教学蓝", UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x40 / 255.0, green: 0x9C / 255.0, blue: 1.0, alpha: 1.0)
+                : UIColor(red: 0.11, green: 0.31, blue: 0.85, alpha: 1.0)
+        }),
+        ("批注红", UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0xFF / 255.0, green: 0x6B / 255.0, blue: 0x6B / 255.0, alpha: 1.0)
+                : UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)
+        }),
+        ("松针绿", UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x34 / 255.0, green: 0xD3 / 255.0, blue: 0x99 / 255.0, alpha: 1.0)
+                : UIColor(red: 0.02, green: 0.59, blue: 0.41, alpha: 1.0)
+        })
     ]
     private var activeColorIndex = 0
     private var activeInkType: PKInkingTool.InkType = .pen
@@ -116,6 +132,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         // 1. Persistent paper template button with live mini SFPaperPatternView preview
         paperBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         paperBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        paperBtn.backgroundColor = SFDesignTokens.surfaceSecondary
         paperBtn.layer.cornerRadius = 10
         paperBtn.layer.cornerCurve = .continuous
         paperBtn.addAction(UIAction { [weak self] _ in self?.toggleTemplatePicker() }, for: .touchUpInside)
@@ -306,7 +323,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
     }
 
     private func buildTemplatePicker() {
-        pickerDimmer.backgroundColor = UIColor.black.withAlphaComponent(0.08)
+        pickerDimmer.backgroundColor = SFDesignTokens.surfaceSecondary
         pickerDimmer.isHidden = true
         pickerDimmer.translatesAutoresizingMaskIntoConstraints = false
         pickerDimmer.addAction(UIAction { [weak self] _ in self?.setTemplatePickerVisible(false) }, for: .touchUpInside)
