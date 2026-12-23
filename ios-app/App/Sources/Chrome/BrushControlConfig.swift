@@ -368,6 +368,57 @@ enum SFBrushControlPreferences {
     static let pinnedKey = "sf.brushWheel.pinned"
     static let customPaletteKey = "sf.custom.inkPalette"
     static let barCenterPrefix = "sf.brushBar.center."
+    static let barDockSidePrefix = "sf.brushBar.dockSide."
+    static let barVerticalRatioPrefix = "sf.brushBar.verticalRatio."
+    static let wheelScaleKey = "sf.brushWheel.scalePercent"
+    static let minScalePercent = 80
+    static let maxScalePercent = 130
+    static let scaleStepPercent = 5
+    static let defaultScalePercent = 100
+
+    static func sanitizeScalePercent(_ raw: Int) -> Int {
+        let clamped = max(minScalePercent, min(maxScalePercent, raw))
+        let steps = ((Double(clamped - minScalePercent)) / Double(scaleStepPercent)).rounded()
+        return min(maxScalePercent, max(minScalePercent, minScalePercent + Int(steps) * scaleStepPercent))
+    }
+
+    static func wheelScalePercent(defaults: UserDefaults = .standard) -> Int {
+        guard let obj = defaults.object(forKey: wheelScaleKey) as? NSNumber else { return defaultScalePercent }
+        let value = obj.doubleValue
+        guard value.isFinite else { return defaultScalePercent }
+        return sanitizeScalePercent(Int(value.rounded()))
+    }
+
+    static func setWheelScalePercent(_ percent: Int, defaults: UserDefaults = .standard) {
+        defaults.set(sanitizeScalePercent(percent), forKey: wheelScaleKey)
+        NotificationCenter.default.post(name: .sfBrushControlConfigDidChange, object: nil)
+    }
+
+    static func resetWheelScale(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: wheelScaleKey)
+        NotificationCenter.default.post(name: .sfBrushControlConfigDidChange, object: nil)
+    }
+
+    static func loadBarDockSide(workspaceId: String, defaults: UserDefaults = .standard) -> SFBrushBarDockSide {
+        guard let raw = defaults.string(forKey: barDockSidePrefix + workspaceId),
+              let side = SFBrushBarDockSide(rawValue: raw) else { return .none }
+        return side
+    }
+
+    static func saveBarDockSide(_ side: SFBrushBarDockSide, workspaceId: String, defaults: UserDefaults = .standard) {
+        defaults.set(side.rawValue, forKey: barDockSidePrefix + workspaceId)
+    }
+
+    static func loadBarVerticalRatio(workspaceId: String, defaults: UserDefaults = .standard) -> CGFloat? {
+        guard let num = defaults.object(forKey: barVerticalRatioPrefix + workspaceId) as? NSNumber else { return nil }
+        let v = CGFloat(num.doubleValue)
+        return v.isFinite ? max(0, min(1, v)) : nil
+    }
+
+    static func saveBarVerticalRatio(_ ratio: CGFloat, workspaceId: String, defaults: UserDefaults = .standard) {
+        let clamped = ratio.isFinite ? max(0, min(1, ratio)) : 0.5
+        defaults.set(Double(clamped), forKey: barVerticalRatioPrefix + workspaceId)
+    }
 
     static func layout(defaults: UserDefaults = .standard) -> SFBrushControlLayout {
         guard let raw = defaults.string(forKey: layoutKey),
@@ -471,6 +522,8 @@ enum SFBrushControlPreferences {
 
     static func resetBarPosition(workspaceId: String, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: barCenterPrefix + workspaceId)
+        defaults.removeObject(forKey: barDockSidePrefix + workspaceId)
+        defaults.removeObject(forKey: barVerticalRatioPrefix + workspaceId)
         NotificationCenter.default.post(name: .sfBrushControlConfigDidChange, object: nil)
     }
 }
@@ -621,20 +674,37 @@ enum SFBrushWheelGeometry {
     }
 }
 
-/// Locked geometry and normalization helpers for the movable 52pt capsule floating glass bar (Brief v2 §05).
+/// Dock state for `BrushFloatingBarView` (V10 §15.3).
+enum SFBrushBarDockSide: String, Codable {
+    case none
+    case left
+    case right
+
+    var isVertical: Bool { self != .none }
+}
+
+/// Locked geometry and normalization helpers for the movable 52pt capsule floating glass bar (Brief v2 §05 + V10 §15.3).
 enum SFBrushBarGeometry {
     static let barHeight: CGFloat = 52
     static let cornerRadius: CGFloat = 26
     static let defaultBottomMargin: CGFloat = 20
+    static let edgeMargin: CGFloat = 12
+    static let sideSnapThreshold: CGFloat = 72
     static let sidePadding: CGFloat = 12
     static let groupGap: CGFloat = 16
-    static let separatorWidth: CGFloat = 0.5
-    static let separatorHeight: CGFloat = 22
+    static let separatorThickness: CGFloat = 1
+    static let separatorLength: CGFloat = 24
+    static let separatorWidth: CGFloat = 1
+    static let separatorHeight: CGFloat = 24
 
     static let groupAWidth: CGFloat = 216
     static let groupBWidth: CGFloat = 196
     static let groupCWidth: CGFloat = 176
     static let groupDWidth: CGFloat = 88
+
+    static let verticalGroupBHeight: CGFloat = 164 // 5 × 28pt + 24pt readout
+    static let verticalEraserGroupHeight: CGFloat = 72 // 2 × 28pt + 6pt gap + 10pt margin
+    static let verticalReadoutHeight: CGFloat = 24
 
     static let borderGrabInset: CGFloat = 6.0
     static let longPressDuration: TimeInterval = 0.30
@@ -658,12 +728,65 @@ enum SFBrushBarGeometry {
         return total
     }
 
-    /// True if `point` lies within `inset` pt of the capsule's rounded outer perimeter.
+    static func naturalLength(vertical: Bool, isEraser: Bool, showQuick: Bool, showPinSettings: Bool) -> CGFloat {
+        let groupALen: CGFloat = (vertical && isEraser) ? verticalEraserGroupHeight : groupAWidth
+        let groupBLen: CGFloat = vertical ? verticalGroupBHeight : groupBWidth
+        var total = sidePadding * 2 + groupALen + groupBLen
+        if showQuick { total += groupCWidth }
+        if showPinSettings { total += groupDWidth }
+        total += CGFloat(separatorCount(showQuick: showQuick, showPinSettings: showPinSettings)) * groupGap
+        return total
+    }
+
+    static func naturalSize(vertical: Bool, isEraser: Bool, showQuick: Bool, showPinSettings: Bool) -> CGSize {
+        let len = naturalLength(vertical: vertical, isEraser: isEraser, showQuick: showQuick, showPinSettings: showPinSettings)
+        return vertical ? CGSize(width: barHeight, height: len) : CGSize(width: len, height: barHeight)
+    }
+
+    /// Evaluates drop-intent dock side using the actual grab point projected into `safe` (V10 §15.3).
+    static func snapDockSide(
+        grabPoint: CGPoint,
+        within safe: CGRect,
+        previousSide: SFBrushBarDockSide = .none
+    ) -> SFBrushBarDockSide {
+        guard safe.width > 0, safe.height > 0 else { return .none }
+        let px = max(safe.minX, min(safe.maxX, grabPoint.x.isFinite ? grabPoint.x : safe.midX))
+        let py = max(safe.minY, min(safe.maxY, grabPoint.y.isFinite ? grabPoint.y : safe.midY))
+        let dLeft = px - safe.minX
+        let dRight = safe.maxX - px
+        let dTop = py - safe.minY
+        let dBottom = safe.maxY - py
+        let side = min(dLeft, dRight)
+        let end = min(dTop, dBottom)
+        guard side <= sideSnapThreshold && side <= end else { return .none }
+        if abs(dLeft - dRight) < 0.001 {
+            return (previousSide == .left || previousSide == .right) ? previousSide : .left
+        }
+        return dLeft < dRight ? .left : .right
+    }
+
+    /// Maps a local point inside the 5-segment view to index 0...4 along the active axis.
+    static func stepIndex(forPoint point: CGPoint, size: CGSize, vertical: Bool) -> Int? {
+        let axisLength = vertical ? size.height : size.width
+        guard axisLength > 0.001 else { return nil }
+        let axisPoint = vertical ? point.y : point.x
+        let raw = Int(floor(axisPoint / (axisLength / 5.0)))
+        return max(0, min(4, raw))
+    }
+
+    /// True if `point` lies within `inset` pt of the capsule's rounded outer perimeter along either axis.
     static func isPointOnCapsuleBorder(_ point: CGPoint, size: CGSize, inset: CGFloat = borderGrabInset) -> Bool {
         guard size.width > 0, size.height > 0 else { return false }
         let r = min(size.width, size.height) * 0.5
-        let clampedX = max(r, min(size.width - r, point.x))
-        let distFromSpine = hypot(point.x - clampedX, point.y - size.height * 0.5)
+        let spinePoint: CGPoint
+        if size.width >= size.height {
+            let clampedX = max(r, min(size.width - r, point.x))
+            spinePoint = CGPoint(x: clampedX, y: size.height * 0.5)
+        } else {
+            let clampedY = max(r, min(size.height - r, point.y))
+            spinePoint = CGPoint(x: size.width * 0.5, y: clampedY)
+        }
+        let distFromSpine = hypot(point.x - spinePoint.x, point.y - spinePoint.y)
         return distFromSpine <= r + 1.0 && distFromSpine >= max(0, r - inset)
     }
 

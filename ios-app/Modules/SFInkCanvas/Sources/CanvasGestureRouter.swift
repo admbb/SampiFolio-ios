@@ -1,19 +1,74 @@
 import UIKit
 import QuartzCore
 
-/// Strict Apple Pencil vs finger input separation + palm rejection + 2/3-finger gestures.
-/// M9 fix: only 2-finger pan and pinch recognize simultaneously; 2/3-finger tap undo/redo
-/// wait for pan to fail so quick pans do not misfire as undo/redo.
+/// Pure, testable decision rules for A4 page-edge horizontal swipes (V14 §20.3).
+public enum A4SwipeDecision {
+    public static let edgeTolerance: CGFloat = 12
+    public static let axisRatio: CGFloat = 1.5
+    public static let fastVelocityThreshold: CGFloat = 850
+    public static let fastMinDistance: CGFloat = 36
+    public static let dragMaxDuration: CFTimeInterval = 0.45
+    public static let dragWidthFraction: CGFloat = 0.22
+    public static let dragMinDistance: CGFloat = 72
+    public static let dragMaxDistance: CGFloat = 160
+
+    /// Returns `-1` for previous page (swipe right), `+1` for next page (swipe left), or `0` for no flip.
+    public static func evaluate(
+        translation: CGPoint,
+        velocity: CGPoint,
+        duration: CFTimeInterval,
+        viewportWidth: CGFloat,
+        leftPageEdgeVisibleAtStart: Bool,
+        rightPageEdgeVisibleAtStart: Bool,
+        canGoPrev: Bool,
+        canGoNext: Bool
+    ) -> Int {
+        guard viewportWidth > 0, duration >= 0, duration.isFinite else { return 0 }
+        let dx = translation.x
+        let dy = translation.y
+        guard dx.isFinite, dy.isFinite, velocity.x.isFinite, dx != 0 else { return 0 }
+        guard abs(dx) >= abs(dy) * axisRatio else { return 0 }
+        // Reject reversal in final velocity.
+        if dx > 0 && velocity.x < -120 { return 0 }
+        if dx < 0 && velocity.x > 120 { return 0 }
+
+        let sameDirSpeed = dx > 0 ? velocity.x : -velocity.x
+        let absDx = abs(dx)
+        let fastSwipe = sameDirSpeed >= fastVelocityThreshold && absDx >= fastMinDistance
+        let dragThreshold = max(dragMinDistance, min(dragMaxDistance, viewportWidth * dragWidthFraction))
+        let quickDrag = duration <= dragMaxDuration && absDx >= dragThreshold
+        guard fastSwipe || quickDrag else { return 0 }
+
+        if dx < 0 {
+            return (rightPageEdgeVisibleAtStart && canGoNext) ? 1 : 0
+        } else {
+            return (leftPageEdgeVisibleAtStart && canGoPrev) ? -1 : 0
+        }
+    }
+}
+
+/// Strict Apple Pencil vs finger input separation + palm rejection + 1/2/3-finger gestures (V14 §20).
+/// - In Pencil-only mode, a single finger pans the canvas, glides with inertia, or triggers A4 page-edge swipe.
+/// - Joining a 2nd/3rd finger immediately cancels any active 1-finger drag and never resumes 1-finger pan on lift.
 public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
     public weak var canvasView: UIView?
+    public var singleFingerPanEnabled: Bool = true
     public var onPan: ((CGPoint) -> Void)?
     public var onPinch: ((CGFloat, CGPoint) -> Void)?
     public var onInertia: ((CGPoint) -> Void)?
+    public var onSinglePanBegan: ((CGPoint) -> Void)?
+    /// Returns `true` if the gesture was consumed as an A4 page flip (suppressing inertia).
+    public var onSinglePanEnded: ((CGPoint, CGPoint, CFTimeInterval) -> Bool)?
     public var onTwoFingerTapUndo: (() -> Void)?
     public var onThreeFingerTapRedo: (() -> Void)?
 
+    private var singlePanGesture: UIPanGestureRecognizer?
     private var panGesture: UIPanGestureRecognizer?
     private var pinchGesture: UIPinchGestureRecognizer?
+    private var lastSinglePoint: CGPoint = .zero
+    private var singleStartTime: CFTimeInterval = 0
+    private var singlePanAborted = false
+    private var singlePanActive = false
     private var lastPanPoint: CGPoint = .zero
     private var lastPanTouchCount: Int = 0
     private var hasValidPanAnchor: Bool = false
@@ -24,6 +79,14 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
 
     public func attach(to view: UIView) {
         self.canvasView = view
+
+        let singlePan = UIPanGestureRecognizer(target: self, action: #selector(handleSinglePan(_:)))
+        singlePan.minimumNumberOfTouches = 1
+        singlePan.maximumNumberOfTouches = 1
+        singlePan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        singlePan.cancelsTouchesInView = false
+        singlePan.delaysTouchesBegan = false
+        singlePan.delegate = self
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.minimumNumberOfTouches = 2
@@ -51,13 +114,27 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         redoTap.require(toFail: pan)
         redoTap.delegate = self
 
+        self.singlePanGesture = singlePan
         self.panGesture = pan
         self.pinchGesture = pinch
 
+        view.addGestureRecognizer(singlePan)
         view.addGestureRecognizer(pan)
         view.addGestureRecognizer(pinch)
         view.addGestureRecognizer(undoTap)
         view.addGestureRecognizer(redoTap)
+    }
+
+    public func cancelSingleFingerPan() {
+        singlePanAborted = true
+        singlePanActive = false
+    }
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === singlePanGesture {
+            return singleFingerPanEnabled && touch.type == .direct
+        }
+        return true
     }
 
     public func gestureRecognizer(
@@ -67,13 +144,66 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         let isPanPinchPair =
             (gestureRecognizer === panGesture && otherGestureRecognizer === pinchGesture) ||
             (gestureRecognizer === pinchGesture && otherGestureRecognizer === panGesture)
-        return isPanPinchPair
+        if isPanPinchPair { return true }
+        // Allow 2-finger pan/pinch to observe and supersede an in-flight 1-finger pan cleanly.
+        let isSingleAndMulti =
+            (gestureRecognizer === singlePanGesture && (otherGestureRecognizer === panGesture || otherGestureRecognizer === pinchGesture)) ||
+            ((gestureRecognizer === panGesture || gestureRecognizer === pinchGesture) && otherGestureRecognizer === singlePanGesture)
+        return isSingleAndMulti
+    }
+
+    @objc private func handleSinglePan(_ gr: UIPanGestureRecognizer) {
+        guard let view = gr.view else { return }
+        switch gr.state {
+        case .began:
+            guard singleFingerPanEnabled, gr.numberOfTouches == 1 else {
+                singlePanAborted = true
+                singlePanActive = false
+                return
+            }
+            singlePanAborted = false
+            singlePanActive = true
+            let pt = gr.location(in: view)
+            lastSinglePoint = pt
+            singleStartTime = CACurrentMediaTime()
+            onSinglePanBegan?(pt)
+        case .changed:
+            guard singleFingerPanEnabled, !singlePanAborted, singlePanActive, gr.numberOfTouches == 1 else {
+                if gr.numberOfTouches > 1 {
+                    singlePanAborted = true
+                    singlePanActive = false
+                }
+                return
+            }
+            let curr = gr.location(in: view)
+            onPan?(CGPoint(x: curr.x - lastSinglePoint.x, y: curr.y - lastSinglePoint.y))
+            lastSinglePoint = curr
+        case .ended:
+            let wasValid = singleFingerPanEnabled && !singlePanAborted && singlePanActive
+            let duration = max(0, CACurrentMediaTime() - singleStartTime)
+            singlePanActive = false
+            singlePanAborted = false
+            guard wasValid else { return }
+            let translation = gr.translation(in: view)
+            let velocity = gr.velocity(in: view)
+            let consumed = onSinglePanEnded?(translation, velocity, duration) ?? false
+            if !consumed {
+                onInertia?(velocity)
+            }
+        case .cancelled, .failed:
+            singlePanActive = false
+            singlePanAborted = false
+        default:
+            break
+        }
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
         guard let view = gr.view else { return }
         switch gr.state {
         case .began:
+            singlePanAborted = true
+            singlePanActive = false
             lastPanPoint = gr.location(in: view)
             lastPanTouchCount = gr.numberOfTouches
             hasValidPanAnchor = (gr.numberOfTouches == 2)
@@ -108,6 +238,8 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         guard let view = gr.view else { return }
         switch gr.state {
         case .began:
+            singlePanAborted = true
+            singlePanActive = false
             pinchStartScale = gr.scale
             lastPinchScale = gr.scale
             lastPinchTouchCount = gr.numberOfTouches

@@ -16,9 +16,17 @@ final class CanvasOverlayLayerView: UIView {
     var editingCards = false {
         didSet {
             updateInteractions()
-            if !editingCards { selectedCardIndex = nil }
+            if !canEditCards { selectedCardIndex = nil }
         }
     }
+    /// Enables 1-finger card selection/dragging independently of the pointer tool (V14 §20.1).
+    var fingerObjectEditingEnabled = false {
+        didSet {
+            updateInteractions()
+            if !canEditCards { selectedCardIndex = nil }
+        }
+    }
+    private var canEditCards: Bool { editingCards || fingerObjectEditingEnabled }
     var lassoScreenRect: CGRect? {
         didSet { updateLassoBar() }
     }
@@ -39,6 +47,7 @@ final class CanvasOverlayLayerView: UIView {
     private let lassoResizeHandle = UIView()
     private var lassoResizeStartFrame = CGRect.zero
     private let cardBar = SFFloatingPillView(axis: .horizontal)
+    private let cTapeToggle = UIButton(type: .system)
     private var selectedCardIndex: Int? {
         didSet { updateCardBar() }
     }
@@ -209,7 +218,18 @@ final class CanvasOverlayLayerView: UIView {
         cClose.accessibilityLabel = "关闭"
         cClose.addAction(UIAction { [weak self] _ in self?.selectedCardIndex = nil }, for: .touchUpInside)
 
-        [cEdit, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
+        cTapeToggle.setTitle("揭晓", for: .normal)
+        cTapeToggle.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        cTapeToggle.tintColor = .systemOrange
+        cTapeToggle.isHidden = true
+        cTapeToggle.addAction(UIAction { [weak self] _ in
+            guard let self, let i = self.selectedCardIndex, self.cards.indices.contains(i),
+                  case .tape(var tape) = self.cards[i] else { return }
+            tape.revealed.toggle()
+            self.onChange?(i, .tape(tape))
+        }, for: .touchUpInside)
+
+        [cTapeToggle, cEdit, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
         cardBar.isHidden = true
         addSubview(cardBar)
     }
@@ -217,10 +237,21 @@ final class CanvasOverlayLayerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    // Pass touches through empty canvas areas straight to `CanvasMetalView`!
+    // Pass touches through empty canvas areas AND let Apple Pencil write straight through cards (V14 §20.1).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        return hit === self ? nil : hit
+        guard hit !== self else { return nil }
+        if let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
+            let isActionChrome = hit.map {
+                $0.isDescendant(of: cardBar) || $0.isDescendant(of: lassoBar) || $0.isDescendant(of: lassoResizeHandle)
+            } ?? false
+            if !isActionChrome { return nil }
+        }
+        return hit
+    }
+
+    func deselectAll() {
+        selectedCardIndex = nil
     }
 
     @objc private func moveLasso(_ gesture: UIPanGestureRecognizer) {
@@ -273,7 +304,7 @@ final class CanvasOverlayLayerView: UIView {
     private func updateInteractions() {
         for (i, v) in cardViews.enumerated() {
             if case .tape = cards[i] { v.isUserInteractionEnabled = true }
-            else { v.isUserInteractionEnabled = editingCards }
+            else { v.isUserInteractionEnabled = canEditCards }
         }
     }
 
@@ -352,7 +383,8 @@ final class CanvasOverlayLayerView: UIView {
 
     @objc private func tapCard(_ gesture: UITapGestureRecognizer) {
         guard let i = gesture.view?.tag, cards.indices.contains(i) else { return }
-        if editingCards {
+        if canEditCards {
+            // In Pencil-only / pointer mode, tapping a tape selects it (reveal via explicit cardBar action).
             selectedCardIndex = (selectedCardIndex == i) ? nil : i
         } else if case .tape(var tape) = cards[i] {
             tape.revealed.toggle()
@@ -362,16 +394,22 @@ final class CanvasOverlayLayerView: UIView {
 
     private func updateCardBar() {
         for (i, v) in cardViews.enumerated() {
-            if editingCards && selectedCardIndex == i {
+            if canEditCards && selectedCardIndex == i {
                 v.layer.borderWidth = 2
                 v.layer.borderColor = SFDesignTokens.accent.cgColor
             } else {
                 v.layer.borderWidth = 0
             }
         }
-        guard editingCards, let idx = selectedCardIndex, cardViews.indices.contains(idx) else {
+        guard canEditCards, let idx = selectedCardIndex, cardViews.indices.contains(idx) else {
             cardBar.isHidden = true
             return
+        }
+        if case .tape(let tape) = cards[idx] {
+            cTapeToggle.isHidden = false
+            cTapeToggle.setTitle(tape.revealed ? "遮盖" : "揭晓", for: .normal)
+        } else {
+            cTapeToggle.isHidden = true
         }
         let rect = cardViews[idx].frame
         cardBar.isHidden = false
@@ -389,7 +427,7 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func transformCard(_ gesture: UIGestureRecognizer) {
-        guard editingCards, let v = gesture.view, cards.indices.contains(v.tag) else { return }
+        guard canEditCards, let v = gesture.view, cards.indices.contains(v.tag) else { return }
         var card = cards[v.tag]
         if gesture.state == .began {
             original = v.frame

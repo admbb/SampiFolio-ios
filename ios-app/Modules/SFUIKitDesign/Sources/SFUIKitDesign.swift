@@ -22,32 +22,46 @@ public enum SFDesignTokens {
         return false
     }
 
-    public enum GlassShape {
+    public enum GlassShape: Equatable {
         case capsule
         case rounded(CGFloat)
         case leftCorners(CGFloat)
         case rightCorners(CGFloat)
         case topCorners(CGFloat)
+        case topRightCorner(CGFloat)
     }
 
     /// UIKit 26 shapes native glass with cornerConfiguration; older materials use layer clipping.
     public static func configureGlassShape(_ view: UIVisualEffectView, shape: GlassShape) {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            switch shape {
-            case .capsule:
-                view.cornerConfiguration = .capsule()
-            case .rounded(let radius):
-                view.cornerConfiguration = .corners(radius: .fixed(Double(radius)))
-            case .leftCorners(let radius):
-                view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(Double(radius)), rightRadius: .fixed(0))
-            case .rightCorners(let radius):
-                view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(0), rightRadius: .fixed(Double(radius)))
-            case .topCorners(let radius):
-                view.cornerConfiguration = .uniformEdges(topRadius: .fixed(Double(radius)), bottomRadius: .fixed(0))
+            if !UIAccessibility.isReduceTransparencyEnabled {
+                switch shape {
+                case .capsule:
+                    view.cornerConfiguration = .capsule()
+                case .rounded(let radius):
+                    view.cornerConfiguration = .corners(radius: .fixed(Double(radius)))
+                case .leftCorners(let radius):
+                    view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(Double(radius)), rightRadius: .fixed(0))
+                case .rightCorners(let radius):
+                    view.cornerConfiguration = .uniformEdges(leftRadius: .fixed(0), rightRadius: .fixed(Double(radius)))
+                case .topCorners(let radius):
+                    view.cornerConfiguration = .uniformEdges(topRadius: .fixed(Double(radius)), bottomRadius: .fixed(0))
+                case .topRightCorner(let radius):
+                    view.cornerConfiguration = .corners(
+                        topLeftRadius: .fixed(0),
+                        topRightRadius: .fixed(Double(radius)),
+                        bottomLeftRadius: .fixed(0),
+                        bottomRightRadius: .fixed(0)
+                    )
+                }
+                view.layer.mask = nil
+                view.layer.shadowPath = nil
+                view.clipsToBounds = false
+                return
             }
-            view.clipsToBounds = false
-            return
+            // Clear native cornerConfiguration before applying opaque layer clipping fallback.
+            view.cornerConfiguration = .corners(radius: .fixed(0))
         }
         #endif
         view.clipsToBounds = true
@@ -68,6 +82,9 @@ public enum SFDesignTokens {
         case .topCorners(let radius):
             view.layer.cornerRadius = radius
             view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        case .topRightCorner(let radius):
+            view.layer.cornerRadius = radius
+            view.layer.maskedCorners = [.layerMaxXMinYCorner]
         }
     }
     /// Shared symbol weight and scale for action controls, using the user's text size.

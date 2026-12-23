@@ -208,7 +208,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let availableWidth = safe.width - sidebarWidth
         let pillWidth = pagePill.bounds.width > 0 ? pagePill.bounds.width : WorkspacePagePill.collapsedMinWidth
         let pillHeight = pagePill.bounds.height > 0 ? pagePill.bounds.height : WorkspacePagePill.standardHeight
-        let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < SFBrushWheelGeometry.discRadius + pillWidth + 12
+        brushWheel.updateScale(maxAvailableSize: CGSize(width: max(120, availableWidth - pillWidth - 16), height: max(120, safe.height - 64)))
+        quickWheel.updateScale(maxAvailableSize: CGSize(width: max(100, availableWidth - 48), height: max(200, safe.height - 96)))
+        let brushRadius = brushWheel.effectiveRadius
+        let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < brushRadius + pillWidth + 12
         let shortWindow = safe.height < 420
         if shortWindow {
             if brushWheel.isExpanded { brushWheel.setExpanded(false) }
@@ -216,7 +219,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         let lift = (liftBrush && !shortWindow) ? view.safeAreaInsets.bottom + 70 : 0
         if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
-        let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? SFBrushWheelGeometry.discRadius : 68) : 0
+        let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? brushRadius : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? (pillWidth + 24) : 0
         let topBarHidden = AppSettingsViewController.isStatusBarHiddenPreferred()
         let dockTopY = topBarHidden ? view.bounds.minY : safe.minY - 6
@@ -323,7 +326,23 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         self.metalContext = ctx
         self.canvasView = canvas
         canvas.translatesAutoresizingMaskIntoConstraints = false
-        canvas.pencilOnlyMode = UserDefaults.standard.bool(forKey: "sf.input.pencilOnly")
+        UserDefaults.standard.register(defaults: ["sf.input.pencilOnly": true])
+        let pencilOnly = UserDefaults.standard.bool(forKey: "sf.input.pencilOnly")
+        canvas.pencilOnlyMode = pencilOnly
+        overlayView.fingerObjectEditingEnabled = pencilOnly
+        canvas.canSwipePage = { [weak self] delta in
+            guard let self, let eng = self.engine, self.canvasMode == .a4Paged else { return false }
+            let count = max(1, Int(sf_engine_page_count(eng)))
+            let target = Int(self.canvasView?.currentPageIndex ?? 0) + delta
+            return target >= 0 && target < count
+        }
+        canvas.onPageSwipeRequested = { [weak self] delta in
+            guard let self, let eng = self.engine, let cv = self.canvasView else { return }
+            let count = max(1, Int(sf_engine_page_count(eng)))
+            let target = Int(cv.currentPageIndex) + delta
+            guard target >= 0 && target < count else { return }
+            self.switchPage(to: target)
+        }
         canvas.applyBrush(brush)
 
         // Zero-thrash zoom label update (only updates when integer percentage changes)
@@ -767,6 +786,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.brushWheel.reloadQuickSlots()
+                self.brushWheel.updateScale()
                 self.brushBar.reloadPreferences()
                 self.syncBrushControls()
                 self.view.setNeedsLayout()
@@ -1499,7 +1519,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         if useSideDock {
-            sidePanel.show(vc, title: "插入到画布", in: self)
+            sidePanel.show(vc, title: "插入到画布", in: self, style: .insertOnly)
         } else {
             presentSheet(vc)
         }
@@ -1583,6 +1603,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .togglePencilOnly(let enabled):
                 UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
                 self.canvasView?.pencilOnlyMode = enabled
+                self.overlayView.fingerObjectEditingEnabled = enabled
                 self.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
                 self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
             case .togglePerfHUD(let enabled):
@@ -1996,8 +2017,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     @objc private func handleWorkspaceBlankTap(_ gr: UITapGestureRecognizer) {
-        guard gr.state == .ended, !topLeftPill.isCollapsedToCircle else { return }
-        topLeftPill.handleBlankCanvasTapped()
+        guard gr.state == .ended else { return }
+        overlayView.deselectAll()
+        if let eng = engine, overlayView.lassoScreenRect != nil {
+            sf_engine_clear_selection(eng)
+            overlayView.lassoScreenRect = nil
+            canvasView?.wakeDisplayLink()
+        }
+        if !topLeftPill.isCollapsedToCircle {
+            topLeftPill.handleBlankCanvasTapped()
+        }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -2006,7 +2035,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        // Keep blank-tap non-blocking without allowing competing drag/swipe/object gestures simultaneously.
+        if gestureRecognizer is UITapGestureRecognizer { return true }
+        if otherGestureRecognizer is UITapGestureRecognizer { return true }
+        return false
     }
 
     private func toggleCurrentPageBookmark() {
@@ -2307,6 +2339,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let enabled = !(self.canvasView?.pencilOnlyMode ?? UserDefaults.standard.bool(forKey: "sf.input.pencilOnly"))
             UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
             self.canvasView?.pencilOnlyMode = enabled
+            self.overlayView.fingerObjectEditingEnabled = enabled
             self.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
             self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
         })
@@ -2548,6 +2581,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.onPencilOnlyChanged = { [weak self] enabled in
             UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
             self?.canvasView?.pencilOnlyMode = enabled
+            self?.overlayView.fingerObjectEditingEnabled = enabled
             self?.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
             self?.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
         }

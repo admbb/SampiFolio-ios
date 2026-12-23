@@ -213,6 +213,10 @@ final class AppSettingsViewController: UIViewController {
         left.addArrangedSubview(brushCard)
         left.setCustomSpacing(16, after: brushCard)
 
+        let wheelScaleCard = makeWheelScaleCard()
+        left.addArrangedSubview(wheelScaleCard)
+        left.setCustomSpacing(16, after: wheelScaleCard)
+
         let quickToolsRow = makeValueNavigationRow(
             title: "右侧快捷工具",
             icon: "square.grid.2x2",
@@ -248,9 +252,22 @@ final class AppSettingsViewController: UIViewController {
             }
         }
 
+        let resetInsertBtn = makeValueNavigationRow(
+            title: "插入面板 · 恢复默认排序",
+            icon: "arrow.counterclockwise",
+            trailingView: UIView(),
+            hint: "将高频四项与数学、多媒体分组恢复为默认顺序"
+        ) { [weak self] in
+            SFInsertHubLayoutStore.reset()
+            let toast = SFGlassDialog(title: "已恢复插入面板默认排序", message: nil, preferredStyle: .alert)
+            toast.addAction(SFDialogAction(title: "好", style: .default))
+            self?.present(toast, animated: true)
+        }
+
         let inputs = card([
             quickToolsRow,
             paletteRow,
+            resetInsertBtn,
             toggle("隐藏系统状态栏", icon: "rectangle.fill", value: state.hideStatusBar,
                    hint: "在笔记工作区隐藏顶部状态栏并收紧边距") { [weak self] on in
                 self?.state.hideStatusBar = on
@@ -426,6 +443,128 @@ final class AppSettingsViewController: UIViewController {
     deinit {
         if let paletteObserver { NotificationCenter.default.removeObserver(paletteObserver) }
         if let quickToolsObserver { NotificationCenter.default.removeObserver(quickToolsObserver) }
+    }
+
+    private func makeWheelScaleCard() -> UIView {
+        let heading = label("圆盘大小", .subheadline, weight: .semibold)
+        heading.accessibilityTraits = .header
+        let headingWrap = padded(heading, top: 12, bottom: 4)
+
+        let brushRow = makeWheelScaleRow(
+            title: "左下画笔圆盘",
+            baselineLabel: "基准 224 pt",
+            getPercent: { SFBrushControlPreferences.wheelScalePercent() },
+            setPercent: { SFBrushControlPreferences.setWheelScalePercent($0) },
+            resetPercent: { SFBrushControlPreferences.resetWheelScale() }
+        )
+        let quickRow = makeWheelScaleRow(
+            title: "右侧快捷圆盘",
+            baselineLabel: "双圈 196 / 单圈 128 pt",
+            getPercent: { SFQuickToolsPreferences.wheelScalePercent() },
+            setPercent: { SFQuickToolsPreferences.setWheelScalePercent($0) },
+            resetPercent: { SFQuickToolsPreferences.resetWheelScale() }
+        )
+
+        let resetAllBtn = UIButton(type: .system)
+        resetAllBtn.setTitle("恢复两个圆盘默认大小", for: .normal)
+        resetAllBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+        resetAllBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        resetAllBtn.contentHorizontalAlignment = .leading
+        resetAllBtn.accessibilityHint = "将左右两个圆盘同时恢复为 100%"
+        resetAllBtn.addAction(UIAction { [weak self] _ in
+            SFBrushControlPreferences.resetWheelScale()
+            SFQuickToolsPreferences.resetWheelScale()
+            self?.onQuickToolsChanged?()
+            brushRow.refresh()
+            quickRow.refresh()
+        }, for: .touchUpInside)
+        let resetWrap = padded(resetAllBtn, top: 10, bottom: 12)
+
+        return card([headingWrap, brushRow.view, quickRow.view, resetWrap], separatorLeading: 16)
+    }
+
+    private func makeWheelScaleRow(
+        title: String,
+        baselineLabel: String,
+        getPercent: @escaping () -> Int,
+        setPercent: @escaping (Int) -> Void,
+        resetPercent: @escaping () -> Void
+    ) -> (view: UIView, refresh: () -> Void) {
+        let titleLabel = label(title, .body)
+        let subLabel = label(baselineLabel, .caption1, color: .secondaryLabel)
+        let valueLabel = label("\(getPercent())%", .subheadline, weight: .semibold, color: SFDesignTokens.brandText)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        valueLabel.textAlignment = .right
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleRow = UIStackView(arrangedSubviews: [vertical([titleLabel, subLabel], gap: 1), valueLabel])
+        titleRow.alignment = .center
+        titleRow.spacing = 8
+
+        let minusBtn = UIButton(type: .system)
+        minusBtn.setImage(UIImage(systemName: "minus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        minusBtn.accessibilityLabel = "缩小\(title)"
+        minusBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        minusBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        let slider = UISlider()
+        slider.minimumValue = Float(SFBrushControlPreferences.minScalePercent)
+        slider.maximumValue = Float(SFBrushControlPreferences.maxScalePercent)
+        slider.value = Float(getPercent())
+        slider.tintColor = SFDesignTokens.brandAccent
+        slider.accessibilityLabel = "\(title)大小百分比"
+
+        let plusBtn = UIButton(type: .system)
+        plusBtn.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        plusBtn.accessibilityLabel = "放大\(title)"
+        plusBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        plusBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        let resetBtn = UIButton(type: .system)
+        resetBtn.setImage(UIImage(systemName: "arrow.counterclockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+        resetBtn.tintColor = .secondaryLabel
+        resetBtn.accessibilityLabel = "重置\(title)为 100%"
+        resetBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        resetBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        let applyUI: (Int) -> Void = { pct in
+            let snapped = SFBrushControlPreferences.sanitizeScalePercent(pct)
+            slider.value = Float(snapped)
+            valueLabel.text = "\(snapped)%"
+            slider.accessibilityValue = "\(snapped)%"
+            minusBtn.isEnabled = snapped > SFBrushControlPreferences.minScalePercent
+            plusBtn.isEnabled = snapped < SFBrushControlPreferences.maxScalePercent
+            resetBtn.isEnabled = snapped != SFBrushControlPreferences.defaultScalePercent
+        }
+        applyUI(getPercent())
+
+        slider.addAction(UIAction { _ in
+            let snapped = SFBrushControlPreferences.sanitizeScalePercent(Int(slider.value.rounded()))
+            applyUI(snapped)
+            setPercent(snapped)
+        }, for: .valueChanged)
+        minusBtn.addAction(UIAction { _ in
+            let next = SFBrushControlPreferences.sanitizeScalePercent(getPercent() - SFBrushControlPreferences.scaleStepPercent)
+            applyUI(next)
+            setPercent(next)
+        }, for: .touchUpInside)
+        plusBtn.addAction(UIAction { _ in
+            let next = SFBrushControlPreferences.sanitizeScalePercent(getPercent() + SFBrushControlPreferences.scaleStepPercent)
+            applyUI(next)
+            setPercent(next)
+        }, for: .touchUpInside)
+        resetBtn.addAction(UIAction { _ in
+            resetPercent()
+            applyUI(getPercent())
+        }, for: .touchUpInside)
+
+        let controlRow = UIStackView(arrangedSubviews: [minusBtn, slider, plusBtn, resetBtn])
+        controlRow.alignment = .center
+        controlRow.spacing = 6
+
+        let stack = vertical([titleRow, controlRow], gap: 8)
+        let wrap = padded(stack, top: 10, bottom: 10)
+        return (wrap, { applyUI(getPercent()) })
     }
 
     private func refreshQuickToolsSummary() {

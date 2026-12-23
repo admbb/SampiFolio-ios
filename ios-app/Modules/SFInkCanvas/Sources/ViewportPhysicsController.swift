@@ -80,6 +80,10 @@ public final class ViewportPhysicsController {
         velocity = velocityPerSec
     }
 
+    public func stopInertia() {
+        velocity = .zero
+    }
+
     /// Steps inertia decay for `dt` seconds. Returns `true` if camera is still moving.
     public func step(dt: CFTimeInterval) -> Bool {
         let speed = hypot(velocity.x, velocity.y)

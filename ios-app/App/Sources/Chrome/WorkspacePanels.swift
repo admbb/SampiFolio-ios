@@ -397,139 +397,516 @@ private final class HubColumns: UIStackView {
     }
 }
 
-/// Right-edge Insert Hub matching Android `InsertHubSheet` layout & sections.
-final class InsertHubViewController: UIViewController {
-    enum Item {
+/// Insert Hub (V14 §19): 4 hot tiles + 2-column math & media grid, single compositional layout,
+/// local drag/drop reordering & 1:1 cross-hot swapping, zero SwiftUI.
+final class InsertHubViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+    enum Item: String, CaseIterable {
         case tape, paste, image, text, excalidraw, formula, formulaLibrary, scientificCalc, calculator, geogebra, ggbFile, pdf, refPDF, video, slidev, ocrFormula, ocrText
     }
+
+    private static let hotReuseID = "insert.hot"
+    private static let rowReuseID = "insert.row"
+    private static let headerReuseID = "insert.header"
 
     var isEmbedded = false
     var onSelect: ((Item) -> Void)?
 
+    private var layoutState: SFInsertHubLayoutState = SFInsertHubLayoutStore.load()
+    private var dragSnapshot: SFInsertHubLayoutState?
+    private var layoutObserver: NSObjectProtocol?
+    private var collectionView: UICollectionView!
+    private var sheetCloseBtn: UIButton?
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "插入到画布"
-        SFDesignTokens.styleForm(view)
+        preferredContentSize = CGSize(width: 360, height: 570)
+        view.backgroundColor = .clear
 
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        let columns = HubColumns(rowSpacing: 10)
-        var stack = columns.first
-        scroll.addSubview(columns)
-        view.addSubview(scroll)
+        let layout = makeLayout()
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.backgroundColor = .clear
+        collectionView.alwaysBounceVertical = false
+        collectionView.showsVerticalScrollIndicator = true
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.dragInteractionEnabled = true
+        collectionView.dragDelegate = self
+        collectionView.dropDelegate = self
+        collectionView.register(InsertHotCell.self, forCellWithReuseIdentifier: Self.hotReuseID)
+        collectionView.register(InsertRowCell.self, forCellWithReuseIdentifier: Self.rowReuseID)
+        collectionView.register(InsertSectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: Self.headerReuseID)
 
-        let scale = view.traitCollection.displayScale
-        stack.addArrangedSubview(SFGlassComponents.section("常用工具", icon: "slider.horizontal.3"))
-        stack.addArrangedSubview(SFGlassComponents.card([
-            makeRow(icon: "rectangle.fill", tint: .systemOrange, title: "答案胶带", subtitle: "点击揭晓 / 遮盖答案", item: .tape),
-            makeRow(icon: "doc.on.clipboard", tint: SFDesignTokens.accent, title: "剪贴板粘贴", subtitle: "自动识别图片 / LaTeX 公式 / 文本", item: .paste),
-            makeRow(icon: "photo", tint: SFDesignTokens.accent, title: "插入图片", subtitle: "从文件选取并缩放", item: .image),
-            makeRow(icon: "doc.text", tint: SFDesignTokens.accent, title: "文本注释", subtitle: "点击画布位置插入文本卡", item: .text)
-        ], separatorLeading: 60, displayScale: scale))
+        if !isEmbedded {
+            // Standalone sheet presentation gets the same 52pt minimal header (no pin, no divider).
+            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground, showsFallbackBorder: false)
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.isUserInteractionEnabled = false
+            view.addSubview(glass)
 
-        let mediaHeader = SFGlassComponents.section("多媒体与文档", icon: "play.circle")
-        stack.addArrangedSubview(mediaHeader)
-        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
-        stack.addArrangedSubview(SFGlassComponents.card([
-            makeRow(icon: "doc.richtext", tint: .systemRed, title: "导入 PDF 讲义", subtitle: "在 PDF 页面上书写和批注", item: .pdf),
-            makeRow(icon: "rectangle.stack", tint: SFDesignTokens.accentIndigo, title: "参考 PDF 浮窗", subtitle: "可拖拽缩放独立阅读窗口", item: .refPDF),
-            makeRow(icon: "play.circle", tint: SFDesignTokens.accentIndigo, title: "视频笔记卡片", subtitle: "浮动视频播放窗口", item: .video),
-            makeRow(icon: "rectangle.on.rectangle.angled", tint: SFDesignTokens.accentIndigo, title: "Slidev 课件批注", subtitle: "逐页独立手写批注层", item: .slidev)
-        ], separatorLeading: 60, displayScale: scale))
+            let titleLabel = UILabel()
+            titleLabel.text = "插入到画布"
+            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.textColor = .label
+            titleLabel.accessibilityTraits = .header
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        stack = columns.second
-        stack.addArrangedSubview(SFGlassComponents.section("数学与科学", icon: "sum"))
-        stack.addArrangedSubview(SFGlassComponents.card([
-            makeRow(icon: "square.on.circle", tint: SFDesignTokens.accent, title: "Excalidraw 元件库", subtitle: "坐标系 / 数轴 / 单位圆 / 立体几何", item: .excalidraw),
-            makeRow(icon: "sum", tint: SFDesignTokens.accent, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula),
-            makeRow(icon: "books.vertical", tint: SFDesignTokens.accentIndigo, title: "公式速查库 (20 表)", subtitle: "按学段浏览，支持拼音检索和导入", item: .formulaLibrary),
-            makeRow(icon: "plus.slash.minus", tint: SFDesignTokens.accent, title: "科学计算器", subtitle: "在浮窗中计算三角函数和对数", item: .scientificCalc),
-            makeRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, title: "计算器与绘图工作台", subtitle: "求导 / 积分 / 函数图像", item: .calculator),
-            makeRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra),
-            makeRow(icon: "doc.badge.arrow.up", tint: .systemPurple, title: "导入 .ggb 文件", subtitle: "在 GeoGebra 浮窗中打开", item: .ggbFile)
-        ], separatorLeading: 60, displayScale: scale))
+            let closeBtn = makeMinimalCloseButton()
+            closeBtn.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+            closeBtn.translatesAutoresizingMaskIntoConstraints = false
+            sheetCloseBtn = closeBtn
 
-        let ocrHeader = SFGlassComponents.section("手写识别", icon: "text.viewfinder")
-        stack.addArrangedSubview(ocrHeader)
-        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
-        stack.addArrangedSubview(SFGlassComponents.card([
-            makeRow(icon: "function", tint: SFDesignTokens.accentIndigo, title: "手写转公式", subtitle: "识别当前画布内容为 LaTeX", item: .ocrFormula),
-            makeRow(icon: "text.viewfinder", tint: SFDesignTokens.accentIndigo, title: "手写转文字", subtitle: "识别当前画布内容为文本", item: .ocrText)
-        ], separatorLeading: 60, displayScale: scale))
+            view.addSubview(titleLabel)
+            view.addSubview(closeBtn)
+            view.addSubview(collectionView)
 
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: view.topAnchor),
+                glass.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                glass.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                glass.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+                titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                titleLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                titleLabel.heightAnchor.constraint(equalToConstant: 52),
+
+                closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+                closeBtn.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                closeBtn.widthAnchor.constraint(equalToConstant: 44),
+                closeBtn.heightAnchor.constraint(equalToConstant: 44),
+
+                collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
+                collectionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        } else {
+            view.addSubview(collectionView)
+            NSLayoutConstraint.activate([
+                collectionView.topAnchor.constraint(equalTo: view.topAnchor),
+                collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        }
+
+        layoutObserver = NotificationCenter.default.addObserver(forName: .sfInsertHubLayoutDidChange, object: nil, queue: .main) { [weak self] note in
+            guard let self else { return }
+            if let next = note.object as? SFInsertHubLayoutState {
+                self.layoutState = next
+            } else {
+                self.layoutState = SFInsertHubLayoutStore.load()
+            }
+            self.dragSnapshot = nil
+            self.collectionView.reloadData()
+            self.updateScrollability()
+        }
+    }
+
+    deinit {
+        if let layoutObserver { NotificationCenter.default.removeObserver(layoutObserver) }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateScrollability()
+    }
+
+    private func updateScrollability() {
+        collectionView.layoutIfNeeded()
+        let contentH = collectionView.collectionViewLayout.collectionViewContentSize.height
+        let viewH = collectionView.bounds.height
+        let needsScroll = viewH > 0 && contentH > viewH + 2
+        collectionView.isScrollEnabled = needsScroll
+        collectionView.alwaysBounceVertical = needsScroll
+    }
+
+    private func makeMinimalCloseButton() -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.accessibilityLabel = "关闭插入面板"
+        let bg = UIView()
+        bg.isUserInteractionEnabled = false
+        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        bg.layer.cornerRadius = 16
+        bg.layer.cornerCurve = .continuous
+        bg.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        icon.tintColor = .secondaryLabel
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(bg)
+        bg.addSubview(icon)
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            bg.widthAnchor.constraint(equalToConstant: 32),
+            bg.heightAnchor.constraint(equalToConstant: 32),
+            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
+        ])
+        return btn
+    }
 
-            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+    private func makeLayout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { [weak self] sectionIdx, env in
+            guard let kind = SFInsertSectionKind.allCases[safe: sectionIdx] else { return nil }
+            let axLarge = (self?.traitCollection.preferredContentSizeCategory ?? .large) >= .accessibilityMedium
+            let width = env.container.effectiveContentSize.width
+            let sideInset: CGFloat = 10
+            let gap: CGFloat = 8
+            if kind == .hot {
+                let cols = (axLarge || width < 300) ? 2 : 4
+                let tileH: CGFloat = axLarge ? 76 : 68
+                let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(tileH))
+                let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(tileH))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: cols)
+                group.interItemSpacing = .fixed(gap)
+                let section = NSCollectionLayoutSection(group: group)
+                section.interGroupSpacing = gap
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: sideInset, bottom: 0, trailing: sideInset)
+                return section
+            } else {
+                let cols = (axLarge || width < 280) ? 1 : 2
+                let rowH: CGFloat = axLarge ? 56 : 48
+                let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(rowH))
+                let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(rowH))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: cols)
+                group.interItemSpacing = .fixed(gap)
+                let section = NSCollectionLayoutSection(group: group)
+                section.interGroupSpacing = gap
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: sideInset, bottom: kind == .media ? 10 : 0, trailing: sideInset)
+                let headerSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(32))
+                let header = NSCollectionLayoutBoundarySupplementaryItem(layoutSize: headerSize, elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
+                section.boundarySupplementaryItems = [header]
+                return section
+            }
+        }
+    }
+
+    // MARK: - DataSource & Delegate
+
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
+        SFInsertSectionKind.allCases.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        let kind = SFInsertSectionKind.allCases[section]
+        return layoutState.items(in: kind).count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
+        let view = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: Self.headerReuseID, for: indexPath) as! InsertSectionHeaderView
+        view.titleLabel.text = SFInsertSectionKind.allCases[indexPath.section].title
+        return view
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let kind = SFInsertSectionKind.allCases[indexPath.section]
+        let rawID = layoutState.items(in: kind)[indexPath.item]
+        let entry = SFInsertCatalog.entry(for: rawID)!
+        let actions = makeAccessibilityActions(for: rawID, section: kind, index: indexPath.item)
+        if kind == .hot {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.hotReuseID, for: indexPath) as! InsertHotCell
+            cell.configure(with: entry, customActions: actions)
+            return cell
+        } else {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.rowReuseID, for: indexPath) as! InsertRowCell
+            cell.configure(with: entry, customActions: actions)
+            return cell
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        let kind = SFInsertSectionKind.allCases[indexPath.section]
+        let rawID = layoutState.items(in: kind)[indexPath.item]
+        guard let item = Item(rawValue: rawID) else { return }
+        let callback = onSelect
+        if isEmbedded {
+            callback?(item)
+        } else {
+            dismiss(animated: true) { callback?(item) }
+        }
+    }
+
+    // MARK: - Local Drag & Drop (V14 §19.4)
+
+    func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+        let kind = SFInsertSectionKind.allCases[indexPath.section]
+        let rawID = layoutState.items(in: kind)[indexPath.item]
+        dragSnapshot = layoutState
+        haptic.impactOccurred()
+        let provider = NSItemProvider(object: rawID as NSString)
+        let dragItem = UIDragItem(itemProvider: provider)
+        dragItem.localObject = (rawID, kind)
+        return [dragItem]
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+        dragSnapshot = nil
+    }
+
+    func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
+        guard session.localDragSession != nil, session.items.count == 1 else { return false }
+        return session.items.first?.localObject is (String, SFInsertSectionKind)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
+        guard let dragItem = session.items.first,
+              let (_, sourceSection) = dragItem.localObject as? (String, SFInsertSectionKind),
+              let dest = destinationIndexPath,
+              let destSection = SFInsertSectionKind.allCases[safe: dest.section] else {
+            return UICollectionViewDropProposal(operation: .cancel)
+        }
+        // Disallow free reordering between the two lower sections (math ↔ media).
+        if sourceSection != .hot && destSection != .hot && sourceSection != destSection {
+            return UICollectionViewDropProposal(operation: .forbidden)
+        }
+        if sourceSection == destSection {
+            return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+        }
+        return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
+        guard let item = coordinator.items.first,
+              let (sourceID, sourceSection) = item.dragItem.localObject as? (String, SFInsertSectionKind),
+              let dest = coordinator.destinationIndexPath,
+              let destSection = SFInsertSectionKind.allCases[safe: dest.section],
+              let snapshot = dragSnapshot ?? Optional(layoutState) else {
+            return
+        }
+        let next: SFInsertHubLayoutState
+        if sourceSection == destSection {
+            next = snapshot.movingWithinSection(sourceID, section: sourceSection, toIndex: dest.item)
+        } else if sourceSection == .hot {
+            let otherList = snapshot.items(in: destSection)
+            guard otherList.indices.contains(dest.item) else { return }
+            next = snapshot.swappingAcrossHot(hotID: sourceID, otherID: otherList[dest.item])
+        } else if destSection == .hot {
+            let hotList = snapshot.items(in: .hot)
+            guard hotList.indices.contains(dest.item) else { return }
+            next = snapshot.swappingAcrossHot(hotID: hotList[dest.item], otherID: sourceID)
+        } else {
+            return
+        }
+        if SFInsertHubLayoutStore.save(next, expectedRevision: snapshot.revision) {
+            layoutState = SFInsertHubLayoutStore.load()
+            collectionView.reloadData()
+        } else {
+            // Revision conflict from another window: safely reload latest state.
+            layoutState = SFInsertHubLayoutStore.load()
+            collectionView.reloadData()
+        }
+        dragSnapshot = nil
+    }
+
+    private func makeAccessibilityActions(for rawID: String, section: SFInsertSectionKind, index: Int) -> [UIAccessibilityCustomAction] {
+        var actions: [UIAccessibilityCustomAction] = []
+        let count = layoutState.items(in: section).count
+        if index > 0 {
+            actions.append(UIAccessibilityCustomAction(name: "前移") { [weak self] _ in
+                guard let self else { return false }
+                let next = self.layoutState.movingWithinSection(rawID, section: section, toIndex: index - 1)
+                return SFInsertHubLayoutStore.save(next, expectedRevision: self.layoutState.revision)
+            })
+        }
+        if index + 1 < count {
+            actions.append(UIAccessibilityCustomAction(name: "后移") { [weak self] _ in
+                guard let self else { return false }
+                let next = self.layoutState.movingWithinSection(rawID, section: section, toIndex: index + 1)
+                return SFInsertHubLayoutStore.save(next, expectedRevision: self.layoutState.revision)
+            })
+        }
+        if section != .hot {
+            for (slot, hotID) in layoutState.hot.enumerated() {
+                let hotName = SFInsertCatalog.entry(for: hotID)?.shortTitle ?? "高频 \(slot + 1)"
+                actions.append(UIAccessibilityCustomAction(name: "替换高频第 \(slot + 1) 项（\(hotName)）") { [weak self] _ in
+                    guard let self else { return false }
+                    let next = self.layoutState.swappingAcrossHot(hotID: hotID, otherID: rawID)
+                    return SFInsertHubLayoutStore.save(next, expectedRevision: self.layoutState.revision)
+                })
+            }
+        }
+        actions.append(UIAccessibilityCustomAction(name: "恢复默认排序") { _ in
+            SFInsertHubLayoutStore.reset()
+            return true
+        })
+        return actions
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+private final class InsertSectionHeaderView: UICollectionReusableView {
+    let titleLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.accessibilityTraits = .header
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
         ])
     }
 
-    private func makeRow(icon: String, tint: UIColor, title: String, subtitle: String, item: Item) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.backgroundColor = .clear
-        btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
-        btn.accessibilityLabel = title
-        btn.accessibilityHint = subtitle
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+}
 
-        let badge = SFDesignTokens.makeIconBadge(symbol: icon, tint: tint, size: 32)
-        badge.isUserInteractionEnabled = false
+private final class InsertHotCell: UICollectionViewCell {
+    private let card = UIView()
+    private let iconView = UIImageView()
+    private let label = UILabel()
 
-        let textStack = UIStackView()
-        textStack.axis = .vertical
-        textStack.spacing = 2
-        textStack.isUserInteractionEnabled = false
-        let tLabel = UILabel()
-        tLabel.text = title
-        tLabel.font = .preferredFont(forTextStyle: .body)
-        tLabel.adjustsFontForContentSizeCategory = true
-        tLabel.numberOfLines = 0
-        tLabel.textColor = .label
-        let sLabel = UILabel()
-        sLabel.text = subtitle
-        sLabel.font = .preferredFont(forTextStyle: .footnote)
-        sLabel.adjustsFontForContentSizeCategory = true
-        sLabel.numberOfLines = 0
-        sLabel.textColor = .secondaryLabel
-        textStack.addArrangedSubview(tLabel)
-        textStack.addArrangedSubview(sLabel)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+        card.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor.white.withAlphaComponent(0.62)
+        }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
 
-        let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
-        chevron.tintColor = .tertiaryLabel
-        chevron.isUserInteractionEnabled = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
 
-        let row = UIStackView(arrangedSubviews: [badge, textStack, chevron])
-        chevron.setContentHuggingPriority(.required, for: .horizontal)
-        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
-        row.alignment = .center
-        row.spacing = 12
-        row.isUserInteractionEnabled = false
-        row.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(row)
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .label
+        label.textAlignment = .center
+        label.numberOfLines = 1
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.8
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = UIStackView(arrangedSubviews: [iconView, label])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -14),
-            row.topAnchor.constraint(equalTo: btn.topAnchor, constant: 8),
-            row.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -8)
-        ])
-        btn.configurationUpdateHandler = { b in row.alpha = b.isHighlighted ? 0.5 : 1 }
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
 
-        btn.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            let callback = self.onSelect
-            if self.isEmbedded {
-                callback?(item)
-            } else {
-                self.dismiss(animated: true) { callback?(item) }
-            }
-        }, for: .touchUpInside)
-        return btn
+            iconView.widthAnchor.constraint(equalToConstant: 24),
+            iconView.heightAnchor.constraint(equalToConstant: 24),
+
+            stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -4)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override var isHighlighted: Bool {
+        didSet { card.alpha = isHighlighted ? 0.6 : 1.0 }
+    }
+
+    func configure(with entry: SFInsertCatalogEntry, customActions: [UIAccessibilityCustomAction]) {
+        iconView.image = UIImage(systemName: entry.symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
+        iconView.tintColor = entry.tint
+        label.text = entry.shortTitle
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = entry.fullTitle
+        accessibilityHint = entry.hint
+        accessibilityCustomActions = customActions
+    }
+}
+
+private final class InsertRowCell: UICollectionViewCell {
+    private let card = UIView()
+    private let badge = UIView()
+    private let iconView = UIImageView()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+        card.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor.white.withAlphaComponent(0.62)
+        }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+
+        badge.layer.cornerRadius = 8
+        badge.layer.cornerCurve = .continuous
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        badge.addSubview(iconView)
+
+        label.font = .systemFont(ofSize: 14, weight: .medium)
+        label.textColor = .label
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let row = UIStackView(arrangedSubviews: [badge, label])
+        row.alignment = .center
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+
+            badge.widthAnchor.constraint(equalToConstant: 28),
+            badge.heightAnchor.constraint(equalToConstant: 28),
+            iconView.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            row.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override var isHighlighted: Bool {
+        didSet { card.alpha = isHighlighted ? 0.6 : 1.0 }
+    }
+
+    func configure(with entry: SFInsertCatalogEntry, customActions: [UIAccessibilityCustomAction]) {
+        badge.backgroundColor = entry.tint.withAlphaComponent(0.14)
+        iconView.image = UIImage(systemName: entry.symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        iconView.tintColor = entry.tint
+        label.text = entry.shortTitle
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = entry.fullTitle
+        accessibilityHint = entry.hint
+        accessibilityCustomActions = customActions
     }
 }
 
@@ -725,10 +1102,18 @@ final class MoreHubViewController: UIViewController {
 /// Non-modal right-edge docked panel host aligned with Android `sideSheet` on wide landscape iPads.
 /// Keeps the Metal canvas interactive beside it and supports pinning while inserting multiple items.
 final class SideDockedPanelHostView: UIView {
+    enum HeaderStyle {
+        case standard
+        case insertOnly
+    }
+
     private let glass = SFGlassPanelView()
     private let titleLabel = UILabel()
     private let pinBtn = UIButton(type: .system)
+    private let sep = UIView()
     private let contentContainer = UIView()
+    private var headerStyle: HeaderStyle = .standard
+    private var savedPinState: Bool = false
     private weak var embeddedVC: UIViewController?
 
     private(set) var isPinned = false {
@@ -782,7 +1167,6 @@ final class SideDockedPanelHostView: UIView {
         header.spacing = 4
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let sep = UIView()
         sep.backgroundColor = UIColor.separator.withAlphaComponent(0.4)
         sep.translatesAutoresizingMaskIntoConstraints = false
 
@@ -800,12 +1184,12 @@ final class SideDockedPanelHostView: UIView {
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
             glass.leadingAnchor.constraint(equalTo: leadingAnchor),
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            header.heightAnchor.constraint(equalToConstant: 44),
 
-            sep.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            sep.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
             sep.leadingAnchor.constraint(equalTo: leadingAnchor),
             sep.trailingAnchor.constraint(equalTo: trailingAnchor),
             sep.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
@@ -813,14 +1197,28 @@ final class SideDockedPanelHostView: UIView {
             contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
+            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    func show(_ vc: UIViewController, title: String, in parent: UIViewController) {
+    func show(_ vc: UIViewController, title: String, in parent: UIViewController, style: HeaderStyle = .standard) {
+        if headerStyle == .standard && style == .insertOnly {
+            savedPinState = isPinned
+            isPinned = false
+        } else if headerStyle == .insertOnly && style == .standard {
+            isPinned = savedPinState
+        }
+        headerStyle = style
+        let isInsert = (style == .insertOnly)
+        pinBtn.isHidden = isInsert
+        sep.isHidden = isInsert
+        titleLabel.font = isInsert
+            ? .systemFont(ofSize: 17, weight: .semibold)
+            : .preferredFont(forTextStyle: .title3)
+
         clearEmbedded()
         titleLabel.text = title
         parent.addChild(vc)
@@ -842,6 +1240,13 @@ final class SideDockedPanelHostView: UIView {
 
     func hide() {
         guard !isHidden else { return }
+        if headerStyle == .insertOnly {
+            headerStyle = .standard
+            isPinned = savedPinState
+            pinBtn.isHidden = false
+            sep.isHidden = false
+            titleLabel.font = .preferredFont(forTextStyle: .title3)
+        }
         clearEmbedded()
         isHidden = true
         onVisibilityChanged?(false)

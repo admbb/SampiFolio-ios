@@ -112,6 +112,34 @@ enum SFQuickToolsPreferences {
     static let singleSlotsKey = "sf.quickTools.singleSlots"
     static let barSlotsKey = "sf.quickTools.barSlots"
     static let barYRatioPrefix = "sf.quickTools.barYRatio."
+    static let wheelScaleKey = "sf.quickWheel.scalePercent"
+    static let minScalePercent = 80
+    static let maxScalePercent = 130
+    static let scaleStepPercent = 5
+    static let defaultScalePercent = 100
+
+    static func sanitizeScalePercent(_ raw: Int) -> Int {
+        let clamped = max(minScalePercent, min(maxScalePercent, raw))
+        let steps = ((Double(clamped - minScalePercent)) / Double(scaleStepPercent)).rounded()
+        return min(maxScalePercent, max(minScalePercent, minScalePercent + Int(steps) * scaleStepPercent))
+    }
+
+    static func wheelScalePercent(defaults: UserDefaults = .standard) -> Int {
+        guard let obj = defaults.object(forKey: wheelScaleKey) as? NSNumber else { return defaultScalePercent }
+        let value = obj.doubleValue
+        guard value.isFinite else { return defaultScalePercent }
+        return sanitizeScalePercent(Int(value.rounded()))
+    }
+
+    static func setWheelScalePercent(_ percent: Int, defaults: UserDefaults = .standard) {
+        defaults.set(sanitizeScalePercent(percent), forKey: wheelScaleKey)
+        NotificationCenter.default.post(name: .sfQuickToolsConfigDidChange, object: nil)
+    }
+
+    static func resetWheelScale(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: wheelScaleKey)
+        NotificationCenter.default.post(name: .sfQuickToolsConfigDidChange, object: nil)
+    }
 
     static func layout(defaults: UserDefaults = .standard) -> SFQuickToolsLayout {
         guard let raw = defaults.string(forKey: layoutKey),

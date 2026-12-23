@@ -63,8 +63,15 @@ final class WorkspaceAppearanceTests: XCTestCase {
                     controller.view.frame = CGRect(x: 0, y: 0, width: width, height: 740)
                     controller.view.layoutIfNeeded()
                     controller.view.layoutIfNeeded()
-                    let columns = descendants(controller.view).first { $0.accessibilityIdentifier == "hub.columns" } as? UIStackView
-                    XCTAssertEqual(columns?.axis, width == 810 ? .horizontal : .vertical)
+                    if controller is InsertHubViewController {
+                        let cv = descendants(controller.view).compactMap { $0 as? UICollectionView }.first
+                        XCTAssertNotNil(cv)
+                        XCTAssertEqual(cv?.numberOfSections, 3)
+                        XCTAssertEqual(cv?.numberOfItems(inSection: 0), 4)
+                    } else {
+                        let columns = descendants(controller.view).first { $0.accessibilityIdentifier == "hub.columns" } as? UIStackView
+                        XCTAssertEqual(columns?.axis, width == 810 ? .horizontal : .vertical)
+                    }
                     if width == 360 || width == 810 {
                         let name = controller is InsertHubViewController ? "Insert" : "More"
                         let mode = style == .light ? "light" : "dark"
@@ -680,6 +687,125 @@ final class WorkspaceAppearanceTests: XCTestCase {
             XCTAssertEqual(after.y, before.y, accuracy: 0.001)
             XCTAssertFalse(physics.step(dt: 1.0 / 60.0))
         }
+    }
+
+    func testV10WheelGlassScaleAndBarDocking() throws {
+        // 1. GlassShape & wheel host/glass frame parity
+        let leftWheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
+        leftWheel.setExpanded(true)
+        leftWheel.layoutIfNeeded()
+        let leftGlass = try XCTUnwrap(descendants(leftWheel).first { $0.accessibilityIdentifier == "brush.material" } as? SFGlassMaterialView)
+        XCTAssertEqual(leftGlass.bounds.size, CGSize(width: 224, height: 224))
+        XCTAssertEqual(leftGlass.shape, .topRightCorner(224))
+
+        let rightWheel = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
+        rightWheel.setExpanded(true)
+        rightWheel.layoutIfNeeded()
+        let rightGlass = try XCTUnwrap(descendants(rightWheel).first { $0.accessibilityIdentifier == "quick.material" } as? SFGlassMaterialView)
+        XCTAssertEqual(rightGlass.bounds.size, CGSize(width: 196, height: 392))
+        XCTAssertEqual(rightGlass.shape, .leftCorners(196))
+
+        // 2. Independent wheel scaling baselines (80% / 100% / 130%)
+        leftWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))
+        XCTAssertEqual(leftWheel.effectiveRadius, 179.2, accuracy: 0.1)
+        leftWheel.updateScale(preferredPercent: 130, maxAvailableSize: CGSize(width: 800, height: 800))
+        XCTAssertEqual(leftWheel.effectiveRadius, 291.2, accuracy: 0.1)
+        rightWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))
+        XCTAssertEqual(rightWheel.effectiveRadius, 156.8, accuracy: 0.1)
+        rightWheel.updateScale(preferredPercent: 130, maxAvailableSize: CGSize(width: 800, height: 800))
+        XCTAssertEqual(rightWheel.effectiveRadius, 254.8, accuracy: 0.1)
+
+        // 3. Bar docking snap thresholds (71 / 72 / 73 pt, corners, ties, top/bottom)
+        let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 71, y: 400), within: safe), .left)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 72, y: 400), within: safe), .left)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 73, y: 400), within: safe), .none)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 1024 - 72, y: 400), within: safe), .right)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 1024 - 73, y: 400), within: safe), .none)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 50, y: 50), within: safe), .left)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 50, y: 20), within: safe), .none)
+        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 50, y: 400), within: CGRect(x: 0, y: 0, width: 100, height: 500), previousSide: .right), .right)
+
+        // 4. Capsule border detection along both H & V spines + segment step mapping
+        XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 374, y: 2), size: CGSize(width: 748, height: 52)))
+        XCTAssertFalse(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 374, y: 26), size: CGSize(width: 748, height: 52)))
+        XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 2, y: 358), size: CGSize(width: 52, height: 716)))
+        XCTAssertFalse(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 26, y: 358), size: CGSize(width: 52, height: 716)))
+        XCTAssertEqual(SFBrushBarGeometry.stepIndex(forPoint: CGPoint(x: 14, y: 20), size: CGSize(width: 140, height: 52), vertical: false), 0)
+        XCTAssertEqual(SFBrushBarGeometry.stepIndex(forPoint: CGPoint(x: 130, y: 20), size: CGSize(width: 140, height: 52), vertical: false), 4)
+        XCTAssertEqual(SFBrushBarGeometry.stepIndex(forPoint: CGPoint(x: 26, y: 14), size: CGSize(width: 52, height: 140), vertical: true), 0)
+        XCTAssertEqual(SFBrushBarGeometry.stepIndex(forPoint: CGPoint(x: 26, y: 130), size: CGSize(width: 52, height: 140), vertical: true), 4)
+        XCTAssertNil(SFBrushBarGeometry.stepIndex(forPoint: .zero, size: .zero, vertical: true))
+        XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: false, isEraser: false, showQuick: true, showPinSettings: true), CGSize(width: 748, height: 52))
+        XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: true, isEraser: false, showQuick: true, showPinSettings: true), CGSize(width: 52, height: 716))
+        XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: true, isEraser: true, showQuick: true, showPinSettings: true).height, 572)
+    }
+
+    func testV14InsertHubAndA4Swipe() throws {
+        // 1. Catalog completeness (17 unique stable IDs)
+        XCTAssertEqual(SFInsertCatalog.entries.count, 17)
+        XCTAssertEqual(Set(SFInsertCatalog.entries.map(\.id)).count, 17)
+        let def = SFInsertHubLayoutState.defaultState()
+        XCTAssertEqual(def.hot.count, 4)
+        XCTAssertEqual(def.math.count, 9)
+        XCTAssertEqual(def.media.count, 4)
+
+        // 2. V14 §19.4.6 Example 1: swap GeoGebra into Clipboard
+        let afterEx1 = def.swappingAcrossHot(hotID: "paste", otherID: "geogebra")
+        XCTAssertEqual(afterEx1.hot, ["tape", "geogebra", "image", "text"])
+        XCTAssertEqual(afterEx1.math[1], "paste")
+        XCTAssertEqual(afterEx1.math.count, 9)
+        XCTAssertEqual(afterEx1.media.count, 4)
+
+        // 3. V14 §19.4.6 Example 2: swap RefPDF into GeoGebra -> 4 + 10 + 3 = 17
+        let afterEx2 = afterEx1.swappingAcrossHot(hotID: "geogebra", otherID: "refPDF")
+        XCTAssertEqual(afterEx2.hot, ["tape", "refPDF", "image", "text"])
+        XCTAssertEqual(afterEx2.math.count, 10)
+        XCTAssertEqual(afterEx2.media.count, 3)
+        XCTAssertTrue(afterEx2.math.contains("geogebra"))
+        XCTAssertFalse(afterEx2.media.contains("refPDF"))
+        XCTAssertEqual(afterEx2.math.firstIndex(of: "geogebra"), (afterEx2.math.firstIndex(of: "formula") ?? -2) + 1)
+
+        // 4. Within-section move & corruption repair
+        let moved = def.movingWithinSection("text", section: .hot, toIndex: 0)
+        XCTAssertEqual(moved.hot, ["text", "tape", "paste", "image"])
+        let corrupt = SFInsertHubLayoutState(version: 1, revision: 0, hot: ["bad", "tape", "tape"], math: [], media: [], returnGroups: [:], returnAnchors: [:], returnIndices: [:])
+        let repaired = SFInsertHubLayoutState.sanitize(corrupt)
+        XCTAssertEqual(repaired.hot.count, 4)
+        XCTAssertEqual(Set(repaired.hot + repaired.math + repaired.media).count, 17)
+
+        // 5. Store atomic revision check
+        let suiteName = "test.v14.insertHub.\(UUID().uuidString)"
+        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        XCTAssertTrue(SFInsertHubLayoutStore.save(afterEx1, expectedRevision: 0, defaults: testDefaults))
+        XCTAssertFalse(SFInsertHubLayoutStore.save(afterEx2, expectedRevision: 0, defaults: testDefaults))
+        XCTAssertEqual(SFInsertHubLayoutStore.load(defaults: testDefaults).hot, afterEx1.hot)
+
+        // 6. A4 page-edge swipe decisions
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -50, y: 0), velocity: CGPoint(x: -900, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: true, canGoNext: true), 1)
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: 180, y: 10), velocity: CGPoint(x: 300, y: 0), duration: 0.4, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: true, canGoNext: true), -1)
+        // Edge hidden when zoomed in -> must NOT flip
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -200, y: 0), velocity: CGPoint(x: -1000, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: false, rightPageEdgeVisibleAtStart: false, canGoPrev: true, canGoNext: true), 0)
+        // Vertical / diagonal / reversal / disabled -> must NOT flip
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -80, y: 80), velocity: CGPoint(x: -1000, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: true, canGoNext: true), 0)
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -100, y: 0), velocity: CGPoint(x: 200, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: true, canGoNext: true), 0)
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -200, y: 0), velocity: CGPoint(x: -1000, y: 0), duration: 0.2, viewportWidth: 1024, leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true, canGoPrev: false, canGoNext: false), 0)
+
+        // 7. SideDockedPanelHostView insert-only header preserves pin state
+        let hostVC = UIViewController()
+        let panel = SideDockedPanelHostView()
+        let other = UIViewController()
+        panel.show(other, title: "其他", in: hostVC, style: .standard)
+        let pinBtn = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
+        pinBtn.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isPinned)
+        panel.show(InsertHubViewController(), title: "插入到画布", in: hostVC, style: .insertOnly)
+        XCTAssertTrue(pinBtn.isHidden)
+        XCTAssertFalse(panel.isPinned)
+        panel.hide()
+        XCTAssertTrue(panel.isPinned)
+        XCTAssertFalse(pinBtn.isHidden)
     }
 
     func testDialogDispatchesOnlySelectedAction() async throws {

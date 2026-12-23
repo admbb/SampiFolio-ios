@@ -13,23 +13,31 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     private let scrollView = UIScrollView()
     private let rowStack = UIStackView()
 
-    // Group A (216pt): 6 ink circles OR 2 horizontal eraser capsules
+    // Group A (216×52 H, 52×216 V colors / 52×72 V eraser)
     private let groupA = UIView()
+    private var groupAWidthConstraint: NSLayoutConstraint!
+    private var groupAHeightConstraint: NSLayoutConstraint!
     private var colorButtons: [UIButton] = []
     private var eraserModeButtons: [UIButton] = []
 
-    // Group B (196pt): 5 horizontal tapered segments + 56pt monospaced readout
+    // Group B (196×52 H, 52×164 V): 5 segments + monospaced readout
     private let groupB = UIView()
+    private var groupBWidthConstraint: NSLayoutConstraint!
+    private var groupBHeightConstraint: NSLayoutConstraint!
     private let segmentsView = BrushBarSegmentsView()
     private let readoutLabel = UILabel()
     private let segAccessibilityElement = UIAccessibilityElement()
 
-    // Group C (176pt): 4 shared quick actions
+    // Group C (176×52 H, 52×176 V): 4 shared quick actions
     private let groupC = UIStackView()
+    private var groupCWidthConstraint: NSLayoutConstraint!
+    private var groupCHeightConstraint: NSLayoutConstraint!
     private var quickActionButtons: [UIButton] = []
 
-    // Group D (88pt): Pin + Settings
+    // Group D (88×52 H, 52×88 V): Pin + Settings
     private let groupD = UIStackView()
+    private var groupDWidthConstraint: NSLayoutConstraint!
+    private var groupDHeightConstraint: NSLayoutConstraint!
     private let pinBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)
 
@@ -47,6 +55,12 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     private(set) var isExpanded = true
     private(set) var showQuickActions = true
     private(set) var showPinAndSettings = true
+    private(set) var dockSide: SFBrushBarDockSide = .none
+    var isVertical: Bool { dockSide.isVertical }
+    private var lastDockSide: SFBrushBarDockSide = .left
+    private var lastSafeRect: CGRect = .zero
+    private var temporarilyCollapsed = false
+    private var isAnimatingOrientation = false
 
     private var draggingBar = false
     private var dragGrabOffset = CGPoint.zero
@@ -79,6 +93,8 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         isExpanded = isPinned
         showQuickActions = SFBrushControlPreferences.barShowsQuickActions()
         showPinAndSettings = SFBrushControlPreferences.barShowsPinAndSettings()
+        dockSide = SFBrushControlPreferences.loadBarDockSide(workspaceId: workspaceId)
+        if dockSide.isVertical { lastDockSide = dockSide }
 
         capsuleGlass.frame = bounds
         capsuleGlass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -96,15 +112,19 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         rowStack.spacing = 0
         scrollView.addSubview(rowStack)
 
-        // Group A (fixed 216pt so other groups never jump in eraser mode)
+        // Group A (mutable H/V dimensions)
         groupA.translatesAutoresizingMaskIntoConstraints = false
-        groupA.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupAWidth).isActive = true
-        groupA.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight).isActive = true
+        groupAWidthConstraint = groupA.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupAWidth)
+        groupAHeightConstraint = groupA.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight)
+        groupAWidthConstraint.isActive = true
+        groupAHeightConstraint.isActive = true
 
-        // Group B (fixed 196pt: 5×28pt segment slots + 56pt readout)
+        // Group B (mutable H/V dimensions: 5×28pt segment slots + readout)
         groupB.translatesAutoresizingMaskIntoConstraints = false
-        groupB.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupBWidth).isActive = true
-        groupB.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight).isActive = true
+        groupBWidthConstraint = groupB.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupBWidth)
+        groupBHeightConstraint = groupB.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight)
+        groupBWidthConstraint.isActive = true
+        groupBHeightConstraint.isActive = true
         segmentsView.frame = CGRect(x: 0, y: 0, width: SFBrushBarGeometry.segmentSlotWidth * 5, height: SFBrushBarGeometry.barHeight)
         segmentsView.isUserInteractionEnabled = true
         groupB.addSubview(segmentsView)
@@ -131,21 +151,25 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         readoutLabel.textColor = .label
         groupB.addSubview(readoutLabel)
 
-        // Group C (176pt: 4×44pt)
+        // Group C (mutable H/V: 4×44pt)
         groupC.axis = .horizontal
         groupC.alignment = .center
         groupC.distribution = .fillEqually
         groupC.translatesAutoresizingMaskIntoConstraints = false
-        groupC.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupCWidth).isActive = true
-        groupC.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight).isActive = true
+        groupCWidthConstraint = groupC.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupCWidth)
+        groupCHeightConstraint = groupC.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight)
+        groupCWidthConstraint.isActive = true
+        groupCHeightConstraint.isActive = true
 
-        // Group D (88pt: 2×44pt)
+        // Group D (mutable H/V: 2×44pt)
         groupD.axis = .horizontal
         groupD.alignment = .center
         groupD.distribution = .fillEqually
         groupD.translatesAutoresizingMaskIntoConstraints = false
-        groupD.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupDWidth).isActive = true
-        groupD.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight).isActive = true
+        groupDWidthConstraint = groupD.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupDWidth)
+        groupDHeightConstraint = groupD.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight)
+        groupDWidthConstraint.isActive = true
+        groupDHeightConstraint.isActive = true
 
         pinBtn.accessibilityLabel = "固定画笔栏"
         pinBtn.addAction(UIAction { [weak self] _ in
@@ -221,7 +245,10 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             : UserDefaults.standard.bool(forKey: SFBrushControlPreferences.pinnedKey)
         showQuickActions = SFBrushControlPreferences.barShowsQuickActions()
         showPinAndSettings = SFBrushControlPreferences.barShowsPinAndSettings()
+        dockSide = SFBrushControlPreferences.loadBarDockSide(workspaceId: workspaceId)
+        if dockSide.isVertical { lastDockSide = dockSide }
         quickSlots = SFBrushControlPreferences.quickSlots()
+        applyOrientationConstraints()
         rebuildGroupA()
         rebuildGroupC()
         rebuildRowStack()
@@ -255,36 +282,86 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         refreshQuickActionHighlights()
     }
 
-    /// Updates bar frame inside `safe` without overwriting a user-saved normalized center.
+    /// Updates bar frame inside `safe` without overwriting a user-saved position or dock side.
     func fit(in safe: CGRect) {
-        guard !draggingBar, safe.width > 0, safe.height > 0 else { return }
-        if !isExpanded {
+        guard !draggingBar, !isAnimatingOrientation, safe.width > 0, safe.height > 0 else { return }
+        lastSafeRect = safe
+        let vertical = isVertical
+        let natural = SFBrushBarGeometry.naturalSize(
+            vertical: vertical,
+            isEraser: brush.tool == .eraser,
+            showQuick: showQuickActions,
+            showPinSettings: showPinAndSettings
+        )
+        let maxLen = vertical ? (safe.height - SFBrushBarGeometry.edgeMargin * 2) : (safe.width - 16)
+        let spaceTooTight = isExpanded && maxLen < 120
+        if spaceTooTight {
+            temporarilyCollapsed = true
+        } else if temporarilyCollapsed && maxLen >= 120 {
+            temporarilyCollapsed = false
+        }
+
+        let showAsBubble = !isExpanded || temporarilyCollapsed
+        capsuleGlass.isHidden = showAsBubble
+        toggleBtn.isHidden = !showAsBubble
+
+        if showAsBubble {
             let size = CGSize(width: SFBrushWheelGeometry.collapsedBubbleSize, height: SFBrushWheelGeometry.collapsedBubbleSize)
-            let saved = SFBrushControlPreferences.loadBarNormalizedCenter(workspaceId: workspaceId)
-            let targetCenter = saved.map { SFBrushBarGeometry.denormalizeCenter($0, barSize: size, within: safe) }
-                ?? SFBrushBarGeometry.defaultCenter(barSize: size, within: safe)
-            frame = CGRect(x: targetCenter.x - size.width * 0.5, y: targetCenter.y - size.height * 0.5, width: size.width, height: size.height)
+            let center = computeBarCenter(barSize: size, within: safe)
+            frame = CGRect(x: center.x - size.width * 0.5, y: center.y - size.height * 0.5, width: size.width, height: size.height)
             toggleBtn.frame = bounds
             return
         }
 
-        let naturalW = SFBrushBarGeometry.naturalWidth(showQuick: showQuickActions, showPinSettings: showPinAndSettings)
-        let maxW = max(120, safe.width - 16)
-        let barW = min(naturalW, maxW)
-        let size = CGSize(width: barW, height: SFBrushBarGeometry.barHeight)
-        let saved = SFBrushControlPreferences.loadBarNormalizedCenter(workspaceId: workspaceId)
-        let targetCenter = saved.map { SFBrushBarGeometry.denormalizeCenter($0, barSize: size, within: safe) }
-            ?? SFBrushBarGeometry.defaultCenter(barSize: size, within: safe)
-        frame = CGRect(x: targetCenter.x - barW * 0.5, y: targetCenter.y - size.height * 0.5, width: barW, height: size.height)
-        capsuleGlass.frame = bounds
-        if !SFDesignTokens.usesNativeGlass {
-            SFDesignTokens.configureGlassShape(capsuleGlass, shape: .capsule)
+        let barSize: CGSize
+        if vertical {
+            let h = min(natural.height, max(52, maxLen))
+            barSize = CGSize(width: SFBrushBarGeometry.barHeight, height: h)
+        } else {
+            let w = min(natural.width, max(52, maxLen))
+            barSize = CGSize(width: w, height: SFBrushBarGeometry.barHeight)
         }
-        let sidePad: CGFloat = barW < naturalW ? 8 : SFBrushBarGeometry.sidePadding
-        scrollView.frame = CGRect(x: sidePad, y: 0, width: max(0, barW - sidePad * 2), height: bounds.height)
-        let contentW = naturalW - SFBrushBarGeometry.sidePadding * 2
-        rowStack.frame = CGRect(x: 0, y: 0, width: contentW, height: bounds.height)
-        scrollView.contentSize = CGSize(width: contentW, height: bounds.height)
+
+        let center = computeBarCenter(barSize: barSize, within: safe)
+        frame = CGRect(x: center.x - barSize.width * 0.5, y: center.y - barSize.height * 0.5, width: barSize.width, height: barSize.height)
+        capsuleGlass.frame = bounds
+        SFDesignTokens.configureGlassShape(capsuleGlass, shape: .capsule)
+
+        applyOrientationConstraints()
+        scrollView.showsHorizontalScrollIndicator = !vertical
+        scrollView.showsVerticalScrollIndicator = vertical
+
+        if vertical {
+            let needsScroll = barSize.height < natural.height - 0.5
+            let padY: CGFloat = needsScroll ? 8 : SFBrushBarGeometry.sidePadding
+            scrollView.frame = CGRect(x: 0, y: padY, width: bounds.width, height: max(0, barSize.height - padY * 2))
+            let contentH = natural.height - SFBrushBarGeometry.sidePadding * 2
+            rowStack.frame = CGRect(x: 0, y: 0, width: bounds.width, height: contentH)
+            scrollView.contentSize = CGSize(width: bounds.width, height: contentH)
+        } else {
+            let needsScroll = barSize.width < natural.width - 0.5
+            let padX: CGFloat = needsScroll ? 8 : SFBrushBarGeometry.sidePadding
+            scrollView.frame = CGRect(x: padX, y: 0, width: max(0, barSize.width - padX * 2), height: bounds.height)
+            let contentW = natural.width - SFBrushBarGeometry.sidePadding * 2
+            rowStack.frame = CGRect(x: 0, y: 0, width: contentW, height: bounds.height)
+            scrollView.contentSize = CGSize(width: contentW, height: bounds.height)
+        }
+    }
+
+    private func computeBarCenter(barSize: CGSize, within safe: CGRect) -> CGPoint {
+        if dockSide == .left || dockSide == .right {
+            let x = dockSide == .left
+                ? safe.minX + SFBrushBarGeometry.edgeMargin + barSize.width * 0.5
+                : safe.maxX - SFBrushBarGeometry.edgeMargin - barSize.width * 0.5
+            let minY = safe.minY + SFBrushBarGeometry.edgeMargin + barSize.height * 0.5
+            let maxY = max(minY, safe.maxY - SFBrushBarGeometry.edgeMargin - barSize.height * 0.5)
+            let ratio = SFBrushControlPreferences.loadBarVerticalRatio(workspaceId: workspaceId) ?? 0.5
+            let y = minY + ratio * (maxY - minY)
+            return SFBrushBarGeometry.clampCenter(CGPoint(x: x, y: y), barSize: barSize, within: safe)
+        }
+        let saved = SFBrushControlPreferences.loadBarNormalizedCenter(workspaceId: workspaceId)
+        return saved.map { SFBrushBarGeometry.denormalizeCenter($0, barSize: barSize, within: safe) }
+            ?? SFBrushBarGeometry.defaultCenter(barSize: barSize, within: safe)
     }
 
     /// Syncs brush state WITHOUT ever quantizing continuous `brush.width`.
@@ -305,7 +382,12 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             toggleBtn.isHidden = true
             isExpanded = true
         }
-        if toolChanged { rebuildGroupA() }
+        if toolChanged {
+            applyOrientationConstraints()
+            rebuildGroupA()
+            rebuildRowStack()
+            onRequestLayout?()
+        }
         refreshVisuals()
     }
 
@@ -329,7 +411,50 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
 
     // MARK: - Subview Building
 
+    private func applyOrientationConstraints() {
+        let vertical = isVertical
+        let isEraser = brush.tool == .eraser
+        rowStack.axis = vertical ? .vertical : .horizontal
+        groupC.axis = vertical ? .vertical : .horizontal
+        groupD.axis = vertical ? .vertical : .horizontal
+
+        if vertical {
+            groupAWidthConstraint.constant = SFBrushBarGeometry.barHeight
+            groupAHeightConstraint.constant = isEraser ? SFBrushBarGeometry.verticalEraserGroupHeight : SFBrushBarGeometry.groupAWidth
+
+            groupBWidthConstraint.constant = SFBrushBarGeometry.barHeight
+            groupBHeightConstraint.constant = SFBrushBarGeometry.verticalGroupBHeight
+            segmentsView.frame = CGRect(x: 0, y: 0, width: SFBrushBarGeometry.barHeight, height: SFBrushBarGeometry.segmentSlotWidth * 5)
+            readoutLabel.frame = CGRect(x: 0, y: SFBrushBarGeometry.segmentSlotWidth * 5, width: SFBrushBarGeometry.barHeight, height: SFBrushBarGeometry.verticalReadoutHeight)
+            readoutLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+
+            groupCWidthConstraint.constant = SFBrushBarGeometry.barHeight
+            groupCHeightConstraint.constant = SFBrushBarGeometry.groupCWidth
+
+            groupDWidthConstraint.constant = SFBrushBarGeometry.barHeight
+            groupDHeightConstraint.constant = SFBrushBarGeometry.groupDWidth
+        } else {
+            groupAWidthConstraint.constant = SFBrushBarGeometry.groupAWidth
+            groupAHeightConstraint.constant = SFBrushBarGeometry.barHeight
+
+            groupBWidthConstraint.constant = SFBrushBarGeometry.groupBWidth
+            groupBHeightConstraint.constant = SFBrushBarGeometry.barHeight
+            segmentsView.frame = CGRect(x: 0, y: 0, width: SFBrushBarGeometry.segmentSlotWidth * 5, height: SFBrushBarGeometry.barHeight)
+            readoutLabel.frame = CGRect(x: SFBrushBarGeometry.segmentSlotWidth * 5, y: 0, width: SFBrushBarGeometry.readoutWidth, height: SFBrushBarGeometry.barHeight)
+            readoutLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+
+            groupCWidthConstraint.constant = SFBrushBarGeometry.groupCWidth
+            groupCHeightConstraint.constant = SFBrushBarGeometry.barHeight
+
+            groupDWidthConstraint.constant = SFBrushBarGeometry.groupDWidth
+            groupDHeightConstraint.constant = SFBrushBarGeometry.barHeight
+        }
+        segmentsView.isVertical = vertical
+        segmentsView.setNeedsDisplay()
+    }
+
     private func rebuildRowStack() {
+        applyOrientationConstraints()
         rowStack.arrangedSubviews.forEach {
             rowStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -352,19 +477,20 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     }
 
     private func makeSeparatorSlot() -> UIView {
+        let vertical = isVertical
         let holder = UIView()
         holder.translatesAutoresizingMaskIntoConstraints = false
-        holder.widthAnchor.constraint(equalToConstant: SFBrushBarGeometry.groupGap).isActive = true
-        holder.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.barHeight).isActive = true
+        holder.widthAnchor.constraint(equalToConstant: vertical ? SFBrushBarGeometry.barHeight : SFBrushBarGeometry.groupGap).isActive = true
+        holder.heightAnchor.constraint(equalToConstant: vertical ? SFBrushBarGeometry.groupGap : SFBrushBarGeometry.barHeight).isActive = true
         let line = UIView()
-        line.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection)
+        line.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.6)
         line.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(line)
         NSLayoutConstraint.activate([
             line.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
             line.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
-            line.widthAnchor.constraint(equalToConstant: max(0.75, 1.0 / max(1, traitCollection.displayScale))),
-            line.heightAnchor.constraint(equalToConstant: SFBrushBarGeometry.separatorHeight)
+            line.widthAnchor.constraint(equalToConstant: vertical ? SFBrushBarGeometry.separatorLength : SFBrushBarGeometry.separatorThickness),
+            line.heightAnchor.constraint(equalToConstant: vertical ? SFBrushBarGeometry.separatorThickness : SFBrushBarGeometry.separatorLength)
         ])
         return holder
     }
@@ -373,15 +499,21 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         groupA.subviews.forEach { $0.removeFromSuperview() }
         colorButtons.removeAll()
         eraserModeButtons.removeAll()
+        let vertical = isVertical
 
         if brush.tool == .eraser {
             let modes: [(String, UInt8, String)] = [("整笔", SFEraserMode.stroke.rawValue, "整笔擦除"), ("局部", SFEraserMode.precision.rawValue, "局部擦除")]
             for (i, item) in modes.enumerated() {
                 let b = UIButton(type: .system)
                 b.setTitle(item.0, for: .normal)
-                b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-                b.frame = CGRect(x: 16 + CGFloat(i) * 96, y: 9, width: 88, height: 34)
-                b.layer.cornerRadius = 17
+                b.titleLabel?.font = .systemFont(ofSize: vertical ? 12 : 13, weight: .semibold)
+                if vertical {
+                    b.frame = CGRect(x: 6, y: 5 + CGFloat(i) * 34, width: 40, height: 28)
+                    b.layer.cornerRadius = 14
+                } else {
+                    b.frame = CGRect(x: 16 + CGFloat(i) * 96, y: 9, width: 88, height: 34)
+                    b.layer.cornerRadius = 17
+                }
                 b.layer.cornerCurve = .continuous
                 b.layer.borderWidth = 1.2
                 b.backgroundColor = .clear
@@ -399,14 +531,18 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             }
         } else {
             let names = ["墨黑", "蓝色", "红色", "绿色", "紫色", "橙色"]
-            let slotW: CGFloat = 36
+            let slotLen: CGFloat = 36
             let outerD = SFBrushWheelGeometry.outerDiameter
             let coreD = SFBrushWheelGeometry.inkCoreDiameter
             for i in 0..<min(6, paletteSlots.count) {
                 let argb = paletteSlots[i].colorARGB
                 let b = UIButton(type: .system)
                 b.bounds = CGRect(x: 0, y: 0, width: outerD, height: outerD)
-                b.center = CGPoint(x: slotW * (CGFloat(i) + 0.5), y: SFBrushBarGeometry.barHeight * 0.5)
+                if vertical {
+                    b.center = CGPoint(x: SFBrushBarGeometry.barHeight * 0.5, y: slotLen * (CGFloat(i) + 0.5))
+                } else {
+                    b.center = CGPoint(x: slotLen * (CGFloat(i) + 0.5), y: SFBrushBarGeometry.barHeight * 0.5)
+                }
                 b.layer.cornerRadius = outerD * 0.5
                 b.layer.borderWidth = 1.2
                 b.backgroundColor = .clear
@@ -556,7 +692,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         segmentsView.activeTint = tint
         segmentsView.isDisabled = isStrokeEraser
         segmentsView.setNeedsDisplay()
-        readoutLabel.text = isStrokeEraser ? "整笔" : String(format: "%.1f px", clamped)
+        readoutLabel.text = isStrokeEraser ? "整笔" : (isVertical ? String(format: "%.1fpx", clamped) : String(format: "%.1f px", clamped))
         readoutLabel.alpha = isStrokeEraser ? 0.5 : 1.0
 
         for b in colorButtons {
@@ -601,32 +737,32 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         onBrushChanged?(brush)
     }
 
-    private func stepIndex(forX x: CGFloat) -> Int {
-        max(0, min(4, Int(floor(x / SFBrushBarGeometry.segmentSlotWidth))))
+    private func stepIndex(forPoint pt: CGPoint) -> Int {
+        SFBrushBarGeometry.stepIndex(forPoint: pt, size: segmentsView.bounds.size, vertical: isVertical) ?? 0
     }
 
     @objc private func handleSegmentTap(_ gr: UITapGestureRecognizer) {
         guard !(brush.tool == .eraser && brush.eraserMode == SFEraserMode.stroke.rawValue) else { return }
-        let idx = stepIndex(forX: gr.location(in: segmentsView).x)
+        let idx = stepIndex(forPoint: gr.location(in: segmentsView))
         commitStep(idx)
         if !isPinned { setExpanded(false) }
     }
 
     @objc private func handleSegmentPan(_ gr: UIPanGestureRecognizer) {
         let isStrokeEraser = brush.tool == .eraser && brush.eraserMode == SFEraserMode.stroke.rawValue
-        let x = gr.location(in: segmentsView).x
+        let pt = gr.location(in: segmentsView)
         switch gr.state {
         case .began:
             guard !isStrokeEraser else { return }
             draggingWidth = true
             selectionHaptic.prepare()
             let cur = SFBrushWidthScale.nearestStepIndex(for: brush.width, tool: brush.tool)
-            let idx = stepIndex(forX: x)
+            let idx = stepIndex(forPoint: pt)
             activeDragStep = idx
             if idx != cur { commitStep(idx) }
         case .changed:
             guard draggingWidth else { return }
-            let idx = stepIndex(forX: x)
+            let idx = stepIndex(forPoint: pt)
             if idx != activeDragStep {
                 activeDragStep = idx
                 commitStep(idx)
@@ -660,7 +796,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
 
     @objc private func handleBorderLongPress(_ gr: UILongPressGestureRecognizer) {
         guard let host = superview else { return }
-        let safe = host.safeAreaLayoutGuide.layoutFrame
+        let safe = lastSafeRect.width > 0 && lastSafeRect.height > 0 ? lastSafeRect : host.safeAreaLayoutGuide.layoutFrame
         let finger = gr.location(in: host)
         switch gr.state {
         case .began:
@@ -675,10 +811,56 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         case .ended:
             guard draggingBar else { return }
             draggingBar = false
-            let clamped = SFBrushBarGeometry.clampCenter(center, barSize: bounds.size, within: safe)
-            center = clamped
-            let norm = SFBrushBarGeometry.normalizeCenter(clamped, barSize: bounds.size, within: safe)
-            SFBrushControlPreferences.saveBarNormalizedCenter(norm, workspaceId: workspaceId)
+            let prevSide = dockSide
+            let nextSide = SFBrushBarGeometry.snapDockSide(grabPoint: finger, within: safe, previousSide: lastDockSide)
+            dockSide = nextSide
+            if nextSide.isVertical {
+                lastDockSide = nextSide
+                let natural = SFBrushBarGeometry.naturalSize(vertical: true, isEraser: brush.tool == .eraser, showQuick: showQuickActions, showPinSettings: showPinAndSettings)
+                let h = min(natural.height, max(52, safe.height - SFBrushBarGeometry.edgeMargin * 2))
+                let minY = safe.minY + SFBrushBarGeometry.edgeMargin + h * 0.5
+                let maxY = max(minY, safe.maxY - SFBrushBarGeometry.edgeMargin - h * 0.5)
+                let ratio = maxY > minY + 0.001 ? max(0, min(1, (finger.y - minY) / (maxY - minY))) : 0.5
+                SFBrushControlPreferences.saveBarDockSide(nextSide, workspaceId: workspaceId)
+                SFBrushControlPreferences.saveBarVerticalRatio(ratio, workspaceId: workspaceId)
+            } else {
+                let targetSize = SFBrushBarGeometry.naturalSize(vertical: false, isEraser: brush.tool == .eraser, showQuick: showQuickActions, showPinSettings: showPinAndSettings)
+                let clamped = SFBrushBarGeometry.clampCenter(CGPoint(x: finger.x + dragGrabOffset.x, y: finger.y + dragGrabOffset.y), barSize: targetSize, within: safe)
+                let norm = SFBrushBarGeometry.normalizeCenter(clamped, barSize: targetSize, within: safe)
+                SFBrushControlPreferences.saveBarDockSide(.none, workspaceId: workspaceId)
+                SFBrushControlPreferences.saveBarNormalizedCenter(norm, workspaceId: workspaceId)
+            }
+            let orientationChanged = prevSide.isVertical != nextSide.isVertical
+            if orientationChanged {
+                scrollView.setContentOffset(.zero, animated: false)
+                rebuildGroupA()
+                rebuildRowStack()
+                refreshVisuals()
+            }
+            let applyLayout = {
+                self.fit(in: safe)
+                self.layoutIfNeeded()
+            }
+            if orientationChanged && !UIAccessibility.isReduceMotionEnabled {
+                isAnimatingOrientation = true
+                UIView.animate(
+                    withDuration: 0.28,
+                    delay: 0,
+                    usingSpringWithDamping: 0.85,
+                    initialSpringVelocity: 0,
+                    options: [.beginFromCurrentState, .allowUserInteraction],
+                    animations: {
+                        self.isAnimatingOrientation = false
+                        applyLayout()
+                        self.isAnimatingOrientation = true
+                    },
+                    completion: { _ in
+                        self.isAnimatingOrientation = false
+                    }
+                )
+            } else {
+                applyLayout()
+            }
         default:
             if draggingBar {
                 draggingBar = false
@@ -689,11 +871,18 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
 
     private func nudge(dx: CGFloat, dy: CGFloat) -> Bool {
         guard let host = superview else { return false }
-        let safe = host.safeAreaLayoutGuide.layoutFrame
+        let safe = lastSafeRect.width > 0 && lastSafeRect.height > 0 ? lastSafeRect : host.safeAreaLayoutGuide.layoutFrame
         let next = SFBrushBarGeometry.clampCenter(CGPoint(x: center.x + dx, y: center.y + dy), barSize: bounds.size, within: safe)
         center = next
-        let norm = SFBrushBarGeometry.normalizeCenter(next, barSize: bounds.size, within: safe)
-        SFBrushControlPreferences.saveBarNormalizedCenter(norm, workspaceId: workspaceId)
+        if dockSide.isVertical {
+            let minY = safe.minY + SFBrushBarGeometry.edgeMargin + bounds.height * 0.5
+            let maxY = max(minY, safe.maxY - SFBrushBarGeometry.edgeMargin - bounds.height * 0.5)
+            let ratio = maxY > minY + 0.001 ? max(0, min(1, (next.y - minY) / (maxY - minY))) : 0.5
+            SFBrushControlPreferences.saveBarVerticalRatio(ratio, workspaceId: workspaceId)
+        } else {
+            let norm = SFBrushBarGeometry.normalizeCenter(next, barSize: bounds.size, within: safe)
+            SFBrushControlPreferences.saveBarNormalizedCenter(norm, workspaceId: workspaceId)
+        }
         return true
     }
 
@@ -735,6 +924,7 @@ private final class BrushBarSegmentsView: UIView {
     var activeStep: Int = 1
     var activeTint: UIColor = SFDesignTokens.brandAccent
     var isDisabled: Bool = false
+    var isVertical: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -747,25 +937,27 @@ private final class BrushBarSegmentsView: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let inactive = UIColor.secondaryLabel.resolvedColor(with: traitCollection).withAlphaComponent(0.24)
-        let cy = rect.midY
         ctx.saveGState()
         ctx.setAlpha(isDisabled ? 0.28 : 1.0)
         ctx.setLineCap(.round)
         for i in 0..<5 {
             let w = SFBrushWidthScale.graphicWidths[i]
-            let halfCap = w * 0.5
-            let slotMid = SFBrushBarGeometry.segmentSlotWidth * (CGFloat(i) + 0.5)
-            // Keep total rendered length (including round caps) at 22pt -> visible gap 6pt!
             let lineLen = max(2, SFBrushBarGeometry.segmentTotalLength - w)
-            let x1 = slotMid - lineLen * 0.5
-            let x2 = slotMid + lineLen * 0.5
             let filled = !isDisabled && i <= activeStep
             ctx.setStrokeColor((filled ? activeTint : inactive).cgColor)
             ctx.setLineWidth(w)
-            ctx.move(to: CGPoint(x: x1, y: cy))
-            ctx.addLine(to: CGPoint(x: x2, y: cy))
+            if isVertical {
+                let slotMid = SFBrushBarGeometry.segmentSlotWidth * (CGFloat(i) + 0.5)
+                let cx = rect.midX
+                ctx.move(to: CGPoint(x: cx - lineLen * 0.5, y: slotMid))
+                ctx.addLine(to: CGPoint(x: cx + lineLen * 0.5, y: slotMid))
+            } else {
+                let slotMid = SFBrushBarGeometry.segmentSlotWidth * (CGFloat(i) + 0.5)
+                let cy = rect.midY
+                ctx.move(to: CGPoint(x: slotMid - lineLen * 0.5, y: cy))
+                ctx.addLine(to: CGPoint(x: slotMid + lineLen * 0.5, y: cy))
+            }
             ctx.strokePath()
-            _ = halfCap
         }
         ctx.restoreGState()
     }

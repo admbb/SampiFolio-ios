@@ -6,7 +6,7 @@ import UIKit
 public final class SFGlassMaterialView: UIVisualEffectView {
     private let interactive: Bool
     private let fallbackColor: UIColor
-    private let shape: SFDesignTokens.GlassShape?
+    public private(set) var shape: SFDesignTokens.GlassShape?
     private let showsFallbackBorder: Bool
 
     public init(
@@ -32,6 +32,13 @@ public final class SFGlassMaterialView: UIVisualEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    /// Updates the stored glass shape on the main thread only when the shape or radius changes (V10 §15.2).
+    public func updateShape(_ newShape: SFDesignTokens.GlassShape) {
+        guard shape != newShape else { return }
+        shape = newShape
+        SFDesignTokens.configureGlassShape(self, shape: newShape)
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         if let shape, !SFDesignTokens.usesNativeGlass || UIAccessibility.isReduceTransparencyEnabled {
@@ -56,6 +63,8 @@ public final class SFGlassMaterialView: UIVisualEffectView {
             if opaque {
                 clipsToBounds = true
                 layer.cornerCurve = .continuous
+                layer.mask = nil
+                layer.shadowPath = nil
                 switch shape {
                 case .capsule:
                     layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
@@ -72,6 +81,9 @@ public final class SFGlassMaterialView: UIVisualEffectView {
                 case .topCorners(let radius):
                     layer.cornerRadius = radius
                     layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                case .topRightCorner(let radius):
+                    layer.cornerRadius = radius
+                    layer.maskedCorners = [.layerMaxXMinYCorner]
                 }
             }
         }

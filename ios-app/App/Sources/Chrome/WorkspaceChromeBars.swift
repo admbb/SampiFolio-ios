@@ -2,17 +2,20 @@ import UIKit
 import SFModel
 import SFUIKitDesign
 
-/// A true circle centered on the canvas edge. Only the visible arc receives touches.
+/// Single-layer native glass backing matched directly to the wheel host bounds (V10 §15.2):
+/// - Left quarter-disc: `r × r` host with `.topRightCorner(r)`
+/// - Right half-disc: `r × 2r` host with `.leftCorners(r)`
 @MainActor
 @discardableResult
-private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool, quarterHeight: CGFloat = 200) -> UIVisualEffectView {
-    host.clipsToBounds = true
-    let glass = SFDesignTokens.addGlass(to: host, shape: .rounded(radius))
-    glass.autoresizingMask = []
-    glass.frame = CGRect(x: quarter ? -radius : 0, y: quarter ? quarterHeight - radius : 0,
-                         width: radius * 2, height: radius * 2)
-    SFDesignTokens.configureGlassShape(glass, shape: .rounded(radius))
+private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool) -> SFGlassMaterialView {
+    let shape: SFDesignTokens.GlassShape = quarter ? .topRightCorner(radius) : .leftCorners(radius)
+    host.clipsToBounds = false
+    let glass = SFGlassMaterialView(interactive: true, shape: shape, showsFallbackBorder: false)
+    glass.isUserInteractionEnabled = false
+    glass.frame = host.bounds
+    glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     glass.accessibilityIdentifier = quarter ? "brush.material" : "quick.material"
+    host.insertSubview(glass, at: 0)
     return glass
 }
 
@@ -978,6 +981,18 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
     private let toggleBtn = UIButton(type: .system)
     private let discContainer = UIView()
+    private let discContent = UIView()
+    private var wheelGlass: SFGlassMaterialView!
+    private var widthConstraint: NSLayoutConstraint!
+    private var heightConstraint: NSLayoutConstraint!
+    private var maxAvailableScale: CGFloat = 1.30
+    private(set) var preferredScalePercent: Int = SFBrushControlPreferences.wheelScalePercent()
+    var effectiveScale: CGFloat {
+        min(CGFloat(preferredScalePercent) / 100.0, max(0.5, maxAvailableScale))
+    }
+    var effectiveRadius: CGFloat {
+        Self.wheelSize * effectiveScale
+    }
     private let arcView = BrushQuarterArcCanvasView()
     private let pinBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)
@@ -1030,14 +1045,20 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         toggleBtn.accessibilityLabel = "展开画笔圆盘"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
 
-        // Expanded single-layer quarter-disc glass (R = 224pt, zero extra fills/dividers)
+        // Expanded single-layer quarter-disc glass (R = 224pt * scale, zero extra fills/dividers)
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
-        installWheelGlass(in: discContainer, radius: Self.wheelSize, quarter: true, quarterHeight: Self.wheelSize)
+        discContainer.clipsToBounds = false
+        wheelGlass = installWheelGlass(in: discContainer, radius: effectiveRadius, quarter: true)
+
+        discContent.backgroundColor = .clear
+        discContent.layer.anchorPoint = CGPoint(x: 0, y: 1)
+        discContent.bounds = CGRect(x: 0, y: 0, width: Self.wheelSize, height: Self.wheelSize)
+        discContainer.addSubview(discContent)
 
         arcView.translatesAutoresizingMaskIntoConstraints = false
         arcView.isUserInteractionEnabled = false
-        discContainer.addSubview(arcView)
+        discContent.addSubview(arcView)
 
         // Layer 1 endpoint 0: Pin button
         configureOuterRingButton(pinBtn)
@@ -1046,7 +1067,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             guard let self else { return }
             self.setPinned(!self.isPinned)
         }, for: .touchUpInside)
-        discContainer.addSubview(pinBtn)
+        discContent.addSubview(pinBtn)
 
         // Layer 1 endpoint 7: Settings button
         configureOuterRingButton(settingsBtn)
@@ -1055,23 +1076,23 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         settingsBtn.accessibilityLabel = "画笔与颜色设置"
         settingsBtn.showsMenuAsPrimaryAction = true
         settingsBtn.menu = makeSettingsMenu()
-        discContainer.addSubview(settingsBtn)
+        discContent.addSubview(settingsBtn)
 
         // Layer 4: optical preview + monospaced readout centered at (48, H - 48) inside r < 111
         strokePreview.isUserInteractionEnabled = false
-        discContainer.addSubview(strokePreview)
+        discContent.addSubview(strokePreview)
 
         eraserRingView.isUserInteractionEnabled = false
         eraserRingView.backgroundColor = .clear
         eraserRingView.layer.borderWidth = 1.6
         eraserRingView.isHidden = true
-        discContainer.addSubview(eraserRingView)
+        discContent.addSubview(eraserRingView)
 
         readoutLabel.textAlignment = .center
         readoutLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
         readoutLabel.textColor = .label
         readoutLabel.isUserInteractionEnabled = false
-        discContainer.addSubview(readoutLabel)
+        discContent.addSubview(readoutLabel)
 
         // Unified thickness arc gesture (finger/pointer only; Pencil falls through outside band)
         let arcPan = UIPanGestureRecognizer(target: self, action: #selector(handleArcGesture(_:)))
@@ -1080,16 +1101,16 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
         ]
-        discContainer.addGestureRecognizer(arcPan)
+        discContent.addGestureRecognizer(arcPan)
 
         let arcTap = UITapGestureRecognizer(target: self, action: #selector(handleArcTap(_:)))
         arcTap.allowedTouchTypes = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
         ]
-        discContainer.addGestureRecognizer(arcTap)
+        discContent.addGestureRecognizer(arcTap)
 
-        arcAccessibilityElement.accessibilityContainer = discContainer
+        arcAccessibilityElement.accessibilityContainer = discContent
         arcAccessibilityElement.onAdjust = { [weak self] increment in
             self?.stepThickness(by: increment ? 1 : -1)
         }
@@ -1097,19 +1118,22 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         addSubview(discContainer)
         addSubview(toggleBtn)
 
+        widthConstraint = widthAnchor.constraint(equalToConstant: effectiveRadius)
+        heightConstraint = heightAnchor.constraint(equalToConstant: effectiveRadius)
+
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: Self.wheelSize),
-            heightAnchor.constraint(equalToConstant: Self.wheelSize),
+            widthConstraint,
+            heightConstraint,
 
             discContainer.topAnchor.constraint(equalTo: topAnchor),
             discContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
             discContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             discContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            arcView.topAnchor.constraint(equalTo: discContainer.topAnchor),
-            arcView.bottomAnchor.constraint(equalTo: discContainer.bottomAnchor),
-            arcView.leadingAnchor.constraint(equalTo: discContainer.leadingAnchor),
-            arcView.trailingAnchor.constraint(equalTo: discContainer.trailingAnchor),
+            arcView.topAnchor.constraint(equalTo: discContent.topAnchor),
+            arcView.bottomAnchor.constraint(equalTo: discContent.bottomAnchor),
+            arcView.leadingAnchor.constraint(equalTo: discContent.leadingAnchor),
+            arcView.trailingAnchor.constraint(equalTo: discContent.trailingAnchor),
 
             toggleBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SFBrushWheelGeometry.collapsedEdgeInset),
             toggleBtn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -SFBrushWheelGeometry.collapsedEdgeInset),
@@ -1131,15 +1155,37 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let scale = effectiveScale
+        let r = Self.wheelSize * scale
+        if abs(widthConstraint.constant - r) > 0.01 { widthConstraint.constant = r }
+        if abs(heightConstraint.constant - r) > 0.01 { heightConstraint.constant = r }
+        discContent.bounds = CGRect(x: 0, y: 0, width: Self.wheelSize, height: Self.wheelSize)
+        discContent.layer.anchorPoint = CGPoint(x: 0, y: 1)
+        discContent.center = CGPoint(x: 0, y: bounds.height > 0 ? bounds.height : r)
+        discContent.transform = CGAffineTransform(scaleX: scale, y: scale)
         layoutFixedPositions()
-        if let glass = discContainer.subviews.first(where: { $0.accessibilityIdentifier == "brush.material" }) {
-            let r = Self.wheelSize
-            glass.frame = CGRect(x: -r, y: bounds.height - r, width: r * 2, height: r * 2)
+        wheelGlass.frame = discContainer.bounds
+        wheelGlass.updateShape(.topRightCorner(r))
+    }
+
+    /// Updates preferred scale (80–130%) and optional available-space cap (V10 §15.4).
+    func updateScale(preferredPercent: Int? = nil, maxAvailableSize: CGSize? = nil) {
+        preferredScalePercent = preferredPercent.map(SFBrushControlPreferences.sanitizeScalePercent)
+            ?? SFBrushControlPreferences.wheelScalePercent()
+        if let maxAvailableSize, maxAvailableSize.width > 0, maxAvailableSize.height > 0 {
+            let cap = min(maxAvailableSize.width / Self.wheelSize, maxAvailableSize.height / Self.wheelSize)
+            maxAvailableScale = cap.isFinite ? max(0.5, cap) : 1.30
         }
+        let r = effectiveRadius
+        widthConstraint.constant = r
+        heightConstraint.constant = r
+        wheelGlass.updateShape(.topRightCorner(r))
+        setNeedsLayout()
+        superview?.setNeedsLayout()
     }
 
     private func layoutFixedPositions() {
-        let h = bounds.height > 0 ? bounds.height : Self.wheelSize
+        let h = Self.wheelSize
         let pinPt = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[0], height: h)
         pinBtn.bounds = CGRect(x: 0, y: 0, width: SFBrushWheelGeometry.outerDiameter, height: SFBrushWheelGeometry.outerDiameter)
         pinBtn.center = pinPt
@@ -1174,7 +1220,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         if !isExpanded {
             return toggleBtn.frame.contains(point)
         }
-        return SFBrushWheelGeometry.isInsideQuarterDisc(point, height: bounds.height)
+        let basePt = convert(point, to: discContent)
+        return SFBrushWheelGeometry.isInsideQuarterDisc(basePt, height: Self.wheelSize)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -1183,16 +1230,17 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             let local = convert(point, to: toggleBtn)
             return toggleBtn.bounds.contains(local) ? toggleBtn : nil
         }
+        let basePt = convert(point, to: discContent)
         guard let target = SFBrushWheelGeometry.hitTarget(
-            at: point,
-            height: bounds.height,
+            at: basePt,
+            height: Self.wheelSize,
             isEraser: brush.tool == .eraser,
             eraserMode: brush.eraserMode
         ) else {
-            return SFBrushWheelGeometry.isInsideQuarterDisc(point, height: bounds.height) ? discContainer : nil
+            return SFBrushWheelGeometry.isInsideQuarterDisc(basePt, height: Self.wheelSize) ? discContent : nil
         }
         switch target {
-        case .thicknessArc: return discContainer
+        case .thicknessArc: return discContent
         case .pin: return pinBtn
         case .settings: return settingsBtn
         case .color(let i): return colorButtons.indices.contains(i) ? colorButtons[i] : nil
@@ -1372,7 +1420,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                     self.onBrushChanged?(self.brush)
                     if !self.isPinned { self.setExpanded(false) }
                 }, for: .touchUpInside)
-                discContainer.addSubview(b)
+                discContent.addSubview(b)
                 eraserModeButtons.append(b)
             }
         } else {
@@ -1425,7 +1473,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                     NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
                 ]
                 b.addGestureRecognizer(editLP)
-                discContainer.addSubview(b)
+                discContent.addSubview(b)
                 colorButtons.append(b)
             }
         }
@@ -1454,7 +1502,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                 self.onQuickAction?(self.quickSlots[i])
             }, for: .touchUpInside)
             b.addInteraction(UIContextMenuInteraction(delegate: self))
-            discContainer.addSubview(b)
+            discContent.addSubview(b)
             quickActionButtons.append(b)
         }
         rebuildAccessibilityElements()
@@ -1486,7 +1534,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             elements.append(arcAccessibilityElement)
         }
         elements.append(contentsOf: quickActionButtons)
-        discContainer.accessibilityElements = elements
+        discContent.accessibilityElements = elements
     }
 
     private func refreshVisuals() {
@@ -1589,27 +1637,27 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
     @objc private func handleArcTap(_ gr: UITapGestureRecognizer) {
         guard !(brush.tool == .eraser && brush.eraserMode == SFEraserMode.stroke.rawValue) else { return }
-        let p = gr.location(in: discContainer)
-        guard SFBrushWheelGeometry.isInsideArcBand(p, height: bounds.height) else { return }
-        let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: bounds.height)
+        let p = gr.location(in: discContent)
+        guard SFBrushWheelGeometry.isInsideArcBand(p, height: Self.wheelSize) else { return }
+        let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: Self.wheelSize)
         let step = SFBrushWheelGeometry.arcStepIndex(forAngleDeg: deg, currentStep: nil, hysteresisDeg: 0)
         commitArcStep(step)
         if !isPinned { setExpanded(false) }
     }
 
     @objc private func handleArcGesture(_ gr: UIPanGestureRecognizer) {
-        let p = gr.location(in: discContainer)
+        let p = gr.location(in: discContent)
         let isStrokeEraser = brush.tool == .eraser && brush.eraserMode == SFEraserMode.stroke.rawValue
         switch gr.state {
         case .began:
-            guard !isStrokeEraser, SFBrushWheelGeometry.isInsideArcBand(p, height: bounds.height) else {
+            guard !isStrokeEraser, SFBrushWheelGeometry.isInsideArcBand(p, height: Self.wheelSize) else {
                 draggingArc = false
                 activeDragStep = nil
                 return
             }
             draggingArc = true
             haptic.prepare()
-            let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: bounds.height)
+            let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: Self.wheelSize)
             let cur = SFBrushWidthScale.nearestStepIndex(for: brush.width, tool: brush.tool)
             let next = SFBrushWheelGeometry.arcStepIndex(forAngleDeg: deg, currentStep: cur, hysteresisDeg: 0)
             activeDragStep = next
@@ -1618,7 +1666,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             }
         case .changed:
             guard draggingArc else { return }
-            let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: bounds.height)
+            let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: Self.wheelSize)
             let next = SFBrushWheelGeometry.arcStepIndex(forAngleDeg: deg, currentStep: activeDragStep)
             if next != activeDragStep {
                 activeDragStep = next
@@ -1840,8 +1888,17 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     private var widthConstraint: NSLayoutConstraint!
     private var heightConstraint: NSLayoutConstraint!
-    private var wheelGlass: UIVisualEffectView!
+    private var wheelGlass: SFGlassMaterialView!
     private let discContainer = UIView()
+    private let discContent = UIView()
+    private var maxAvailableScale: CGFloat = 1.30
+    private(set) var preferredScalePercent: Int = SFQuickToolsPreferences.wheelScalePercent()
+    var effectiveScale: CGFloat {
+        min(CGFloat(preferredScalePercent) / 100.0, max(0.5, maxAvailableScale))
+    }
+    var effectiveRadius: CGFloat {
+        activeRadius * effectiveScale
+    }
     private let discBg = QuickHalfDiscCanvasView()
     private let pinBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)
@@ -1895,17 +1952,23 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
-        wheelGlass = installWheelGlass(in: discContainer, radius: activeRadius, quarter: false)
+        discContainer.clipsToBounds = false
+        wheelGlass = installWheelGlass(in: discContainer, radius: effectiveRadius, quarter: false)
+
+        discContent.backgroundColor = .clear
+        discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
+        discContent.bounds = CGRect(x: 0, y: 0, width: activeRadius, height: activeRadius * 2)
+        discContainer.addSubview(discContent)
 
         discBg.translatesAutoresizingMaskIntoConstraints = false
         discBg.isUserInteractionEnabled = false
-        discContainer.addSubview(discBg)
+        discContent.addSubview(discBg)
 
         tempOverlay.translatesAutoresizingMaskIntoConstraints = false
         tempOverlay.backgroundColor = .clear
         tempOverlay.isHidden = true
         tempOverlay.alpha = 0
-        discContainer.addSubview(tempOverlay)
+        discContent.addSubview(tempOverlay)
 
         // Pin & Settings rim controls (30pt subtle label 0.06 circles, no white sticker, no second glass)
         pinBtn.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
@@ -1964,7 +2027,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             b.addAction(UIAction { [weak self] _ in
                 self?.handleMidButtonTap(index: i)
             }, for: .touchUpInside)
-            discContainer.addSubview(b)
+            discContent.addSubview(b)
             midButtons.append(b)
         }
 
@@ -1975,17 +2038,17 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         midHold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         midHold.cancelsTouchesInView = true
         midHold.delegate = self
-        discContainer.addGestureRecognizer(midHold)
+        discContent.addGestureRecognizer(midHold)
 
         addSubview(discContainer)
-        addSubview(earBtn)
+        discContent.addSubview(earBtn)
 
-        widthConstraint = widthAnchor.constraint(equalToConstant: activeRadius)
-        heightConstraint = heightAnchor.constraint(equalToConstant: activeRadius * 2)
-        earTrailingConstraint = earBtn.trailingAnchor.constraint(equalTo: trailingAnchor)
+        widthConstraint = widthAnchor.constraint(equalToConstant: effectiveRadius)
+        heightConstraint = heightAnchor.constraint(equalToConstant: effectiveRadius * 2)
+        earTrailingConstraint = earBtn.trailingAnchor.constraint(equalTo: discContent.trailingAnchor)
         earWidthConstraint = earBtn.widthAnchor.constraint(equalToConstant: 44)
         earHeightConstraint = earBtn.heightAnchor.constraint(equalToConstant: 48)
-        earCenterYConstraint = earBtn.centerYAnchor.constraint(equalTo: centerYAnchor)
+        earCenterYConstraint = earBtn.centerYAnchor.constraint(equalTo: discContent.centerYAnchor)
         earCapsuleTrailingConstraint = earCapsule.trailingAnchor.constraint(equalTo: earBtn.trailingAnchor, constant: -4)
 
         NSLayoutConstraint.activate([
@@ -1997,15 +2060,15 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             discContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             discContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            discBg.topAnchor.constraint(equalTo: discContainer.topAnchor),
-            discBg.bottomAnchor.constraint(equalTo: discContainer.bottomAnchor),
-            discBg.leadingAnchor.constraint(equalTo: discContainer.leadingAnchor),
-            discBg.trailingAnchor.constraint(equalTo: discContainer.trailingAnchor),
+            discBg.topAnchor.constraint(equalTo: discContent.topAnchor),
+            discBg.bottomAnchor.constraint(equalTo: discContent.bottomAnchor),
+            discBg.leadingAnchor.constraint(equalTo: discContent.leadingAnchor),
+            discBg.trailingAnchor.constraint(equalTo: discContent.trailingAnchor),
 
-            tempOverlay.topAnchor.constraint(equalTo: discContainer.topAnchor),
-            tempOverlay.bottomAnchor.constraint(equalTo: discContainer.bottomAnchor),
-            tempOverlay.leadingAnchor.constraint(equalTo: discContainer.leadingAnchor),
-            tempOverlay.trailingAnchor.constraint(equalTo: discContainer.trailingAnchor),
+            tempOverlay.topAnchor.constraint(equalTo: discContent.topAnchor),
+            tempOverlay.bottomAnchor.constraint(equalTo: discContent.bottomAnchor),
+            tempOverlay.leadingAnchor.constraint(equalTo: discContent.leadingAnchor),
+            tempOverlay.trailingAnchor.constraint(equalTo: discContent.trailingAnchor),
 
             earTrailingConstraint,
             earCenterYConstraint,
@@ -2033,9 +2096,42 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let r = activeRadius
-        wheelGlass.frame = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
-        SFDesignTokens.configureGlassShape(wheelGlass, shape: .rounded(r))
+        let baseR = activeRadius
+        let scale = effectiveScale
+        let effR = baseR * scale
+        if abs(widthConstraint.constant - effR) > 0.01 { widthConstraint.constant = effR }
+        if abs(heightConstraint.constant - effR * 2) > 0.01 { heightConstraint.constant = effR * 2 }
+        discContent.bounds = CGRect(x: 0, y: 0, width: baseR, height: baseR * 2)
+        discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
+        discContent.center = CGPoint(x: bounds.width > 0 ? bounds.width : effR, y: (bounds.height > 0 ? bounds.height : effR * 2) * 0.5)
+        discContent.transform = CGAffineTransform(scaleX: scale, y: scale)
+        wheelGlass.frame = discContainer.bounds
+        wheelGlass.updateShape(.leftCorners(effR))
+    }
+
+    /// Updates preferred scale (80–130%) and optional available-space cap (V10 §15.4).
+    func updateScale(preferredPercent: Int? = nil, maxAvailableSize: CGSize? = nil) {
+        let nextPref = preferredPercent.map(SFQuickToolsPreferences.sanitizeScalePercent)
+            ?? SFQuickToolsPreferences.wheelScalePercent()
+        let nextCap: CGFloat
+        if let maxAvailableSize, maxAvailableSize.width > 0, maxAvailableSize.height > 0 {
+            let baseR = activeRadius
+            let cap = min(maxAvailableSize.width / baseR, maxAvailableSize.height / (baseR * 2))
+            nextCap = cap.isFinite ? max(0.5, cap) : 1.30
+        } else {
+            nextCap = maxAvailableScale
+        }
+        if nextPref != preferredScalePercent || abs(nextCap - maxAvailableScale) > 0.001 {
+            cancelMidRingSlide()
+        }
+        preferredScalePercent = nextPref
+        maxAvailableScale = nextCap
+        let effR = effectiveRadius
+        widthConstraint.constant = effR
+        heightConstraint.constant = effR * 2
+        wheelGlass.updateShape(.leftCorners(effR))
+        setNeedsLayout()
+        superview?.setNeedsLayout()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -2046,19 +2142,20 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         discBg.setNeedsDisplay()
     }
 
-    // Strict half-disc & deterministic hit-testing (V9 §4 & §12.1).
+    // Strict half-disc & deterministic hit-testing (V9 §4 & §12.1 + V10 §15.4).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
         if !isExpanded {
             return nil // Collapsed state uses shared SFQuickToolsCollapsedTabView in workspace!
         }
+        let basePoint = convert(point, to: discContent)
         let r = activeRadius
-        guard SFQuickWheelGeometry.isInsideHalfDisc(point, radius: r) else { return nil }
+        guard SFQuickWheelGeometry.isInsideHalfDisc(basePoint, radius: r) else { return nil }
 
         if !showOuterTools {
             let midEnabled = midButtonEnabledStates()
             guard let target = SFQuickWheelGeometry.singleRingHitTarget(
-                at: point,
+                at: basePoint,
                 outerCenters: outerSlotCenters,
                 showingTempCandidates: activeTempKind != nil,
                 tempCenters: tempCandidates.map(\.center),
@@ -2070,7 +2167,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             case .outerTool(let i):
                 return slotButtons.indices.contains(i) ? slotButtons[i] : nil
             case .tempCandidate:
-                return discContainer
+                return discContent
             case .midBrush(let i):
                 return midButtons.indices.contains(i) ? midButtons[i] : nil
             case .pin:
@@ -2085,7 +2182,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         // Dual-ring mode
         let earLocal = convert(point, to: earBtn)
         if earBtn.bounds.contains(earLocal) { return earBtn }
-        func dist(_ view: UIView) -> CGFloat { hypot(point.x - view.center.x, point.y - view.center.y) }
+        func dist(_ view: UIView) -> CGFloat { hypot(basePoint.x - view.center.x, basePoint.y - view.center.y) }
         if let closestRim = [pinBtn, settingsBtn].min(by: { dist($0) < dist($1) }), dist(closestRim) <= 22 {
             return closestRim
         }
@@ -2094,20 +2191,27 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     func reloadPreferences(animated: Bool = true) {
         let prevOuter = showOuterTools
+        let prevScale = preferredScalePercent
         isPinned = SFQuickToolsPreferences.isPinned()
         showLabels = SFQuickToolsPreferences.showLabels()
         showOuterTools = SFQuickToolsPreferences.showOuterTools()
         showSeparatorArc = SFQuickToolsPreferences.showSeparatorArc()
+        preferredScalePercent = SFQuickToolsPreferences.wheelScalePercent()
         settingsBtn.menu = makeSettingsMenu()
 
-        if prevOuter != showOuterTools {
+        if prevOuter != showOuterTools || prevScale != preferredScalePercent {
             cancelMidRingSlide()
-            let nextR = activeRadius
+            let nextBaseR = activeRadius
+            let nextEffR = nextBaseR * effectiveScale
             let applyResize = {
-                self.widthConstraint.constant = nextR
-                self.heightConstraint.constant = nextR * 2
-                self.wheelGlass.frame = CGRect(x: 0, y: 0, width: nextR * 2, height: nextR * 2)
-                SFDesignTokens.configureGlassShape(self.wheelGlass, shape: .rounded(nextR))
+                self.widthConstraint.constant = nextEffR
+                self.heightConstraint.constant = nextEffR * 2
+                self.discContent.bounds = CGRect(x: 0, y: 0, width: nextBaseR, height: nextBaseR * 2)
+                self.discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
+                self.discContent.center = CGPoint(x: nextEffR, y: nextEffR)
+                self.discContent.transform = CGAffineTransform(scaleX: self.effectiveScale, y: self.effectiveScale)
+                self.wheelGlass.frame = CGRect(x: 0, y: 0, width: nextEffR, height: nextEffR * 2)
+                self.wheelGlass.updateShape(.leftCorners(nextEffR))
                 self.superview?.layoutIfNeeded()
                 self.rebuildSlots()
                 self.updateBrushVisuals()
@@ -2267,7 +2371,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                 guard let tool = optTool else { continue }
                 let pt = SFQuickWheelGeometry.dualPoint(index: i, radius: r)
                 let btn = makeToolButton(tool: tool, center: pt)
-                discContainer.addSubview(btn)
+                discContent.addSubview(btn)
                 slotButtons.append(btn)
                 outerSlotCenters.append(pt)
                 outerSlotTools.append(tool)
@@ -2282,7 +2386,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             for (i, tool) in activeTools.enumerated() {
                 let pt = SFQuickWheelGeometry.singlePoint(radius: r, track: SFQuickWheelGeometry.singleOuterTrack, angleDeg: angles[i])
                 let btn = makeToolButton(tool: tool, center: pt)
-                discContainer.addSubview(btn)
+                discContent.addSubview(btn)
                 slotButtons.append(btn)
                 outerSlotCenters.append(pt)
                 outerSlotTools.append(tool)
@@ -2530,7 +2634,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handleMidRingLongPress(_ gr: UILongPressGestureRecognizer) {
         guard !showOuterTools, isExpanded else { return }
-        let pt = gr.location(in: discContainer)
+        let pt = gr.location(in: discContent)
         switch gr.state {
         case .began:
             let enabled = midButtonEnabledStates()
@@ -2740,7 +2844,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard !showOuterTools, isExpanded, touch.type == .direct else { return false }
-        let pt = touch.location(in: discContainer)
+        let pt = touch.location(in: discContent)
         let enabled = midButtonEnabledStates()
         return midCenters.indices.contains(where: { enabled[$0] && hypot(pt.x - midCenters[$0].x, pt.y - midCenters[$0].y) <= SFQuickWheelGeometry.midRingHitRadius })
     }

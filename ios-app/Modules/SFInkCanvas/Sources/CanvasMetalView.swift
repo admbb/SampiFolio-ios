@@ -80,7 +80,37 @@ public final class CanvasMetalView: UIView {
     public var onSelectionChanged: ((CGRect?) -> Void)?
     public var onTextTapRequested: ((CGPoint) -> Void)?
     public var activeTool: SFToolType = .pen
-    public var pencilOnlyMode: Bool = false
+    public var pencilOnlyMode: Bool = false {
+        didSet {
+            gestureRouter.singleFingerPanEnabled = pencilOnlyMode
+            if pencilOnlyMode {
+                // Cancel any active non-pencil stroke cleanly so no dangling stroke remains (V14 §20.1).
+                if let active = activePencilTouch, active.type != .pencil {
+                    cancelHoldSnap()
+                    let wasSnapped = holdSnapFired
+                    holdSnapFired = false
+                    if !wasSnapped {
+                        pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+                    }
+                    activePencilTouch = nil
+                    wakeDisplayLink()
+                }
+                if let hand = activeHandTouch, hand.type != .pencil {
+                    activeHandTouch = nil
+                }
+            } else {
+                gestureRouter.cancelSingleFingerPan()
+            }
+        }
+    }
+    /// Returns true if a page swipe in direction `-1` (prev) / `+1` (next) is allowed right now.
+    public var canSwipePage: ((Int) -> Bool)?
+    /// Fired when a qualifying A4 page-edge horizontal swipe ends.
+    public var onPageSwipeRequested: ((Int) -> Void)?
+    private var preSwipeOffset: CGPoint = .zero
+    private var leftPageEdgeVisibleAtSwipeStart = false
+    private var rightPageEdgeVisibleAtSwipeStart = false
+    private let pageSwipeHaptic = UIImpactFeedbackGenerator(style: .light)
     /// When true, `CADisplayLink` ticks skip rendering so async offscreen PDF export has exclusive access to `engine`.
     public var isSuspendedForExport: Bool = false
 
@@ -317,6 +347,39 @@ public final class CanvasMetalView: UIView {
         }
         pencilBridge.attach(to: self)
 
+        gestureRouter.singleFingerPanEnabled = pencilOnlyMode
+        gestureRouter.onSinglePanBegan = { [weak self] _ in
+            guard let self else { return }
+            self.physics.stopInertia()
+            self.preSwipeOffset = self.physics.offset
+            let pageLeft = self.physics.worldToScreen(CGPoint(x: 0, y: 0)).x
+            let pageRight = self.physics.worldToScreen(CGPoint(x: 1190, y: 0)).x
+            let tol = A4SwipeDecision.edgeTolerance
+            self.leftPageEdgeVisibleAtSwipeStart = pageLeft >= self.bounds.minX - tol && pageLeft <= self.bounds.maxX + tol
+            self.rightPageEdgeVisibleAtSwipeStart = pageRight >= self.bounds.minX - tol && pageRight <= self.bounds.maxX + tol
+        }
+        gestureRouter.onSinglePanEnded = { [weak self] translation, velocity, duration in
+            guard let self else { return false }
+            let dir = A4SwipeDecision.evaluate(
+                translation: translation,
+                velocity: velocity,
+                duration: duration,
+                viewportWidth: self.bounds.width,
+                leftPageEdgeVisibleAtStart: self.leftPageEdgeVisibleAtSwipeStart,
+                rightPageEdgeVisibleAtStart: self.rightPageEdgeVisibleAtSwipeStart,
+                canGoPrev: self.canSwipePage?(-1) ?? false,
+                canGoNext: self.canSwipePage?(1) ?? false
+            )
+            guard dir != 0 else { return false }
+            self.physics.stopInertia()
+            self.physics.offset = self.preSwipeOffset
+            self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+            self.onCameraChanged?()
+            self.wakeDisplayLink()
+            self.pageSwipeHaptic.impactOccurred()
+            self.onPageSwipeRequested?(dir)
+            return true
+        }
         gestureRouter.onPan = { [weak self] delta in
             guard let self = self else { return }
             self.physics.pan(delta: delta)
@@ -416,6 +479,9 @@ public final class CanvasMetalView: UIView {
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let incomingPencil = touches.first(where: { $0.type == .pencil })
+        if incomingPencil != nil {
+            gestureRouter.cancelSingleFingerPan()
+        }
         if let hand = activeHandTouch {
             if incomingPencil != nil, hand.type != .pencil {
                 activeHandTouch = nil
