@@ -12,6 +12,9 @@
 *.modulemap text eol=lf
 *.ps1 text eol=crlf
 *.ttf binary
+*.woff binary
+*.woff2 binary
+*.gif binary
 *.png binary
 *.jpg binary
 *.pdf binary
