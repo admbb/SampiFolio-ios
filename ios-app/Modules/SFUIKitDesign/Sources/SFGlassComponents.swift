@@ -29,6 +29,12 @@ public final class SFGlassMaterialView: UIVisualEffectView {
             name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(refreshMaterial),
+            name: SFDesignTokens.glassRefractionDidChangeNotification,
+            object: nil
+        )
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (view: SFGlassMaterialView, _) in
                 view.refreshMaterial()

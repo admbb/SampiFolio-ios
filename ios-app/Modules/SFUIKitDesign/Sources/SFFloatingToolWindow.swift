@@ -583,7 +583,7 @@ public final class SFFloatingToolWindow: UIView {
     private func configureHeaderBtn(_ b: UIButton, symbol: String, label: String, action: @escaping () -> Void) {
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         b.tintColor = .secondaryLabel
-        b.accessibilityLabel = label
+        SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
         b.widthAnchor.constraint(equalToConstant: 44).isActive = true
         b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)

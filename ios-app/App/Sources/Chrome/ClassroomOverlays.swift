@@ -98,7 +98,7 @@ final class CanvasOverlayLayerView: UIView {
             action: (() -> Void)? = nil
         ) -> UIButton {
             let b = UIButton(type: .system)
-            b.accessibilityLabel = label
+            SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
             var cfg = UIButton.Configuration.plain()
             cfg.image = UIImage(systemName: symbol, withConfiguration: iconCfg)
             cfg.baseForegroundColor = tint
@@ -112,9 +112,6 @@ final class CanvasOverlayLayerView: UIView {
             }
             b.widthAnchor.constraint(equalToConstant: 36).isActive = true
             b.heightAnchor.constraint(equalToConstant: 36).isActive = true
-            if #available(iOS 17.0, *) {
-                b.addInteraction(UIToolTipInteraction(defaultToolTip: label))
-            }
             if let action {
                 b.addAction(UIAction { _ in action() }, for: .touchUpInside)
             }
@@ -572,6 +569,7 @@ final class ClassroomTimerPillView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
         glass.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glass)
 

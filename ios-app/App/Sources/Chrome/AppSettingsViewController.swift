@@ -356,6 +356,12 @@ final class AppSettingsViewController: UIViewController {
         right.setCustomSpacing(20, after: right.arrangedSubviews.last!)
         right.addArrangedSubview(section("书写与显示", icon: "slider.horizontal.3"))
         right.addArrangedSubview(card([
+            toggle("关闭玻璃折射", icon: "rectangle.fill",
+                   subtitle: "关闭液态玻璃边缘折射，改用简洁磨砂材质",
+                   value: SFDesignTokens.isGlassRefractionDisabled,
+                   hint: "关闭原生液态玻璃折射，改用简洁磨砂材质") { on in
+                SFDesignTokens.isGlassRefractionDisabled = on
+            },
             toggle("纸张随系统深色模式", icon: "doc.richtext",
                    subtitle: "深色模式下浅色纸张自动适配为深炭灰底与柔和格线，不改变原笔记本主题",
                    value: SFPaperAppearance.followSystemDark(),

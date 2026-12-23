@@ -108,7 +108,7 @@ impl OneEuroFilter2D {
 
 impl Default for OneEuroFilter2D {
     fn default() -> Self {
-        // Tuned for Apple Pencil 2 on 120Hz ProMotion: minimal lag, crisp corners.
-        Self::new(4.5, 0.08, 1.0)
+        // Tuned for Apple Pencil 240Hz coalesced sampling: lower phase lag, crisp corners.
+        Self::new(12.0, 0.15, 1.5)
     }
 }

@@ -16,6 +16,22 @@ public enum SFDesignTokens {
             : UIColor(white: 1.0, alpha: 0.22)
     }
 
+    public static let disableGlassRefractionKey = "sf.ui.disableGlassRefraction"
+    public static let glassRefractionDidChangeNotification = Notification.Name("sf.ui.glassRefractionDidChange")
+
+    /// Global user preference disabling native iOS 26+ edge refraction in favor of calm frosted material.
+    public static var isGlassRefractionDisabled: Bool {
+        get { UserDefaults.standard.bool(forKey: disableGlassRefractionKey) }
+        set {
+            guard UserDefaults.standard.bool(forKey: disableGlassRefractionKey) != newValue else { return }
+            UserDefaults.standard.set(newValue, forKey: disableGlassRefractionKey)
+            let post = {
+                NotificationCenter.default.post(name: glassRefractionDidChangeNotification, object: nil)
+            }
+            if Thread.isMainThread { post() } else { DispatchQueue.main.async(execute: post) }
+        }
+    }
+
     /// Native glass on recent SDKs and systems, with a material fallback for older builds.
     public static func floatingControlEffect(
         interactive: Bool = false,
@@ -23,7 +39,7 @@ public enum SFDesignTokens {
         traitCollection: UITraitCollection? = nil
     ) -> UIVisualEffect {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), usesNativeGlass {
             let glass: UIGlassEffect
             switch style {
             case .regular:
@@ -43,7 +59,7 @@ public enum SFDesignTokens {
 
     public static var usesNativeGlass: Bool {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) { return true }
+        if #available(iOS 26.0, *) { return !isGlassRefractionDisabled }
         #endif
         return false
     }
@@ -82,7 +98,7 @@ public enum SFDesignTokens {
     public static func configureGlassShape(_ view: UIVisualEffectView, shape: GlassShape) {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            if !UIAccessibility.isReduceTransparencyEnabled {
+            if usesNativeGlass && !UIAccessibility.isReduceTransparencyEnabled {
                 switch shape {
                 case .capsule:
                     view.cornerConfiguration = .capsule()
@@ -153,6 +169,20 @@ public enum SFDesignTokens {
             }
         }
     }
+    /// Idempotently enables pointer magnetism, VoiceOver label, and hover tooltip on icon-only buttons.
+    public static func applyIconInteraction(to button: UIButton, tooltip: String) {
+        if #available(iOS 13.4, *) {
+            button.isPointerInteractionEnabled = true
+        }
+        button.accessibilityLabel = tooltip
+        if #available(iOS 17.0, *) {
+            for interaction in button.interactions where interaction is UIToolTipInteraction {
+                button.removeInteraction(interaction)
+            }
+            button.addInteraction(UIToolTipInteraction(defaultToolTip: tooltip))
+        }
+    }
+
     /// Shared symbol weight and scale for action controls, using the user's text size.
     public static var actionSymbolConfiguration: UIImage.SymbolConfiguration {
         UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)

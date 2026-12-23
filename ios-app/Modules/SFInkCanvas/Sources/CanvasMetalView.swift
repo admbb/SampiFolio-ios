@@ -128,9 +128,9 @@ public final class CanvasMetalView: UIView {
         metalLayer.device = context.device
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = false
-        metalLayer.maximumDrawableCount = 3
+        metalLayer.maximumDrawableCount = 2
         metalLayer.presentsWithTransaction = false
-        metalLayer.allowsNextDrawableTimeout = false
+        metalLayer.allowsNextDrawableTimeout = true
         metalLayer.isOpaque = true
 
         equalsGuide.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -230,10 +230,16 @@ public final class CanvasMetalView: UIView {
         wakeDisplayLink()
     }
 
+    private func adaptiveFrameRateRange() -> CAFrameRateRange {
+        let maxFps = Float(window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond)
+        let safeMax = max(60, maxFps)
+        return CAFrameRateRange(minimum: min(80, safeMax), maximum: safeMax, preferred: safeMax)
+    }
+
     public func wakeDisplayLink() {
         needsRedraw = true
         idleSinceTime = 0
-        displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        displayLink?.preferredFrameRateRange = adaptiveFrameRateRange()
         displayLink?.isPaused = false
     }
 
@@ -499,7 +505,7 @@ public final class CanvasMetalView: UIView {
         displayLink?.invalidate()
         let proxy = DisplayLinkProxy(target: self)
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = adaptiveFrameRateRange()
         link.add(to: .main, forMode: .common)
         self.displayLink = link
     }
@@ -513,10 +519,10 @@ public final class CanvasMetalView: UIView {
         let inertiaActive = physics.step(dt: dt)
         if inertiaActive { onCameraChanged?() }
         guard needsRedraw || inertiaActive || activePencilTouch != nil else {
-            // Keep 60..120Hz between rapid strokes, then pause cleanly after 1.8s idle (zero ramp-up stutter).
+            // Keep display link warm across brief thinking pauses, then idle cleanly after 4.5s.
             if idleSinceTime == 0 {
                 idleSinceTime = now
-            } else if now - idleSinceTime >= 1.8 {
+            } else if now - idleSinceTime >= 4.5 {
                 link.isPaused = true
                 idleSinceTime = 0
             }

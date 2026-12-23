@@ -68,8 +68,8 @@ public final class FrameCompositor {
         onAsyncTileReady: @escaping () -> Void,
         snapshot: ((MTLBuffer, Int, Int, Int) -> Void)? = nil
     ) -> Bool {
-        // M7 fix: honor semaphore timeout instead of encoding past the triple-buffer limit.
-        guard frameSemaphore.wait(timeout: .now() + .milliseconds(16)) == .success else {
+        // Low-latency double-buffer guard: drop frame instead of stalling past 12ms.
+        guard frameSemaphore.wait(timeout: .now() + .milliseconds(12)) == .success else {
             return true
         }
         let slotIdx = frameIndex % UnifiedBufferPool.inFlightFrames

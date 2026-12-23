@@ -113,6 +113,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private lazy var quickBar = QuickToolsBarView(workspaceId: floatingWindows.workspaceId)
     private let quickCollapsedTab = SFQuickToolsCollapsedTabView()
     private var quickToolsManuallyCollapsed = false
+    private var pendingWritingAutoCollapse = false
     private var activeBrushSlotID: String?
     private var lastWritingBrushTool: SFToolType = .pen
     private var lastWritingBrushNib: SFPenNibStyle = .fountain
@@ -389,12 +390,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onStrokeBegan = { [weak self] touchType, tool in
             guard touchType == .pencil, [.pen, .pencil, .highlighter].contains(tool) else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.topLeftPill.handleCanvasWritingStarted()
-            }
+            self?.pendingWritingAutoCollapse = true
         }
         canvas.onStrokeCommitted = { [weak self] in
-            self?.syncUndoRedoState()
+            guard let self else { return }
+            self.syncUndoRedoState()
+            if self.pendingWritingAutoCollapse {
+                self.pendingWritingAutoCollapse = false
+                self.topLeftPill.handleCanvasWritingStarted()
+                self.quickWheel.collapseIfUnpinned(animated: true)
+                if !self.brushWheel.isPinned {
+                    self.brushWheel.setExpanded(false, animated: true)
+                }
+            }
         }
         let blankTap = UITapGestureRecognizer(target: self, action: #selector(handleWorkspaceBlankTap(_:)))
         blankTap.numberOfTapsRequired = 1
@@ -1307,6 +1315,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         case .wheel:
             quickBar.isHidden = true
             quickBar.accessibilityElementsHidden = true
+            if quickWheel.isCollapsingAnimation {
+                quickWheel.isHidden = false
+                quickWheel.accessibilityElementsHidden = true
+                return
+            }
             let expanded = !quickToolsManuallyCollapsed && quickWheel.isExpanded
             quickWheel.isHidden = !expanded
             quickWheel.accessibilityElementsHidden = !expanded
@@ -2189,11 +2202,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         presentSheet(wv)
     }
 
+    override var prefersHomeIndicatorAutoHidden: Bool { focusMode }
+
     private func toggleFocusMode() {
         dock.dismissOptionsBubble()
         sidePanel.hide()
         topLeftPill.cancelTimersForLifecycle()
         focusMode.toggle()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
         topLeftPill.isHidden = focusMode
         topRightPill.isHidden = focusMode
         pagePill.isHidden = focusMode
@@ -2252,6 +2268,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         if !topLeftPill.isCollapsedToCircle {
             topLeftPill.handleBlankCanvasTapped()
+        }
+        quickWheel.collapseIfUnpinned(animated: true)
+        if !brushWheel.isPinned {
+            brushWheel.setExpanded(false, animated: true)
         }
     }
 
@@ -3313,6 +3333,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let nextClick = UIKeyCommand(input: UIKeyCommand.inputPageDown, modifierFlags: [], action: #selector(handleNextPageCommand))
         let focus = UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(handleToggleFocusCommand))
         focus.discoverabilityTitle = "专注全屏书写"
+        let zoomReset = UIKeyCommand(input: "0", modifierFlags: .command, action: #selector(handleZoomResetCommand))
+        zoomReset.discoverabilityTitle = "重置缩放为 100%"
+        let zoomInEq = UIKeyCommand(input: "=", modifierFlags: .command, action: #selector(handleZoomInCommand))
+        zoomInEq.discoverabilityTitle = "放大画布"
+        let zoomInPlus = UIKeyCommand(input: "+", modifierFlags: .command, action: #selector(handleZoomInCommand))
+        zoomInPlus.discoverabilityTitle = "放大画布"
+        let zoomOut = UIKeyCommand(input: "-", modifierFlags: .command, action: #selector(handleZoomOutCommand))
+        zoomOut.discoverabilityTitle = "缩小画布"
         let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeOverlayCommand))
         let tools: [(String, String)] = [
             ("1", "钢笔"),
@@ -3321,7 +3349,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             ("4", "橡皮擦"),
             ("5", "套索选择")
         ]
-        var cmds: [UIKeyCommand] = [undo, redo, prevArrow, nextArrow, prevClick, nextClick, focus, escape]
+        var cmds: [UIKeyCommand] = [undo, redo, prevArrow, nextArrow, prevClick, nextClick, focus, zoomReset, zoomInEq, zoomInPlus, zoomOut, escape]
         for (key, title) in tools {
             let cmd = UIKeyCommand(input: key, modifierFlags: [], action: #selector(handleBrushShortcut(_:)))
             cmd.discoverabilityTitle = "切换到\(title)"
@@ -3381,6 +3409,25 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     @objc private func handleToggleFocusCommand() {
         guard !isEditingTextInput() else { return }
         toggleFocusMode()
+    }
+
+    @objc private func handleZoomResetCommand() {
+        guard !isEditingTextInput(), let canvas = canvasView else { return }
+        _ = canvas.resetToActualSize()
+    }
+
+    @objc private func handleZoomInCommand() {
+        guard !isEditingTextInput(), let canvas = canvasView else { return }
+        let anchor = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        canvas.physics.zoom(factor: 1.2, anchorScreen: anchor)
+        canvas.wakeDisplayLink()
+    }
+
+    @objc private func handleZoomOutCommand() {
+        guard !isEditingTextInput(), let canvas = canvasView else { return }
+        let anchor = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        canvas.physics.zoom(factor: 1.0 / 1.2, anchorScreen: anchor)
+        canvas.wakeDisplayLink()
     }
 
     @objc private func handleBrushShortcut(_ sender: UIKeyCommand) {

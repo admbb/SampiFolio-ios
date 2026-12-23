@@ -165,7 +165,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         )
         insertBtn.tintColor = SFDesignTokens.brandAccent
         insertBtn.backgroundColor = .clear
-        insertBtn.accessibilityLabel = "插入到画布"
+        SFDesignTokens.applyIconInteraction(to: insertBtn, tooltip: "插入到画布")
         insertBtn.accessibilityIdentifier = "dock.insertButton"
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -527,7 +527,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         moreBtn.setImage(UIImage(systemName: "ellipsis"), for: .normal)
         moreBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         moreBtn.tintColor = .label
-        moreBtn.accessibilityLabel = "更多书写工具"
+        SFDesignTokens.applyIconInteraction(to: moreBtn, tooltip: "更多书写工具")
         moreBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         moreBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         moreBtn.showsMenuAsPrimaryAction = true
@@ -535,7 +535,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
 
         windowsBtn.setImage(UIImage(systemName: "rectangle.stack", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
         windowsBtn.tintColor = SFDesignTokens.brandAccent
-        windowsBtn.accessibilityLabel = "浮窗管理"
+        SFDesignTokens.applyIconInteraction(to: windowsBtn, tooltip: "浮窗管理")
         windowsBtn.showsMenuAsPrimaryAction = true
         windowsBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         windowsBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -652,7 +652,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             UIImage(systemName: symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
             for: .normal
         )
-        pageNavBtn.accessibilityLabel = a11y
+        SFDesignTokens.applyIconInteraction(to: pageNavBtn, tooltip: a11y)
     }
 
     private func updateDividerOrientation(vertical: Bool) {
@@ -991,8 +991,9 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         b.setImage(UIImage(systemName: symbol), for: .normal)
         b.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         b.tintColor = tint.withAlphaComponent(0.86)
-        b.accessibilityLabel = label
+        SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
         b.layer.cornerRadius = 17
+        b.layer.cornerCurve = .continuous
         let selection = UIView()
         selection.tag = 2027
         selection.layer.cornerRadius = 19

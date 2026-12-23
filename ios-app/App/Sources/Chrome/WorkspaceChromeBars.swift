@@ -365,6 +365,7 @@ final class WorkspaceTopLeftPill: UIView {
         pill.contentStack.spacing = collapsed ? 0 : 4
         bookshelfWidthConstraint.constant = collapsed ? 42 : 40
         bookshelfBtn.accessibilityLabel = collapsed ? "展开笔记控制" : "返回书架"
+        SFDesignTokens.applyIconInteraction(to: bookshelfBtn, tooltip: collapsed ? "展开笔记控制" : "返回书架")
 
         titleBtn.isHidden = hideTitle
         titleBtn.accessibilityElementsHidden = hideTitle
@@ -461,7 +462,7 @@ final class WorkspaceTopRightPill: UIView {
         button.setImage(UIImage(systemName: symbol), for: .normal)
         button.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         button.tintColor = .label
-        button.accessibilityLabel = label
+        SFDesignTokens.applyIconInteraction(to: button, tooltip: label)
         // Hidden arranged buttons must be able to collapse in narrow windows.
         let width = button.widthAnchor.constraint(equalToConstant: 44)
         width.priority = UILayoutPriority(999)
@@ -993,6 +994,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private var maxAvailableScale: CGFloat = 1.30
     private var lastRenderedScale: CGFloat = 0
     private var lastRenderedDisplayScale: CGFloat = 0
+    private(set) var isCollapsingAnimation = false
     private(set) var preferredScalePercent: Int = SFBrushControlPreferences.wheelScalePercent()
     var effectiveScale: CGFloat {
         min(CGFloat(preferredScalePercent) / 100.0, max(0.5, maxAvailableScale))
@@ -1324,16 +1326,44 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         }
     }
 
-    func setExpanded(_ expanded: Bool) {
+    func setExpanded(_ expanded: Bool, animated: Bool = true) {
         guard isExpanded != expanded else { return }
         isExpanded = expanded
-        let reduce = UIAccessibility.isReduceMotionEnabled
-        if reduce {
+        let useAnim = animated && !UIAccessibility.isReduceMotionEnabled && window != nil
+        let r = effectiveRadius
+        let collapsedTransform = CGAffineTransform(translationX: -r * 0.10, y: r * 0.10).scaledBy(x: 0.88, y: 0.88)
+        if !useAnim {
+            discContainer.layer.removeAllAnimations()
+            discContainer.transform = .identity
+            discContainer.alpha = expanded ? 1 : 0
             discContainer.isHidden = !expanded
+            toggleBtn.alpha = expanded ? 0 : 1
             toggleBtn.isHidden = expanded
+        } else if expanded {
+            discContainer.isHidden = false
+            discContainer.alpha = 0
+            discContainer.transform = collapsedTransform
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.discContainer.transform = .identity
+                self.discContainer.alpha = 1
+                self.toggleBtn.alpha = 0
+            } completion: { _ in
+                if self.isExpanded { self.toggleBtn.isHidden = true }
+            }
         } else {
-            discContainer.isHidden = !expanded
-            toggleBtn.isHidden = expanded
+            toggleBtn.isHidden = false
+            toggleBtn.alpha = 0
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.discContainer.transform = collapsedTransform
+                self.discContainer.alpha = 0
+                self.toggleBtn.alpha = 1
+            } completion: { _ in
+                if !self.isExpanded {
+                    self.discContainer.isHidden = true
+                    self.discContainer.transform = .identity
+                    self.discContainer.alpha = 1
+                }
+            }
         }
         onExpansionChanged?(expanded)
     }
@@ -2042,6 +2072,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     private var earCapsuleHeightConstraint: NSLayoutConstraint!
     private var lastRenderedScale: CGFloat = 0
     private var lastRenderedDisplayScale: CGFloat = 0
+    private(set) var isCollapsingAnimation = false
 
     private var slotButtons: [UIButton] = []
     private var outerSlotCenters: [CGPoint] = []
@@ -2113,7 +2144,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             SFQuickToolsPreferences.setPinned(self.isPinned)
             self.refreshPin()
             if !self.isPinned && self.isExpanded {
-                self.setExpanded(false)
+                self.setExpanded(false, animated: true) { [weak self] in
+                    self?.onCollapseRequested?()
+                }
             }
         }, for: .touchUpInside)
         discContent.addSubview(pinBtn)
@@ -2145,9 +2178,19 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             guard let self else { return }
             // Manual collapse MUST NOT clear `isPinned` (V9 §1.3 & §4)!
             self.cancelMidRingSlide()
-            self.setExpanded(false)
-            self.onCollapseRequested?()
+            self.setExpanded(false, animated: true) { [weak self] in
+                self?.onCollapseRequested?()
+            }
         }, for: .touchUpInside)
+
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRightCollapse(_:)))
+        swipeRight.direction = .right
+        swipeRight.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        swipeRight.delegate = self
+        addGestureRecognizer(swipeRight)
 
         // Build 3 fixed single-ring mid-ring brush buttons (hidden in dual mode)
         for i in 0..<3 {
@@ -2411,13 +2454,84 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         superview?.setNeedsLayout()
     }
 
-    func setExpanded(_ expanded: Bool) {
+    func setExpanded(_ expanded: Bool, animated: Bool = true, completion: (() -> Void)? = nil) {
         if !expanded { cancelMidRingSlide() }
         isExpanded = expanded
-        discContainer.isHidden = !expanded
-        earBtn.isHidden = !expanded
         earBtn.accessibilityLabel = expanded ? "收起快捷转盘" : "展开快捷转盘"
-        superview?.setNeedsLayout()
+        let useAnim = animated && !UIAccessibility.isReduceMotionEnabled && window != nil
+        let slideTransform = CGAffineTransform(translationX: effectiveRadius * 0.9, y: 0).scaledBy(x: 0.9, y: 0.9)
+
+        if !useAnim {
+            isCollapsingAnimation = false
+            discContainer.layer.removeAllAnimations()
+            discContainer.transform = .identity
+            discContainer.alpha = expanded ? 1 : 0
+            discContainer.isHidden = !expanded
+            earBtn.isHidden = !expanded
+            superview?.setNeedsLayout()
+            completion?()
+            return
+        }
+
+        if expanded {
+            isCollapsingAnimation = false
+            isHidden = false
+            discContainer.isHidden = false
+            earBtn.isHidden = false
+            discContainer.alpha = 0
+            discContainer.transform = slideTransform
+            superview?.setNeedsLayout()
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                usingSpringWithDamping: 0.84,
+                initialSpringVelocity: 0.4,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.discContainer.transform = .identity
+                self.discContainer.alpha = 1
+            } completion: { _ in
+                completion?()
+            }
+        } else {
+            isCollapsingAnimation = true
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                usingSpringWithDamping: 0.84,
+                initialSpringVelocity: 0.4,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.discContainer.transform = slideTransform
+                self.discContainer.alpha = 0
+            } completion: { _ in
+                self.isCollapsingAnimation = false
+                if !self.isExpanded {
+                    self.discContainer.isHidden = true
+                    self.earBtn.isHidden = true
+                    self.discContainer.transform = .identity
+                    self.discContainer.alpha = 1
+                }
+                self.superview?.setNeedsLayout()
+                completion?()
+            }
+        }
+    }
+
+    func collapseIfUnpinned(animated: Bool = true) {
+        guard !isPinned, isExpanded, !isCollapsingAnimation else { return }
+        cancelMidRingSlide()
+        setExpanded(false, animated: animated) { [weak self] in
+            self?.onCollapseRequested?()
+        }
+    }
+
+    @objc private func handleSwipeRightCollapse(_ gr: UISwipeGestureRecognizer) {
+        guard gr.state == .ended, isExpanded, activeTempKind == nil else { return }
+        cancelMidRingSlide()
+        setExpanded(false, animated: true) { [weak self] in
+            self?.onCollapseRequested?()
+        }
     }
 
     func setPinned(_ pinned: Bool) {
@@ -2808,9 +2922,11 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         switch index {
         case 0:
             onBrushIntent?(.toggleWritingAndEraser)
+            collapseIfUnpinned(animated: true)
         case 1:
             if currentBrush.tool == .eraser {
                 onBrushIntent?(.toggleEraserMode)
+                collapseIfUnpinned(animated: true)
             } else {
                 // Writing mode: wait briefly for double-tap failure before cycling color (V9 §12.2 & §13.1).
                 if midTapWaitingDouble {
@@ -2825,6 +2941,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                         self.midTapWaitingDouble = false
                         self.pendingMidTapWork = nil
                         self.onBrushIntent?(.cycleColor)
+                        self.collapseIfUnpinned(animated: true)
                     }
                     pendingMidTapWork = work
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: work)
@@ -2832,6 +2949,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             }
         case 2:
             onBrushIntent?(.cycleWidthStep)
+            collapseIfUnpinned(animated: true)
         default:
             break
         }
@@ -2863,6 +2981,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             cancelMidRingSlide()
             if let chosenIntent {
                 onBrushIntent?(chosenIntent)
+                collapseIfUnpinned(animated: true)
             }
         default:
             cancelMidRingSlide()
@@ -3052,6 +3171,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer is UISwipeGestureRecognizer {
+            return isExpanded && activeTempKind == nil && touch.type != .pencil
+        }
         guard !showOuterTools, isExpanded, touch.type == .direct else { return false }
         let pt = unscaledPoint(fromDiscPoint: touch.location(in: discContent))
         let enabled = midButtonEnabledStates()

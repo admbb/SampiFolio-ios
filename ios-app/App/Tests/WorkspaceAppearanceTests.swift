@@ -936,6 +936,53 @@ final class WorkspaceAppearanceTests: XCTestCase {
             XCTAssertTrue((btn.configuration?.title ?? "").isEmpty)
         }
 
+        // Module B: Global disable glass refraction toggle
+        let prevRefraction = SFDesignTokens.isGlassRefractionDisabled
+        defer { SFDesignTokens.isGlassRefractionDisabled = prevRefraction }
+        SFDesignTokens.isGlassRefractionDisabled = false
+        let matView = SFGlassMaterialView(shape: .rounded(16))
+        let panelView = SFGlassPanelView()
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            XCTAssertTrue(matView.effect is UIGlassEffect)
+            XCTAssertTrue(panelView.effect is UIGlassEffect)
+            SFDesignTokens.isGlassRefractionDisabled = true
+            XCTAssertTrue(matView.effect is UIBlurEffect)
+            XCTAssertTrue(panelView.effect is UIBlurEffect)
+            XCTAssertGreaterThan(panelView.layer.borderWidth, 0)
+            SFDesignTokens.isGlassRefractionDisabled = false
+            XCTAssertTrue(matView.effect is UIGlassEffect)
+            XCTAssertTrue(panelView.effect is UIGlassEffect)
+            XCTAssertEqual(panelView.layer.borderWidth, 0)
+        }
+        #endif
+
+        // Module C: Right wheel unpinned auto-collapse vs pinned stay-open
+        let testWheel = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
+        var collapseCount = 0
+        testWheel.onCollapseRequested = { collapseCount += 1 }
+        testWheel.setPinned(false)
+        testWheel.setExpanded(true, animated: false)
+        testWheel.collapseIfUnpinned(animated: false)
+        XCTAssertFalse(testWheel.isExpanded)
+        XCTAssertEqual(collapseCount, 1)
+        testWheel.setPinned(true)
+        testWheel.setExpanded(true, animated: false)
+        testWheel.collapseIfUnpinned(animated: false)
+        XCTAssertTrue(testWheel.isExpanded)
+        XCTAssertEqual(collapseCount, 1)
+        testWheel.setPinned(false)
+
+        // Module D: applyIconInteraction idempotency (no duplicate UIToolTipInteraction)
+        let tipBtn = UIButton(type: .system)
+        SFDesignTokens.applyIconInteraction(to: tipBtn, tooltip: "放大")
+        SFDesignTokens.applyIconInteraction(to: tipBtn, tooltip: "放大")
+        XCTAssertEqual(tipBtn.accessibilityLabel, "放大")
+        if #available(iOS 17.0, *) {
+            let tipCount = tipBtn.interactions.filter { $0 is UIToolTipInteraction }.count
+            XCTAssertEqual(tipCount, 1)
+        }
+
         // 2. MoreHubViewController minimal grid, conditional tape bar, export & projection menus
         let moreNoTape = MoreHubViewController()
         moreNoTape.tapeCount = 0

@@ -9,11 +9,20 @@ public final class SFGlassPanelView: UIVisualEffectView {
         accessibilityIdentifier = "glass.panel"
         NotificationCenter.default.addObserver(self, selector: #selector(refreshMaterial),
             name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshMaterial),
+            name: SFDesignTokens.glassRefractionDidChangeNotification, object: nil)
         refreshMaterial()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            refreshMaterial()
+        }
+    }
 
     @objc private func refreshMaterial() {
         let opaque = UIAccessibility.isReduceTransparencyEnabled
@@ -25,6 +34,9 @@ public final class SFGlassPanelView: UIVisualEffectView {
             clipsToBounds = true
             layer.cornerRadius = 24
         }
+        let needsBorder = !SFDesignTokens.usesNativeGlass || opaque
+        layer.borderWidth = needsBorder ? (1 / max(1, traitCollection.displayScale)) : 0
+        layer.borderColor = needsBorder ? SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor : nil
     }
 }
 

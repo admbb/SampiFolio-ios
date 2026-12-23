@@ -135,6 +135,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         paperBtn.backgroundColor = SFDesignTokens.surfaceSecondary
         paperBtn.layer.cornerRadius = 10
         paperBtn.layer.cornerCurve = .continuous
+        paperBtn.layer.cornerCurve = .continuous
         paperBtn.addAction(UIAction { [weak self] _ in self?.toggleTemplatePicker() }, for: .touchUpInside)
 
         paperBtnPreview.isUserInteractionEnabled = false
@@ -461,6 +462,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
             eraserBtn.backgroundColor = .clear
         }
         eraserBtn.layer.cornerRadius = 10
+        eraserBtn.layer.cornerCurve = .continuous
         refreshThicknessMenu()
     }
 
@@ -655,6 +657,7 @@ private final class ScratchpadTemplateCell: UICollectionViewCell {
 
         badge.backgroundColor = SFDesignTokens.brandAccent
         badge.layer.cornerRadius = 5
+        badge.layer.cornerCurve = .continuous
         badge.translatesAutoresizingMaskIntoConstraints = false
         badge.isHidden = true
 

@@ -46,6 +46,8 @@ final class FloatingWindowCoordinator {
     private var overflowGroups: [SFDockSide: SFFloatingTabGroupView] = [:]
     private var draggingTabID: SFFloatingWindowID?
     private var draggingTabCenterY: CGFloat?
+    private var keyboardOffsets: [SFFloatingWindowID: (originalY: CGFloat, shiftedY: CGFloat)] = [:]
+    nonisolated(unsafe) private var keyboardObservers: [NSObjectProtocol] = []
     private let layoutPrefix = "sf.floating.v2."
 
     var usableBoundsProvider: (() -> CGRect)?
@@ -55,6 +57,95 @@ final class FloatingWindowCoordinator {
         self.workspaceId = workspaceId
         self.host = host
         self.containerView = containerView
+        installKeyboardObservers()
+    }
+
+    deinit {
+        for obs in keyboardObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    private func installKeyboardObservers() {
+        let change = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor [weak self] in
+                self?.handleKeyboardFrameChange(note, hiding: false)
+            }
+        }
+        let hide = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor [weak self] in
+                self?.handleKeyboardFrameChange(note, hiding: true)
+            }
+        }
+        keyboardObservers = [change, hide]
+    }
+
+    private func handleKeyboardFrameChange(_ note: Notification, hiding: Bool) {
+        guard let containerView, let userInfo = note.userInfo else { return }
+        let duration = (userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) ?? 0.25
+        let curveRaw = (userInfo[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+        let options = UIView.AnimationOptions(rawValue: curveRaw << 16).union(.beginFromCurrentState)
+        if hiding {
+            restoreKeyboardAvoidedWindows(duration: duration, options: options)
+            return
+        }
+        guard let endRectScreen = (userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+              let window = containerView.window else { return }
+        let kbRect = containerView.convert(endRectScreen, from: window.screen.coordinateSpace)
+        let overlap = kbRect.intersection(containerView.bounds)
+        guard !overlap.isNull && overlap.height > 20 else {
+            restoreKeyboardAvoidedWindows(duration: duration, options: options)
+            return
+        }
+        let safeTop = containerView.safeAreaInsets.top + 8
+        for (id, entry) in entries where entry.record.mode == .expanded {
+            guard Self.containsFirstResponder(in: entry.windowView) else { continue }
+            let winFrame = entry.windowView.frame
+            let targetMaxY = overlap.minY - 12
+            guard winFrame.maxY > targetMaxY else { continue }
+            let shift = winFrame.maxY - targetMaxY
+            let newY = max(safeTop, winFrame.origin.y - shift)
+            if abs(newY - winFrame.origin.y) < 0.5 { continue }
+            if keyboardOffsets[id] == nil {
+                keyboardOffsets[id] = (originalY: winFrame.origin.y, shiftedY: newY)
+            } else if var saved = keyboardOffsets[id] {
+                if abs(winFrame.origin.y - saved.shiftedY) > 2 {
+                    // User dragged manually during avoidance; adopt their current baseline.
+                    saved.originalY = winFrame.origin.y
+                }
+                saved.shiftedY = newY
+                keyboardOffsets[id] = saved
+            }
+            UIView.animate(withDuration: duration, delay: 0, options: options) {
+                entry.windowView.frame.origin.y = newY
+            }
+        }
+    }
+
+    private func restoreKeyboardAvoidedWindows(duration: TimeInterval, options: UIView.AnimationOptions) {
+        let pending = keyboardOffsets
+        keyboardOffsets.removeAll()
+        for (id, saved) in pending {
+            guard let entry = entries[id], entry.record.mode == .expanded else { continue }
+            // Keep the user's new position if they dragged the window while shifted.
+            guard abs(entry.windowView.frame.origin.y - saved.shiftedY) <= 2 else { continue }
+            UIView.animate(withDuration: duration, delay: 0, options: options) {
+                entry.windowView.frame.origin.y = saved.originalY
+            }
+        }
+    }
+
+    private static func containsFirstResponder(in view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        return view.subviews.contains(where: containsFirstResponder(in:))
     }
 
     var activeCount: Int { entries.count }
@@ -209,6 +300,7 @@ final class FloatingWindowCoordinator {
             draggingTabID = nil
             draggingTabCenterY = nil
         }
+        keyboardOffsets.removeValue(forKey: id)
         order.removeAll { $0 == id }
         entry.bubbleView?.removeFromSuperview()
         entry.tabView?.removeFromSuperview()

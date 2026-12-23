@@ -7,7 +7,7 @@ import CSampiFolioCore
 /// - Quad-buffered Compute staging sets (`maxBatchTiles = 4`) so up to 4 dirty tiles
 ///   encode into a single async `MTLCommandBuffer` without CPU/GPU stalls.
 public final class UnifiedBufferPool {
-    public static let inFlightFrames = 3
+    public static let inFlightFrames = 2
     public static let maxBatchTiles = 4
     public static let maxLiveVertices = 16_384
     public static let maxComputeCubics = 32_768
