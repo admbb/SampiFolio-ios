@@ -2,252 +2,914 @@ import UIKit
 import SFModel
 import SFUIKitDesign
 
-/// Non-modal reference material & PDF preview panel aligned with Android `DeskOverlay`.
-/// Lets teachers preview PDF pages (live thumbnails), jump directly, and inspect/reuse page cards.
-final class ReferenceShelfViewController: UIViewController {
+/// Three-state Reference Shelf (`overview`, `allPages`, `allCards`) using a single
+/// `UICollectionViewCompositionalLayout`, real page thumbnails, engine page reordering,
+/// and card reuse/focus/delete actions (V15 §23).
+final class ReferenceShelfViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+    enum ViewState: Equatable {
+        case overview
+        case allPages
+        case allCards
+    }
+
+    private enum SectionKind: Int {
+        case imports = 0
+        case pages = 1
+        case cards = 2
+    }
+
+    private static let importReuseID = "ref.import"
+    private static let pageReuseID = "ref.page"
+    private static let cardReuseID = "ref.card"
+    private static let emptyReuseID = "ref.empty"
+    private static let headerReuseID = "ref.header"
+
     var isEmbedded = false
+    var notebookId: String = "default"
     var pageCount: Int = 1
     var currentPageIndex: Int = 0
+    var pageIDs: [String] = []
     var hasPDF: Bool = false
     var bookmarkedPages: Set<Int> = []
     var currentCards: [OverlayCard] = []
-    var thumbnailProvider: ((Int, @escaping (UIImage?) -> Void) -> Void)?
+    var thumbnailProvider: ((Int, CGSize, @escaping (UIImage?) -> Void) -> Void)?
 
     var onJumpToPage: ((Int) -> Void)?
+    var onAddPage: (() -> Void)?
+    var onDuplicatePage: ((Int) -> Void)?
+    var onDeletePage: ((Int) -> Void)?
+    var onMovePage: ((Int, Int) -> Bool)?
     var onDuplicateCard: ((Int) -> Void)?
+    var onFocusCard: ((Int) -> Void)?
+    var onDeleteCard: ((Int) -> Void)?
     var onImportPDF: (() -> Void)?
     var onImportImage: (() -> Void)?
     var onImportGgb: (() -> Void)?
 
+    private(set) var viewState: ViewState = .overview
+    private var collectionView: UICollectionView!
+    private var isDraggingPage = false
+    private var hasCenteredInitialPage = false
+    private var pendingCenterPage: Int?
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    var collectionViewForTesting: UICollectionView { collectionView }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "资料预览"
-        SFDesignTokens.styleForm(view)
+        preferredContentSize = CGSize(width: 360, height: 570)
+        view.backgroundColor = .clear
 
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
-        view.addSubview(scroll)
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.backgroundColor = .clear
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.dragInteractionEnabled = true
+        collectionView.dragDelegate = self
+        collectionView.dropDelegate = self
+        collectionView.register(RefImportCell.self, forCellWithReuseIdentifier: Self.importReuseID)
+        collectionView.register(RefPageCell.self, forCellWithReuseIdentifier: Self.pageReuseID)
+        collectionView.register(RefCardCell.self, forCellWithReuseIdentifier: Self.cardReuseID)
+        collectionView.register(RefEmptyCell.self, forCellWithReuseIdentifier: Self.emptyReuseID)
+        collectionView.register(RefSectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: Self.headerReuseID)
 
-        // Quick import row
-        let importRow = SFAdaptiveActionStack(arrangedSubviews: [
-            makeActionBtn("导入 PDF", symbol: "doc.richtext") { [weak self] in self?.runAction(self?.onImportPDF) },
-            makeActionBtn("导入图片", symbol: "photo") { [weak self] in self?.runAction(self?.onImportImage) },
-            makeActionBtn("导入 .ggb", symbol: "cube") { [weak self] in self?.runAction(self?.onImportGgb) }
-        ])
-        importRow.spacing = 8
-        importRow.distribution = .fillEqually
-        stack.addArrangedSubview(importRow)
+        if !isEmbedded {
+            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground, showsFallbackBorder: false)
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.isUserInteractionEnabled = false
+            view.addSubview(glass)
 
-        // PDF / Page quick thumbnail grid
-        stack.addArrangedSubview(makeHeader(hasPDF ? "讲义 PDF 页面（点击跳转）" : "笔记页面（共 \(pageCount) 页）"))
+            let titleLabel = UILabel()
+            titleLabel.text = "资料预览"
+            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.textColor = .label
+            titleLabel.accessibilityTraits = .header
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        var rowStack: UIStackView?
-        let indices = Array(0..<max(1, pageCount))
-        for (pos, idx) in indices.enumerated() {
-            if pos % 2 == 0 {
-                let row = UIStackView()
-                row.axis = .horizontal
-                row.spacing = 10
-                row.distribution = .fillEqually
-                stack.addArrangedSubview(row)
-                rowStack = row
-            }
-            rowStack?.addArrangedSubview(makePageCard(pageIndex: idx))
-        }
-        if indices.count % 2 == 1 {
-            rowStack?.addArrangedSubview(UIView())
-        }
+            let closeBtn = makeCloseButton()
+            closeBtn.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
 
-        // Current page cards quick list
-        stack.addArrangedSubview(makeHeader("当前页卡片（\(currentCards.count)）"))
-        if currentCards.isEmpty {
-            let empty = UILabel()
-            empty.text = "当前页暂无文本 / 公式 / 图片 / 函数图 / 胶带卡片。"
-            empty.font = .preferredFont(forTextStyle: .footnote)
-            empty.textColor = .secondaryLabel
-            empty.numberOfLines = 0
-            stack.addArrangedSubview(empty)
+            view.addSubview(titleLabel)
+            view.addSubview(closeBtn)
+            view.addSubview(collectionView)
+
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: view.topAnchor),
+                glass.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                glass.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                glass.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+                titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                titleLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                titleLabel.heightAnchor.constraint(equalToConstant: 52),
+
+                closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+                closeBtn.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                closeBtn.widthAnchor.constraint(equalToConstant: 44),
+                closeBtn.heightAnchor.constraint(equalToConstant: 44),
+
+                collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
+                collectionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
         } else {
-            for (index, card) in currentCards.enumerated() {
-                stack.addArrangedSubview(makeCardRow(index: index, card: card))
+            view.addSubview(collectionView)
+            NSLayoutConstraint.activate([
+                collectionView.topAnchor.constraint(equalTo: view.topAnchor),
+                collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !hasCenteredInitialPage {
+            hasCenteredInitialPage = true
+            scrollCurrentPageIntoView(animated: false)
+        }
+    }
+
+    func setViewState(_ next: ViewState, animated: Bool = true) {
+        guard viewState != next else { return }
+        viewState = next
+        let update = {
+            self.collectionView.setCollectionViewLayout(self.makeLayout(), animated: false)
+            self.collectionView.reloadData()
+            self.collectionView.layoutIfNeeded()
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled && view.window != nil {
+            UIView.transition(with: collectionView, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction], animations: update)
+        } else {
+            update()
+        }
+        if next == .overview {
+            scrollCurrentPageIntoView(animated: false)
+        }
+    }
+
+    func updateContent(
+        pageCount: Int,
+        currentPageIndex: Int,
+        pageIDs: [String]? = nil,
+        bookmarkedPages: Set<Int>,
+        cards: [OverlayCard],
+        centerCurrentPage: Bool = false
+    ) {
+        self.pageCount = max(1, pageCount)
+        self.currentPageIndex = max(0, min(self.pageCount - 1, currentPageIndex))
+        if let pageIDs { self.pageIDs = pageIDs }
+        self.bookmarkedPages = bookmarkedPages
+        self.currentCards = cards
+        if viewState == .allCards && cards.isEmpty {
+            viewState = .overview
+        }
+        if isViewLoaded {
+            collectionView.setCollectionViewLayout(makeLayout(), animated: false)
+            collectionView.reloadData()
+            if centerCurrentPage {
+                if isDraggingPage {
+                    pendingCenterPage = self.currentPageIndex
+                } else {
+                    scrollCurrentPageIntoView(animated: true)
+                }
             }
         }
-
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -14),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -28)
-        ])
     }
 
-    private func makeHeader(_ text: String) -> UILabel {
-        let l = UILabel()
-        l.text = text
-        l.font = .preferredFont(forTextStyle: .subheadline)
-        l.adjustsFontForContentSizeCategory = true
-        l.numberOfLines = 0
-        l.textColor = .secondaryLabel
-        return l
+    private func scrollCurrentPageIntoView(animated: Bool) {
+        guard viewState == .overview || viewState == .allPages else { return }
+        let section = activeSections().firstIndex(of: .pages) ?? return_zero()
+        guard section < collectionView.numberOfSections,
+              currentPageIndex < collectionView.numberOfItems(inSection: section) else { return }
+        let path = IndexPath(item: currentPageIndex, section: section)
+        let position: UICollectionView.ScrollPosition = viewState == .overview ? .centeredHorizontally : .centeredVertically
+        collectionView.scrollToItem(at: path, at: position, animated: animated)
     }
 
-    private func makeActionBtn(_ title: String, symbol: String, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
-        SFDesignTokens.styleContentSurface(b)
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
-        b.accessibilityLabel = title
+    private func return_zero() -> Int { 0 }
 
-        let badge = SFDesignTokens.makeIconBadge(symbol: symbol, tint: SFDesignTokens.accent, size: 30)
-        badge.isUserInteractionEnabled = false
-        let lbl = UILabel()
-        lbl.text = title
-        lbl.font = .preferredFont(forTextStyle: .footnote)
-        lbl.adjustsFontForContentSizeCategory = true
-        lbl.numberOfLines = 0
-        lbl.textAlignment = .center
-        lbl.textColor = .label
-        lbl.isUserInteractionEnabled = false
-        let v = UIStackView(arrangedSubviews: [badge, lbl])
-        v.axis = .vertical
-        v.alignment = .center
-        v.spacing = 5
-        v.isUserInteractionEnabled = false
-        v.translatesAutoresizingMaskIntoConstraints = false
-        b.addSubview(v)
-        NSLayoutConstraint.activate([
-            v.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-            v.topAnchor.constraint(equalTo: b.topAnchor, constant: 8),
-            v.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -8),
-            v.leadingAnchor.constraint(greaterThanOrEqualTo: b.leadingAnchor, constant: 8),
-            v.trailingAnchor.constraint(lessThanOrEqualTo: b.trailingAnchor, constant: -8)
-        ])
-        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        return b
+    private func activeSections() -> [SectionKind] {
+        switch viewState {
+        case .overview: return [.imports, .pages, .cards]
+        case .allPages: return [.pages]
+        case .allCards: return [.cards]
+        }
     }
 
-    private func makePageCard(pageIndex idx: Int) -> UIView {
-        let isCurrent = idx == currentPageIndex
-        let isStarred = bookmarkedPages.contains(idx)
-
+    private func makeCloseButton() -> UIButton {
         let btn = UIButton(type: .system)
-        btn.accessibilityLabel = "第 \(idx + 1) 页" + (isCurrent ? "，当前页" : "") + (isStarred ? "，已添加书签" : "")
-        btn.backgroundColor = isCurrent ? SFDesignTokens.accent.withAlphaComponent(0.12) : .secondarySystemGroupedBackground
-        btn.layer.cornerRadius = 12
-        btn.layer.borderWidth = isCurrent ? 1.8 : 0.5
-        btn.layer.borderColor = (isCurrent ? SFDesignTokens.accent : UIColor.separator.withAlphaComponent(0.5)).cgColor
-        btn.heightAnchor.constraint(equalToConstant: hasPDF ? 132 : 56).isActive = true
-
-        let label = UILabel()
-        label.text = "第 \(idx + 1) 页" + (isStarred ? " ★" : "")
-        label.font = .systemFont(ofSize: 12, weight: isCurrent ? .bold : .medium)
-        label.textColor = isCurrent ? SFDesignTokens.accent : .label
-        label.textAlignment = .center
-        label.isUserInteractionEnabled = false
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        if hasPDF, let provider = thumbnailProvider {
-            let thumb = UIImageView()
-            thumb.contentMode = .scaleAspectFit
-            thumb.backgroundColor = .white
-            thumb.layer.cornerRadius = 6
-            thumb.clipsToBounds = true
-            thumb.isUserInteractionEnabled = false
-            thumb.translatesAutoresizingMaskIntoConstraints = false
-            btn.addSubview(thumb)
-            btn.addSubview(label)
-            NSLayoutConstraint.activate([
-                thumb.topAnchor.constraint(equalTo: btn.topAnchor, constant: 8),
-                thumb.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 8),
-                thumb.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -8),
-                thumb.bottomAnchor.constraint(equalTo: label.topAnchor, constant: -6),
-                label.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 6),
-                label.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -6),
-                label.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -8)
-            ])
-            provider(idx) { [weak thumb] img in
-                thumb?.image = img
-            }
-        } else {
-            btn.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-                label.centerYAnchor.constraint(equalTo: btn.centerYAnchor)
-            ])
-        }
-
-        btn.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.runAction { self.onJumpToPage?(idx) }
-        }, for: .touchUpInside)
+        btn.accessibilityLabel = "关闭资料预览"
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        let bg = UIView()
+        bg.isUserInteractionEnabled = false
+        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        bg.layer.cornerRadius = 16
+        bg.layer.cornerCurve = .continuous
+        bg.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        icon.tintColor = .secondaryLabel
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(bg)
+        bg.addSubview(icon)
+        NSLayoutConstraint.activate([
+            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            bg.widthAnchor.constraint(equalToConstant: 32),
+            bg.heightAnchor.constraint(equalToConstant: 32),
+            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
+        ])
         return btn
     }
 
-    private func runAction(_ action: (() -> Void)?) {
-        guard let action = action else { return }
+    private func makeLayout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { [weak self] sectionIdx, _ in
+            guard let self else { return nil }
+            let sections = self.activeSections()
+            guard sections.indices.contains(sectionIdx) else { return nil }
+            switch sections[sectionIdx] {
+            case .imports:
+                let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / 3.0), heightDimension: .absolute(68))
+                let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(68))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: 3)
+                group.interItemSpacing = .fixed(8)
+                let section = NSCollectionLayoutSection(group: group)
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 8, trailing: 10)
+                return section
+
+            case .pages:
+                if self.viewState == .overview {
+                    let itemSize = NSCollectionLayoutSize(widthDimension: .absolute(90), heightDimension: .absolute(152))
+                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                    let groupSize = NSCollectionLayoutSize(widthDimension: .absolute(90), heightDimension: .absolute(152))
+                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
+                    let section = NSCollectionLayoutSection(group: group)
+                    section.orthogonalScrollingBehavior = .continuous
+                    section.interGroupSpacing = 8
+                    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 8, trailing: 10)
+                    let header = NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(34)),
+                        elementKind: UICollectionView.elementKindSectionHeader,
+                        alignment: .top
+                    )
+                    section.boundarySupplementaryItems = [header]
+                    return section
+                } else {
+                    let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / 3.0), heightDimension: .absolute(178))
+                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                    let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(178))
+                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: 3)
+                    group.interItemSpacing = .fixed(8)
+                    let section = NSCollectionLayoutSection(group: group)
+                    section.interGroupSpacing = 8
+                    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 12, trailing: 10)
+                    let header = NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(34)),
+                        elementKind: UICollectionView.elementKindSectionHeader,
+                        alignment: .top
+                    )
+                    section.boundarySupplementaryItems = [header]
+                    return section
+                }
+
+            case .cards:
+                if self.currentCards.isEmpty {
+                    let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(56))
+                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                    let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(56))
+                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
+                    let section = NSCollectionLayoutSection(group: group)
+                    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 12, trailing: 10)
+                    let header = NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(34)),
+                        elementKind: UICollectionView.elementKindSectionHeader,
+                        alignment: .top
+                    )
+                    section.boundarySupplementaryItems = [header]
+                    return section
+                } else if self.viewState == .overview {
+                    let itemSize = NSCollectionLayoutSize(widthDimension: .absolute(142), heightDimension: .absolute(128))
+                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                    let groupSize = NSCollectionLayoutSize(widthDimension: .absolute(142), heightDimension: .absolute(128))
+                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
+                    let section = NSCollectionLayoutSection(group: group)
+                    section.orthogonalScrollingBehavior = .continuous
+                    section.interGroupSpacing = 8
+                    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 12, trailing: 10)
+                    let header = NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(34)),
+                        elementKind: UICollectionView.elementKindSectionHeader,
+                        alignment: .top
+                    )
+                    section.boundarySupplementaryItems = [header]
+                    return section
+                } else {
+                    let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(0.5), heightDimension: .absolute(128))
+                    let item = NSCollectionLayoutItem(layoutSize: itemSize)
+                    let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(128))
+                    let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: 2)
+                    group.interItemSpacing = .fixed(8)
+                    let section = NSCollectionLayoutSection(group: group)
+                    section.interGroupSpacing = 8
+                    section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 12, trailing: 10)
+                    let header = NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(34)),
+                        elementKind: UICollectionView.elementKindSectionHeader,
+                        alignment: .top
+                    )
+                    section.boundarySupplementaryItems = [header]
+                    return section
+                }
+            }
+        }
+    }
+
+    // MARK: - DataSource
+
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
+        activeSections().count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        switch activeSections()[section] {
+        case .imports: return 3
+        case .pages: return max(1, pageCount)
+        case .cards: return max(1, currentCards.count)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
+        let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: Self.headerReuseID, for: indexPath) as! RefSectionHeaderView
+        switch activeSections()[indexPath.section] {
+        case .imports:
+            header.configure(title: "", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
+        case .pages:
+            let title = viewState == .allPages ? "全部页面 · 共 \(pageCount) 页" : "笔记页面 · 共 \(pageCount) 页"
+            let toggleTitle = viewState == .allPages ? "收起" : "全部"
+            header.configure(
+                title: title,
+                primaryTitle: "+ 新建",
+                primaryAction: { [weak self] in self?.onAddPage?() },
+                secondaryTitle: toggleTitle,
+                secondaryAction: { [weak self] in
+                    guard let self else { return }
+                    self.setViewState(self.viewState == .allPages ? .overview : .allPages)
+                }
+            )
+        case .cards:
+            if viewState == .allCards {
+                header.configure(
+                    title: "全部卡片 · 共 \(currentCards.count) 张",
+                    primaryTitle: nil,
+                    primaryAction: nil,
+                    secondaryTitle: "收起",
+                    secondaryAction: { [weak self] in self?.setViewState(.overview) }
+                )
+            } else if currentCards.isEmpty {
+                header.configure(title: "当前页卡片 (0)", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
+            } else if currentCards.count <= 2 {
+                header.configure(title: "当前页卡片 (\(currentCards.count))", primaryTitle: nil, primaryAction: nil, secondaryTitle: "轻点复用", secondaryAction: nil, secondaryMuted: true)
+            } else {
+                header.configure(
+                    title: "当前页卡片 (\(currentCards.count))",
+                    primaryTitle: nil,
+                    primaryAction: nil,
+                    secondaryTitle: "全部",
+                    secondaryAction: { [weak self] in self?.setViewState(.allCards) }
+                )
+            }
+        }
+        return header
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        switch activeSections()[indexPath.section] {
+        case .imports:
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.importReuseID, for: indexPath) as! RefImportCell
+            switch indexPath.item {
+            case 0: cell.configure(title: "导入 PDF", symbol: "doc.richtext", tint: .systemRed)
+            case 1: cell.configure(title: "导入图片", symbol: "photo", tint: SFDesignTokens.brandAccent)
+            default: cell.configure(title: "导入 .ggb", symbol: "cube", tint: .systemPurple)
+            }
+            return cell
+
+        case .pages:
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.pageReuseID, for: indexPath) as! RefPageCell
+            let idx = indexPath.item
+            let isCurrent = (idx == currentPageIndex)
+            let isBookmarked = bookmarkedPages.contains(idx)
+            let thumbSize = viewState == .allPages ? CGSize(width: 108, height: 153) : CGSize(width: 90, height: 127)
+            let token = "\(notebookId)|\(pageIDs.indices.contains(idx) ? pageIDs[idx] : "p\(idx)")|\(idx)"
+            cell.configure(pageIndex: idx, isCurrent: isCurrent, isBookmarked: isBookmarked, token: token)
+            cell.accessibilityCustomActions = makePageAccessibilityActions(for: idx)
+            if let provider = thumbnailProvider {
+                provider(idx, thumbSize) { [weak cell] image in
+                    guard let cell, cell.requestToken == token else { return }
+                    cell.setThumbnail(image)
+                }
+            }
+            return cell
+
+        case .cards:
+            if currentCards.isEmpty {
+                return collectionView.dequeueReusableCell(withReuseIdentifier: Self.emptyReuseID, for: indexPath)
+            }
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cardReuseID, for: indexPath) as! RefCardCell
+            let card = currentCards[indexPath.item]
+            cell.configure(with: card)
+            cell.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "复制") { [weak self] _ in
+                    self?.onDuplicateCard?(indexPath.item)
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "定位到画布") { [weak self] _ in
+                    self?.dismissOrCloseThen { self?.onFocusCard?(indexPath.item) }
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "删除") { [weak self] _ in
+                    self?.onDeleteCard?(indexPath.item)
+                    return true
+                }
+            ]
+            return cell
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        switch activeSections()[indexPath.section] {
+        case .imports:
+            let action: (() -> Void)?
+            switch indexPath.item {
+            case 0: action = onImportPDF
+            case 1: action = onImportImage
+            default: action = onImportGgb
+            }
+            dismissOrCloseThen { action?() }
+        case .pages:
+            // Stay inside Reference Shelf while browsing pages (V15 §23.1).
+            onJumpToPage?(indexPath.item)
+        case .cards:
+            guard !currentCards.isEmpty, currentCards.indices.contains(indexPath.item) else { return }
+            onDuplicateCard?(indexPath.item)
+        }
+    }
+
+    private func dismissOrCloseThen(_ work: @escaping () -> Void) {
         if isEmbedded {
-            action()
+            work()
         } else {
-            dismiss(animated: true, completion: action)
+            dismiss(animated: true, completion: work)
         }
     }
 
-    private func makeCardRow(index: Int, card: OverlayCard) -> UIView {
-        let (icon, title): (String, String)
-        switch card {
-        case .text(let v):
-            icon = "textformat"
-            title = "文本 · \(v.text.prefix(18))"
-        case .formula(let v):
-            icon = "sum"
-            title = "公式 · \(v.latex.prefix(20))"
-        case .image(let v, _):
-            icon = "photo"
-            title = "图片 · \(v.caption.isEmpty ? v.fileName : v.caption)"
-        case .graph(let v):
-            icon = "chart.xyaxis.line"
-            title = "函数图 · \(v.title)"
-        case .tape(let v):
-            icon = "rectangle.fill"
-            title = "胶带 · \(v.revealed ? "已揭开" : "已遮盖")"
-        }
+    // MARK: - Context Menus (Pages & Cards)
 
-        let b = UIButton(type: .system)
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: icon)
-        config.imagePadding = 10
-        config.title = title
-        config.subtitle = "轻点复制一份到画布"
-        config.baseForegroundColor = .label
-        config.background.backgroundColor = SFDesignTokens.surfaceElevated
-        config.background.cornerRadius = 10
-        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .systemFont(ofSize: 13, weight: .medium)
-            return out
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        switch activeSections()[indexPath.section] {
+        case .pages:
+            guard viewState == .allPages else { return nil }
+            let idx = indexPath.item
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                return UIMenu(children: [
+                    UIAction(title: "复制页", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                        self?.onDuplicatePage?(idx)
+                    },
+                    UIAction(
+                        title: "删除页",
+                        image: UIImage(systemName: "trash"),
+                        attributes: self.pageCount <= 1 ? [.destructive, .disabled] : [.destructive]
+                    ) { [weak self] _ in
+                        self?.onDeletePage?(idx)
+                    }
+                ])
+            }
+        case .cards:
+            guard !currentCards.isEmpty, currentCards.indices.contains(indexPath.item) else { return nil }
+            let idx = indexPath.item
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                return UIMenu(children: [
+                    UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                        self?.onDuplicateCard?(idx)
+                    },
+                    UIAction(title: "定位到画布", image: UIImage(systemName: "arrow.up.right")) { [weak self] _ in
+                        self?.dismissOrCloseThen { self?.onFocusCard?(idx) }
+                    },
+                    UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: [.destructive]) { [weak self] _ in
+                        self?.onDeleteCard?(idx)
+                    }
+                ])
+            }
+        case .imports:
+            return nil
         }
-        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .systemFont(ofSize: 11)
-            out.foregroundColor = UIColor.secondaryLabel
-            return out
-        }
-        b.configuration = config
-        b.contentHorizontalAlignment = .leading
-        b.addAction(UIAction { [weak self] _ in
-            self?.onDuplicateCard?(index)
-        }, for: .touchUpInside)
-        return b
     }
+
+    // MARK: - Local Page Reordering (All Pages mode only, V15 §23.3)
+
+    func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+        guard viewState == .allPages, activeSections()[indexPath.section] == .pages, pageCount > 1 else { return [] }
+        isDraggingPage = true
+        haptic.impactOccurred()
+        let item = UIDragItem(itemProvider: NSItemProvider(object: "\(indexPath.item)" as NSString))
+        item.localObject = indexPath.item
+        return [item]
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+        isDraggingPage = false
+        if let pending = pendingCenterPage {
+            pendingCenterPage = nil
+            currentPageIndex = max(0, min(pageCount - 1, pending))
+            scrollCurrentPageIntoView(animated: true)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
+        viewState == .allPages && session.localDragSession != nil && session.items.count == 1 && (session.items.first?.localObject is Int)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
+        guard viewState == .allPages, destinationIndexPath != nil else {
+            return UICollectionViewDropProposal(operation: .cancel)
+        }
+        return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
+        guard let item = coordinator.items.first,
+              let fromIdx = item.dragItem.localObject as? Int,
+              let dest = coordinator.destinationIndexPath else { return }
+        let toIdx = max(0, min(pageCount - 1, dest.item))
+        if fromIdx != toIdx {
+            _ = onMovePage?(fromIdx, toIdx)
+        }
+    }
+
+    private func makePageAccessibilityActions(for idx: Int) -> [UIAccessibilityCustomAction] {
+        var actions: [UIAccessibilityCustomAction] = []
+        if idx > 0 {
+            actions.append(UIAccessibilityCustomAction(name: "前移页面") { [weak self] _ in
+                self?.onMovePage?(idx, idx - 1) ?? false
+            })
+        }
+        if idx + 1 < pageCount {
+            actions.append(UIAccessibilityCustomAction(name: "后移页面") { [weak self] _ in
+                self?.onMovePage?(idx, idx + 1) ?? false
+            })
+        }
+        actions.append(UIAccessibilityCustomAction(name: "复制页") { [weak self] _ in
+            self?.onDuplicatePage?(idx)
+            return true
+        })
+        if pageCount > 1 {
+            actions.append(UIAccessibilityCustomAction(name: "删除页") { [weak self] _ in
+                self?.onDeletePage?(idx)
+                return true
+            })
+        }
+        return actions
+    }
+}
+
+private final class RefSectionHeaderView: UICollectionReusableView {
+    private let titleLabel = UILabel()
+    private let primaryBtn = UIButton(type: .system)
+    private let secondaryBtn = UIButton(type: .system)
+    private var primaryHandler: (() -> Void)?
+    private var secondaryHandler: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.accessibilityTraits = .header
+
+        primaryBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        primaryBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
+        primaryBtn.addAction(UIAction { [weak self] _ in self?.primaryHandler?() }, for: .touchUpInside)
+
+        secondaryBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        secondaryBtn.addAction(UIAction { [weak self] _ in self?.secondaryHandler?() }, for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [titleLabel, UIView(), primaryBtn, secondaryBtn])
+        row.alignment = .center
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            row.topAnchor.constraint(equalTo: topAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(
+        title: String,
+        primaryTitle: String?,
+        primaryAction: (() -> Void)?,
+        secondaryTitle: String?,
+        secondaryAction: (() -> Void)?,
+        secondaryMuted: Bool = false
+    ) {
+        titleLabel.text = title
+        primaryHandler = primaryAction
+        secondaryHandler = secondaryAction
+        if let primaryTitle {
+            primaryBtn.setTitle(primaryTitle, for: .normal)
+            primaryBtn.isHidden = false
+        } else {
+            primaryBtn.isHidden = true
+        }
+        if let secondaryTitle {
+            secondaryBtn.setTitle(secondaryTitle, for: .normal)
+            secondaryBtn.setTitleColor(secondaryMuted ? .tertiaryLabel : SFDesignTokens.brandText, for: .normal)
+            secondaryBtn.isUserInteractionEnabled = (secondaryAction != nil)
+            secondaryBtn.isHidden = false
+        } else {
+            secondaryBtn.isHidden = true
+        }
+    }
+}
+
+private final class RefImportCell: UICollectionViewCell {
+    private let card = UIView()
+    private let badge = UIView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+        card.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.white.withAlphaComponent(0.62)
+        }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+
+        badge.layer.cornerRadius = 8
+        badge.layer.cornerCurve = .continuous
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        badge.addSubview(iconView)
+
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [badge, titleLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 28),
+            badge.heightAnchor.constraint(equalToConstant: 28),
+            iconView.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(title: String, symbol: String, tint: UIColor) {
+        badge.backgroundColor = tint.withAlphaComponent(0.14)
+        iconView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        iconView.tintColor = tint
+        titleLabel.text = title
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = title
+    }
+}
+
+private final class RefPageCell: UICollectionViewCell {
+    private let thumbView = UIImageView()
+    private let badgeView = UIView()
+    private let numberLabel = UILabel()
+    private let starIcon = UIImageView(image: UIImage(systemName: "star.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold)))
+    private(set) var requestToken: String = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        thumbView.contentMode = .scaleAspectFit
+        thumbView.backgroundColor = .secondarySystemGroupedBackground
+        thumbView.layer.cornerRadius = 10
+        thumbView.layer.cornerCurve = .continuous
+        thumbView.clipsToBounds = true
+        thumbView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(thumbView)
+
+        badgeView.layer.cornerRadius = 9
+        badgeView.layer.cornerCurve = .continuous
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(badgeView)
+
+        numberLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        numberLabel.textAlignment = .center
+        numberLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.addSubview(numberLabel)
+
+        starIcon.tintColor = .systemOrange
+        starIcon.translatesAutoresizingMaskIntoConstraints = false
+        starIcon.isHidden = true
+        contentView.addSubview(starIcon)
+
+        NSLayoutConstraint.activate([
+            thumbView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            thumbView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            thumbView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            thumbView.bottomAnchor.constraint(equalTo: badgeView.topAnchor, constant: -4),
+
+            badgeView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            badgeView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            badgeView.heightAnchor.constraint(equalToConstant: 18),
+            badgeView.widthAnchor.constraint(greaterThanOrEqualToConstant: 24),
+
+            numberLabel.leadingAnchor.constraint(equalTo: badgeView.leadingAnchor, constant: 6),
+            numberLabel.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -6),
+            numberLabel.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+
+            starIcon.topAnchor.constraint(equalTo: thumbView.topAnchor, constant: 6),
+            starIcon.trailingAnchor.constraint(equalTo: thumbView.trailingAnchor, constant: -6)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        requestToken = ""
+        thumbView.image = nil
+    }
+
+    func configure(pageIndex: Int, isCurrent: Bool, isBookmarked: Bool, token: String) {
+        requestToken = token
+        thumbView.layer.borderWidth = isCurrent ? 2 : 0.5
+        thumbView.layer.borderColor = (isCurrent ? SFDesignTokens.brandAccent : UIColor.separator.withAlphaComponent(0.4)).cgColor
+        badgeView.backgroundColor = isCurrent ? SFDesignTokens.brandAccent : .clear
+        numberLabel.text = "\(pageIndex + 1)"
+        numberLabel.textColor = isCurrent ? .white : .secondaryLabel
+        starIcon.isHidden = !isBookmarked
+        isAccessibilityElement = true
+        accessibilityTraits = isCurrent ? [.button, .selected] : .button
+        accessibilityLabel = "第 \(pageIndex + 1) 页" + (isCurrent ? "，当前页" : "") + (isBookmarked ? "，已添加书签" : "")
+    }
+
+    func setThumbnail(_ image: UIImage?) {
+        thumbView.image = image
+    }
+}
+
+private final class RefCardCell: UICollectionViewCell {
+    private let card = UIView()
+    private let previewContainer = UIView()
+    private let previewLabel = UILabel()
+    private let previewImage = UIImageView()
+    private let typeLabel = UILabel()
+    private let dupIcon = UIImageView(image: UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+        card.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.white.withAlphaComponent(0.62)
+        }
+        card.clipsToBounds = true
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+
+        previewContainer.backgroundColor = UIColor.label.withAlphaComponent(0.03)
+        previewContainer.clipsToBounds = true
+        previewContainer.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(previewContainer)
+
+        previewImage.contentMode = .scaleAspectFit
+        previewImage.translatesAutoresizingMaskIntoConstraints = false
+        previewContainer.addSubview(previewImage)
+
+        previewLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        previewLabel.textColor = .label
+        previewLabel.numberOfLines = 4
+        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        previewContainer.addSubview(previewLabel)
+
+        typeLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        typeLabel.textColor = .secondaryLabel
+        typeLabel.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(typeLabel)
+
+        dupIcon.tintColor = .secondaryLabel
+        dupIcon.isAccessibilityElement = false
+        dupIcon.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(dupIcon)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+
+            previewContainer.topAnchor.constraint(equalTo: card.topAnchor),
+            previewContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            previewContainer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            previewContainer.heightAnchor.constraint(equalTo: card.heightAnchor, multiplier: 0.72),
+
+            previewImage.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 4),
+            previewImage.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -4),
+            previewImage.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 4),
+            previewImage.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -4),
+
+            previewLabel.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 8),
+            previewLabel.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 8),
+            previewLabel.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -8),
+            previewLabel.bottomAnchor.constraint(lessThanOrEqualTo: previewContainer.bottomAnchor, constant: -6),
+
+            typeLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            typeLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+
+            dupIcon.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            dupIcon.centerYAnchor.constraint(equalTo: typeLabel.centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(with item: OverlayCard) {
+        previewImage.image = nil
+        previewImage.isHidden = true
+        previewLabel.isHidden = false
+        switch item {
+        case .text(let t):
+            typeLabel.text = "文本"
+            previewLabel.text = t.text
+            previewLabel.textAlignment = .left
+        case .formula(let f):
+            typeLabel.text = "公式"
+            previewLabel.text = f.latex
+            previewLabel.textAlignment = .center
+        case .graph(let g):
+            typeLabel.text = "函数图"
+            previewLabel.text = g.expressions.joined(separator: "\n")
+            previewLabel.textAlignment = .left
+        case .tape(let mask):
+            typeLabel.text = mask.revealed ? "胶带（已揭开）" : "答案胶带"
+            previewLabel.text = mask.revealed ? "已揭开" : mask.label
+            previewLabel.textAlignment = .center
+        case .image(_, let data):
+            typeLabel.text = "图片"
+            previewLabel.isHidden = true
+            previewImage.isHidden = false
+            previewImage.image = UIImage(data: data)
+        }
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = "\(typeLabel.text ?? "卡片")，轻点复制"
+    }
+}
+
+private final class RefEmptyCell: UICollectionViewCell {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let lbl = UILabel()
+        lbl.text = "本页暂无卡片"
+        lbl.font = .systemFont(ofSize: 13, weight: .regular)
+        lbl.textColor = .secondaryLabel
+        lbl.textAlignment = .center
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(lbl)
+        NSLayoutConstraint.activate([
+            lbl.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            lbl.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 }

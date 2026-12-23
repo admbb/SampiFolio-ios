@@ -209,6 +209,8 @@ bool sf_engine_set_page_overlay(SFEngine *engine, uint32_t page_index, const cha
 bool sf_engine_page_bookmarked(const SFEngine *engine, uint32_t page_index);
 void sf_engine_hide_hover(SFEngine *engine);
 SFStringResult sf_engine_page_overlay(const SFEngine *engine, uint32_t page_index);
+SFStringResult sf_engine_page_id(const SFEngine *engine, uint32_t page_index);
+bool sf_engine_move_page(SFEngine *engine, uint32_t from_index, uint32_t to_index);
 uint32_t sf_engine_page_count(const SFEngine *engine);
 bool sf_engine_delete_page(SFEngine *engine, uint32_t page_index);
 bool sf_engine_page_paper_info(const SFEngine *engine, uint32_t page_index,

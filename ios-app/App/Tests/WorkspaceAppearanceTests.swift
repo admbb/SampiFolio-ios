@@ -68,9 +68,9 @@ final class WorkspaceAppearanceTests: XCTestCase {
                         XCTAssertNotNil(cv)
                         XCTAssertEqual(cv?.numberOfSections, 3)
                         XCTAssertEqual(cv?.numberOfItems(inSection: 0), 4)
-                    } else {
-                        let columns = descendants(controller.view).first { $0.accessibilityIdentifier == "hub.columns" } as? UIStackView
-                        XCTAssertEqual(columns?.axis, width == 810 ? .horizontal : .vertical)
+                    } else if let more = controller as? MoreHubViewController {
+                        XCTAssertEqual(more.exportMenuForTesting?.children.count, 3)
+                        XCTAssertEqual(more.projectionMenuForTesting?.children.count, 2)
                     }
                     if width == 360 || width == 810 {
                         let name = controller is InsertHubViewController ? "Insert" : "More"
@@ -803,6 +803,120 @@ final class WorkspaceAppearanceTests: XCTestCase {
         panel.show(InsertHubViewController(), title: "插入到画布", in: hostVC, style: .insertOnly)
         XCTAssertTrue(pinBtn.isHidden)
         XCTAssertFalse(panel.isPinned)
+        panel.hide()
+        XCTAssertTrue(panel.isPinned)
+        XCTAssertFalse(pinBtn.isHidden)
+    }
+
+    func testV15MoreHubToolboxReferenceShelfAndProjection() throws {
+        // 1. Math Toolbox on WorkspaceTopRightPill (strictly 2 inline sections, no projection/compare/bookmark)
+        let topRight = WorkspaceTopRightPill()
+        XCTAssertEqual(topRight.toolsButtonForTesting.accessibilityLabel, "数学工具箱")
+        let rootMenu = try XCTUnwrap(topRight.toolsMenuForTesting)
+        let sections = rootMenu.children.compactMap { $0 as? UIMenu }
+        XCTAssertEqual(sections.count, 2)
+        XCTAssertEqual(sections[0].title, "手写识别")
+        XCTAssertEqual(sections[0].children.compactMap { ($0 as? UIAction)?.title }, ["手写转公式", "手写转文字"])
+        XCTAssertEqual(sections[1].title, "学习浮窗")
+        XCTAssertEqual(sections[1].children.compactMap { ($0 as? UIAction)?.title }, ["AI 数学助教", "GeoGebra", "随堂草稿纸", "科学计算器", "图形元件库"])
+
+        // 2. MoreHubViewController minimal grid, conditional tape bar, export & projection menus
+        let moreNoTape = MoreHubViewController()
+        moreNoTape.tapeCount = 0
+        moreNoTape.loadViewIfNeeded()
+        XCTAssertEqual(moreNoTape.preferredContentSize.height, 366)
+        let exportActions = try XCTUnwrap(moreNoTape.exportMenuForTesting).children.compactMap { ($0 as? UIAction)?.title }
+        XCTAssertEqual(exportActions, ["导出当前页 PDF", "导出整本 PDF", "导出当前页 PNG"])
+        let projSections = try XCTUnwrap(moreNoTape.projectionMenuForTesting).children.compactMap { $0 as? UIMenu }
+        XCTAssertEqual(projSections.count, 2)
+        XCTAssertEqual(projSections[0].title, "画面状态")
+        XCTAssertEqual(projSections[0].children.compactMap { ($0 as? UIAction)?.title }, ["实时同步", "冻结画面", "黑屏"])
+        XCTAssertEqual(projSections[1].children.count, 1)
+        // Verify migrated duplicate entries are gone
+        let buttonTitles = descendants(moreNoTape.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
+        XCTAssertFalse(buttonTitles.contains("WebDAV 同步"))
+        XCTAssertFalse(buttonTitles.contains("仅 Apple Pencil 书写"))
+
+        let moreWithTape = MoreHubViewController()
+        moreWithTape.tapeCount = 3
+        moreWithTape.loadViewIfNeeded()
+        XCTAssertEqual(moreWithTape.preferredContentSize.height, 418)
+
+        // 3. ReferenceShelfViewController 3-state transitions & auto-collapse when cards empty
+        let shelf = ReferenceShelfViewController()
+        shelf.isEmbedded = true
+        shelf.pageCount = 5
+        shelf.currentPageIndex = 2
+        shelf.currentCards = [
+            .text(SFTextCard(worldRect: CGRect(x: 20, y: 20, width: 200, height: 60), text: "例题")),
+            .tape(SFTapeMask(worldRect: CGRect(x: 40, y: 120, width: 200, height: 50))),
+            .formula(SFFormulaItem(worldRect: CGRect(x: 60, y: 200, width: 180, height: 60), latex: "x^2+1"))
+        ]
+        shelf.loadViewIfNeeded()
+        shelf.view.frame = CGRect(x: 0, y: 0, width: 360, height: 570)
+        shelf.view.layoutIfNeeded()
+        XCTAssertEqual(shelf.viewState, .overview)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 3)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 3)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 1), 5)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 2), 3)
+
+        shelf.setViewState(.allPages, animated: false)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 5)
+
+        shelf.setViewState(.allCards, animated: false)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 3)
+
+        // Deleting all cards returns cleanly to overview
+        shelf.updateContent(pageCount: 5, currentPageIndex: 2, bookmarkedPages: [], cards: [])
+        XCTAssertEqual(shelf.viewState, .overview)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 3)
+
+        // 4. PageThumbnailService caching & targeted revision invalidation
+        let thumbs = PageThumbnailService()
+        XCTAssertEqual(thumbs.revision(for: "nb1", pageId: "p1"), 0)
+        let input = PageThumbnailService.SnapshotInput(
+            notebookId: "nb1",
+            pageId: "p1",
+            pageIndex: 0,
+            revision: 0,
+            paperStyle: .grid,
+            paperTheme: .warmIvory,
+            paperOpacity: 100,
+            cards: [.tape(SFTapeMask(worldRect: CGRect(x: 100, y: 100, width: 220, height: 56)))],
+            hasPDF: false,
+            targetSize: CGSize(width: 90, height: 127),
+            displayScale: 2
+        )
+        let done = expectation(description: "thumbnail rendered")
+        thumbs.requestThumbnail(input: input, pdfProvider: nil) { key, image in
+            XCTAssertNotNil(image)
+            XCTAssertEqual(key.notebookId, "nb1")
+            XCTAssertEqual(key.pageId, "p1")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+        thumbs.invalidate(notebookId: "nb1", pageId: "p1")
+        XCTAssertEqual(thumbs.revision(for: "nb1", pageId: "p1"), 1)
+
+        // 5. SideDockedPanelHostView minimal header with trailing action preserves prior pin
+        let hostVC = UIViewController()
+        let panel = SideDockedPanelHostView()
+        panel.show(UIViewController(), title: "标准", in: hostVC, style: .standard)
+        let pinBtn = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
+        pinBtn.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isPinned)
+        var settingsTapped = false
+        panel.show(MoreHubViewController(), title: "更多", in: hostVC, style: .minimal, trailingAction: .init(symbol: "gearshape", accessibilityLabel: "应用设置") {
+            settingsTapped = true
+        })
+        XCTAssertTrue(pinBtn.isHidden)
+        XCTAssertFalse(panel.isPinned)
+        let gearBtn = try XCTUnwrap(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "应用设置" })
+        gearBtn.sendActions(for: .touchUpInside)
+        XCTAssertTrue(settingsTapped)
         panel.hide()
         XCTAssertTrue(panel.isPinned)
         XCTAssertFalse(pinBtn.isHidden)

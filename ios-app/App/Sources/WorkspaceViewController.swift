@@ -141,6 +141,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var focusMode = false
     private var currentPageCount = 1
     private var isAddingPage = false
+    private let thumbnailService = PageThumbnailService()
+    private weak var activeReferenceShelf: ReferenceShelfViewController?
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
     private var picking: Pick = .pdf
     private var geoWindowID: SFFloatingWindowID {
@@ -640,32 +642,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addSubview(topLeftPill)
 
-        // Top-right: references, bookmark, grouped workspace tools, and more actions.
+        // Top-right: references, bookmark, Math Toolbox, and minimal More hub (V15 §24–25).
         topRightPill.onOpenReference = { [weak self] in self?.presentReferenceShelf() }
-        topRightPill.onToggleCompare = { [weak self] in self?.toggleSplitCompare() }
-        topRightPill.onOpenCollab = { [weak self] in self?.presentCollaboration() }
-        topRightPill.onSelectPresentationMode = { [weak self] raw in
-            guard let self = self, let mode = PresentationOutputMode(rawValue: raw) else { return }
-            self.presentationMode = mode
-            self.topRightPill.updatePresentationMode(raw)
-            let msg: String
-            switch mode {
-            case .live: msg = "外接投影：已恢复实时同步"
-            case .frozen: msg = "外接投影：已冻结当前画面"
-            case .black: msg = "外接投影：已黑屏遮盖"
+        topRightPill.onToggleBookmark = { [weak self] in self?.toggleCurrentPageBookmark() }
+        topRightPill.onOCRFormula = { [weak self] in self?.presentOCR(mode: .formula) }
+        topRightPill.onOCRText = { [weak self] in self?.presentOCR(mode: .text) }
+        topRightPill.onOpenAI = { [weak self] in self?.presentAITutor(attachCanvas: true) }
+        topRightPill.onToggleGeoGebra = { [weak self] in
+            guard let self else { return }
+            if self.geoExpanded {
+                self.floatingWindows.minimize(self.geoWindowID)
+            } else {
+                self.openOfflineGeoGebraWindow(initialCommands: nil)
             }
-            self.showToast(msg)
-        }
-        topRightPill.onToggleTimer = { [weak self] in
-            guard let self = self else { return }
-            self.timerPill.isHidden.toggle()
-            if self.timerPill.isHidden { self.timerPill.pause() }
-            self.syncTopChrome()
-        }
-        topRightPill.onToggleSpotlight = { [weak self] in
-            guard let self = self else { return }
-            self.spotlight.isHidden.toggle()
-            self.syncTopChrome()
         }
         topRightPill.onToggleScratchpad = { [weak self] in
             guard let self else { return }
@@ -676,16 +665,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             self.syncTopChrome()
         }
-        topRightPill.onOpenAI = { [weak self] in self?.presentAITutor(attachCanvas: true) }
-        topRightPill.onToggleGeoGebra = { [weak self] in
-            guard let self else { return }
-            if self.geoExpanded {
-                self.floatingWindows.minimize(self.geoWindowID)
-            } else {
-                self.openOfflineGeoGebraWindow(initialCommands: nil)
-            }
-        }
-        topRightPill.onToggleBookmark = { [weak self] in self?.toggleCurrentPageBookmark() }
+        topRightPill.onOpenScientificCalc = { [weak self] in self?.openFloatingScientificCalculator() }
+        topRightPill.onOpenExcalidraw = { [weak self] in self?.presentExcalidrawLibrary() }
         topRightPill.onOpenMore = { [weak self] in self?.presentMoreHub() }
         view.addSubview(topRightPill)
 
@@ -1122,13 +1103,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topRightPill.updateBookmark(pageOverlay.bookmarked)
         let geoVisible = geoExpanded
         topRightPill.updateGeoGebraActive(geoVisible)
-        topRightPill.updateCompareActive(splitCompare.isOpen)
         updateRightQuickTools()
-        topRightPill.updateClassroomStates(
-            timerVisible: !timerPill.isHidden,
-            spotlightVisible: !spotlight.isHidden,
-            scratchpadVisible: scratchpadExpanded
-        )
+        topRightPill.updateClassroomStates(scratchpadVisible: scratchpadExpanded)
     }
 
     private func captureCanvas() -> UIImage? {
@@ -1527,20 +1503,24 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func presentMoreHub() {
         let vc = MoreHubViewController()
-        let useSideDock = router.usesSideDock
+        let useSideDock = view.safeAreaLayoutGuide.layoutFrame.width >= 900
         vc.isEmbedded = useSideDock
-        vc.pencilOnlyMode = canvasView?.pencilOnlyMode ?? false
-        vc.showPerfHUD = showPerfHUD
+        vc.compareActive = splitCompare.isOpen
+        vc.focusActive = focusMode
+        vc.timerActive = !timerPill.isHidden
+        vc.spotlightActive = !spotlight.isHidden
+        vc.presentationModeProvider = { [weak self] in self?.presentationMode.rawValue ?? 0 }
+        vc.projectionFitModeProvider = { UserDefaults.standard.integer(forKey: "sf.projection.fitMode") }
         vc.tapeCount = pageOverlay.cards.reduce(0) { count, card in
             if case .tape = card { return count + 1 }
             return count
         }
         vc.onAction = { [weak self] action in
-            guard let self = self else { return }
+            guard let self else { return }
             if useSideDock {
                 switch action {
-                case .togglePencilOnly, .togglePerfHUD: break
-                default: self.router.hideSidePanelIfUnpinned()
+                case .selectPresentationMode, .toggleProjectionFitMode: break
+                default: self.sidePanel.hide()
                 }
             }
             switch action {
@@ -1554,39 +1534,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.toggleSplitCompare()
             case .toggleFocusMode:
                 self.toggleFocusMode()
-            case .exportMathnote:
-                self.exportMathnoteShare()
-            case .importMathnote:
-                self.picking = .mathnote
-                self.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
             case .openCollab:
                 self.presentCollaboration()
-            case .openWebDav:
-                self.presentWebDav()
             case .openProblemBank:
                 self.presentProblemBank()
             case .openResourceCenter:
                 self.presentResourceCenter()
             case .openFormulaLibrary:
                 self.presentFormulaLibrary()
-            case .toggleProjectionFitMode:
-                let cur = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
-                let next = cur == 0 ? 1 : 0
-                UserDefaults.standard.set(next, forKey: "sf.projection.fitMode")
-                self.showToast(next == 0 ? "外接投影：完整适配画面" : "外接投影：铺满裁切")
-            case .openPaperSettings:
-                self.presentNotebookShelf()
             case .openAppSettings:
                 self.presentAppSettings()
-            case .renameNotebook:
-                if let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) {
-                    self.promptRenameNotebook(meta)
-                }
-            case .openScratchpad:
-                self.openHandwritingScratchpad()
-                self.syncTopChrome()
-            case .openScientificCalc:
-                self.openFloatingScientificCalculator()
             case .openTimer:
                 self.timerPill.isHidden.toggle()
                 if self.timerPill.isHidden { self.timerPill.pause() }
@@ -1594,26 +1551,77 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .openSpotlight:
                 self.spotlight.isHidden.toggle()
                 self.syncTopChrome()
+            case .selectPresentationMode(let raw):
+                self.selectPresentationMode(raw)
+            case .toggleProjectionFitMode:
+                self.toggleProjectionFitMode()
             case .tapeHideAll:
                 self.applyTapeBulkAction(revealed: false)
             case .tapeRevealAll:
                 self.applyTapeBulkAction(revealed: true)
             case .tapeClearAll:
-                self.applyTapeBulkAction(revealed: nil)
-            case .togglePencilOnly(let enabled):
-                UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
-                self.canvasView?.pencilOnlyMode = enabled
-                self.overlayView.fingerObjectEditingEnabled = enabled
-                self.splitCompare.compareCanvasView?.pencilOnlyMode = enabled
-                self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
-            case .togglePerfHUD(let enabled):
-                self.showPerfHUD = enabled
-                self.perfHUD.setVisible(enabled)
-                self.view.bringSubviewToFront(self.perfHUD)
-                self.showToast(enabled ? "已开启性能与内存 HUD" : "已关闭性能与内存 HUD")
+                self.confirmClearAllTapes()
             }
         }
-        router.presentDockedOrSheet(vc, title: "更多")
+        if useSideDock {
+            sidePanel.show(
+                vc,
+                title: "更多",
+                in: self,
+                style: .minimal,
+                trailingAction: .init(symbol: "gearshape", accessibilityLabel: "应用设置") { [weak self] in
+                    self?.sidePanel.hide()
+                    self?.presentAppSettings()
+                }
+            )
+        } else {
+            presentSheet(vc)
+        }
+    }
+
+    private func selectPresentationMode(_ raw: Int) {
+        guard let mode = PresentationOutputMode(rawValue: raw) else { return }
+        presentationMode = mode
+        if !PresentationSceneDelegate.hasConnectedExternalDisplay {
+            showToast("未连接外接显示器（已保存模式）")
+            return
+        }
+        switch mode {
+        case .live: showToast("外接投影：已恢复实时同步")
+        case .frozen: showToast("外接投影：已冻结当前画面")
+        case .black: showToast("外接投影：已黑屏遮盖")
+        }
+    }
+
+    private func toggleProjectionFitMode() {
+        let cur = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        let next = cur == 0 ? 1 : 0
+        UserDefaults.standard.set(next, forKey: "sf.projection.fitMode")
+        if !PresentationSceneDelegate.hasConnectedExternalDisplay {
+            showToast("未连接外接显示器（已切换投影比例偏好）")
+        } else {
+            showToast(next == 0 ? "外接投影：完整适配画面" : "外接投影：铺满裁切")
+        }
+    }
+
+    private func confirmClearAllTapes() {
+        let tapeCount = pageOverlay.cards.reduce(0) { count, card in
+            if case .tape = card { return count + 1 }
+            return count
+        }
+        guard tapeCount > 0 else { return }
+        let pageIdx = canvasView?.currentPageIndex ?? 0
+        let alert = SFGlassDialog(
+            title: "清除本页 \(tapeCount) 条答案胶带？",
+            message: "其他笔迹、图片与卡片将保留。",
+            preferredStyle: .alert
+        )
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "清除", style: .destructive) { [weak self] _ in
+            guard let self, self.canvasView?.currentPageIndex == pageIdx else { return }
+            self.applyTapeBulkAction(revealed: nil)
+        })
+        present(alert, animated: true)
     }
 
     private func currentTaskContext() -> SFAsyncTaskContext {
@@ -1852,47 +1860,219 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func pageIDString(at index: Int) -> String {
+        guard let eng = engine else { return "p\(index)" }
+        let res = sf_engine_page_id(eng, UInt32(max(0, index)))
+        defer { if let ptr = res.ptr { sf_string_free(ptr) } }
+        guard res.ok, let ptr = res.ptr else { return "p\(index)" }
+        return String(cString: ptr)
+    }
+
+    private func refreshActiveReferenceShelf(centerCurrentPage: Bool = false) {
+        guard let eng = engine, let shelf = activeReferenceShelf else { return }
+        let count = max(1, Int(sf_engine_page_count(eng)))
+        let cur = Int(canvasView?.currentPageIndex ?? 0)
+        let ids = (0..<count).map { pageIDString(at: $0) }
+        let marks = Set((0..<count).filter { sf_engine_page_bookmarked(eng, UInt32($0)) })
+        shelf.notebookId = activeNotebookId
+        shelf.hasPDF = canvasView?.compositor.hasPDF == true
+        shelf.updateContent(
+            pageCount: count,
+            currentPageIndex: cur,
+            pageIDs: ids,
+            bookmarkedPages: marks,
+            cards: pageOverlay.cards,
+            centerCurrentPage: centerCurrentPage
+        )
+    }
+
     private func presentReferenceShelf() {
         guard let eng = engine else { return }
         let count = max(1, Int(sf_engine_page_count(eng)))
         let vc = ReferenceShelfViewController()
+        vc.notebookId = activeNotebookId
         vc.pageCount = count
         vc.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
+        vc.pageIDs = (0..<count).map { pageIDString(at: $0) }
         vc.hasPDF = canvasView?.compositor.hasPDF == true
         vc.bookmarkedPages = Set((0..<count).filter { sf_engine_page_bookmarked(eng, UInt32($0)) })
         vc.currentCards = pageOverlay.cards
-        if let rasterizer = canvasView?.compositor.pdfRasterizer, vc.hasPDF {
-            vc.thumbnailProvider = { pageIndex, done in
-                rasterizer.renderThumbnail(pageIndex: pageIndex, maxDimension: 140) { cg in
-                    done(cg.map { UIImage(cgImage: $0) })
+        vc.thumbnailProvider = { [weak self] pageIndex, targetSize, done in
+            guard let self, let eng = self.engine else { done(nil); return }
+            let pid = self.pageIDString(at: pageIndex)
+            var styleRaw: UInt8 = self.paperStyle.rawValue
+            var opacity: UInt8 = self.paperOpacity
+            _ = sf_engine_page_paper_info(eng, UInt32(pageIndex), &styleRaw, &opacity)
+            let pStyle = SFPaperStyle(rawValue: styleRaw) ?? self.paperStyle
+            let pTheme = self.paperTheme
+            let cards: [OverlayCard] = (pageIndex == Int(self.canvasView?.currentPageIndex ?? 0))
+                ? self.pageOverlay.cards
+                : {
+                    let res = sf_engine_page_overlay(eng, UInt32(pageIndex))
+                    defer { if let ptr = res.ptr { sf_string_free(ptr) } }
+                    guard res.ok, let ptr = res.ptr, let data = String(cString: ptr).data(using: .utf8),
+                          let decoded = try? JSONDecoder().decode(PageOverlay.self, from: data) else { return [] }
+                    return decoded.cards
+                }()
+            let input = PageThumbnailService.SnapshotInput(
+                notebookId: self.activeNotebookId,
+                pageId: pid,
+                pageIndex: pageIndex,
+                revision: self.thumbnailService.revision(for: self.activeNotebookId, pageId: pid),
+                paperStyle: pStyle,
+                paperTheme: pTheme,
+                paperOpacity: opacity,
+                cards: cards,
+                hasPDF: self.canvasView?.compositor.hasPDF == true,
+                targetSize: targetSize,
+                displayScale: self.view.traitCollection.displayScale
+            )
+            let rasterizer = self.canvasView?.compositor.pdfRasterizer
+            let pdfProvider: ((Int, CGFloat, @escaping (UIImage?) -> Void) -> Void)? = rasterizer.map { r in
+                { idx, maxDim, cb in
+                    r.renderThumbnail(pageIndex: idx, maxDimension: maxDim) { cg in
+                        cb(cg.map { UIImage(cgImage: $0) })
+                    }
                 }
+            }
+            self.thumbnailService.requestThumbnail(input: input, pdfProvider: pdfProvider) { _, image in
+                done(image)
             }
         }
         vc.onJumpToPage = { [weak self] idx in
             self?.switchPage(to: idx)
+            self?.refreshActiveReferenceShelf()
+        }
+        vc.onAddPage = { [weak self] in
+            self?.addNewPage()
+            self?.refreshActiveReferenceShelf(centerCurrentPage: true)
+        }
+        vc.onDuplicatePage = { [weak self] idx in
+            self?.duplicatePage(at: idx)
+        }
+        vc.onDeletePage = { [weak self] idx in
+            self?.confirmDeletePage(at: idx)
+        }
+        vc.onMovePage = { [weak self] from, to in
+            self?.movePage(from: from, to: to) ?? false
         }
         vc.onDuplicateCard = { [weak self] idx in
             self?.duplicateCard(idx)
+            self?.refreshActiveReferenceShelf()
+        }
+        vc.onFocusCard = { [weak self] idx in
+            self?.focusCard(at: idx)
+        }
+        vc.onDeleteCard = { [weak self] idx in
+            self?.deleteCard(at: idx)
         }
         vc.onImportPDF = { [weak self] in
+            self?.sidePanel.hide()
             self?.picking = .pdf
             self?.openFilePicker(types: [.pdf])
         }
         vc.onImportImage = { [weak self] in
+            self?.sidePanel.hide()
             self?.picking = .image
             self?.openFilePicker(types: [.image])
         }
         vc.onImportGgb = { [weak self] in
+            self?.sidePanel.hide()
             self?.picking = .ggb
             self?.openFilePicker(types: [UTType(filenameExtension: "ggb") ?? .data, .data])
         }
+        activeReferenceShelf = vc
         if view.safeAreaLayoutGuide.layoutFrame.width >= 900 {
             vc.isEmbedded = true
-            sidePanel.show(vc, title: "资料预览", in: self)
+            sidePanel.show(vc, title: "资料预览", in: self, style: .minimal)
         } else {
             vc.isEmbedded = false
             presentSheet(vc)
         }
+    }
+
+    private func duplicatePage(at source: Int) {
+        guard let eng = engine else { return }
+        let id = UUID().uuidString
+        let idx = id.withCString { sf_engine_duplicate_page(eng, UInt32(source), $0) }
+        if idx >= 0 {
+            thumbnailService.invalidateNotebook(activeNotebookId)
+            switchPage(to: Int(idx))
+            refreshActiveReferenceShelf(centerCurrentPage: true)
+        } else {
+            report("复制页面失败，已保留原页。")
+        }
+    }
+
+    private func confirmDeletePage(at idx: Int) {
+        guard let eng = engine else { return }
+        let count = Int(sf_engine_page_count(eng))
+        guard count > 1 else {
+            report("至少保留一页，无法删除最后一页。")
+            return
+        }
+        let alert = SFGlassDialog(
+            title: "删除第 \(idx + 1) 页？",
+            message: "此操作无法撤销。",
+            preferredStyle: .alert
+        )
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self, let liveEng = self.engine else { return }
+            let cur = Int(self.canvasView?.currentPageIndex ?? 0)
+            let liveCount = Int(sf_engine_page_count(liveEng))
+            guard liveCount > 1, sf_engine_delete_page(liveEng, UInt32(idx)) else {
+                self.report("删除页面失败。")
+                return
+            }
+            self.thumbnailService.invalidateNotebook(self.activeNotebookId)
+            self.canvasView?.compositor.bakeScheduler.invalidatePending()
+            self.canvasView?.compositor.clearCaches()
+            let nextTarget = (idx == cur)
+                ? min(idx, liveCount - 2)
+                : (idx < cur ? max(0, cur - 1) : cur)
+            self.switchPage(to: nextTarget)
+            self.refreshActiveReferenceShelf(centerCurrentPage: true)
+        })
+        present(alert, animated: true)
+    }
+
+    @discardableResult
+    private func movePage(from: Int, to: Int) -> Bool {
+        guard let eng = engine else { return false }
+        let count = Int(sf_engine_page_count(eng))
+        guard from >= 0, to >= 0, from < count, to < count else { return false }
+        let activeID = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
+        guard sf_engine_move_page(eng, UInt32(from), UInt32(to)) else { return false }
+        thumbnailService.invalidateNotebook(activeNotebookId)
+        let newActiveIndex = (0..<count).first { pageIDString(at: $0) == activeID } ?? to
+        canvasView?.currentPageIndex = UInt32(newActiveIndex)
+        pagePill.updatePage(index: newActiveIndex, count: count, hasDocument: true, canNavigate: true, canAddPage: true)
+        syncTopChrome()
+        refreshActiveReferenceShelf(centerCurrentPage: true)
+        canvasView?.wakeDisplayLink()
+        return true
+    }
+
+    private func focusCard(at index: Int) {
+        guard pageOverlay.cards.indices.contains(index), let canvas = canvasView else { return }
+        let rect = pageOverlay.cards[index].rect
+        let centerScreen = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        let targetScreen = canvas.physics.worldToScreen(CGPoint(x: rect.midX, y: rect.midY))
+        canvas.physics.pan(delta: CGPoint(x: centerScreen.x - targetScreen.x, y: centerScreen.y - targetScreen.y))
+        canvas.equalsGuide.updateViewport(worldToScreen: canvas.physics.worldToScreen, scale: canvas.physics.scale)
+        syncOverlayCards()
+        canvas.wakeDisplayLink()
+    }
+
+    private func deleteCard(at index: Int) {
+        guard overlayReadable, pageOverlay.cards.indices.contains(index) else { return }
+        var next = pageOverlay
+        next.cards.remove(at: index)
+        store(next)
+        let pid = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
+        thumbnailService.invalidate(notebookId: activeNotebookId, pageId: pid)
+        refreshActiveReferenceShelf()
     }
 
     private func presentProblemBank() {
@@ -2607,6 +2787,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         vc.onOpenAITutor = { [weak self] in self?.presentAITutor(attachCanvas: false) }
         vc.onOpenWebDav = { [weak self] in self?.presentWebDav() }
+        vc.onExportMathnote = { [weak self] in self?.exportMathnoteShare() }
+        vc.onImportMathnote = { [weak self] in
+            self?.picking = .mathnote
+            self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
+        }
         vc.onOpenCollab = { [weak self] in self?.presentCollaboration() }
         vc.onReleaseModelMemory = { [weak self] in
             FormulaRecognitionService.shared.releaseMemory()

@@ -914,9 +914,12 @@ private final class InsertRowCell: UICollectionViewCell {
     }
 }
 
-/// More Hub matching Android `MoreHubSheet` layout:
-/// Export PNG, Focus Mode, Backup/Restore .mathnote, Collab, WebDAV, Problem Bank, Paper, Rename,
-/// Tape bulk actions, Classroom tools, and Pencil-only toggle.
+/// Minimal glass More Hub (V15 §24.1 & §25):
+/// - Header: `更多` + `gearshape` (App Settings) + `xmark` (no Pin, no divider)
+/// - Hot 3-up (68pt): `分屏对照`, `专注全屏`, `导出` (UIMenu, no dropdown arrow)
+/// - Classroom 2×2 (48pt): `课堂计时器`, `聚光灯演示`, `局域网协作`, `外接投影` (UIMenu, no arrow)
+/// - Conditional page tape bar (shown only when `tapeCount > 0`)
+/// - Library 3-up (68pt): `资源中心`, `公式速查`, `题库错题`
 final class MoreHubViewController: UIViewController {
     enum Action {
         case exportPDF
@@ -924,162 +927,407 @@ final class MoreHubViewController: UIViewController {
         case exportPNG
         case toggleCompare
         case toggleFocusMode
-        case exportMathnote
-        case importMathnote
         case openCollab
-        case openWebDav
         case openProblemBank
         case openResourceCenter
         case openFormulaLibrary
-        case openPaperSettings
         case openAppSettings
-        case renameNotebook
-        case openScratchpad
-        case openScientificCalc
         case openTimer
         case openSpotlight
+        case selectPresentationMode(Int)
         case toggleProjectionFitMode
         case tapeHideAll
         case tapeRevealAll
         case tapeClearAll
-        case togglePencilOnly(Bool)
-        case togglePerfHUD(Bool)
     }
 
     var isEmbedded = false
-    var pencilOnlyMode = false
-    var showPerfHUD = false
     var tapeCount = 0
+    var compareActive = false
+    var focusActive = false
+    var timerActive = false
+    var spotlightActive = false
+    var presentationModeProvider: (() -> Int)?
+    var projectionFitModeProvider: (() -> Int)?
     var onAction: ((Action) -> Void)?
+
+    private var exportBtn = UIButton(type: .system)
+    private var projectionBtn = UIButton(type: .system)
+    private var scrollView = UIScrollView()
+    private var contentStack = UIStackView()
+
+    var exportMenuForTesting: UIMenu? { exportBtn.menu }
+    var projectionMenuForTesting: UIMenu? { projectionBtn.menu }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "更多"
-        SFDesignTokens.styleForm(view)
+        let hasTape = tapeCount > 0
+        preferredContentSize = CGSize(width: 360, height: hasTape ? 418 : 366)
+        view.backgroundColor = .clear
 
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        let columns = HubColumns(rowSpacing: 10)
-        var stack = columns.first
-        scroll.addSubview(columns)
-        view.addSubview(scroll)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.showsVerticalScrollIndicator = true
 
-        stack.addArrangedSubview(SFGlassComponents.section("导出与备份", icon: "square.and.arrow.up"))
-        stack.addArrangedSubview(makeCardRow([
-            ("doc.richtext", "导出当前页 PDF", .label, .exportPDF),
-            ("doc.on.doc", "导出整本 PDF", .label, .exportAllPDF),
-            ("photo.on.rectangle", "导出当前页 PNG", .label, .exportPNG),
-            ("square.and.arrow.up", "备份 .mathnote", .label, .exportMathnote),
-            ("square.and.arrow.down", "恢复 .mathnote", .label, .importMathnote),
-            ("icloud", "WebDAV 同步", SFDesignTokens.accent, .openWebDav)
-        ]))
+        contentStack.axis = .vertical
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(contentStack)
 
-        let noteSection = SFGlassComponents.section("当前笔记", icon: "note.text")
-        stack.addArrangedSubview(noteSection)
-        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
-        stack.addArrangedSubview(makeCardRow([
-            ("books.vertical", "资源中心", .label, .openResourceCenter),
-            ("sum", "公式速查库", .label, .openFormulaLibrary),
-            ("checklist", "题库与错题本", .label, .openProblemBank),
-            ("square.and.pencil", "重命名笔记", .label, .renameNotebook),
-            ("slider.horizontal.3", "纸张与底纸", .label, .openPaperSettings),
-            ("gearshape.fill", "应用设置", SFDesignTokens.accent, .openAppSettings)
-        ]))
+        // 1. Hot 3-up row (68pt)
+        let compareTile = makeHotTile(title: "分屏对照", symbol: "rectangle.split.2x1", active: compareActive) { [weak self] in
+            self?.dispatchAction(.toggleCompare)
+        }
+        let focusTile = makeHotTile(title: "专注全屏", symbol: "arrow.up.left.and.arrow.down.right", active: focusActive) { [weak self] in
+            self?.dispatchAction(.toggleFocusMode)
+        }
+        exportBtn = makeHotTile(title: "导出", symbol: "square.and.arrow.up", active: false, action: nil)
+        exportBtn.showsMenuAsPrimaryAction = true
+        exportBtn.menu = makeExportMenu()
 
-        stack = columns.second
-        stack.addArrangedSubview(SFGlassComponents.section("工作区", icon: "rectangle.split.2x1"))
-        stack.addArrangedSubview(makeCardRow([
-            ("rectangle.split.2x1", "左右分屏对照", .label, .toggleCompare),
-            ("arrow.up.left.and.arrow.down.right", "专注全屏书写", .label, .toggleFocusMode),
-            ("person.2", "局域网协作", .label, .openCollab),
-            ("airplayvideo", "切换投影比例", .label, .toggleProjectionFitMode)
-        ]))
+        let hotRow = UIStackView(arrangedSubviews: [compareTile, focusTile, exportBtn])
+        hotRow.axis = .horizontal
+        hotRow.spacing = 8
+        hotRow.distribution = .fillEqually
+        contentStack.addArrangedSubview(hotRow)
 
-        // Classroom helpers
-        let classSection = SFGlassComponents.section("课堂辅助", icon: "timer")
-        stack.addArrangedSubview(classSection)
-        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
-        stack.addArrangedSubview(makeCardRow([
-            ("plus.slash.minus", "科学计算器", .label, .openScientificCalc),
-            ("note.text", "随堂草稿纸", .label, .openScratchpad),
-            ("timer", "课堂计时器", .label, .openTimer),
-            ("flashlight.on.fill", "聚光灯演示", .label, .openSpotlight)
-        ]))
+        // 2. Classroom & collaboration 2×2 (48pt)
+        contentStack.addArrangedSubview(makeSectionLabel("课堂与协作"))
+        let timerRow = makeCompactRow(title: "课堂计时器", symbol: "timer", active: timerActive) { [weak self] in
+            self?.dispatchAction(.openTimer)
+        }
+        let spotlightRow = makeCompactRow(title: "聚光灯演示", symbol: "flashlight.on.fill", active: spotlightActive) { [weak self] in
+            self?.dispatchAction(.openSpotlight)
+        }
+        let collabRow = makeCompactRow(title: "局域网协作", symbol: "person.2", active: false) { [weak self] in
+            self?.dispatchAction(.openCollab)
+        }
+        projectionBtn = makeCompactRow(title: "外接投影", symbol: "airplayvideo", active: false, action: nil)
+        projectionBtn.showsMenuAsPrimaryAction = true
+        refreshProjectionMenu()
 
-        // Tape bulk controls if present on page
+        let classRow1 = UIStackView(arrangedSubviews: [timerRow, spotlightRow])
+        classRow1.axis = .horizontal
+        classRow1.spacing = 8
+        classRow1.distribution = .fillEqually
+        let classRow2 = UIStackView(arrangedSubviews: [collabRow, projectionBtn])
+        classRow2.axis = .horizontal
+        classRow2.spacing = 8
+        classRow2.distribution = .fillEqually
+        contentStack.addArrangedSubview(classRow1)
+        contentStack.addArrangedSubview(classRow2)
+
+        // 3. Conditional study tape bulk bar (only when tapeCount > 0)
         if tapeCount > 0 {
-            stack.addArrangedSubview(SFGlassComponents.section("本页答案胶带（\(tapeCount) 条）", icon: "rectangle.fill"))
             let tapeRow = UIStackView(arrangedSubviews: [
                 makeTextPill("全部盖上", color: .label, action: .tapeHideAll),
-                makeTextPill("全部揭开", color: SFDesignTokens.accent, action: .tapeRevealAll),
+                makeTextPill("全部揭开", color: SFDesignTokens.brandText, action: .tapeRevealAll),
                 makeTextPill("清除本页", color: .systemRed, action: .tapeClearAll)
             ])
+            tapeRow.axis = .horizontal
             tapeRow.spacing = 8
             tapeRow.distribution = .fillEqually
-            stack.addArrangedSubview(tapeRow)
+            contentStack.addArrangedSubview(tapeRow)
         }
 
-        // Preference & developer switches unified in one calm benchmark card
-        let prefSection = SFGlassComponents.section("偏好与调试", icon: "slider.horizontal.3")
-        stack.addArrangedSubview(prefSection)
-        stack.setCustomSpacing(16, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
-        stack.addArrangedSubview(SFGlassComponents.card([
-            SFGlassComponents.toggle(
-                "仅 Apple Pencil 书写",
-                icon: "pencil",
-                subtitle: "手指仅用于平移与缩放",
-                value: pencilOnlyMode,
-                hint: "开启后手指仅用于平移与双指缩放"
-            ) { [weak self] on in
-                self?.onAction?(.togglePencilOnly(on))
-            },
-            SFGlassComponents.toggle(
-                "性能与内存 HUD",
-                icon: "chart.xyaxis.line",
-                subtitle: "显示 FPS、瓦片数、内存与 WAL",
-                value: showPerfHUD,
-                hint: "显示 FPS、瓦片数、物理内存、ONNX 驻留与 WAL 体积"
-            ) { [weak self] on in
-                self?.onAction?(.togglePerfHUD(on))
+        // 4. Library 3-up row (68pt)
+        contentStack.addArrangedSubview(makeSectionLabel("笔记与知识库"))
+        let resTile = makeHotTile(title: "资源中心", symbol: "books.vertical", active: false) { [weak self] in
+            self?.dispatchAction(.openResourceCenter)
+        }
+        let formulaTile = makeHotTile(title: "公式速查", symbol: "sum", active: false) { [weak self] in
+            self?.dispatchAction(.openFormulaLibrary)
+        }
+        let problemTile = makeHotTile(title: "题库错题", symbol: "checklist", active: false) { [weak self] in
+            self?.dispatchAction(.openProblemBank)
+        }
+        let libRow = UIStackView(arrangedSubviews: [resTile, formulaTile, problemTile])
+        libRow.axis = .horizontal
+        libRow.spacing = 8
+        libRow.distribution = .fillEqually
+        contentStack.addArrangedSubview(libRow)
+
+        if !isEmbedded {
+            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground, showsFallbackBorder: false)
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.isUserInteractionEnabled = false
+            view.addSubview(glass)
+
+            let titleLabel = UILabel()
+            titleLabel.text = "更多"
+            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.textColor = .label
+            titleLabel.accessibilityTraits = .header
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            let settingsBtn = makeHeaderCircleBtn(symbol: "gearshape", label: "应用设置") { [weak self] in
+                self?.dispatchAction(.openAppSettings)
             }
-        ], separatorLeading: 50, displayScale: view.traitCollection.displayScale))
+            let closeBtn = makeHeaderCircleBtn(symbol: "xmark", label: "关闭更多面板") { [weak self] in
+                self?.dismiss(animated: true)
+            }
+
+            view.addSubview(titleLabel)
+            view.addSubview(settingsBtn)
+            view.addSubview(closeBtn)
+            view.addSubview(scrollView)
+
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: view.topAnchor),
+                glass.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                glass.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                glass.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+                titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                titleLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                titleLabel.heightAnchor.constraint(equalToConstant: 52),
+
+                closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+                closeBtn.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                closeBtn.widthAnchor.constraint(equalToConstant: 44),
+                closeBtn.heightAnchor.constraint(equalToConstant: 44),
+
+                settingsBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -2),
+                settingsBtn.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                settingsBtn.widthAnchor.constraint(equalToConstant: 44),
+                settingsBtn.heightAnchor.constraint(equalToConstant: 44),
+
+                scrollView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        } else {
+            view.addSubview(scrollView)
+            NSLayoutConstraint.activate([
+                scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        }
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -10),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -10),
+            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -20)
         ])
     }
 
-    private func makeSectionHeader(_ text: String) -> UILabel {
-        let l = UILabel()
-        l.text = text
-        l.font = .preferredFont(forTextStyle: .subheadline)
-        l.adjustsFontForContentSizeCategory = true
-        l.textColor = .secondaryLabel
-        return l
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let needsScroll = scrollView.bounds.height > 0 && contentStack.bounds.height + 10 > scrollView.bounds.height + 2
+        if scrollView.isScrollEnabled != needsScroll { scrollView.isScrollEnabled = needsScroll }
+        if scrollView.alwaysBounceVertical != needsScroll { scrollView.alwaysBounceVertical = needsScroll }
     }
 
-    private func makeCardRow(_ items: [(String, String, UIColor, Action)]) -> UIView {
-        let rows: [UIView] = items.map { symbol, title, tint, action in
-            SFGlassComponents.navigation(title, icon: symbol, iconTint: tint) { [weak self] in
-                guard let self = self else { return }
-                let callback = self.onAction
-                if self.isEmbedded {
-                    callback?(action)
-                } else {
-                    self.dismiss(animated: true) { callback?(action) }
-                }
+    func refreshProjectionMenu() {
+        let mode = presentationModeProvider?() ?? 0
+        let fit = projectionFitModeProvider?() ?? UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        let statusSection = UIMenu(title: "画面状态", options: .displayInline, children: [
+            UIAction(title: "实时同步", state: mode == 0 ? .on : .off) { [weak self] _ in
+                self?.onAction?(.selectPresentationMode(0))
+                self?.refreshProjectionMenu()
+            },
+            UIAction(title: "冻结画面", state: mode == 1 ? .on : .off) { [weak self] _ in
+                self?.onAction?(.selectPresentationMode(1))
+                self?.refreshProjectionMenu()
+            },
+            UIAction(title: "黑屏", state: mode == 2 ? .on : .off) { [weak self] _ in
+                self?.onAction?(.selectPresentationMode(2))
+                self?.refreshProjectionMenu()
             }
+        ])
+        let fitSection = UIMenu(title: "", options: .displayInline, children: [
+            UIAction(
+                title: fit == 0 ? "切换投影比例（当前：完整适配）" : "切换投影比例（当前：铺满裁切）",
+                image: UIImage(systemName: "airplayvideo")
+            ) { [weak self] _ in
+                self?.onAction?(.toggleProjectionFitMode)
+                self?.refreshProjectionMenu()
+            }
+        ])
+        projectionBtn.menu = UIMenu(children: [statusSection, fitSection])
+    }
+
+    private func makeExportMenu() -> UIMenu {
+        UIMenu(children: [
+            UIAction(title: "导出当前页 PDF", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in
+                self?.dispatchAction(.exportPDF)
+            },
+            UIAction(title: "导出整本 PDF", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                self?.dispatchAction(.exportAllPDF)
+            },
+            UIAction(title: "导出当前页 PNG", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in
+                self?.dispatchAction(.exportPNG)
+            }
+        ])
+    }
+
+    private func dispatchAction(_ action: Action) {
+        let cb = onAction
+        if isEmbedded {
+            cb?(action)
+        } else {
+            dismiss(animated: true) { cb?(action) }
         }
-        return SFGlassComponents.card(rows, separatorLeading: 50, displayScale: view.traitCollection.displayScale)
+    }
+
+    private func makeHeaderCircleBtn(symbol: String, label: String, onTap: @escaping () -> Void) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.accessibilityLabel = label
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        let bg = UIView()
+        bg.isUserInteractionEnabled = false
+        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        bg.layer.cornerRadius = 16
+        bg.layer.cornerCurve = .continuous
+        bg.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        icon.tintColor = .secondaryLabel
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(bg)
+        bg.addSubview(icon)
+        NSLayoutConstraint.activate([
+            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            bg.widthAnchor.constraint(equalToConstant: 32),
+            bg.heightAnchor.constraint(equalToConstant: 32),
+            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
+        ])
+        btn.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
+        return btn
+    }
+
+    private func makeSectionLabel(_ text: String) -> UIView {
+        let holder = UIView()
+        holder.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let l = UILabel()
+        l.text = text
+        l.font = .systemFont(ofSize: 12, weight: .medium)
+        l.textColor = .secondaryLabel
+        l.accessibilityTraits = .header
+        l.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(l)
+        NSLayoutConstraint.activate([
+            l.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 2),
+            l.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -2),
+            l.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -2)
+        ])
+        return holder
+    }
+
+    private static func cardBackground(active: Bool) -> UIColor {
+        if active {
+            return SFDesignTokens.brandAccent.withAlphaComponent(0.14)
+        }
+        return UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor.white.withAlphaComponent(0.62)
+        }
+    }
+
+    private func makeHotTile(title: String, symbol: String, active: Bool, action: (() -> Void)?) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.accessibilityLabel = title
+        btn.layer.cornerRadius = 14
+        btn.layer.cornerCurve = .continuous
+        btn.backgroundColor = Self.cardBackground(active: active)
+        btn.heightAnchor.constraint(equalToConstant: 68).isActive = true
+
+        let fg: UIColor = active ? SFDesignTokens.brandText : .label
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
+        icon.tintColor = fg
+        icon.contentMode = .scaleAspectFit
+        icon.isUserInteractionEnabled = false
+
+        let lbl = UILabel()
+        lbl.text = title
+        lbl.font = .systemFont(ofSize: 12, weight: .medium)
+        lbl.textColor = fg
+        lbl.textAlignment = .center
+        lbl.numberOfLines = 1
+        lbl.adjustsFontSizeToFitWidth = true
+        lbl.minimumScaleFactor = 0.8
+        lbl.isUserInteractionEnabled = false
+
+        let stack = UIStackView(arrangedSubviews: [icon, lbl])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(stack)
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 24),
+            icon.heightAnchor.constraint(equalToConstant: 24),
+            stack.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: btn.leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: btn.trailingAnchor, constant: -4)
+        ])
+        if let action {
+            btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        }
+        return btn
+    }
+
+    private func makeCompactRow(title: String, symbol: String, active: Bool, action: (() -> Void)?) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.accessibilityLabel = title
+        btn.layer.cornerRadius = 14
+        btn.layer.cornerCurve = .continuous
+        btn.backgroundColor = Self.cardBackground(active: active)
+        btn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+
+        let fg: UIColor = active ? SFDesignTokens.brandText : .label
+        let badge = UIView()
+        badge.isUserInteractionEnabled = false
+        badge.backgroundColor = (active ? SFDesignTokens.brandAccent : UIColor.label).withAlphaComponent(active ? 0.16 : 0.08)
+        badge.layer.cornerRadius = 8
+        badge.layer.cornerCurve = .continuous
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)))
+        icon.tintColor = fg
+        icon.contentMode = .scaleAspectFit
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        badge.addSubview(icon)
+
+        let lbl = UILabel()
+        lbl.text = title
+        lbl.font = .systemFont(ofSize: 14, weight: .medium)
+        lbl.textColor = fg
+        lbl.numberOfLines = 1
+        lbl.lineBreakMode = .byTruncatingTail
+        lbl.isUserInteractionEnabled = false
+
+        let row = UIStackView(arrangedSubviews: [badge, lbl])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(row)
+        NSLayoutConstraint.activate([
+            badge.widthAnchor.constraint(equalToConstant: 28),
+            badge.heightAnchor.constraint(equalToConstant: 28),
+            icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: btn.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: btn.trailingAnchor, constant: -8),
+            row.centerYAnchor.constraint(equalTo: btn.centerYAnchor)
+        ])
+        if let action {
+            btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        }
+        return btn
     }
 
     private func makeTextPill(_ title: String, color: UIColor, action: Action) -> UIButton {
@@ -1087,18 +1335,11 @@ final class MoreHubViewController: UIViewController {
         b.setTitle(title, for: .normal)
         b.setTitleColor(color, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        b.backgroundColor = SFDesignTokens.surfaceElevated
-        b.layer.cornerRadius = 10
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        b.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            let callback = self.onAction
-            if self.isEmbedded {
-                callback?(action)
-            } else {
-                self.dismiss(animated: true) { callback?(action) }
-            }
-        }, for: .touchUpInside)
+        b.backgroundColor = Self.cardBackground(active: false)
+        b.layer.cornerRadius = 12
+        b.layer.cornerCurve = .continuous
+        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        b.addAction(UIAction { [weak self] _ in self?.dispatchAction(action) }, for: .touchUpInside)
         return b
     }
 }
@@ -1109,15 +1350,25 @@ final class SideDockedPanelHostView: UIView {
     enum HeaderStyle {
         case standard
         case insertOnly
+        case minimal
+    }
+
+    struct TrailingHeaderAction {
+        let symbol: String
+        let accessibilityLabel: String
+        let handler: () -> Void
     }
 
     private let glass = SFGlassPanelView()
     private let titleLabel = UILabel()
     private let pinBtn = UIButton(type: .system)
+    private let extraBtn = UIButton(type: .system)
+    private let closeBtn = UIButton(type: .system)
     private let sep = UIView()
     private let contentContainer = UIView()
     private var headerStyle: HeaderStyle = .standard
     private var savedPinState: Bool = false
+    private var extraHandler: (() -> Void)?
     private weak var embeddedVC: UIViewController?
 
     private(set) var isPinned = false {
@@ -1159,16 +1410,24 @@ final class SideDockedPanelHostView: UIView {
             self?.isPinned.toggle()
         }, for: .touchUpInside)
 
-        let closeBtn = UIButton(type: .close)
-        closeBtn.tintColor = .secondaryLabel
+        extraBtn.isHidden = true
+        extraBtn.tintColor = .secondaryLabel
+        extraBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        extraBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        Self.installMinimalCircle(on: extraBtn, symbol: "gearshape")
+        extraBtn.addAction(UIAction { [weak self] _ in
+            self?.extraHandler?()
+        }, for: .touchUpInside)
+
         closeBtn.accessibilityLabel = "关闭侧边面板"
         closeBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         closeBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        Self.installMinimalCircle(on: closeBtn, symbol: "xmark")
         closeBtn.addAction(UIAction { [weak self] _ in self?.hide() }, for: .touchUpInside)
 
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), pinBtn, closeBtn])
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), pinBtn, extraBtn, closeBtn])
         header.alignment = .center
-        header.spacing = 4
+        header.spacing = 2
         header.translatesAutoresizingMaskIntoConstraints = false
 
         sep.backgroundColor = UIColor.separator.withAlphaComponent(0.4)
@@ -1188,12 +1447,12 @@ final class SideDockedPanelHostView: UIView {
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
             glass.leadingAnchor.constraint(equalTo: leadingAnchor),
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            header.heightAnchor.constraint(equalToConstant: 44),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            header.heightAnchor.constraint(equalToConstant: 48),
 
-            sep.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
+            sep.topAnchor.constraint(equalTo: header.bottomAnchor),
             sep.leadingAnchor.constraint(equalTo: leadingAnchor),
             sep.trailingAnchor.constraint(equalTo: trailingAnchor),
             sep.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
@@ -1205,23 +1464,67 @@ final class SideDockedPanelHostView: UIView {
         ])
     }
 
+    private static func installMinimalCircle(on btn: UIButton, symbol: String) {
+        let bg = UIView()
+        bg.tag = 901
+        bg.isUserInteractionEnabled = false
+        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        bg.layer.cornerRadius = 16
+        bg.layer.cornerCurve = .continuous
+        bg.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        icon.tag = 902
+        icon.tintColor = .secondaryLabel
+        icon.isUserInteractionEnabled = false
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        btn.addSubview(bg)
+        bg.addSubview(icon)
+        NSLayoutConstraint.activate([
+            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+            bg.widthAnchor.constraint(equalToConstant: 32),
+            bg.heightAnchor.constraint(equalToConstant: 32),
+            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
+        ])
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    func show(_ vc: UIViewController, title: String, in parent: UIViewController, style: HeaderStyle = .standard) {
-        if headerStyle == .standard && style == .insertOnly {
+    func show(
+        _ vc: UIViewController,
+        title: String,
+        in parent: UIViewController,
+        style: HeaderStyle = .standard,
+        trailingAction: TrailingHeaderAction? = nil
+    ) {
+        let wasMinimal = (headerStyle != .standard)
+        let nextMinimal = (style != .standard)
+        if !wasMinimal && nextMinimal {
             savedPinState = isPinned
             isPinned = false
-        } else if headerStyle == .insertOnly && style == .standard {
+        } else if wasMinimal && !nextMinimal {
             isPinned = savedPinState
         }
         headerStyle = style
-        let isInsert = (style == .insertOnly)
-        pinBtn.isHidden = isInsert
-        sep.isHidden = isInsert
-        titleLabel.font = isInsert
+        pinBtn.isHidden = nextMinimal
+        sep.isHidden = nextMinimal
+        titleLabel.font = nextMinimal
             ? .systemFont(ofSize: 17, weight: .semibold)
             : .preferredFont(forTextStyle: .title3)
+
+        if let trailingAction {
+            extraHandler = trailingAction.handler
+            extraBtn.accessibilityLabel = trailingAction.accessibilityLabel
+            if let icon = extraBtn.viewWithTag(902) as? UIImageView {
+                icon.image = UIImage(systemName: trailingAction.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            }
+            extraBtn.isHidden = false
+        } else {
+            extraHandler = nil
+            extraBtn.isHidden = true
+        }
 
         clearEmbedded()
         titleLabel.text = title
@@ -1244,13 +1547,15 @@ final class SideDockedPanelHostView: UIView {
 
     func hide() {
         guard !isHidden else { return }
-        if headerStyle == .insertOnly {
+        if headerStyle != .standard {
             headerStyle = .standard
             isPinned = savedPinState
             pinBtn.isHidden = false
             sep.isHidden = false
             titleLabel.font = .preferredFont(forTextStyle: .title3)
         }
+        extraHandler = nil
+        extraBtn.isHidden = true
         clearEmbedded()
         isHidden = true
         onVisibilityChanged?(false)

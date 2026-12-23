@@ -1182,6 +1182,57 @@ pub unsafe extern "C" fn sf_engine_page_overlay(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_page_id(engine: *const SFEngine, index: u32) -> SFStringResult {
+    match engine
+        .as_ref()
+        .and_then(|e| e.doc.pages.get(index as usize))
+    {
+        Some(p) => ok_string(p.id.clone()),
+        None => err_string("invalid page"),
+    }
+}
+
+/// Reorders a page from `from_index` to `to_index`, keeping the active logical page selected
+/// and appending a durable `$order` WAL record (V15 §23.3).
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_move_page(
+    engine: *mut SFEngine,
+    from_index: u32,
+    to_index: u32,
+) -> bool {
+    let Some(eng) = engine.as_mut() else {
+        return false;
+    };
+    let len = eng.doc.pages.len();
+    let from = from_index as usize;
+    let to = to_index as usize;
+    if from >= len || to >= len {
+        return false;
+    }
+    if from == to {
+        return true;
+    }
+    let active_id = eng
+        .doc
+        .pages
+        .get(eng.current_page_index)
+        .map(|p| p.id.clone());
+    let page = eng.doc.pages.remove(from);
+    eng.doc.pages.insert(to, page);
+    if let Some(id) = active_id {
+        if let Some(new_idx) = eng.doc.pages.iter().position(|p| p.id == id) {
+            eng.current_page_index = new_idx;
+        }
+    }
+    eng.record_page_order();
+    eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+    eng.pending_bake_key = None;
+    eng.pending_bake_strokes.clear();
+    eng.rebuild_spatial_index();
+    true
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_page_count(engine: *const SFEngine) -> u32 {
     engine
         .as_ref()
@@ -3283,6 +3334,26 @@ mod tests {
                     .map(|p| p.id.as_str())
                     .collect::<Vec<_>>(),
                 vec!["z", "a", "m"]
+            );
+            // V15 §23.3: move page, track logical active page, reject out-of-bounds, recover WAL order.
+            (&mut *e).current_page_index = 1; // "a"
+            assert!(sf_engine_move_page(e, 2, 0)); // [m, z, a]
+            assert_eq!((&*e).current_page_index, 2); // still points to "a"
+            assert!(sf_engine_move_page(e, 1, 1)); // idempotent
+            assert!(!sf_engine_move_page(e, 0, 9)); // out-of-bounds rejected
+            assert!(!sf_engine_move_page(e, 9, 0));
+            assert!(sf_wal_flush(e));
+            sf_engine_destroy(e);
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, p.as_ptr(), c"book".as_ptr()));
+            assert_eq!(
+                (&*e)
+                    .doc
+                    .pages
+                    .iter()
+                    .map(|p| p.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["m", "z", "a"]
             );
             let mut imported = NotebookDoc::new("other", "test");
             imported.pages = vec![

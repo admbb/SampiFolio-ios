@@ -391,24 +391,23 @@ final class WorkspaceTopRightPill: UIView {
     private let moreBtn = UIButton(type: .system)
     private var isCompact = false
     private var bookmarked = false
-    private var compareActive = false
     private var geoActive = false
-    private var presentationMode = 0
-    private var timerVisible = false
-    private var spotlightVisible = false
     private var scratchpadVisible = false
 
     var onOpenReference: (() -> Void)?
-    var onToggleCompare: (() -> Void)?
-    var onOpenCollab: (() -> Void)?
-    var onSelectPresentationMode: ((Int) -> Void)?
-    var onToggleTimer: (() -> Void)?
-    var onToggleSpotlight: (() -> Void)?
-    var onToggleScratchpad: (() -> Void)?
+    var onToggleBookmark: (() -> Void)?
+    var onOCRFormula: (() -> Void)?
+    var onOCRText: (() -> Void)?
     var onOpenAI: (() -> Void)?
     var onToggleGeoGebra: (() -> Void)?
-    var onToggleBookmark: (() -> Void)?
+    var onToggleScratchpad: (() -> Void)?
+    var onOpenScientificCalc: (() -> Void)?
+    var onOpenExcalidraw: (() -> Void)?
     var onOpenMore: (() -> Void)?
+
+    // Exposed read-only for unit tests (V15 §25)
+    var toolsMenuForTesting: UIMenu? { toolsBtn.menu }
+    var toolsButtonForTesting: UIButton { toolsBtn }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -420,7 +419,7 @@ final class WorkspaceTopRightPill: UIView {
         referenceBtn.addAction(UIAction { [weak self] _ in self?.onOpenReference?() }, for: .touchUpInside)
         configure(bookmarkBtn, symbol: "bookmark", label: "书签")
         bookmarkBtn.addAction(UIAction { [weak self] _ in self?.onToggleBookmark?() }, for: .touchUpInside)
-        configure(toolsBtn, symbol: "square.grid.2x2", label: "工作区工具")
+        configure(toolsBtn, symbol: "square.grid.2x2", label: "数学工具箱")
         toolsBtn.showsMenuAsPrimaryAction = true
         configure(moreBtn, symbol: "ellipsis", label: "更多操作")
         moreBtn.addAction(UIAction { [weak self] _ in self?.onOpenMore?() }, for: .touchUpInside)
@@ -454,32 +453,22 @@ final class WorkspaceTopRightPill: UIView {
         self.isCompact = isCompact
         referenceBtn.isHidden = isCompact
         bookmarkBtn.isHidden = isCompact
-        refreshMenu()
     }
 
+    /// Strictly two `.displayInline` sections: `手写识别` and `学习浮窗` (V15 §25).
     private func refreshMenu() {
-        let documents = UIMenu(title: "当前笔记", options: .displayInline, children: [
-            UIAction(title: "资料预览", image: UIImage(systemName: "folder")) { [weak self] _ in self?.onOpenReference?() },
-            UIAction(title: bookmarked ? "移除书签" : "添加书签", image: UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark")) { [weak self] _ in self?.onToggleBookmark?() },
-            UIAction(title: "左右分屏对照", image: UIImage(systemName: "rectangle.split.2x1"), state: compareActive ? .on : .off) { [weak self] _ in self?.onToggleCompare?() }
+        let ocr = UIMenu(title: "手写识别", options: .displayInline, children: [
+            UIAction(title: "手写转公式", image: UIImage(systemName: "function")) { [weak self] _ in self?.onOCRFormula?() },
+            UIAction(title: "手写转文字", image: UIImage(systemName: "text.viewfinder")) { [weak self] _ in self?.onOCRText?() }
         ])
-        let presentation = UIMenu(title: "外接投影", image: UIImage(systemName: "airplayvideo"), children: [
-            UIAction(title: "实时同步", state: presentationMode == 0 ? .on : .off) { [weak self] _ in self?.onSelectPresentationMode?(0) },
-            UIAction(title: "冻结画面", state: presentationMode == 1 ? .on : .off) { [weak self] _ in self?.onSelectPresentationMode?(1) },
-            UIAction(title: "黑屏", state: presentationMode == 2 ? .on : .off) { [weak self] _ in self?.onSelectPresentationMode?(2) }
+        let windows = UIMenu(title: "学习浮窗", options: .displayInline, children: [
+            UIAction(title: "AI 数学助教", image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.onOpenAI?() },
+            UIAction(title: "GeoGebra", image: UIImage(systemName: "globe"), state: geoActive ? .on : .off) { [weak self] _ in self?.onToggleGeoGebra?() },
+            UIAction(title: "随堂草稿纸", image: UIImage(systemName: "note.text"), state: scratchpadVisible ? .on : .off) { [weak self] _ in self?.onToggleScratchpad?() },
+            UIAction(title: "科学计算器", image: UIImage(systemName: "plus.slash.minus")) { [weak self] _ in self?.onOpenScientificCalc?() },
+            UIAction(title: "图形元件库", image: UIImage(systemName: "square.on.circle")) { [weak self] _ in self?.onOpenExcalidraw?() }
         ])
-        let classroom = UIMenu(title: "课堂", options: .displayInline, children: [
-            UIAction(title: "局域网协作", image: UIImage(systemName: "person.2")) { [weak self] _ in self?.onOpenCollab?() },
-            presentation,
-            UIAction(title: "计时器", image: UIImage(systemName: "timer"), state: timerVisible ? .on : .off) { [weak self] _ in self?.onToggleTimer?() },
-            UIAction(title: "聚光灯", image: UIImage(systemName: "flashlight.on.fill"), state: spotlightVisible ? .on : .off) { [weak self] _ in self?.onToggleSpotlight?() },
-            UIAction(title: "草稿纸", image: UIImage(systemName: "note.text"), state: scratchpadVisible ? .on : .off) { [weak self] _ in self?.onToggleScratchpad?() }
-        ])
-        let learning = UIMenu(title: "学习工具", options: .displayInline, children: [
-            UIAction(title: "GeoGebra", image: UIImage(systemName: "point.3.connected.trianglepath.dotted"), state: geoActive ? .on : .off) { [weak self] _ in self?.onToggleGeoGebra?() },
-            UIAction(title: "AI 助教", image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.onOpenAI?() }
-        ])
-        toolsBtn.menu = UIMenu(children: [documents, classroom, learning])
+        toolsBtn.menu = UIMenu(children: [ocr, windows])
     }
 
     func updateBookmark(_ bookmarked: Bool) {
@@ -487,14 +476,9 @@ final class WorkspaceTopRightPill: UIView {
         bookmarkBtn.setImage(UIImage(systemName: bookmarked ? "bookmark.fill" : "bookmark"), for: .normal)
         bookmarkBtn.tintColor = bookmarked ? .systemOrange : .label
         bookmarkBtn.accessibilityValue = bookmarked ? "已添加" : "未添加"
-        refreshMenu()
     }
-    func updateCompareActive(_ active: Bool) { compareActive = active; refreshMenu() }
     func updateGeoGebraActive(_ active: Bool) { geoActive = active; refreshMenu() }
-    func updatePresentationMode(_ mode: Int) { presentationMode = mode; refreshMenu() }
-    func updateClassroomStates(timerVisible: Bool, spotlightVisible: Bool, scratchpadVisible: Bool) {
-        self.timerVisible = timerVisible
-        self.spotlightVisible = spotlightVisible
+    func updateClassroomStates(scratchpadVisible: Bool) {
         self.scratchpadVisible = scratchpadVisible
         refreshMenu()
     }

@@ -52,6 +52,8 @@ final class AppSettingsViewController: UIViewController {
     var onOpenFormulaModels: ((Bool) -> Void)?
     var onOpenAITutor: (() -> Void)?
     var onOpenWebDav: (() -> Void)?
+    var onExportMathnote: (() -> Void)?
+    var onImportMathnote: (() -> Void)?
     var onOpenCollab: (() -> Void)?
     var onReleaseModelMemory: (() -> Void)?
     var workspaceId: String = "default"
@@ -332,11 +334,29 @@ final class AppSettingsViewController: UIViewController {
         let model = card([padded(vertical([modelName, modelStatus, tools], gap: 9), inset: 16)])
         right.addArrangedSubview(model)
         right.setCustomSpacing(22, after: model)
-        right.addArrangedSubview(section("同步与教学服务", icon: "icloud"))
+        right.addArrangedSubview(section("数据与备份", icon: "icloud"))
         right.addArrangedSubview(card([
-            navigation("纸张与底纸设置", icon: "doc.richtext", onOpenPaperSettings),
+            navigation("WebDAV 同步", icon: "icloud", onOpenWebDav),
+            navigation("备份 .mathnote", icon: "square.and.arrow.up", onExportMathnote),
+            navigation("恢复 .mathnote", icon: "square.and.arrow.down") { [weak self] in
+                guard let self else { return }
+                let alert = SFGlassDialog(
+                    title: "恢复 .mathnote 备份",
+                    message: "将打开文件选择器导入备份文件，仅在确认并校验通过后替换对应内容。取消或无效文件不会修改当前笔记。",
+                    preferredStyle: .alert
+                )
+                alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+                alert.addAction(SFDialogAction(title: "选择备份文件", style: .default) { [weak self] _ in
+                    self?.onImportMathnote?()
+                })
+                self.present(alert, animated: true)
+            }
+        ]))
+        right.setCustomSpacing(20, after: right.arrangedSubviews.last!)
+        right.addArrangedSubview(section("书写与显示", icon: "slider.horizontal.3"))
+        right.addArrangedSubview(card([
+            navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
             navigation("AI 教学助教配置", icon: "sparkles", onOpenAITutor),
-            navigation("WebDAV 云同步", icon: "icloud", onOpenWebDav),
             navigation("局域网课堂协作", icon: "person.2", onOpenCollab)
         ]))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
