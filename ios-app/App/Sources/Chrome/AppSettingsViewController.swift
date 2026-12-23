@@ -254,8 +254,7 @@ final class AppSettingsViewController: UIViewController {
 
         let resetInsertBtn = navigation(
             "插入面板 · 恢复默认排序",
-            icon: "arrow.counterclockwise",
-            hint: "将高频四项与数学、多媒体分组恢复为默认顺序"
+            icon: "arrow.counterclockwise"
         ) { [weak self] in
             SFInsertHubLayoutStore.reset()
             let toast = SFGlassDialog(title: "已恢复插入面板默认排序", message: nil, preferredStyle: .alert)
