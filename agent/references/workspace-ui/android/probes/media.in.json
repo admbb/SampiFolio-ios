@@ -1,0 +1,89 @@
+{
+  "sampifolioVersion": 2,
+  "id": "b1",
+  "title": "test",
+  "pages": [
+    {
+      "id": "p1",
+      "bookmarked": true,
+      "strokes": [
+        {
+          "id": "s1",
+          "tool": "PEN",
+          "width": 3,
+          "color": -1,
+          "points": [
+            {
+              "x": 1,
+              "y": 2,
+              "pressure": 0.5,
+              "tilt": 0
+            },
+            {
+              "x": 30,
+              "y": 40,
+              "pressure": 0.5,
+              "tilt": 0
+            }
+          ]
+        }
+      ],
+      "texts": [
+        {
+          "id": "t1",
+          "text": "Hello",
+          "x": 10,
+          "y": 20
+        }
+      ],
+      "formulas": [
+        {
+          "id": "f1",
+          "latex": "x^2",
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "images": [
+        {
+          "id": "img1",
+          "x": 1,
+          "y": 2,
+          "width": 100,
+          "height": 100,
+          "blobKey": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
+        }
+      ],
+      "videos": [
+        {
+          "id": "v1",
+          "blobKey": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "title": "video",
+          "x": 1,
+          "y": 2,
+          "sourceUrl": "https://example.org/v.mp4",
+          "timestampNote": "05:20"
+        }
+      ],
+      "geogebras": [
+        {
+          "id": "g1",
+          "ggbFileName": "a.ggb",
+          "blobKey": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "title": "geometry",
+          "x": 3,
+          "y": 4
+        }
+      ]
+    }
+  ],
+  "media_blobs": {
+    "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  },
+  "design": {
+    "coverPage": true
+  },
+  "ggb_blobs": {
+    "a.ggb": "QUJD"
+  }
+}

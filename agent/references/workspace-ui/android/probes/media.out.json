@@ -1,0 +1,184 @@
+{
+  "activePageIndex": 0,
+  "id": "b1",
+  "media_blobs": {},
+  "mode": "A4_PAGED",
+  "pages": [
+    {
+      "bookmarked": true,
+      "formulas": [
+        {
+          "fontSize": 34,
+          "height": 96,
+          "id": "f1",
+          "latex": "x^2",
+          "width": 420,
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "geogebras": [
+        {
+          "blobKey": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "ggbFileName": "a.ggb",
+          "id": "g1",
+          "title": "geometry",
+          "x": 3,
+          "y": 4
+        }
+      ],
+      "graphs": [],
+      "id": "p1",
+      "images": [
+        {
+          "blobKey": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "caption": "",
+          "height": 100,
+          "id": "img1",
+          "width": 100,
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "isDeleted": false,
+      "paperOptions": {
+        "density": "STANDARD",
+        "hideGridInPdf": false,
+        "opacity": 100
+      },
+      "paperStyle": "GRID",
+      "pdfPageIndex": -1,
+      "sfOverlay": {
+        "androidExtras": "{\"geogebras\":[{\"blobKey\":\"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460\",\"ggbFileName\":\"a.ggb\",\"id\":\"g1\",\"title\":\"geometry\",\"x\":3,\"y\":4}],\"videos\":[{\"blobKey\":\"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460\",\"id\":\"v1\",\"sourceUrl\":\"https://example.org/v.mp4\",\"timestampNote\":\"05:20\",\"title\":\"video\",\"x\":1,\"y\":2}]}",
+        "bookmarked": true,
+        "cards": [
+          {
+            "formula": {
+              "_0": {
+                "fontSize": 34,
+                "id": "f1",
+                "latex": "x^2",
+                "tintARGB": 4279179050,
+                "worldRect": [
+                  [
+                    1,
+                    2
+                  ],
+                  [
+                    420,
+                    96
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "text": {
+              "_0": {
+                "bgColorARGB": 0,
+                "colorARGB": 4279179050,
+                "fontSize": 30,
+                "id": "t1",
+                "text": "Hello",
+                "worldRect": [
+                  [
+                    10,
+                    20
+                  ],
+                  [
+                    320,
+                    100
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "image": {
+              "_0": {
+                "caption": "",
+                "fileName": "img1.image",
+                "id": "img1",
+                "worldRect": [
+                  [
+                    1,
+                    2
+                  ],
+                  [
+                    100,
+                    100
+                  ]
+                ]
+              },
+              "_1": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          }
+        ]
+      },
+      "strokes": [
+        {
+          "alpha": 255,
+          "color": -1,
+          "dashed": false,
+          "doubleArrow": false,
+          "filled": false,
+          "id": "s1",
+          "inkFormatVersion": 1,
+          "isDeleted": false,
+          "layerId": 0,
+          "nibStyle": "FOUNTAIN",
+          "points": [
+            {
+              "pressure": 0.5,
+              "tilt": 0,
+              "x": 1,
+              "y": 2
+            },
+            {
+              "pressure": 0.5,
+              "tilt": 0,
+              "x": 30,
+              "y": 40
+            }
+          ],
+          "tool": "PEN",
+          "version": 0,
+          "versionNonce": 0,
+          "width": 3
+        }
+      ],
+      "tapes": [],
+      "texts": [
+        {
+          "bgColor": 0,
+          "color": -15788246,
+          "fontSize": 30,
+          "height": 100,
+          "id": "t1",
+          "text": "Hello",
+          "width": 320,
+          "x": 10,
+          "y": 20
+        }
+      ],
+      "version": 0,
+      "versionNonce": 0,
+      "videos": [
+        {
+          "blobKey": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "id": "v1",
+          "sourceUrl": "https://example.org/v.mp4",
+          "timestampNote": "05:20",
+          "title": "video",
+          "x": 1,
+          "y": 2
+        }
+      ]
+    }
+  ],
+  "paperTheme": "WARM_IVORY",
+  "sampifolioVersion": 2,
+  "subject": "\u6570\u5b66",
+  "title": "test",
+  "updatedAt": 0
+}

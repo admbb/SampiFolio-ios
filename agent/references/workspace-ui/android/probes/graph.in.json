@@ -1,0 +1,81 @@
+{
+  "sampifolioVersion": 2,
+  "id": "b1",
+  "title": "test",
+  "pages": [
+    {
+      "id": "p1",
+      "bookmarked": true,
+      "strokes": [
+        {
+          "id": "s1",
+          "tool": "PEN",
+          "width": 3,
+          "color": -1,
+          "points": [
+            {
+              "x": 1,
+              "y": 2,
+              "pressure": 0.5,
+              "tilt": 0
+            },
+            {
+              "x": 30,
+              "y": 40,
+              "pressure": 0.5,
+              "tilt": 0
+            }
+          ]
+        }
+      ],
+      "texts": [
+        {
+          "id": "t1",
+          "text": "Hello",
+          "x": 10,
+          "y": 20
+        }
+      ],
+      "formulas": [
+        {
+          "id": "f1",
+          "latex": "x^2",
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "graphs": [
+        {
+          "x": 1,
+          "y": 2,
+          "id": "gp1",
+          "title": "quadratic",
+          "expressions": [
+            "x^2"
+          ],
+          "xMin": -2,
+          "xMax": 2,
+          "yMin": -1,
+          "yMax": 5,
+          "hidden": [
+            0
+          ],
+          "degrees": true,
+          "colors": [
+            -1
+          ],
+          "markers": [
+            {
+              "first": 1,
+              "second": 1
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "media_blobs": {},
+  "design": {
+    "coverPage": true
+  }
+}

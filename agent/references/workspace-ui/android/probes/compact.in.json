@@ -1,0 +1,42 @@
+{
+  "sampifolioVersion": 2,
+  "id": "b1",
+  "title": "test",
+  "pages": [
+    {
+      "id": "p1",
+      "bookmarked": true,
+      "strokes": [
+        {
+          "id": "s1",
+          "tool": "PEN",
+          "width": 3,
+          "color": -1,
+          "points": [],
+          "inkFormatVersion": 2,
+          "inkRecoveryB64": "H4sIAAAAAAACCmNgYGCyb2BgcGBgYLBngADHDwwMTgoIPgCWEDqkJAAAAA=="
+        }
+      ],
+      "texts": [
+        {
+          "id": "t1",
+          "text": "Hello",
+          "x": 10,
+          "y": 20
+        }
+      ],
+      "formulas": [
+        {
+          "id": "f1",
+          "latex": "x^2",
+          "x": 1,
+          "y": 2
+        }
+      ]
+    }
+  ],
+  "media_blobs": {},
+  "design": {
+    "coverPage": true
+  }
+}

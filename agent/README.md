@@ -17,6 +17,7 @@
 | [testing/](testing/README.md) | 分级验证矩阵（本地 Rust / macOS CI / 真机验收 / 兼容门禁） | 提交前或编写测试时读 |
 | [workflows/](workflows/feature-change.md) | 标准作业流程（功能改动 / Shader & FFI / 审查 / 发布 IPA） | 执行对应流程时读 |
 | [references/](references/source-of-truth.md) | 事实来源、已知陷阱、Android v7.24.28 对齐矩阵 | 排查疑难或核对跨端对齐时读 |
+| [工作区设计档案](references/workspace-ui/README.md) | 会话决策、分模块任务书、交互原型与历版截图 | 核对工作区 UI、浮窗或跨端差异时按模块选读 |
 | [templates/](templates/task-card.md) | 任务卡、交接单、验证报告模板 | 编写新文档或阶段交接时读 |
 
 ## 维护要求

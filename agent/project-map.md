@@ -11,6 +11,7 @@ SampiFolio-ios/
 ├── project.yml                # XcodeGen 单一工程定义（iPadOS 16.0+, Swift 5 语言模式, Metal 3.0）
 ├── .github/workflows/         # ci.yml（检查+Sim 测试）、build-ipa.yml（未签名/签名 .ipa）
 ├── agent/                     # 按需查阅规则、任务卡、测试指南、流程与模板
+│   └── references/workspace-ui/   # 工作区 UI 决策、原型与历史版本
 ├── docs/                      # ARCHITECTURE.md、WAL_SPEC.md、ADR/、HANDOFF_LOG.md
 ├── scripts/                   # build-rust-ios.sh、gen-ffi-headers.sh、check-architecture.sh、check-agent-docs.ps1
 ├── rust-core/                 # 纯 std 零外部依赖 Rust Workspace（6 个 crate）

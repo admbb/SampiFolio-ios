@@ -3,6 +3,9 @@
 ## 范围
 `AppDelegate`、`SceneDelegate`（支持 Stage Manager 多窗）、`PresentationSceneDelegate`（外接投影屏独立视口）、`WorkspaceViewController`、可拖拽停靠工具坞、笔刷轮盘、快捷轮盘与纯 UIKit 弹出面板。
 
+## 设计交接
+[工作区设计档案](../references/workspace-ui/README.md) 按控件索引最终要求、变更记录、交互和截图。只读取本轮相关章节，历史任务书不代表当前工程状态。
+
 ## 源码入口
 - `ios-app/Modules/SFUIKitDesign/Sources/`
 - `ios-app/App/Sources/{AppDelegate.swift, SceneDelegate.swift, PresentationSceneDelegate.swift, WorkspaceViewController.swift, WorkspaceCoordinator.swift}`

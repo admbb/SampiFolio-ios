@@ -1,0 +1,37 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SampiFolio · 画笔圆盘放样</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.6 system-ui;color:#142743;background:#f0f3f7}main{margin:5vh auto;max-width:1020px;padding:24px}small{letter-spacing:2px;color:#2865b3}h1{font-size:clamp(24px,4vw,36px);margin:.3em 0 .7em}section{display:grid;grid-template-columns:1.3fr 1fr;background:white;border-radius:24px;overflow:hidden}.stage{background:linear-gradient(#b1c2d430 1px,transparent 1px),linear-gradient(90deg,#b1c2d430 1px,transparent 1px),#e6edf5;background-size:24px 24px;display:flex;align-items:end}svg{display:block;width:100%;touch-action:manipulation}aside{padding:26px}button{border:1px solid #d9e2ef;padding:8px 13px;background:white;color:#264269;font:inherit;border-radius:22px;cursor:pointer;margin:2px}button.on{background:#155dbe;color:white}table{border-collapse:collapse;width:100%;text-align:center;font-variant-numeric:tabular-nums}td,th{padding:6px 0;border-bottom:1px solid #e8eef5}th,p,footer{font-size:14px;color:#516581}tr.sel{background:#eaf3ff;color:#005fc8}footer{margin-top:18px}svg text{font-family:system-ui} @media(max-width:720px){section{display:block}main{padding:14px}}
+</style>
+<main><small>SAMPIFOLIO　 /　 224 PT</small><h1>画笔圆盘 · 同心尺寸预览</h1><section><div class="stage"><svg viewBox="0 0 244 244" id="wheel" aria-label="四层圆盘几何示意"></svg></div><aside>
+<div id="modes"></div><p>点色芯换色，点弧段切档。切换橡皮可检查两端按钮与粗细弧的位置。</p>
+<label><input type="checkbox" id="guide"> 显示径向边界与中心线</label><p>内圈外缘 143　·　中弧 160　·　外圈内缘 177</p>
+<table><thead><tr><th>档位</th><th>弧宽</th><th>内净距</th><th>外净距</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="note"></p></aside></section><footer>单位为 pt。此页等比放大几何结构，图标与玻璃为示意。设置、开窗、拖动和实际书写请在 UIKit 应用内验收。</footer></main>
+<script>
+const el=id=>document.getElementById(id), colors=['#122137','#235bdb','#d3413a','#16825a','#7849c5','#ee862b'], widths=[2,3.2,4.6,6.2,8],blue='#007aff',gray='#aab5c1';
+let ink=1,n=3,mode=0;
+const pt=(r,a)=>[r*Math.cos(a*Math.PI/180),244-r*Math.sin(a*Math.PI/180)];
+const arc=(r,a,b)=>'M'+pt(r,a)+' A'+r+' '+r+' 0 0 0 '+pt(r,b);
+const circle=(r,stroke,fill='none',w=1.2)=>'<circle r="'+r+'" fill="'+fill+'" stroke="'+stroke+'" stroke-width="'+w+'"/>';
+const txt=(s,size,y=0,c='#263648')=>'<text text-anchor="middle" dominant-baseline="central" fill="'+c+'" y="'+y+'" font-size="'+size+'">'+s+'</text>';
+function paint(){
+let c=mode?blue:colors[ink],s='<path d="'+arc(224,0,90)+' L0 244Z" fill="#ffffff" fill-opacity=".79" stroke="#ffffff" stroke-width=".5"/>';
+for(let i=0;i<8;i++){
+if(mode&&i&&i<7)continue;
+let active=i===0||(!mode&&i===ink+1);
+s+='<g transform="translate('+pt(192,6+i*78/7)+')" '+(i&&i<7?'style="cursor:pointer" onclick="ink='+(i-1)+';paint()"':'')+'>'+circle(14.4,active?(i?c:blue):gray,'transparent');
+s+=i===0?'<path d="M-4 -6H4L3 -1L6 2H-6L-3 -1Z M0 2V7" fill="none" stroke="#007aff" stroke-width="1.5"/>':i===7?txt('⚙︎',15):circle(11,'none',colors[i-1]);s+='</g>'}
+if(mode)[28,62].forEach((a,i)=>s+='<g transform="translate('+pt(192,a)+')"><rect x="-20" y="-11" width="40" height="22" rx="11" fill="none" stroke="'+(mode===2-i?blue:gray)+'"/>'+txt(i?'局部':'整笔',10,0,mode===2-i?blue:'#263648')+'</g>');
+let rows='';
+widths.forEach((w,i)=>{let a=8+15.7*i,d=(17-w/2).toFixed(1);rows+='<tr class="'+(i===n-1&&mode!==2?'sel':'')+'"><td>'+(i+1)+'</td><td>'+w.toFixed(1)+'</td><td>'+d+'</td><td>'+d+'</td></tr>';
+s+='<path d="'+arc(160,a,a+11.2)+'" stroke="'+(i<n?c:'#c9d0d8')+'" stroke-width="'+w+'" opacity="'+(mode===2?.28:1)+'" fill="none" stroke-linecap="round"/>';
+if(mode!==2)s+='<path d="'+arc(160,a,a+11.2)+'" stroke="transparent" stroke-width="30" fill="none" style="cursor:pointer" onclick="n='+(i+1)+';paint()"/>'});
+[12,34,56,78].forEach((a,i)=>s+='<g transform="translate('+pt(127,a)+')">'+circle(15.4,gray)+txt(['∑','△','±','✧'][i],16)+'</g>');
+let val=(mode?[6,12,20,32,48]:[1,2,4,8,20])[n-1];
+s+='<g transform="translate(48 187)">'+(mode?circle(val/2,blue):'<path d="M-30 0 Q-15 -20 0 0 T30 0" stroke="'+c+'" fill="none" stroke-width="'+Math.min(9,val)+'" stroke-linecap="round"/>')+txt(mode===2?'整笔':val.toFixed(1)+' px',10,mode?33:21)+'</g>';
+if(el('guide').checked)for(let r of [143,160,177])s+='<path d="'+arc(r,0,90)+'" fill="none" stroke="'+(r===160?'#007aff':'#ba632a')+'" stroke-width=".55" stroke-dasharray="2 2" pointer-events="none"/>';
+el('wheel').innerHTML=s;el('rows').innerHTML=rows;el('modes').innerHTML=['画笔','局部橡皮','整笔橡皮'].map((x,i)=>'<button class="'+(mode===i?'on':'')+'" onclick="mode='+i+';paint()">'+x+'</button>').join('');
+el('note').textContent=mode===2?'整笔模式 · 弧段禁用，透明度 0.28。':'第 '+n+' 档 · 内外两侧各留 '+(17-widths[n-1]/2).toFixed(1)+' pt。';}
+el('guide').onchange=paint;paint();
+</script></html>

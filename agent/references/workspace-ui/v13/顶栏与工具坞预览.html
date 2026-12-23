@@ -1,0 +1,151 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SampiFolio V13 · 书写收圆与工具坞翻页</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3f8;color:#18304b;font:14px system-ui}main{max-width:1370px;padding:24px;margin:auto}header{color:#32689c;letter-spacing:2px;font-size:12px}h1{font-size:26px;margin:6px 0 14px}button{border:none;color:inherit;background:none;font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:0;white-space:nowrap}svg{width:19px;height:19px;display:block;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}nav,label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}nav{background:white;padding:12px 16px;gap:16px;border-radius:16px;margin-bottom:14px}nav button{padding:8px 13px;border-radius:19px;background:#edf3fb;color:#155da4}nav button.sel{color:white;background:#1269c7}input{accent-color:#007aff}#custom{width:28px;height:28px;border:0;padding:0;background:none}#edges{display:flex;gap:4px}
+#area{position:relative;height:clamp(460px,67vh,810px);border-radius:18px;isolation:isolate;overflow:hidden;color:#152130;background:#e2e1db;--glass:#ffffffa8;--line:#46526755;--blue:#007aff;--soft:#007aff1c;--sub:#555e68;--menu:#fffffff5}
+#area.dark{color:#edf2fb;background:#222b36;--glass:#263443b8;--line:#dae8ff62;--blue:#62afff;--soft:#288bff36;--sub:#b8c8dd;--menu:#1e2b3d}
+#paper{position:absolute;inset:0 14%;background-color:#fffdf7;background-image:linear-gradient(#72849a1a 1px,transparent 1px),linear-gradient(90deg,#72849a1a 1px,transparent 1px);background-size:24px 24px;box-shadow:0 0 24px #1b26381f;color:#355773;padding:118px 8% 0;font:italic 24px/2 Georgia;white-space:nowrap;overflow:hidden}#paper b{font:600 21px system-ui}.dark #paper{background-color:#172636;color:#adc6dd}
+.glass{background:var(--glass);backdrop-filter:blur(18px) saturate(140%);border-radius:50px;box-shadow:inset 0 0 0 1px #ffffff8a,0 5px 17px #16253312}.dark .glass{box-shadow:inset 0 0 0 1px #ffffff32,0 3px 16px #0002}.pill{display:flex;position:absolute;align-items:center;height:50px;gap:6px;padding:0 6px;top:10px}#tl{left:10px}#tr{right:10px;gap:0}#page{right:12px;bottom:12px;top:auto;height:44px;padding:0 14px;gap:14px}#page b{color:var(--blue)}.pill button,#tools button{width:44px;height:44px;border-radius:50%;flex:none}.pill button:hover,#tools button:hover{background:var(--soft)}#tl #title{font-size:15px;width:auto;padding:0 4px;border-radius:12px}#tl #mode{color:var(--sub);font-weight:600;font-size:13px;width:auto;padding:0 8px;background:none}#mode svg{width:10px;height:10px;stroke-width:2.6}#tl i{width:1px;height:16px;background:var(--line)}
+#group{position:absolute;pointer-events:none;user-select:none;touch-action:none;-webkit-touch-callout:none}#pair{display:flex;align-items:center;gap:8px;width:100%;height:100%;transition:transform .15s}#main,#add{pointer-events:auto;flex:none;touch-action:none}#main{padding:3px 6px;height:50px;width:calc(100% - 58px);cursor:grab}#add{width:50px;height:50px;color:var(--blue)}#add svg{width:22px;height:22px;stroke-width:2.4}#tools{display:flex;align-items:center;gap:2px;width:max-content;height:44px}#scroll{overflow:auto;scrollbar-width:none;max-width:100%;max-height:100%;overscroll-behavior:contain;touch-action:pan-x}#scroll::-webkit-scrollbar{display:none}#tools button.sel{color:var(--blue);background:var(--soft)}#tools button:disabled{opacity:.26}#group.v #pair,#group.v #tools{flex-direction:column}#group.v #main{padding:6px;width:56px;height:calc(100% - 58px)}#group.v #tools{width:44px;height:max-content}#group.v #scroll{touch-action:pan-y}.divider{width:1px;height:20px;background:var(--line);flex:none;margin:0 5px}.v .divider{height:1px;width:20px;margin:5px 0}#first.ink{border-radius:1.5px;width:3px}.v #first.ink{height:3px;width:20px}#tools .swatch i{width:18px;height:18px;background:var(--c);border-radius:50%}#tools .swatch.on i{outline:1.5px solid var(--blue);outline-offset:4px}.moving #pair{transform:scale(1.03)}#group.settle{transition:top .28s cubic-bezier(.25,.85,.38,1.06),left .28s cubic-bezier(.25,.85,.38,1.06)}
+#pop{position:absolute;background:var(--menu);border-radius:18px;padding:6px;box-shadow:0 8px 30px #12233828;min-width:160px;max-height:85%;overflow:auto;z-index:4}#pop button{display:flex;justify-content:flex-start;padding:10px 12px;width:100%;border-radius:12px}#pop button:hover{background:var(--soft)}#notice{position:absolute;top:52%;left:50%;transform:translate(-50%,-50%);padding:9px 18px;border-radius:18px;color:white;background:#152639e8;pointer-events:none}footer{font-size:13px;color:#556a81;line-height:1.8;margin-top:10px}#info{margin-top:12px;color:#195789;font-weight:600}[hidden]{display:none!important}@media(max-width:670px){main{padding:10px}#paper{font-size:17px}nav{gap:9px}#tr button:nth-child(2),#tr button:nth-child(3){display:none}}@media(prefers-reduced-motion:reduce){#group.settle,#pair{transition:none}.moving #pair{transform:none}}
+@media(max-width:400px){#tl #title,#tl #mode,#tl i{display:none}}#page{position:absolute;display:flex;align-items:center;justify-content:center;padding:0;gap:6px;bottom:12px;right:12px;height:32px;font:600 12px system-ui;font-variant-numeric:tabular-nums;transition:width .22s;white-space:nowrap}
+#page i{color:var(--sub);opacity:.55;font-style:normal}#page b{font-weight:600}#page button{position:absolute;top:-6px;bottom:-6px;border-radius:16px}#pg{left:-6px;right:-6px}#zm{right:-6px}#pop button:disabled{opacity:.35;cursor:default}#pop button:disabled:hover{background:none}
+#page i,#page b{transition:opacity .22s}#page.small i,#page.small b{position:absolute;opacity:0}
+@media(prefers-reduced-motion:reduce){#page,#page i,#page b{transition:none}}
+#tl{left:12px;padding:0 3px;overflow:hidden;transition:width .28s cubic-bezier(.25,.85,.38,1.05);white-space:nowrap}
+#tl i{flex:none}#tl.fold>:not(#books){visibility:hidden;pointer-events:none}#tl.fold{gap:0}
+#main{display:flex;align-items:center}#group.v #main{flex-direction:column}
+#group #scroll{min-width:0;min-height:0;touch-action:none;flex:auto}
+#turn{flex:0 0 32px;color:var(--sub);width:32px;height:44px}#turn svg{width:13px;height:13px;stroke-width:3.2}
+.v #turn{width:44px;height:32px}#group.back #turn{order:-1}#group.back #tools>:not(.extra):not(#bwin):not(#bmore),#group:not(.back) #tools>.extra{display:none}
+#tl #title{max-width:min(168px,22vw);overflow:hidden;text-overflow:ellipsis;display:block}
+@media(max-width:500px){#tl:not(.fold)~#tr button:not(:last-child){display:none}}
+@media(prefers-reduced-motion:reduce){#tl{transition:none}}
+</style>
+<main><header>SAMPIFOLIO　/　V13</header><h1>书写收圆与工具坞翻页</h1>
+<nav><div id="edges"></div><label><input type="checkbox" id="hide">隐藏工具坞色点</label><label>当前笔色<input id="custom" type="color" value="#1d4ed8"></label><label><input type="checkbox" id="windows">浮窗管理</label><label><input type="checkbox" id="night">深色</label></nav>
+<nav><label><input id="autoFold" type="checkbox" checked>书写时自动收起左上角胶囊</label><button id="stroke">模拟落笔</button>点书架图标展开，闲置 4 秒收圆。工具坞可点箭头或沿轴滑动。</nav><nav><strong>页码演示</strong><button id="one">单页 · 50%</button><button id="many">12/128 · 125%</button><button id="long">999/1000 · 800%</button><label>缩放<input type="range" min="35" max="800" step=".1" id="scale"><output id="percent"></output></label><span>点右下页码打开菜单，点百分比恢复 100%</span></nav>
+<div id="area"><div id="paper"><b>正弦函数的图像与性质</b><br> f (x) = sin x　　T = 2π<svg style="width:95%;height:auto;max-width:620px;stroke:currentColor" viewBox="0 0 560 210"><path d="M0 105H545 M42 8V200 M535 99L545 105L535 111 M37 18L42 8L47 18" stroke-width="1.3"/><path d="M7 149 Q25 130 42 105 C105 8 136 8 199 105 S293 202 356 105 S450 8 513 105 L537 139" stroke="#1b8e88" stroke-width="2.5"/><path d="M120 105V32H42 M278 105V178" stroke-dasharray="4 5" stroke-width="1" stroke="#c68458"/></svg> f ′(x) = cos x</div>
+<div class="pill glass" id="tl"><button id="books" title="书架"></button><button id="title">对照草稿</button><i></i><button id="mode"><span>A4</span></button></div>
+<div class="pill glass" id="tr"></div><div class="glass" id="page"><span id="fig" aria-hidden="true"></span><i id="dot" aria-hidden="true">·</i><b id="pct" aria-hidden="true"></b><button id="zm"></button><button id="pg" aria-haspopup="menu"></button></div>
+<div id="group"><div id="pair"><div class="glass" id="main"><div id="scroll"><div id="tools"></div></div><button id="turn"></button></div><button id="add" class="glass" title="插入到画布"></button></div></div>
+<div id="pop" hidden></div><span id="notice" hidden></span></div><div id="info"></div>
+<footer>长按「＋」或胶囊边缘 0.28 秒，拖到任一屏边松手。点击「⋯」也可切换色点。长按笔尖可检查菜单与拖动是否分离。<br>浏览器交互放样，纸张、图标、玻璃及业务动作仅作示意。工具坞位置与色点偏好保存在此浏览器。　<a href="圆盘与停靠预览.html">画笔栏与圆盘</a></footer></main>
+<script>
+const $=id=>document.getElementById(id),area=$('area'),group=$('group'),tools=$('tools'),pop=$('pop'),colors=['#0f172a','#1d4ed8','#dc2626'],edges=['顶部','底部','左侧','右侧'];
+const paths={books:'M3 4H8V20H3ZM10 4H14V20H10ZM16 5L19 4L22 19L19 20Z',mode:'M4 8L12 16L20 8',add:'M4 12H20M12 4V20',folder:'M2 6V19H22V7H12L9 4H2V6M2 9H22',bookmark:'M6 21V4H18V21L12 17Z',grid:'M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z',more:'M4 11a1 1 0 1 0 .1 0M12 11a1 1 0 1 0 .1 0M20 11a1 1 0 1 0 .1 0',undo:'M8 4L3 9L8 14M3 9H15C23 9 23 20 15 20H12',redo:'M16 4L21 9L16 14M21 9H9C1 9 1 20 9 20H12',pen:'M4 21L7 11L15 4L20 9L13 18L4 21L10 15M10 13a1 1 0 1 0 .1 0M15 4L17 2L22 7L20 9',pencil:'M3 21L5 16L18 3L21 6L8 19ZM15 6L18 9',high:'M4 16L15 5L20 10L9 21ZM7 13L12 18M3 21H14',eraser:'M3 14L14 3L21 10L10 21H9ZM8 9L15 16',lasso:'M9 17C-2 15 1 4 12 4S25 17 12 17C8 17 11 12 14 15Q18 19 10 22',win:'M8 8H21V21H8ZM4 16H3V3H16V4'};
+const icon=k=>'<svg viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>',btn=(k,t)=>'<button id="b'+k+'" title="'+t+'">'+icon(k)+'</button>';
+let edge=0,hide=false,tool='pen',mode='A4',timer,g=null;
+try{let a=JSON.parse(localStorage.dock11);edge=a.edge;hide=a.hide}catch{}
+for(let k of ['books','mode','add'])$(k).insertAdjacentHTML('beforeend',icon(k));
+$('tr').innerHTML=btn('folder','文件')+btn('bookmark','书签')+btn('grid','页面')+btn('more','工作区操作').replace('bmore','workmore');
+$('edges').innerHTML=edges.map((e,i)=>'<button onclick="place('+i+')">'+e+'</button>').join('');
+function notice(t){clearTimeout(timer);$('notice').textContent=t;$('notice').hidden=false;timer=setTimeout(()=>$('notice').hidden=true,1100)}
+function popup(el,items,cb){pop.replaceChildren();items.forEach((n,i)=>{let b=document.createElement('button');b.textContent=n;b.onclick=()=>cb(i);pop.appendChild(b)});pop.hidden=false;let r=el.getBoundingClientRect(),a=area.getBoundingClientRect();pop.style.left=Math.max(5,Math.min(a.width-pop.offsetWidth-5,r.left-a.left))+'px';pop.style.top=Math.max(5,Math.min(a.height-pop.offsetHeight-5,r.bottom-a.top+6))+'px'}
+document.addEventListener('pointerdown',e=>{if(!pop.contains(e.target))pop.hidden=true},true);pop.addEventListener('click',()=>pop.hidden=true);
+$('mode').onclick=()=>popup($('mode'),['A4','无限',...(mode==='A4'?['笔记本与底纸设置']:[])].map(v=>(mode===v?'✓　':'')+v),i=>{if(i===2)return notice('底纸设置示意');mode=['A4','无限'][i];$('mode').firstElementChild.textContent=mode;fit()});
+function sync(){tools.querySelectorAll(".extra").forEach(b=>b.classList.toggle("sel",b.id==="b"+tool));let c=$('custom').value;for(let k of ['pen','pencil','high','eraser','lasso'])$('b'+k).classList.toggle('sel',tool===k);$('first').classList.toggle('ink',hide);$('first').style.background=hide?(tool==='eraser'?'#8593a278':c):'';document.querySelectorAll('.swatch').forEach((b,i)=>b.classList.toggle('on',colors[i]===c))}
+let second=false
+Object.assign(paths,{geo:'M3 20L12 4L21 20Z M8 20V16H5',laser:'M2 22L12 12M15 5V1M19 7L22 4M19 11H23M11 6L8 3',pointer:'M4 3L19 12L12 14L10 21Z',hand:'M6 12V5Q8 2 9 5V11V3Q11 0 12 3V11V4Q15 1 15 5V11V7Q18 4 18 8V15Q18 22 12 22Q7 22 2 13Q2 10 6 14Z',text:'M4 7V4H20V7M12 4V20M8 20H16',paper:'M5 2H16L20 6V22H5ZM9 11H16M9 16H16'})
+function orient(){
+group.classList.toggle('back',second)
+const t=$('turn'),vert=edge>=2
+t.title=second?'上一页工具':'下一页工具'
+t.setAttribute('aria-label',t.title)
+t.innerHTML='<svg viewBox="0 0 24 24"><path d="'+(vert?(second?'M3 16L12 7L21 16':'M3 8L12 17L21 8'):(second?'M16 3L7 12L16 21':'M8 3L17 12L8 21'))+'"/></svg>'
+}
+function flip(){second=!second;$('scroll').scrollTop=$('scroll').scrollLeft=0;fit();if(!matchMedia('(prefers-reduced-motion:reduce)').matches)tools.animate([{opacity:.25},{opacity:1}],180)}
+$('turn').onclick=flip
+function draw(){
+$('hide').checked=hide;tools.innerHTML=btn('undo','撤销')+btn('redo','重做')+'<i class="divider" id="first"></i>'+['pen','pencil','high','eraser','lasso'].map((k,i)=>btn(k,['钢笔','铅笔','荧光笔','橡皮','套索'][i])).join('')+(hide?'':'<i class="divider"></i>'+colors.map((c,i)=>'<button class="swatch" title="色点 '+(i+1)+'" style="--c:'+c+'"><i></i></button>').join(''))+btn('more','更多书写工具')+($('windows').checked?btn('win','浮窗管理'):'');
+for(let [k,name] of Object.entries({geo:'几何',laser:'激光笔',pointer:'指针',hand:'平移',text:'文本',paper:'纸张与常用色'})){
+let b=document.createElement('button');b.className='extra';b.id='b'+k;b.title=name;b.innerHTML=icon(k);b.onclick=()=>{if(k==='paper'||k==='geo')return notice(name+'菜单示意');tool=k;sync()};tools.insertBefore(b,$('bmore'))
+}
+$('bredo').disabled=true;document.querySelectorAll('.swatch').forEach((b,i)=>b.onclick=()=>{$('custom').value=colors[i];sync()});
+for(let k of ['pen','pencil','high','eraser','lasso'])$('b'+k).onclick=()=>{tool=k;sync()};
+$('bmore').onclick=()=>popup($('bmore'),[(hide?'✓　':'')+'隐藏工具坞色点','几何工具','纸张与常用色'],i=>{if(!i){hide=!hide;draw()}else notice('工具菜单示意')});
+sync();fit()
+}
+function place(i){edge=i;fit(true)}
+function fit(anim=false){
+if(g)return;orient();let W=area.clientWidth,H=area.clientHeight,v=edge>=2;
+group.classList.toggle('v',v);group.classList.toggle('settle',anim);
+let L=10,R=W-10,Y=10;if(!v){if(edge===0){L=$('tl').offsetWidth+22;R-=$('tr').offsetWidth+12;if(R-L<236){L=10;R=W-10;Y=70}}else{R-=$('page').offsetWidth+12;Y=H-60;if(R-L<114){R=W-10;Y=H-116}}}
+let size=(v?tools.offsetHeight:tools.offsetWidth)+12+58+32,z=Math.min(size,v?H-140:R-L),x=v?(edge===2?10:W-66):Math.min(R-z,Math.max(L,(W-z)/2)),y=v?(H-z)/2:Y;
+Object.assign(group.style,{width:(v?56:z)+'px',height:(v?z:50)+'px',left:x+'px',top:y+'px'});
+[...$('edges').children].forEach((b,i)=>b.classList.toggle('sel',i===edge));$('info').textContent='工具第 '+(second?2:1)+' 页　·　'+edges[edge]+'停靠　·　'+(hide?'笔色指示条':'三枚色点')+'　·　主胶囊 '+(z-58)+' pt　＋　间距 8 pt　＋　独立按钮 50 pt'+(z<size?'　·　主胶囊可滚动':'');
+try{localStorage.dock11=JSON.stringify({edge,hide})}catch{}
+}
+$('hide').onchange=e=>{hide=e.target.checked;draw()};$('night').onchange=e=>area.classList.toggle('dark',e.target.checked);$('windows').onchange=draw;$('custom').oninput=sync;
+$('add').onclick=()=>popup($('add'),['插入图片','插入公式','插入视频'],()=>notice('插入预览 · 未写入画布'));
+function finish(e,cancel){if(!g)return;let a=g;g=null;clearTimeout(a.timer);group.classList.remove('moving');if(a.ready||a.block){let block=u=>{u.preventDefault();u.stopImmediatePropagation();group.removeEventListener('click',block,true)};group.addEventListener('click',block,true);setTimeout(()=>group.removeEventListener('click',block,true),0)}
+if(!cancel&&a.block&&!a.ready&&a.swipe){let s=$('scroll'),v=edge>=2,d=v?e.clientY-a.y:e.clientX-a.x,c=v?e.clientX-a.x:e.clientY-a.y;if(Math.abs(d)>=36&&Math.abs(d)>Math.abs(c)*1.5&&(second?d>0:d<0)&&(second?a.offset<=1:a.offset>=(v?s.scrollHeight-s.clientHeight:s.scrollWidth-s.clientWidth)-1))flip()}
+if(a.ready&&!cancel){let r=area.getBoundingClientRect(),x=Math.max(0,Math.min(r.width,e.clientX-r.left)),y=Math.max(0,Math.min(r.height,e.clientY-r.top)),d=[y,r.height-y,x,r.width-x],m=Math.min(...d);if(d[edge]!==m)edge=d.indexOf(m)}if(a.ready)fit(true)}
+group.oncontextmenu=e=>e.preventDefault();
+group.onpointerdown=e=>{if(e.pointerType==='pen'||!e.isPrimary||e.button!==0)return;let b=e.target.closest('button'),k=b?.id;if(k==='bmore'||k==='bwin')return;
+let a=g={swipe:!!e.target.closest('#main'),x:e.clientX,y:e.clientY,l:group.offsetLeft,t:group.offsetTop,offset:edge<2?$('scroll').scrollLeft:$('scroll').scrollTop};
+let choices={bpen:['钢笔','圆珠笔','平头书法'],bpencil:['HB','2B','4B'],beraser:['局部','整笔']}[k];
+if(k==="turn")return;a.timer=setTimeout(()=>{if(choices){a.block=true;popup(b,choices,i=>notice(choices[i]));return}a.ready=true;group.setPointerCapture(e.pointerId);group.classList.remove('settle');group.classList.add('moving')},280)};
+group.onpointermove=e=>{if(!g)return;let dx=e.clientX-g.x,dy=e.clientY-g.y;if(!g.ready){if(Math.hypot(dx,dy)>8){clearTimeout(g.timer);g.block=true;if(edge<2)$('scroll').scrollLeft=g.offset-dx;else $('scroll').scrollTop=g.offset-dy}return}
+group.style.left=Math.max(0,Math.min(area.clientWidth-group.offsetWidth,g.l+dx))+'px';group.style.top=Math.max(0,Math.min(area.clientHeight-group.offsetHeight,g.t+dy))+'px'};
+window.addEventListener('pointerup',e=>finish(e,false));window.addEventListener('pointercancel',e=>finish(e,true));window.addEventListener('blur',()=>finish(null,true));window.onresize=()=>{finish(null,true);fit()};$('scroll').onwheel=e=>{if(edge<2&&$('scroll').scrollWidth>$('scroll').clientWidth){e.preventDefault();$('scroll').scrollLeft+=e.deltaY}};draw()
+;(()=>{
+const page=$('page'),pg=$('pg'),zm=$('zm'),dot=$('dot'),fig=$('fig'),pct=$('pct')
+let n=1,total=1,z=50
+function render(i=n,t=total,value=z){
+n=i;total=t;z=value
+let small=z===100
+$('scale').value=z;$('percent').textContent=z+'%';$('paper').style.transform='scale('+z/100+')'
+fig.textContent=n+'/'+total;pct.textContent=z+'%'
+pg.ariaLabel='第 '+n+' 页，共 '+total+' 页，页面操作';zm.ariaLabel='当前缩放 '+z+'%，轻点恢复到 100%'
+page.classList.toggle('small',small);zm.hidden=small
+let width=small?Math.max(48,fig.offsetWidth+22):Math.max(86,fig.offsetWidth+pct.offsetWidth+dot.offsetWidth+34)
+page.style.width=width+'px'
+let cut=Math.max(38,Math.min(width-38,(width+fig.offsetWidth-pct.offsetWidth)/2))
+pg.style.right=small?'-6px':(width-cut)+'px';zm.style.left=cut+'px'
+if(small && document.activeElement===zm)pg.focus({preventScroll:true})
+fit()
+}
+new ResizeObserver(()=>{if(edge===1)fit()}).observe(page)
+zm.onclick=()=>render(n,total,100)
+$('scale').oninput=e=>render(n,total,+e.target.value)
+$('one').onclick=()=>render(1,1,50);$('many').onclick=()=>render(12,128,125);$('long').onclick=()=>render(999,1000,800)
+function align(){pop.style.left=(area.clientWidth-pop.offsetWidth-12)+'px';pop.style.top=(area.clientHeight-pop.offsetHeight-54)+'px'}
+pg.onclick=()=>{
+popup(pg,['上一页','下一页','跳转指定页…','新建页','页面管理…'],i=>{
+if(i<2)return render(n+(i?1:-1))
+if(i===2){let v=prompt('跳转至第几页？（1–'+total+'）',n);if(v===null)return;if(!/^[1-9][0-9]*$/.test(v)||+v>total)return notice('请输入 1 到 '+total+' 之间的整数');return render(+v)}
+if(i===3)return render(total+1,total+1)
+setTimeout(()=>{popup(pg,Array.from({length:total},(_,j)=>(j+1===n?'✓  ':'')+'第 '+(j+1)+' 页'),j=>render(j+1));pop.style.maxHeight='55%';align();pop.children[n-1].scrollIntoView({block:'nearest'})},0)
+})
+pop.children[0].disabled=n===1;pop.children[1].disabled=n===total;pop.style.maxHeight='85%';align()
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')pop.hidden=true})
+render()
+})()
+;(()=>{
+const tl=$('tl'),books=$('books'),auto=$('autoFold')
+let folded=false,clock,menu=false
+try{auto.checked=localStorage.autoPill13!=='off'}catch{}
+function schedule(){clearTimeout(clock);if(auto.checked&&!folded&&!menu)clock=setTimeout(()=>show(true),4000)}
+function show(small){
+folded=small&&auto.checked
+tl.classList.toggle('fold',folded)
+books.title=folded?'展开笔记控制':'返回书架';books.setAttribute('aria-label',books.title)
+tl.style.width=(folded?50:44+18+6+1+$('title').offsetWidth+$('mode').offsetWidth)+'px'
+schedule();fit()
+}
+function collapse(){if(auto.checked&&!folded&&!menu)show(true)}
+books.onclick=()=>{if(folded)show(false);else notice('返回书架 · 演示')}
+$('title').onclick=()=>{const s=prompt('重命名笔记',$('title').textContent);if(s?.trim())$('title').textContent=s.trim();show(false)}
+auto.onchange=()=>{try{localStorage.autoPill13=auto.checked?'on':'off'}catch{}show(auto.checked)}
+$('stroke').onclick=collapse
+tl.addEventListener('click',schedule)
+$('mode').addEventListener('click',()=>{menu=true;clearTimeout(clock)})
+new MutationObserver(()=>{if(menu&&pop.hidden){menu=false;show(false)}}).observe(pop,{attributes:true,attributeFilter:['hidden']})
+area.addEventListener('click',e=>{if(e.target===area||$('paper').contains(e.target))collapse()})
+area.addEventListener('pointerdown',e=>{if(e.pointerType==='pen'&&(e.target===area||$('paper').contains(e.target)))collapse()})
+new ResizeObserver(()=>{if(edge===0)fit()}).observe(tl)
+window.addEventListener('resize',()=>show(folded))
+show(auto.checked)
+})()
+</script></html>

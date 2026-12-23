@@ -1,0 +1,119 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SampiFolio · 右侧快捷工具</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f5f8;color:#1b3046;margin:0;font:14px system-ui}main{max-width:1190px;margin:auto;padding:26px}header{letter-spacing:2px;color:#2368ab;font-size:12px}h1{font-size:26px;margin:8px 0 18px}section{display:grid;grid-template-columns:330px 1fr;gap:16px}aside,article{border-radius:22px;overflow:hidden}aside{background:white;padding:16px}button,select{font:inherit;color:inherit;cursor:pointer;background:none;border:none}button{padding:0}button:hover{color:#007aff}nav{display:flex;background:#edf1f6;border-radius:16px;padding:3px}nav button{flex:1;padding:7px;border-radius:14px}nav .on{color:#0069cb;background:white;box-shadow:0 1px 4px #203e5b20}label,.row{display:flex;align-items:center;justify-content:space-between;height:34px}input{accent-color:#007aff;width:17px;height:17px}select{background:#eef3f9;border-radius:9px;width:62%;padding:3px 8px}h3{margin:14px 0 6px;font-size:14px}small,footer{color:#607289}article{position:relative;background:#d9e3eb;min-height:570px;isolation:isolate}.paper{position:absolute;inset:6% 6% 0;background-color:#fffdf6;background-image:linear-gradient(#8597a51c 1px,transparent 1px),linear-gradient(90deg,#8597a51c 1px,transparent 1px);background-size:22px 22px;box-shadow:0 4px 25px #2846611a;padding:9% 7%;font:italic 25px/1.9 Georgia;color:#415f73;white-space:nowrap;overflow:hidden}.paper b{font:600 20px system-ui;letter-spacing:2px}
+.glass{position:absolute;right:0;top:50%;transform:translateY(-50%);background:#ffffff8c;backdrop-filter:blur(14px) saturate(150%);box-shadow:inset 0 0 0 1px #ffffffba,0 5px 22px #254b6814;color:#202937}
+#disc{height:392px;width:196px;border-radius:196px 0 0 196px}#disc button{position:absolute;transform:translate(-50%,-50%)}.arc{position:absolute;inset:50% 0 auto auto;transform:translateY(-50%);height:235.2px;width:117.6px;border-radius:118px 0 0 118px;border:1px solid #34506c26;border-right:0}.item{width:48px;height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:11px;font-weight:500}.ico{width:18px;height:18px;display:block}.ctl{display:grid;place-items:center}.pin,.gear{width:30px;height:30px;border-radius:50%;background:#122c4910}.pin.on{background:#007aff20;color:#007aff}.ear{width:44px;height:48px;font:24px system-ui;color:#596674}.ear span{display:grid;place-items:center;width:20px;height:40px;margin-left:20px;background:#14263810;border-radius:20px}
+#bar{right:16px;width:116px;padding:0 10px 10px;touch-action:none;user-select:none;border-radius:28px}#handle{height:28px;width:116px;margin-left:-10px;display:grid;place-items:center;cursor:ns-resize;touch-action:none}#handle:after{content:"";width:24px;height:3.5px;border-radius:3px;background:#5b667458}.grid{display:grid;grid-template-columns:48px 48px}.grid button{width:48px;height:44px;background:none}.grid .pin.on{color:#007aff;background:none}.grid .item.on{background:#007aff24;color:#007aff;border-radius:18px}.grid.words .item{height:52px}.line{height:1px;background:#1226381c;margin:3px 0 4px}#tab{touch-action:none}#tab{border-radius:18px 0 0 18px;height:52px;width:28px;font-size:24px;color:#007aff}footer{margin-top:12px;line-height:1.7}#status{position:absolute;bottom:16px;left:16px;background:#102e4bd9;color:white;padding:8px 14px;border-radius:18px;max-width:58%;pointer-events:none}#reset,#center{color:#006acb;margin-top:10px;margin-right:10px}#msg{color:#b84823}#cfg{margin-top:10px}#cfg .row{font-size:13px;height:31px}.row button{color:#3674ab;padding:0 5px}.row label{gap:8px}#disc .on.item{color:#007aff}
+@media(max-width:790px){section{grid-template-columns:1fr}article{grid-row:1;min-height:420px}main{padding:14px}.paper{font-size:18px}#status{font-size:11px;bottom:6px}}
+#disc.compact{width:128px;height:256px;border-radius:128px 0 0 128px}#disc.compact .item{clip-path:circle(50%);border-radius:50%}#disc.compact .ear span{margin-left:15px}#disc.compact .ctl{width:44px;height:44px;background:none}#disc.compact .ctl:before{content:"";position:absolute;left:10px;top:7px;width:30px;height:30px;background:#122c4910;border-radius:50%}#disc.compact .pin.on:before{background:#007aff20}#disc.compact .ctl .ico{transform:translateX(3px);width:15px;height:15px}
+@media(min-width:791px){article{height:640px}}</style><style>
+#disc.compact{touch-action:none;user-select:none;-webkit-touch-callout:none}
+#disc.compact .mid{width:30px;height:30px;border-radius:50%;border:1px solid #94a1acaf;display:grid;place-items:center;color:#1a3651;z-index:2;font-size:10px;line-height:1;touch-action:none}
+#disc.compact .mid .ico{width:16px;height:16px}#disc .mid b,.option b{display:block;border-radius:100%}#disc.compact .mid.hold,#disc .option.hover{border-color:#007aff!important;background:#007aff16;color:#007aff}
+#disc .option{width:30px;height:30px;display:grid;place-items:center;position:absolute;transform:translate(-50%,-50%);border-radius:50%;border:1px solid transparent;font-size:11px;pointer-events:none}
+#disc .option.picked{border-color:#007aff;color:#007aff}#disc .option.hover{outline:2px solid #007aff60;outline-offset:2px}
+#disc.selecting .item{opacity:0;pointer-events:none}#choices{pointer-events:none;animation:show .11s ease-out}
+@keyframes show{from{opacity:0}}
+#bench{margin:16px 0 4px;background:#eaf2f9;border-radius:14px;padding:12px;line-height:1.7}#bench strong{display:block;color:#0869b9}#bench button{padding:3px 6px;border:1px solid #9baabc77;border-radius:8px;font-size:12px;margin:6px 4px 0 0}
+@media(prefers-reduced-motion:reduce){#choices{animation:none}}
+</style>
+
+<main><header>SAMPIFOLIO　 /　 QUICK ACTIONS</header><h1>右侧快捷工具</h1><section><aside id="prefs"></aside><article id="scene"><div class="paper"><b>三角函数的图像与性质</b><br><br> f (x) = 2 sin x<br> T = 2π　　A = 2
+<svg viewBox="0 0 500 220" style="width:100%;display:block;margin-top:26px"><path d="M10 110H490 M60 0V210 M480 105L490 110L480 115 M55 10L60 0L65 10" stroke="#536879" stroke-width="1.6" fill="none"/><path d="M10 180Q35 165 60 110C130 -10 190 -10 260 110S390 230 460 110L490 65" fill="none" stroke="#25659b" stroke-width="3"/><path d="M160 110V20H60 M360 110V200" stroke="#bd6651" stroke-dasharray="5 5" fill="none"/><circle cx="160" cy="20" r="5" fill="#c65c3d"/></svg>
+</div><div id="view"></div><div id="status"></div></article></section><footer><a href="窗口预览.html">窗口预览</a>　浏览器示意 · 拖动条形顶部抓手可调高度，在条形内向右滑动收起，点标签或向左滑动恢复。圆盘仍用箭头收起。动作按钮仅模拟选择，实际材质、图标和开窗需在 UIKit 中验收。</footer></main>
+<script>
+const $=id=>document.getElementById(id),names=['图片','公式','绘图','几何','视频','转式','转字','AI','计算','草稿'],paths=['M3 4H21V20H3ZM3 17L8 11L13 16L16 13L21 18M16 7a1.5 1.5 0 1 0 .1 0','M19 7V4H5L13 12L5 20H19V17','M3 3V21H21M6 15L11 10L15 13L21 6','M5 17L10 6L20 17ZM5 15a2 2 0 1 0 .1 0M10 4a2 2 0 1 0 .1 0M20 15a2 2 0 1 0 .1 0','M12 2a10 10 0 1 0 .1 0M10 8L16 12L10 16Z','M12 4Q8 2 7 8L5 17Q4 22 1 20M3 10H10M14 9L21 17M21 9L14 17','M3 8V4H8M16 4H21V8M3 16V20H8M16 20H21V16M7 9H17M7 12H17M7 15H14','M10 3Q10 13 19 13Q10 13 10 22Q10 13 1 13Q10 13 10 3M18 2V8M15 5H21','M3 7H11M7 3V11M17 3L7 21M13 17H21','M4 20L5 15L17 3L21 7L9 19ZM15 5L19 9M13 21H21','M7 4H17L16 10L20 14H4L8 10ZM12 14V22','M12 5a7 7 0 1 0 .1 0M12 9a3 3 0 1 0 .1 0M12 2V5M12 19V22M2 12H5M19 12H22M5 5L7 7M17 17L19 19M5 19L7 17M17 7L19 5'];
+const def=[0,5,1,6,2,7,3,8,4,9],orig=[0,1,2,3,4,5,6,7,8];
+const six=[5,6,3,7,9,8];let s={small:six.slice(),m:0,edit:0,pin:true,labels:true,outer:false,arc:true,y:.5,d:orig.slice(),b:def.slice()},fold=false,active=7;
+try{Object.assign(s,JSON.parse(localStorage.sfRightV5||'{}'))}catch{}
+const icon=i=>'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[i]+'"/></svg>';
+const nav=(list,v,f)=>'<nav>'+list.map((n,i)=>'<button class="'+(i===v?'on':'')+'" onclick="'+f+'('+i+')">'+n+'</button>').join('')+'</nav>';
+function mode(i){s.m=i;if(i!==2)s.edit=i;fold=false;paint()}
+function edit(i){s.edit=i;paint()}
+function check(k,t){return '<label>'+t+'<input type="checkbox" id="'+k+'" '+(s[k]?'checked':'')+' onchange="flip(this.id)"></label>'}
+function flip(k){s[k]=!s[k];paint()}
+function warn(){paint();$('msg').textContent='请保留一个可见工具，或选择隐藏。'}
+function choose(i,v){let key=s.outer?"d":"small",a=s[key].slice(),j=a.indexOf(v);if(j>=0&&v>=0)a[j]=a[i];a[i]=v;if(a.every(v=>v<0))return warn();s[key]=a;paint()}
+function toggle(i){if(s.b.includes(i)){if(s.b.length===1)return warn();s.b=s.b.filter(v=>v!==i)}else s.b.push(i);paint()}
+function move(j,k){let a=s.b;if(a[j+k]!=null)[a[j],a[j+k]]=[a[j+k],a[j]];paint()}
+function act(i){if(i===10)return flip('pin');if(i===11){$('prefs').scrollIntoView({block:'nearest'});$('status').textContent='请在设置区调整布局';return}active=active===i?-1:i;if(!s.pin)fold=true;paint()}
+function btn(i,x,y){return '<button class="'+(i<10?'item':i===10?'ctl pin':'ctl gear')+((i===10?s.pin:i===active)?' on':'')+'" title="'+(names[i]||['固定','设置'][i-10])+'" '+(x==null?'':'style="left:'+x+'px;top:'+y+'px"')+' onclick="act('+i+')">'+icon(i)+(i<10&&s.labels?names[i]:'')+'</button>'}
+function save(){try{localStorage.sfRightV5=JSON.stringify(s)}catch{}}
+function paint(){stop();
+save();let a=nav(['圆盘','条形','隐藏'],s.m,'mode')+check('pin','固定展开')+check('labels','显示文字标签')+check('outer','圆盘 · 显示外圈工具')+check('arc','圆盘 · 显示分隔弧线')+'<h3>自定义工具</h3>'+nav([s.outer?'双圈槽位':'单圈工具','条形顺序'],s.edit,'edit')+'<div id="cfg">';
+if(!s.edit)(s.outer?s.d:s.small).forEach((v,i)=>a+='<div class="row">'+(!s.outer?'单圈 '+(i+1):i<5?'外圈 '+(i+1):'内圈 '+(i-4))+'<select onchange="choose('+i+',+this.value)">'+['留空',...names].map((n,j)=>'<option value="'+(j-1)+'" '+(v===j-1?'selected':'')+'>'+n+'</option>').join('')+'</select></div>');
+else [...s.b,...def.filter(v=>!s.b.includes(v))].forEach((v,i)=>a+='<div class="row"><label><input type="checkbox" '+(s.b.includes(v)?'checked':'')+' onchange="toggle('+v+')">'+names[v]+'</label>'+(i<s.b.length?'<div>'+(i%2?'右':'左')+(Math.floor(i/2)+1)+'　<button onclick="move('+i+',-1)">↑</button><button onclick="move('+i+',1)">↓</button></div>':'')+'</div>');
+$('prefs').innerHTML=a+'</div><div id="msg"></div><button id="reset" onclick="if(s.edit)s.b=def.slice();else if(s.outer)s.d=orig.slice();else s.small=six.slice();paint()">恢复默认工具</button><button id="center" onclick="s.y=.5;paint()">恢复条形位置</button>';
+let h='';if(s.m===2)h='';else if(fold)h='<button class="glass" id="tab" onclick="fold=false;paint()">‹</button>';
+else if(!s.m){h='<div class="glass '+(s.outer?'':'compact')+'" id="disc">'+(s.outer&&s.arc?'<div class="arc"></div>':'');if(!s.outer){let a=s.small.filter(v=>v>=0);a.forEach((v,i)=>{let t=(a.length===1?0:a.length===2?i*48-24:-74.5+149*i/(a.length-1))*Math.PI/180;h+=btn(v,128-100*Math.cos(t),128+100*Math.sin(t))});h+=btn(10,106,80)+btn(11,106,176)+centerControls()}else [...s.d,10,11].forEach((v,i)=>{if(v<0)return;let r=196*(i<5?.78:i<9?.425:.82),t=[-54,-27,0,27,54,-72,-24,24,72,-78,78][i]*Math.PI/180;h+=btn(v,196-r*Math.cos(t),196+r*Math.sin(t))});h+='<button class="ear" style="left:'+(s.outer?174:106)+'px;top:'+(s.outer?196:128)+'px" onclick="fold=true;paint()"><span>›</span></button></div>'}
+else h='<div class="glass" id="bar"><div id="handle"></div><div class="grid">'+btn(10)+btn(11)+'</div><div class="line"></div><div class="grid '+(s.labels?'words':'')+'">'+s.b.map(i=>btn(i)).join('')+'</div></div>';
+$('view').innerHTML=h;$('status').textContent=s.m===2?'已隐藏 · 从设置恢复':fold?'已收起':(s.m?'条形 · '+s.b.length+' 项':(s.outer?'圆盘 · ':'单圈 · ')+(s.outer?s.d:s.small).filter(i=>i>=0).length+' 项')+(active>=0?'　模拟激活 '+names[active]:'');
+bind();$('arc').disabled=!s.outer;position();const panel=$('bar')||$('tab');if(!panel)return;
+panel.onpointerdown=e=>{
+ if(e.pointerType==='pen'||!e.isPrimary||e.button!==0)return;
+ let x=e.clientX,y=e.clientY,prior=s.y,axis='',dx=0,handle=e.target.closest('#handle'),start=e.target.closest('button')||panel;
+ start.setPointerCapture(e.pointerId);
+ start.onpointermove=u=>{
+  dx=u.clientX-x;let dy=u.clientY-y;
+  if(!axis&&Math.hypot(dx,dy)>7)axis=Math.abs(dx)>Math.abs(dy)*1.2?'x':'y';
+  if(handle&&axis==='y'){s.y=Math.max(0,Math.min(1,prior+dy/range()));position()}
+ };
+ function finish(cancel){
+  start.onpointermove=start.onpointerup=start.onpointercancel=null;
+  if(cancel){s.y=prior;position();return}
+  if(axis){panel.addEventListener('click',block,true);setTimeout(()=>panel.removeEventListener('click',block,true),350)}
+  function block(v){v.stopImmediatePropagation();v.preventDefault();panel.removeEventListener('click',block,true)}
+  if(axis==='x'&&(fold?dx<-18:dx>26)){fold=!fold;paint()}else save()
+ }
+ start.onpointerup=()=>finish(false);start.onpointercancel=()=>finish(true)
+};
+}
+function range(){return Math.max(1,$('scene').clientHeight-($('bar')?.offsetHeight||90+Math.ceil(s.b.length/2)*(s.labels?52:44))-16)}
+function position(){let el=$('bar')||$('tab');if(el&&s.m===1)el.style.top=($('scene').clientHeight/2+(s.y-.5)*range())+'px'}
+const colors=['#192436','#235ad3','#d63936','#14835d','#844ecb','#d58017'],pens=['钢笔','圆珠笔','书法','铅笔','荧光笔','橡皮'],dots=[5,8,11,15,19],penPath=['M4 20L6 10L15 4L20 9L14 18L4 20ZM4 20L10 14M10 12a1.4 1.4 0 1 0 .1 0','M4 20L7 14L17 4Q20 1 22 5L10 18ZM14 7L18 11','M3 18L6 12L16 2L22 8L12 18L6 21ZM6 12L12 18M3 21H18',paths[9],'M4 17L12 9L16 5L21 10L9 22ZM2 22H10M10 11L15 16','M3 14L13 4Q14 3 15 4L21 10L11 20H9ZM7 10L15 16M9 20H22'];
+let brush={p:0,last:0,color:1,prec:true,w:[3.2,3.2,3.2,3.2,18,12]},gesture=null;
+function values(){return brush.p===5?[6,12,20,32,48]:brush.p===4?[8,12,18,26,36]:[1,2,4,8,20]}
+const blue='#007aff',penSvg=i=>'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+penPath[i]+'"/></svg>',dot=(c,d)=>'<b style="width:'+d+'px;height:'+d+'px;background:'+c+'"></b>';
+function level(){let a=values(),w=brush.w[brush.p];return a.reduce((best,v,i)=>Math.abs(v-w)<Math.abs(a[best]-w)?i:best,0)}
+function centerControls(){
+let er=brush.p===5,off=er&&!brush.prec,c=er?blue:colors[brush.color],out='';
+[penSvg(brush.p),er?(brush.prec?'局部':'整笔'):dot(c,18),dot(c,dots[level()])].forEach((v,k)=>{let t=(k-1)*33*Math.PI/180;out+='<button aria-label="'+['笔尖或橡皮','笔色或擦除模式','粗细或大小'][k]+'" data-k="'+k+'" class="mid" style="left:'+(128-63*Math.cos(t))+'px;top:'+(128+63*Math.sin(t))+'px;'+(k===1?'border-color:'+c+';':'')+(k===2&&off?'opacity:.28':'')+'" '+(off&&k===2?'disabled':'')+'>'+v+'</button>'});return out
+}
+function setPen(i){brush.p=i;if(i!==5)brush.last=i}
+function commit(k,i){
+if(k===0)setPen(i??(brush.p===5?brush.last:5));else if(k===1){if(brush.p===5)brush.prec=i==null?!brush.prec:i===0;else brush.color=i??(brush.color+1)%6}
+else if(!(brush.p===5&&!brush.prec)){let a=values(),v=i??a.findIndex(x=>x>brush.w[brush.p]);brush.w[brush.p]=a[v<0?0:v]}
+paint()
+}
+function openRing(g){
+let er=brush.p===5,c=er?blue:colors[brush.color],k=g.k,sel=k===0?brush.p:k===1?(er?+!brush.prec:brush.color):level(),items=k===0?pens.map((_,i)=>penSvg(i)):k===1?(er?['局部','整笔']:colors.map(v=>dot(v,20))):dots.map(d=>dot(c,d));
+g.long=true;g.button.classList.add('hold');g.disc.classList.add('selecting');g.points=[];
+let content=items.map((v,i)=>{let t=(items.length===2?i*48-24:-74.5+i*149/(items.length-1))*Math.PI/180,x=128-100*Math.cos(t),y=128+100*Math.sin(t);g.points.push([x,y]);return '<div class="option '+(i===sel?'picked':'')+'" style="left:'+x+'px;top:'+y+'px;'+(i===sel&&k===1&&!er?'border-color:'+colors[i]:'')+'">'+v+'</div>'}).join('');
+g.disc.insertAdjacentHTML('beforeend','<div id="choices">'+content+'</div>');g.disc.querySelectorAll('.item').forEach(b=>b.inert=true)
+}
+function find(g,e){let r=g.disc.getBoundingClientRect();return g.points.findIndex(([x,y])=>Math.hypot(e.clientX-r.left-x,e.clientY-r.top-y)<=24)}
+function stop(){let g=gesture;if(!g)return;gesture=null;clearTimeout(g.timer);g.disc.classList.remove('selecting');g.button.classList.remove('hold');$('choices')?.remove();g.disc.querySelectorAll('.item').forEach(b=>b.inert=false)}
+function bind(){
+const disc=$('disc');if(!disc||s.outer)return;
+const er=brush.p===5;
+$('cfg').insertAdjacentHTML('afterend','<div id="bench"><strong>'+pens[brush.p]+' · '+(er?(brush.prec?'局部':'整笔'):colors[brush.color])+(er&&!brush.prec?'':' · '+brush.w[brush.p]+' px')+'</strong>短按中圈三键切换。长按 0.25 秒，按住滑到外弧松手。<br><button id="ext">模拟工具坞换笔</button><button id="extcolor">模拟外部换色</button></div>');
+$('ext').onclick=()=>commit(0,(brush.p+1)%6);$('extcolor').onclick=()=>{brush.color=(brush.color+1)%6;paint()};
+disc.oncontextmenu=e=>e.preventDefault();
+disc.querySelectorAll('.mid').forEach(b=>b.onclick=e=>{if(!e.detail)commit(+b.dataset.k)});
+disc.onpointerdown=e=>{
+ if(e.pointerType==='pen'||e.button!==0||gesture)return;
+ const r=disc.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+ let best=Infinity,b=null;
+ for(let t of disc.querySelectorAll('button')){let q=t.getBoundingClientRect(),d=Math.hypot(e.clientX-q.left-q.width/2-(t.matches('.ctl,.ear')?3:0),e.clientY-q.top-q.height/2);if(d<best&&d<=(t.matches('.item')?24:22)){best=d;b=t}}
+ if(!b?.matches('.mid')||b.disabled)return;
+ e.preventDefault();disc.setPointerCapture(e.pointerId);
+ let g=gesture={disc,button:b,k:+b.dataset.k,id:e.pointerId,x:e.clientX,y:e.clientY,long:false};g.timer=setTimeout(()=>openRing(g),250)
+};
+disc.onpointermove=e=>{let g=gesture;if(!g||g.id!==e.pointerId)return;if(!g.long){if(Math.hypot(e.clientX-g.x,e.clientY-g.y)>10)stop();return}let i=find(g,e);disc.querySelectorAll('.option').forEach((t,j)=>t.classList.toggle('hover',i===j))};
+disc.onpointerup=e=>{let g=gesture;if(!g||e.pointerId!==g.id)return;let i=g.long?find(g,e):null;stop();if(g.long?i>=0:Math.hypot(e.clientX-g.x,e.clientY-g.y)<=10)commit(g.k,i)};
+disc.onpointercancel=disc.onlostpointercapture=stop
+}
+addEventListener('blur',stop);addEventListener('resize',stop);document.addEventListener('keydown',e=>{if(e.key==='Escape')stop()});document.addEventListener('pointerdown',e=>{if(gesture&&gesture.id!==e.pointerId){stop();e.stopPropagation()}},true);
+
+onresize=position;paint();
+</script></html>
