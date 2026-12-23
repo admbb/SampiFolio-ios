@@ -3,11 +3,34 @@ import UIKit
 /// Refined pure-UIKit design tokens with frosted glass surfaces, calm harmonious accents,
 /// continuous Apple curves, and soft ambient elevation (zero SwiftUI).
 public enum SFDesignTokens {
+    public enum GlassStyle: Equatable {
+        case regular
+        case clear
+    }
+
+    /// Adaptive subtle neutral tint for `.clear` glass on large floating discs.
+    public static let clearGlassTint = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.black.withAlphaComponent(0.18)
+            : UIColor.white.withAlphaComponent(0.22)
+    }
+
     /// Native glass on recent SDKs and systems, with a material fallback for older builds.
-    public static func floatingControlEffect(interactive: Bool = false) -> UIVisualEffect {
+    public static func floatingControlEffect(
+        interactive: Bool = false,
+        style: GlassStyle = .regular,
+        traitCollection: UITraitCollection? = nil
+    ) -> UIVisualEffect {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            let glass = UIGlassEffect(style: .regular)
+            let glass: UIGlassEffect
+            switch style {
+            case .regular:
+                glass = UIGlassEffect(style: .regular)
+            case .clear:
+                glass = UIGlassEffect(style: .clear)
+                glass.tintColor = traitCollection.map { clearGlassTint.resolvedColor(with: $0) } ?? clearGlassTint
+            }
             glass.isInteractive = interactive
             return glass
         }

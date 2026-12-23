@@ -690,30 +690,63 @@ final class WorkspaceAppearanceTests: XCTestCase {
     }
 
     func testV10WheelGlassScaleAndBarDocking() throws {
-        // 1. GlassShape & wheel host/glass frame parity
+        // 1. True-circle `.capsule` GlassShape, 2r × 2r wheel glass, clear glass effect, and discContent inside contentView
         let leftWheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
         leftWheel.setExpanded(true)
         leftWheel.layoutIfNeeded()
         let leftGlass = try XCTUnwrap(descendants(leftWheel).first { $0.accessibilityIdentifier == "brush.material" } as? UIVisualEffectView)
-        XCTAssertEqual(leftGlass.bounds.size, CGSize(width: 224, height: 224))
-        XCTAssertEqual(leftWheel.glassShapeForTesting, .topRightCorner(224))
+        XCTAssertTrue(leftGlass.isUserInteractionEnabled)
+        XCTAssertEqual(leftGlass.frame, CGRect(x: -224, y: 0, width: 448, height: 448))
+        XCTAssertEqual(leftGlass.bounds.size, CGSize(width: 448, height: 448))
+        XCTAssertEqual(leftWheel.glassShapeForTesting, .capsule)
+        let leftContent = try XCTUnwrap(leftGlass.contentView.subviews.first)
+        XCTAssertEqual(leftContent.frame, CGRect(x: 224, y: 0, width: 224, height: 224))
+        XCTAssertNil(leftWheel.hitTest(CGPoint(x: -10, y: 100), with: nil))
+        XCTAssertNil(leftWheel.hitTest(CGPoint(x: 220, y: 4), with: nil))
 
         let rightWheel = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
         rightWheel.setExpanded(true)
         rightWheel.layoutIfNeeded()
         let rightGlass = try XCTUnwrap(descendants(rightWheel).first { $0.accessibilityIdentifier == "quick.material" } as? UIVisualEffectView)
-        XCTAssertEqual(rightGlass.bounds.size, CGSize(width: 196, height: 392))
-        XCTAssertEqual(rightWheel.glassShapeForTesting, .leftCorners(196))
+        XCTAssertTrue(rightGlass.isUserInteractionEnabled)
+        XCTAssertEqual(rightGlass.frame, CGRect(x: 0, y: 0, width: 392, height: 392))
+        XCTAssertEqual(rightGlass.bounds.size, CGSize(width: 392, height: 392))
+        XCTAssertEqual(rightWheel.glassShapeForTesting, .capsule)
+        let rightContent = try XCTUnwrap(rightGlass.contentView.subviews.first)
+        XCTAssertEqual(rightContent.frame, CGRect(x: 0, y: 0, width: 196, height: 392))
+        XCTAssertNil(rightWheel.hitTest(CGPoint(x: 250, y: 196), with: nil))
+        XCTAssertNil(rightWheel.hitTest(CGPoint(x: 2, y: 2), with: nil))
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            XCTAssertTrue(leftGlass.effect is UIGlassEffect)
+            XCTAssertTrue(rightGlass.effect is UIGlassEffect)
+        }
+        #endif
 
-        // 2. Independent wheel scaling baselines (80% / 100% / 130%)
+        // 2. Independent wheel scaling baselines (80% / 100% / 130%) & synced true-circle frame
         leftWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))
+        leftWheel.layoutIfNeeded()
         XCTAssertEqual(leftWheel.effectiveRadius, 179.2, accuracy: 0.1)
+        XCTAssertEqual(leftGlass.frame.origin.x, -179.2, accuracy: 0.2)
+        XCTAssertEqual(leftGlass.frame.width, 358.4, accuracy: 0.4)
         leftWheel.updateScale(preferredPercent: 130, maxAvailableSize: CGSize(width: 800, height: 800))
+        leftWheel.layoutIfNeeded()
         XCTAssertEqual(leftWheel.effectiveRadius, 291.2, accuracy: 0.1)
+        XCTAssertEqual(leftGlass.frame.origin.x, -291.2, accuracy: 0.2)
+        XCTAssertEqual(leftGlass.frame.width, 582.4, accuracy: 0.4)
         rightWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))
+        rightWheel.layoutIfNeeded()
         XCTAssertEqual(rightWheel.effectiveRadius, 156.8, accuracy: 0.1)
+        XCTAssertEqual(rightGlass.frame.width, 313.6, accuracy: 0.4)
         rightWheel.updateScale(preferredPercent: 130, maxAvailableSize: CGSize(width: 800, height: 800))
+        rightWheel.layoutIfNeeded()
         XCTAssertEqual(rightWheel.effectiveRadius, 254.8, accuracy: 0.1)
+        XCTAssertEqual(rightGlass.frame.width, 509.6, accuracy: 0.4)
+        // Pin/settings live inside scaled discContent and stay hit-testable at 130%
+        let rightButtons = descendants(rightWheel).compactMap { $0 as? UIButton }
+        let pinBtn = try XCTUnwrap(rightButtons.first { $0.accessibilityLabel == "固定快捷转盘" })
+        let pinPt = pinBtn.convert(CGPoint(x: pinBtn.bounds.midX, y: pinBtn.bounds.midY), to: rightWheel)
+        XCTAssertTrue(rightWheel.hitTest(pinPt, with: nil) === pinBtn)
 
         // 3. Bar docking snap thresholds (71 / 72 / 73 pt, corners, ties, top/bottom)
         let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)

@@ -2,18 +2,25 @@ import UIKit
 import SFModel
 import SFUIKitDesign
 
-/// Single-layer native glass backing matched directly to the wheel host bounds (V10 §15.2):
-/// - Left quarter-disc: `r × r` host with `.topRightCorner(r)`
-/// - Right half-disc: `r × 2r` host with `.leftCorners(r)`
+/// Single-layer native clear glass backing shaped as a true circle (`.capsule` on a `2r × 2r` frame)
+/// so UIKit never clamps corner radii to `min(w, h) / 2`:
+/// - Left quarter-disc: `wheelGlass.frame = (-r, 0, 2r, 2r)`, circle center at bottom-left `(0, r)`.
+/// - Right half-disc:   `wheelGlass.frame = (0, 0, 2r, 2r)`, circle center at right-edge midpoint `(r, r)`.
 @MainActor
 @discardableResult
 private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool) -> SFGlassMaterialView {
-    let shape: SFDesignTokens.GlassShape = quarter ? .topRightCorner(radius) : .leftCorners(radius)
     host.clipsToBounds = false
-    let glass = SFGlassMaterialView(interactive: true, shape: shape, showsFallbackBorder: false)
-    glass.isUserInteractionEnabled = false
-    glass.frame = host.bounds
-    glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    let glass = SFGlassMaterialView(
+        interactive: true,
+        shape: .capsule,
+        style: .clear,
+        showsFallbackBorder: false
+    )
+    glass.isUserInteractionEnabled = true
+    glass.autoresizingMask = []
+    glass.frame = quarter
+        ? CGRect(x: -radius, y: 0, width: radius * 2, height: radius * 2)
+        : CGRect(x: 0, y: 0, width: radius * 2, height: radius * 2)
     glass.accessibilityIdentifier = quarter ? "brush.material" : "quick.material"
     host.insertSubview(glass, at: 0)
     return glass
@@ -1047,16 +1054,19 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         toggleBtn.accessibilityLabel = "展开画笔圆盘"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
 
-        // Expanded single-layer quarter-disc glass (R = 224pt * scale, zero extra fills/dividers)
+        // Expanded single-layer true-circle clear glass (2R × 2R centered at bottom-left, zero extra fills/dividers)
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
         discContainer.clipsToBounds = false
-        wheelGlass = installWheelGlass(in: discContainer, radius: effectiveRadius, quarter: true)
+        let initialR = effectiveRadius
+        wheelGlass = installWheelGlass(in: discContainer, radius: initialR, quarter: true)
 
         discContent.backgroundColor = .clear
         discContent.layer.anchorPoint = CGPoint(x: 0, y: 1)
         discContent.bounds = CGRect(x: 0, y: 0, width: Self.wheelSize, height: Self.wheelSize)
-        discContainer.addSubview(discContent)
+        discContent.center = CGPoint(x: initialR, y: initialR)
+        discContent.transform = CGAffineTransform(scaleX: effectiveScale, y: effectiveScale)
+        wheelGlass.contentView.addSubview(discContent)
 
         arcView.translatesAutoresizingMaskIntoConstraints = false
         arcView.isUserInteractionEnabled = false
@@ -1161,13 +1171,13 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         let r = Self.wheelSize * scale
         if abs(widthConstraint.constant - r) > 0.01 { widthConstraint.constant = r }
         if abs(heightConstraint.constant - r) > 0.01 { heightConstraint.constant = r }
+        wheelGlass.frame = CGRect(x: -r, y: 0, width: r * 2, height: r * 2)
+        wheelGlass.updateShape(.capsule)
         discContent.bounds = CGRect(x: 0, y: 0, width: Self.wheelSize, height: Self.wheelSize)
         discContent.layer.anchorPoint = CGPoint(x: 0, y: 1)
-        discContent.center = CGPoint(x: 0, y: bounds.height > 0 ? bounds.height : r)
+        discContent.center = CGPoint(x: r, y: r)
         discContent.transform = CGAffineTransform(scaleX: scale, y: scale)
         layoutFixedPositions()
-        wheelGlass.frame = discContainer.bounds
-        wheelGlass.updateShape(.topRightCorner(r))
     }
 
     /// Updates preferred scale (80–130%) and optional available-space cap (V10 §15.4).
@@ -1191,7 +1201,9 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         }
         widthConstraint.constant = r
         heightConstraint.constant = r
-        wheelGlass.updateShape(.topRightCorner(r))
+        wheelGlass.frame = CGRect(x: -r, y: 0, width: r * 2, height: r * 2)
+        wheelGlass.updateShape(.capsule)
+        discContent.center = CGPoint(x: r, y: r)
         setNeedsLayout()
         superview?.setNeedsLayout()
     }
@@ -1749,7 +1761,7 @@ private final class BrushArcAccessibilityElement: UIAccessibilityElement {
     }
 }
 
-/// Pure Layer-2 5-segment tapered arc renderer at r₂ = 160pt with a 0.5pt outer glass hairline only.
+/// Pure Layer-2 5-segment tapered arc renderer at r₂ = 160pt (outer rim highlight comes from native UIGlassEffect).
 private final class BrushQuarterArcCanvasView: UIView {
     var activeStep: Int = 1
     var activeTint: UIColor = SFDesignTokens.brandAccent
@@ -1766,16 +1778,9 @@ private final class BrushQuarterArcCanvasView: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let origin = CGPoint(x: 0, y: rect.height)
-        let r = SFBrushWheelGeometry.discRadius
 
-        // Subtle 0.5pt hairline along the curved outer edge ONLY (no straight edges, no fills, no dividers).
+        // 5 tapered round-cap arc segments along r₂ = 160pt (outer glass rim provided solely by UIGlassEffect).
         // NOTE: In CGContext under UIKit y-down coords, clockwise: false sweeps increasing angles (-90° -> 0°).
-        ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.28).cgColor)
-        ctx.setLineWidth(0.5)
-        ctx.addArc(center: origin, radius: r - 0.25, startAngle: -CGFloat.pi * 0.5, endAngle: 0, clockwise: false)
-        ctx.strokePath()
-
-        // 5 tapered round-cap arc segments along r₂ = 160pt
         let arcR = SFBrushWheelGeometry.arcRadius
         let inactiveColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).withAlphaComponent(0.24)
         ctx.saveGState()
@@ -1966,12 +1971,15 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
         discContainer.clipsToBounds = false
-        wheelGlass = installWheelGlass(in: discContainer, radius: effectiveRadius, quarter: false)
+        let initialR = effectiveRadius
+        wheelGlass = installWheelGlass(in: discContainer, radius: initialR, quarter: false)
 
         discContent.backgroundColor = .clear
         discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
         discContent.bounds = CGRect(x: 0, y: 0, width: activeRadius, height: activeRadius * 2)
-        discContainer.addSubview(discContent)
+        discContent.center = CGPoint(x: initialR, y: initialR)
+        discContent.transform = CGAffineTransform(scaleX: effectiveScale, y: effectiveScale)
+        wheelGlass.contentView.addSubview(discContent)
 
         discBg.translatesAutoresizingMaskIntoConstraints = false
         discBg.isUserInteractionEnabled = false
@@ -1996,7 +2004,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                 self.setExpanded(false)
             }
         }, for: .touchUpInside)
-        discContainer.addSubview(pinBtn)
+        discContent.addSubview(pinBtn)
 
         settingsBtn.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
         settingsBtn.layer.cornerRadius = 15
@@ -2005,7 +2013,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         settingsBtn.accessibilityLabel = "快捷转盘设置"
         settingsBtn.showsMenuAsPrimaryAction = true
         settingsBtn.menu = makeSettingsMenu()
-        discContainer.addSubview(settingsBtn)
+        discContent.addSubview(settingsBtn)
 
         // Expanded earBtn: visual 20×40pt capsule, label 0.06, NO own glass (V9 §4)
         earBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -2114,12 +2122,12 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         let effR = baseR * scale
         if abs(widthConstraint.constant - effR) > 0.01 { widthConstraint.constant = effR }
         if abs(heightConstraint.constant - effR * 2) > 0.01 { heightConstraint.constant = effR * 2 }
+        wheelGlass.frame = CGRect(x: 0, y: 0, width: effR * 2, height: effR * 2)
+        wheelGlass.updateShape(.capsule)
         discContent.bounds = CGRect(x: 0, y: 0, width: baseR, height: baseR * 2)
         discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
-        discContent.center = CGPoint(x: bounds.width > 0 ? bounds.width : effR, y: (bounds.height > 0 ? bounds.height : effR * 2) * 0.5)
+        discContent.center = CGPoint(x: effR, y: effR)
         discContent.transform = CGAffineTransform(scaleX: scale, y: scale)
-        wheelGlass.frame = discContainer.bounds
-        wheelGlass.updateShape(.leftCorners(effR))
     }
 
     /// Updates preferred scale (80–130%) and optional available-space cap (V10 §15.4).
@@ -2145,7 +2153,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         }
         widthConstraint.constant = effR
         heightConstraint.constant = effR * 2
-        wheelGlass.updateShape(.leftCorners(effR))
+        wheelGlass.frame = CGRect(x: 0, y: 0, width: effR * 2, height: effR * 2)
+        wheelGlass.updateShape(.capsule)
+        discContent.center = CGPoint(x: effR, y: effR)
         setNeedsLayout()
         superview?.setNeedsLayout()
     }
@@ -2222,12 +2232,12 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             let applyResize = {
                 self.widthConstraint.constant = nextEffR
                 self.heightConstraint.constant = nextEffR * 2
+                self.wheelGlass.frame = CGRect(x: 0, y: 0, width: nextEffR * 2, height: nextEffR * 2)
+                self.wheelGlass.updateShape(.capsule)
                 self.discContent.bounds = CGRect(x: 0, y: 0, width: nextBaseR, height: nextBaseR * 2)
                 self.discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
                 self.discContent.center = CGPoint(x: nextEffR, y: nextEffR)
                 self.discContent.transform = CGAffineTransform(scaleX: self.effectiveScale, y: self.effectiveScale)
-                self.wheelGlass.frame = CGRect(x: 0, y: 0, width: nextEffR, height: nextEffR * 2)
-                self.wheelGlass.updateShape(.leftCorners(nextEffR))
                 self.superview?.layoutIfNeeded()
                 self.rebuildSlots()
                 self.updateBrushVisuals()
@@ -2374,8 +2384,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         outerSlotTools.removeAll()
 
         let r = activeRadius
-        widthConstraint.constant = r
-        heightConstraint.constant = r * 2
+        let effR = r * effectiveScale
+        widthConstraint.constant = effR
+        heightConstraint.constant = effR * 2
         discBg.showsSeparatorArc = showOuterTools && showSeparatorArc
         discBg.setNeedsDisplay()
 

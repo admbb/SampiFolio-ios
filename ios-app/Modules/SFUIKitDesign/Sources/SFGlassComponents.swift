@@ -7,16 +7,19 @@ public final class SFGlassMaterialView: UIVisualEffectView {
     private let interactive: Bool
     private let fallbackColor: UIColor
     public private(set) var shape: SFDesignTokens.GlassShape?
+    public let glassStyle: SFDesignTokens.GlassStyle
     private let showsFallbackBorder: Bool
 
     public init(
         interactive: Bool = false,
         shape: SFDesignTokens.GlassShape? = nil,
+        style: SFDesignTokens.GlassStyle = .regular,
         fallbackColor: UIColor = .secondarySystemBackground,
         showsFallbackBorder: Bool = true
     ) {
         self.interactive = interactive
         self.shape = shape
+        self.glassStyle = style
         self.fallbackColor = fallbackColor
         self.showsFallbackBorder = showsFallbackBorder
         super.init(effect: nil)
@@ -56,7 +59,11 @@ public final class SFGlassMaterialView: UIVisualEffectView {
 
     @objc public func refreshMaterial() {
         let opaque = UIAccessibility.isReduceTransparencyEnabled
-        effect = opaque ? nil : SFDesignTokens.floatingControlEffect(interactive: interactive)
+        effect = opaque ? nil : SFDesignTokens.floatingControlEffect(
+            interactive: interactive,
+            style: glassStyle,
+            traitCollection: traitCollection
+        )
         contentView.backgroundColor = opaque ? fallbackColor.resolvedColor(with: traitCollection) : .clear
         if let shape {
             SFDesignTokens.configureGlassShape(self, shape: shape)
