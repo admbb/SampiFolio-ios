@@ -288,7 +288,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         webView.scrollView.isScrollEnabled = false
         [modeBar, modeMenu, tplBtn, resetButton, insertButton, webView, statusIcon, statusLabel].forEach { addSubview($0) }
         isGeoReady = false
-        showStatus("正在启动离线引擎", symbol: "hourglass")
+        showStatus("正在启动离线引擎", symbol: "ellipsis.circle")
         webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
     }
 
@@ -323,7 +323,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             toolbarStyle = style
             configure(tplBtn, "模板", "square.grid.2x2", hideTitle: style == 0)
             configure(resetButton, "重置构造", "arrow.counterclockwise", hideTitle: true)
-            configure(insertButton, "插入画布", "photo.badge.plus", hideTitle: style == 0)
+            configure(insertButton, "插入画布", "photo.on.rectangle", hideTitle: style == 0)
         }
         let gap: CGFloat = 8
         let inset: CGFloat = 10
@@ -389,7 +389,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         guard modes.contains(mode) else { return }
         selectMode(mode)
         isGeoReady = false
-        showStatus("正在切换视图", symbol: "hourglass")
+        showStatus("正在切换视图", symbol: "ellipsis.circle")
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.setMode('\(mode)');", completionHandler: nil)
     }
 
@@ -471,7 +471,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             UIAction(title: "三角函数振幅/频率") { [weak self] _ in self?.loadTemplate("trig", mode: "graphing") },
             UIAction(title: "动态切线") { [weak self] _ in self?.loadTemplate("tangent", mode: "graphing") },
             UIAction(title: "定积分面积") { [weak self] _ in self?.loadTemplate("area", mode: "graphing") },
-            UIAction(title: "三角形", image: UIImage(systemName: "triangle")) { [weak self] _ in self?.loadTemplate("triangle", mode: "geometry") },
+            UIAction(title: "三角形", image: UIImage(systemName: "triangle")) { [weak self] _ in
+                self?.loadTemplate("triangle", mode: "geometry")
+            },
             UIAction(title: "单位圆与动点") { [weak self] _ in self?.loadTemplate("circle", mode: "geometry") },
             UIAction(title: "椭圆定义") { [weak self] _ in self?.loadTemplate("ellipse", mode: "geometry") },
             UIAction(title: "3D 正方体") { [weak self] _ in self?.loadTemplate("solid", mode: "3d") },
