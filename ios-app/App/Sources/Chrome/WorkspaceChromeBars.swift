@@ -2,6 +2,27 @@ import UIKit
 import SFModel
 import SFUIKitDesign
 
+/// Returns the active Retina pixel scale for `view` (falling back to 2x before window attachment).
+@inline(__always)
+private func sfPixelScale(for view: UIView) -> CGFloat {
+    let s = view.traitCollection.displayScale
+    if s > 0 { return s }
+    return view.window?.screen.scale ?? 2.0
+}
+
+@inline(__always)
+private func sfSnap(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+    (value * scale).rounded() / scale
+}
+
+/// Computes a Retina pixel-aligned frame centered on `center` with exact vector `size`.
+@inline(__always)
+private func sfSnappedFrame(center: CGPoint, size: CGSize, scale: CGFloat) -> CGRect {
+    let x = sfSnap(center.x - size.width * 0.5, scale: scale)
+    let y = sfSnap(center.y - size.height * 0.5, scale: scale)
+    return CGRect(x: x, y: y, width: size.width, height: size.height)
+}
+
 /// Single-layer native clear glass backing shaped as a true circle (`.capsule` on a `2r × 2r` frame)
 /// so UIKit never clamps corner radii to `min(w, h) / 2`:
 /// - Left quarter-disc: `wheelGlass.frame = (-r, 0, 2r, 2r)`, circle center at bottom-left `(0, r)`.
@@ -994,6 +1015,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private var widthConstraint: NSLayoutConstraint!
     private var heightConstraint: NSLayoutConstraint!
     private var maxAvailableScale: CGFloat = 1.30
+    private var lastRenderedScale: CGFloat = 0
+    private var lastRenderedDisplayScale: CGFloat = 0
     private(set) var preferredScalePercent: Int = SFBrushControlPreferences.wheelScalePercent()
     var effectiveScale: CGFloat {
         min(CGFloat(preferredScalePercent) / 100.0, max(0.5, maxAvailableScale))
@@ -1062,10 +1085,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         wheelGlass = installWheelGlass(in: discContainer, radius: initialR, quarter: true)
 
         discContent.backgroundColor = .clear
-        discContent.layer.anchorPoint = CGPoint(x: 0, y: 1)
-        discContent.bounds = CGRect(x: 0, y: 0, width: Self.wheelSize, height: Self.wheelSize)
-        discContent.center = CGPoint(x: initialR, y: initialR)
-        discContent.transform = CGAffineTransform(scaleX: effectiveScale, y: effectiveScale)
+        discContent.transform = .identity
+        discContent.frame = CGRect(x: initialR, y: 0, width: initialR, height: initialR)
         wheelGlass.contentView.addSubview(discContent)
 
         arcView.translatesAutoresizingMaskIntoConstraints = false
@@ -1169,14 +1190,26 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         super.layoutSubviews()
         let scale = effectiveScale
         let r = Self.wheelSize * scale
+        let px = sfPixelScale(for: self)
         if abs(widthConstraint.constant - r) > 0.01 { widthConstraint.constant = r }
         if abs(heightConstraint.constant - r) > 0.01 { heightConstraint.constant = r }
         wheelGlass.frame = CGRect(x: -r, y: 0, width: r * 2, height: r * 2)
         wheelGlass.updateShape(.capsule)
-        discContent.bounds = CGRect(x: 0, y: 0, width: Self.wheelSize, height: Self.wheelSize)
-        discContent.layer.anchorPoint = CGPoint(x: 0, y: 1)
-        discContent.center = CGPoint(x: r, y: r)
-        discContent.transform = CGAffineTransform(scaleX: scale, y: scale)
+        discContent.transform = .identity
+        discContent.frame = CGRect(x: r, y: 0, width: r, height: r)
+        let metricsChanged = abs(scale - lastRenderedScale) > 0.001 || abs(px - lastRenderedDisplayScale) > 0.001
+        if metricsChanged {
+            lastRenderedScale = scale
+            lastRenderedDisplayScale = px
+            arcView.contentScaleFactor = px
+            strokePreview.contentScaleFactor = px
+            refreshPinButton()
+            refreshSettingsButtonIcon()
+            rebuildColorAndEraserSlots()
+            rebuildQuickActionSlots()
+            refreshQuickActionHighlights()
+            refreshVisuals()
+        }
         layoutFixedPositions()
     }
 
@@ -1195,7 +1228,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         guard nextPref != preferredScalePercent || abs(nextCap - maxAvailableScale) > 0.001 else { return }
         preferredScalePercent = nextPref
         maxAvailableScale = nextCap
-        let r = effectiveRadius
+        let scale = effectiveScale
+        let r = Self.wheelSize * scale
         guard abs(r - prevR) > 0.01 || abs(widthConstraint.constant - r) > 0.01 || abs(heightConstraint.constant - r) > 0.01 else {
             return
         }
@@ -1203,38 +1237,79 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         heightConstraint.constant = r
         wheelGlass.frame = CGRect(x: -r, y: 0, width: r * 2, height: r * 2)
         wheelGlass.updateShape(.capsule)
-        discContent.center = CGPoint(x: r, y: r)
+        discContent.transform = .identity
+        discContent.frame = CGRect(x: r, y: 0, width: r, height: r)
+        let px = sfPixelScale(for: self)
+        lastRenderedScale = scale
+        lastRenderedDisplayScale = px
+        arcView.contentScaleFactor = px
+        strokePreview.contentScaleFactor = px
+        refreshPinButton()
+        refreshSettingsButtonIcon()
+        rebuildColorAndEraserSlots()
+        rebuildQuickActionSlots()
+        refreshQuickActionHighlights()
+        refreshVisuals()
+        layoutFixedPositions()
         setNeedsLayout()
         superview?.setNeedsLayout()
     }
 
+    private func unscaledPoint(from point: CGPoint) -> CGPoint {
+        let discPt = convert(point, to: discContent)
+        let inv = 1.0 / max(0.001, effectiveScale)
+        return CGPoint(x: discPt.x * inv, y: discPt.y * inv)
+    }
+
     private func layoutFixedPositions() {
-        let h = Self.wheelSize
-        let pinPt = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[0], height: h)
-        pinBtn.bounds = CGRect(x: 0, y: 0, width: SFBrushWheelGeometry.outerDiameter, height: SFBrushWheelGeometry.outerDiameter)
-        pinBtn.center = pinPt
+        let scale = effectiveScale
+        let r = Self.wheelSize * scale
+        let px = sfPixelScale(for: self)
+        let outerD = SFBrushWheelGeometry.outerDiameter * scale
+        let outerR = SFBrushWheelGeometry.outerRadius * scale
+        let outerSize = CGSize(width: outerD, height: outerD)
 
-        let setPt = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[7], height: h)
-        settingsBtn.bounds = CGRect(x: 0, y: 0, width: SFBrushWheelGeometry.outerDiameter, height: SFBrushWheelGeometry.outerDiameter)
-        settingsBtn.center = setPt
+        let pinPt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[0], height: r)
+        pinBtn.frame = sfSnappedFrame(center: pinPt, size: outerSize, scale: px)
+        pinBtn.layer.cornerRadius = outerD * 0.5
 
-        let optCenter = CGPoint(x: SFBrushWheelGeometry.previewOpticalCenterOffset.x, y: h - SFBrushWheelGeometry.previewOpticalCenterOffset.y)
-        strokePreview.bounds = CGRect(x: 0, y: 0, width: 58, height: 22)
-        strokePreview.center = CGPoint(x: optCenter.x, y: optCenter.y - 10)
-        readoutLabel.bounds = CGRect(x: 0, y: 0, width: 70, height: 16)
-        readoutLabel.center = CGPoint(x: optCenter.x, y: optCenter.y + 12)
+        let setPt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[7], height: r)
+        settingsBtn.frame = sfSnappedFrame(center: setPt, size: outerSize, scale: px)
+        settingsBtn.layer.cornerRadius = outerD * 0.5
 
-        let mid = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.arcRadius, angleDeg: 45, height: h)
-        arcAccessibilityElement.accessibilityFrameInContainerSpace = CGRect(x: mid.x - 32, y: mid.y - 32, width: 64, height: 64)
+        let optCenter = CGPoint(
+            x: SFBrushWheelGeometry.previewOpticalCenterOffset.x * scale,
+            y: r - SFBrushWheelGeometry.previewOpticalCenterOffset.y * scale
+        )
+        let previewSize = CGSize(width: 58 * scale, height: 22 * scale)
+        strokePreview.frame = sfSnappedFrame(center: CGPoint(x: optCenter.x, y: optCenter.y - 10 * scale), size: previewSize, scale: px)
+        let isEraser = brush.tool == .eraser
+        let isStrokeEraser = isEraser && brush.eraserMode == SFEraserMode.stroke.rawValue
+        let readoutY = isStrokeEraser ? optCenter.y : optCenter.y + (isEraser ? 18 : 12) * scale
+        readoutLabel.frame = sfSnappedFrame(center: CGPoint(x: optCenter.x, y: readoutY), size: CGSize(width: 70 * scale, height: 16 * scale), scale: px)
+
+        let mid = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.arcRadius * scale, angleDeg: 45, height: r)
+        let accHalf = 32 * scale
+        arcAccessibilityElement.accessibilityFrameInContainerSpace = CGRect(x: mid.x - accHalf, y: mid.y - accHalf, width: accHalf * 2, height: accHalf * 2)
 
         for (i, b) in colorButtons.enumerated() where i < 6 {
-            b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[i + 1], height: h)
+            let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[i + 1], height: r)
+            b.frame = sfSnappedFrame(center: pt, size: outerSize, scale: px)
+            b.layer.cornerRadius = outerD * 0.5
         }
+        let eraserSize = CGSize(width: 44 * scale, height: 26 * scale)
         for (i, b) in eraserModeButtons.enumerated() where i < 2 {
-            b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.eraserModeAnglesDeg[i], height: h)
+            let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.eraserModeAnglesDeg[i], height: r)
+            b.frame = sfSnappedFrame(center: pt, size: eraserSize, scale: px)
+            b.layer.cornerRadius = 13 * scale
         }
+        let innerD = SFBrushWheelGeometry.innerDiameter * scale
+        let innerR = SFBrushWheelGeometry.innerRadius * scale
+        let innerSize = CGSize(width: innerD, height: innerD)
         for (i, b) in quickActionButtons.enumerated() where i < 4 {
-            b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.innerRadius, angleDeg: SFBrushWheelGeometry.innerActionAnglesDeg[i], height: h)
+            let pt = SFBrushWheelGeometry.polarPoint(radius: innerR, angleDeg: SFBrushWheelGeometry.innerActionAnglesDeg[i], height: r)
+            b.frame = sfSnappedFrame(center: pt, size: innerSize, scale: px)
+            b.layer.cornerRadius = innerD * 0.5
         }
     }
 
@@ -1244,7 +1319,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         if !isExpanded {
             return toggleBtn.frame.contains(point)
         }
-        let basePt = convert(point, to: discContent)
+        let basePt = unscaledPoint(from: point)
         return SFBrushWheelGeometry.isInsideQuarterDisc(basePt, height: Self.wheelSize)
     }
 
@@ -1254,7 +1329,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             let local = convert(point, to: toggleBtn)
             return toggleBtn.bounds.contains(local) ? toggleBtn : nil
         }
-        let basePt = convert(point, to: discContent)
+        let basePt = unscaledPoint(from: point)
         guard let target = SFBrushWheelGeometry.hitTarget(
             at: basePt,
             height: Self.wheelSize,
@@ -1366,15 +1441,21 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     }
 
     private func configureOuterRingButton(_ b: UIButton) {
-        b.bounds = CGRect(x: 0, y: 0, width: SFBrushWheelGeometry.outerDiameter, height: SFBrushWheelGeometry.outerDiameter)
-        b.layer.cornerRadius = SFBrushWheelGeometry.outerDiameter * 0.5
+        let d = SFBrushWheelGeometry.outerDiameter * effectiveScale
+        b.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+        b.layer.cornerRadius = d * 0.5
         b.backgroundColor = .clear
         b.layer.borderWidth = 1.2
         b.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
     }
 
+    private func refreshSettingsButtonIcon() {
+        let cfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.outerIconSize * effectiveScale, weight: .medium)
+        settingsBtn.setImage(UIImage(systemName: "gearshape.fill", withConfiguration: cfg), for: .normal)
+    }
+
     private func refreshPinButton() {
-        let cfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.outerIconSize, weight: .semibold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.outerIconSize * effectiveScale, weight: .semibold)
         pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin", withConfiguration: cfg), for: .normal)
         pinBtn.accessibilityValue = isPinned ? "已固定" : "未固定"
         pinBtn.backgroundColor = .clear
@@ -1418,20 +1499,26 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         eraserModeButtons.forEach { $0.removeFromSuperview() }
         eraserModeButtons.removeAll()
 
-        let h = bounds.height > 0 ? bounds.height : Self.wheelSize
+        let scale = effectiveScale
+        let r = Self.wheelSize * scale
+        let px = sfPixelScale(for: self)
+        let outerR = SFBrushWheelGeometry.outerRadius * scale
+        let outerD = SFBrushWheelGeometry.outerDiameter * scale
+        let coreD = SFBrushWheelGeometry.inkCoreDiameter * scale
         let isEraser = (brush.tool == .eraser)
         let activeSlots = Array(paletteSlots.prefix(6))
         let names = ["墨黑", "蓝色", "红色", "绿色", "紫色", "橙色"]
 
         if isEraser {
             let modes: [(String, UInt8, String)] = [("整笔", SFEraserMode.stroke.rawValue, "整笔擦除"), ("局部", SFEraserMode.precision.rawValue, "局部擦除")]
+            let eraserSize = CGSize(width: 44 * scale, height: 26 * scale)
             for (i, item) in modes.enumerated() {
                 let b = UIButton(type: .system)
                 b.setTitle(item.0, for: .normal)
-                b.titleLabel?.font = .systemFont(ofSize: 11, weight: .semibold)
-                b.bounds = CGRect(x: 0, y: 0, width: 44, height: 26)
-                b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.eraserModeAnglesDeg[i], height: h)
-                b.layer.cornerRadius = 13
+                b.titleLabel?.font = .systemFont(ofSize: 11 * scale, weight: .semibold)
+                let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.eraserModeAnglesDeg[i], height: r)
+                b.frame = sfSnappedFrame(center: pt, size: eraserSize, scale: px)
+                b.layer.cornerRadius = 13 * scale
                 b.layer.cornerCurve = .continuous
                 b.layer.borderWidth = 1.2
                 b.backgroundColor = .clear
@@ -1448,22 +1535,20 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                 eraserModeButtons.append(b)
             }
         } else {
+            let outerSize = CGSize(width: outerD, height: outerD)
+            let coreSize = CGSize(width: coreD, height: coreD)
             for i in 0..<activeSlots.count {
                 let argb = activeSlots[i].colorARGB
                 let b = UIButton(type: .system)
                 configureOuterRingButton(b)
-                b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[i + 1], height: h)
+                let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[i + 1], height: r)
+                b.frame = sfSnappedFrame(center: pt, size: outerSize, scale: px)
                 b.accessibilityIdentifier = "brush.color.\(i)"
                 let core = UIView()
                 core.isUserInteractionEnabled = false
                 core.backgroundColor = Self.color(argb: argb)
-                core.layer.cornerRadius = SFBrushWheelGeometry.inkCoreDiameter * 0.5
-                core.frame = CGRect(
-                    x: (SFBrushWheelGeometry.outerDiameter - SFBrushWheelGeometry.inkCoreDiameter) * 0.5,
-                    y: (SFBrushWheelGeometry.outerDiameter - SFBrushWheelGeometry.inkCoreDiameter) * 0.5,
-                    width: SFBrushWheelGeometry.inkCoreDiameter,
-                    height: SFBrushWheelGeometry.inkCoreDiameter
-                )
+                core.layer.cornerRadius = coreD * 0.5
+                core.frame = sfSnappedFrame(center: CGPoint(x: outerD * 0.5, y: outerD * 0.5), size: coreSize, scale: px)
                 core.layer.borderWidth = 0.5
                 core.layer.borderColor = UIColor.label.withAlphaComponent(0.14).cgColor
                 b.addSubview(core)
@@ -1507,14 +1592,19 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private func rebuildQuickActionSlots() {
         quickActionButtons.forEach { $0.removeFromSuperview() }
         quickActionButtons.removeAll()
-        let h = bounds.height > 0 ? bounds.height : Self.wheelSize
-        let iconCfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.innerIconSize, weight: .semibold)
+        let scale = effectiveScale
+        let r = Self.wheelSize * scale
+        let px = sfPixelScale(for: self)
+        let innerR = SFBrushWheelGeometry.innerRadius * scale
+        let innerD = SFBrushWheelGeometry.innerDiameter * scale
+        let innerSize = CGSize(width: innerD, height: innerD)
+        let iconCfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.innerIconSize * scale, weight: .semibold)
         for i in 0..<4 {
             let action = quickSlots[i]
             let b = UIButton(type: .system)
-            b.bounds = CGRect(x: 0, y: 0, width: SFBrushWheelGeometry.innerDiameter, height: SFBrushWheelGeometry.innerDiameter)
-            b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.innerRadius, angleDeg: SFBrushWheelGeometry.innerActionAnglesDeg[i], height: h)
-            b.layer.cornerRadius = SFBrushWheelGeometry.innerDiameter * 0.5
+            let pt = SFBrushWheelGeometry.polarPoint(radius: innerR, angleDeg: SFBrushWheelGeometry.innerActionAnglesDeg[i], height: r)
+            b.frame = sfSnappedFrame(center: pt, size: innerSize, scale: px)
+            b.layer.cornerRadius = innerD * 0.5
             b.backgroundColor = .clear
             b.layer.borderWidth = 1.2
             b.setImage(UIImage(systemName: action.sfSymbolName, withConfiguration: iconCfg), for: .normal)
@@ -1569,6 +1659,11 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         let displayStep = isStrokeEraser ? lastPrecisionEraserStep : SFBrushWidthScale.nearestStepIndex(for: clamped, tool: brush.tool)
         let tint = isEraser ? SFDesignTokens.brandAccent : Self.color(argb: brush.colorARGB)
 
+        let scale = effectiveScale
+        let r = Self.wheelSize * scale
+        let px = sfPixelScale(for: self)
+        arcView.scale = scale
+        arcView.contentScaleFactor = px
         arcView.activeStep = displayStep
         arcView.activeTint = tint
         arcView.isDisabled = isStrokeEraser
@@ -1578,35 +1673,45 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         arcAccessibilityElement.accessibilityValue = String(format: "第 %d 档，%.1f px", displayStep + 1, clamped)
 
         let optCenter = CGPoint(
-            x: SFBrushWheelGeometry.previewOpticalCenterOffset.x,
-            y: (bounds.height > 0 ? bounds.height : Self.wheelSize) - SFBrushWheelGeometry.previewOpticalCenterOffset.y
+            x: SFBrushWheelGeometry.previewOpticalCenterOffset.x * scale,
+            y: r - SFBrushWheelGeometry.previewOpticalCenterOffset.y * scale
         )
+        readoutLabel.font = .monospacedDigitSystemFont(ofSize: 12 * scale, weight: .bold)
+        let readoutSize = CGSize(width: 70 * scale, height: 16 * scale)
 
         if isStrokeEraser {
             strokePreview.isHidden = true
             eraserRingView.isHidden = true
             readoutLabel.text = "整笔"
-            readoutLabel.center = optCenter
+            readoutLabel.frame = sfSnappedFrame(center: optCenter, size: readoutSize, scale: px)
         } else if isEraser {
             strokePreview.isHidden = true
             eraserRingView.isHidden = false
             // Real-size eraser ring preview matched to canvas screen scale, capped neatly inside r < 111.
             let rawDiameter = CGFloat(clamped) * max(0.25, canvasScale)
-            let diameter = max(8, min(42, rawDiameter))
-            eraserRingView.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-            eraserRingView.center = CGPoint(x: optCenter.x, y: optCenter.y - 10)
+            let diameter = max(8, min(42, rawDiameter)) * scale
+            eraserRingView.frame = sfSnappedFrame(
+                center: CGPoint(x: optCenter.x, y: optCenter.y - 10 * scale),
+                size: CGSize(width: diameter, height: diameter),
+                scale: px
+            )
             eraserRingView.layer.cornerRadius = diameter * 0.5
             eraserRingView.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
             readoutLabel.text = String(format: "%.1f px", clamped)
-            readoutLabel.center = CGPoint(x: optCenter.x, y: optCenter.y + 18)
+            readoutLabel.frame = sfSnappedFrame(center: CGPoint(x: optCenter.x, y: optCenter.y + 18 * scale), size: readoutSize, scale: px)
         } else {
             eraserRingView.isHidden = true
             strokePreview.isHidden = false
+            strokePreview.contentScaleFactor = px
             strokePreview.strokeColor = tint
-            strokePreview.strokeWidth = max(1.4, min(9.0, CGFloat(clamped) * 0.55))
-            strokePreview.center = CGPoint(x: optCenter.x, y: optCenter.y - 10)
+            strokePreview.strokeWidth = max(1.4, min(9.0, CGFloat(clamped) * 0.55)) * scale
+            strokePreview.frame = sfSnappedFrame(
+                center: CGPoint(x: optCenter.x, y: optCenter.y - 10 * scale),
+                size: CGSize(width: 58 * scale, height: 22 * scale),
+                scale: px
+            )
             readoutLabel.text = String(format: "%.1f px", clamped)
-            readoutLabel.center = CGPoint(x: optCenter.x, y: optCenter.y + 12)
+            readoutLabel.frame = sfSnappedFrame(center: CGPoint(x: optCenter.x, y: optCenter.y + 12 * scale), size: readoutSize, scale: px)
         }
 
         // Collapsed 44pt bubble preview
@@ -1661,7 +1766,9 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
     @objc private func handleArcTap(_ gr: UITapGestureRecognizer) {
         guard !(brush.tool == .eraser && brush.eraserMode == SFEraserMode.stroke.rawValue) else { return }
-        let p = gr.location(in: discContent)
+        let raw = gr.location(in: discContent)
+        let inv = 1.0 / max(0.001, effectiveScale)
+        let p = CGPoint(x: raw.x * inv, y: raw.y * inv)
         guard SFBrushWheelGeometry.isInsideArcBand(p, height: Self.wheelSize) else { return }
         let (_, deg) = SFBrushWheelGeometry.polarCoords(point: p, height: Self.wheelSize)
         let step = SFBrushWheelGeometry.arcStepIndex(forAngleDeg: deg, currentStep: nil, hysteresisDeg: 0)
@@ -1670,7 +1777,9 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     }
 
     @objc private func handleArcGesture(_ gr: UIPanGestureRecognizer) {
-        let p = gr.location(in: discContent)
+        let raw = gr.location(in: discContent)
+        let inv = 1.0 / max(0.001, effectiveScale)
+        let p = CGPoint(x: raw.x * inv, y: raw.y * inv)
         let isStrokeEraser = brush.tool == .eraser && brush.eraserMode == SFEraserMode.stroke.rawValue
         switch gr.state {
         case .began:
@@ -1761,8 +1870,9 @@ private final class BrushArcAccessibilityElement: UIAccessibilityElement {
     }
 }
 
-/// Pure Layer-2 5-segment tapered arc renderer at r₂ = 160pt (outer rim highlight comes from native UIGlassEffect).
+/// Pure Layer-2 5-segment tapered arc renderer at r₂ = 160pt * scale (outer rim highlight comes from native UIGlassEffect).
 private final class BrushQuarterArcCanvasView: UIView {
+    var scale: CGFloat = 1.0
     var activeStep: Int = 1
     var activeTint: UIColor = SFDesignTokens.brandAccent
     var isDisabled: Bool = false
@@ -1770,18 +1880,30 @@ private final class BrushQuarterArcCanvasView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        contentScaleFactor = sfPixelScale(for: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        contentScaleFactor = sfPixelScale(for: self)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        contentScaleFactor = sfPixelScale(for: self)
+        setNeedsDisplay()
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let origin = CGPoint(x: 0, y: rect.height)
 
-        // 5 tapered round-cap arc segments along r₂ = 160pt (outer glass rim provided solely by UIGlassEffect).
+        // 5 tapered round-cap arc segments along r₂ = 160pt * scale (outer glass rim provided solely by UIGlassEffect).
         // NOTE: In CGContext under UIKit y-down coords, clockwise: false sweeps increasing angles (-90° -> 0°).
-        let arcR = SFBrushWheelGeometry.arcRadius
+        let arcR = SFBrushWheelGeometry.arcRadius * scale
         let inactiveColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).withAlphaComponent(0.24)
         ctx.saveGState()
         ctx.setAlpha(isDisabled ? 0.28 : 1.0)
@@ -1791,7 +1913,7 @@ private final class BrushQuarterArcCanvasView: UIView {
             let end = -seg.startDeg * .pi / 180.0
             let filled = !isDisabled && seg.index <= activeStep
             ctx.setStrokeColor((filled ? activeTint : inactiveColor).cgColor)
-            ctx.setLineWidth(seg.strokeWidth)
+            ctx.setLineWidth(seg.strokeWidth * scale)
             ctx.addArc(center: origin, radius: arcR, startAngle: start, endAngle: end, clockwise: false)
             ctx.strokePath()
         }
@@ -1806,10 +1928,22 @@ private final class SineStrokePreviewView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        contentScaleFactor = sfPixelScale(for: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        contentScaleFactor = sfPixelScale(for: self)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        contentScaleFactor = sfPixelScale(for: self)
+        setNeedsDisplay()
+    }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
@@ -1928,6 +2062,10 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     private var earHeightConstraint: NSLayoutConstraint!
     private var earCenterYConstraint: NSLayoutConstraint!
     private var earCapsuleTrailingConstraint: NSLayoutConstraint!
+    private var earCapsuleWidthConstraint: NSLayoutConstraint!
+    private var earCapsuleHeightConstraint: NSLayoutConstraint!
+    private var lastRenderedScale: CGFloat = 0
+    private var lastRenderedDisplayScale: CGFloat = 0
 
     private var slotButtons: [UIButton] = []
     private var outerSlotCenters: [CGPoint] = []
@@ -1975,10 +2113,8 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         wheelGlass = installWheelGlass(in: discContainer, radius: initialR, quarter: false)
 
         discContent.backgroundColor = .clear
-        discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
-        discContent.bounds = CGRect(x: 0, y: 0, width: activeRadius, height: activeRadius * 2)
-        discContent.center = CGPoint(x: initialR, y: initialR)
-        discContent.transform = CGAffineTransform(scaleX: effectiveScale, y: effectiveScale)
+        discContent.transform = .identity
+        discContent.frame = CGRect(x: 0, y: 0, width: initialR, height: initialR * 2)
         wheelGlass.contentView.addSubview(discContent)
 
         discBg.translatesAutoresizingMaskIntoConstraints = false
@@ -2071,6 +2207,8 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         earHeightConstraint = earBtn.heightAnchor.constraint(equalToConstant: 48)
         earCenterYConstraint = earBtn.centerYAnchor.constraint(equalTo: discContent.centerYAnchor)
         earCapsuleTrailingConstraint = earCapsule.trailingAnchor.constraint(equalTo: earBtn.trailingAnchor, constant: -4)
+        earCapsuleWidthConstraint = earCapsule.widthAnchor.constraint(equalToConstant: 20)
+        earCapsuleHeightConstraint = earCapsule.heightAnchor.constraint(equalToConstant: 40)
 
         NSLayoutConstraint.activate([
             widthConstraint,
@@ -2098,8 +2236,8 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
             earCapsuleTrailingConstraint,
             earCapsule.centerYAnchor.constraint(equalTo: earBtn.centerYAnchor),
-            earCapsule.widthAnchor.constraint(equalToConstant: 20),
-            earCapsule.heightAnchor.constraint(equalToConstant: 40),
+            earCapsuleWidthConstraint,
+            earCapsuleHeightConstraint,
 
             earChevron.centerXAnchor.constraint(equalTo: earCapsule.centerXAnchor),
             earChevron.centerYAnchor.constraint(equalTo: earCapsule.centerYAnchor)
@@ -2120,14 +2258,23 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         let baseR = activeRadius
         let scale = effectiveScale
         let effR = baseR * scale
+        let px = sfPixelScale(for: self)
         if abs(widthConstraint.constant - effR) > 0.01 { widthConstraint.constant = effR }
         if abs(heightConstraint.constant - effR * 2) > 0.01 { heightConstraint.constant = effR * 2 }
         wheelGlass.frame = CGRect(x: 0, y: 0, width: effR * 2, height: effR * 2)
         wheelGlass.updateShape(.capsule)
-        discContent.bounds = CGRect(x: 0, y: 0, width: baseR, height: baseR * 2)
-        discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
-        discContent.center = CGPoint(x: effR, y: effR)
-        discContent.transform = CGAffineTransform(scaleX: scale, y: scale)
+        discContent.transform = .identity
+        discContent.frame = CGRect(x: 0, y: 0, width: effR, height: effR * 2)
+        if abs(scale - lastRenderedScale) > 0.001 || abs(px - lastRenderedDisplayScale) > 0.001 {
+            lastRenderedScale = scale
+            lastRenderedDisplayScale = px
+            discBg.contentScaleFactor = px
+            updateEarMetrics()
+            refreshPin()
+            refreshControlSurfaces()
+            rebuildSlots()
+            updateBrushVisuals()
+        }
     }
 
     /// Updates preferred scale (80–130%) and optional available-space cap (V10 §15.4).
@@ -2147,7 +2294,8 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         cancelMidRingSlide()
         preferredScalePercent = nextPref
         maxAvailableScale = nextCap
-        let effR = effectiveRadius
+        let scale = effectiveScale
+        let effR = activeRadius * scale
         guard abs(effR - prevR) > 0.01 || abs(widthConstraint.constant - effR) > 0.01 || abs(heightConstraint.constant - effR * 2) > 0.01 else {
             return
         }
@@ -2155,13 +2303,40 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         heightConstraint.constant = effR * 2
         wheelGlass.frame = CGRect(x: 0, y: 0, width: effR * 2, height: effR * 2)
         wheelGlass.updateShape(.capsule)
-        discContent.center = CGPoint(x: effR, y: effR)
+        discContent.transform = .identity
+        discContent.frame = CGRect(x: 0, y: 0, width: effR, height: effR * 2)
+        let px = sfPixelScale(for: self)
+        lastRenderedScale = scale
+        lastRenderedDisplayScale = px
+        discBg.contentScaleFactor = px
+        updateEarMetrics()
+        refreshPin()
+        refreshControlSurfaces()
+        rebuildSlots()
+        updateBrushVisuals()
         setNeedsLayout()
         superview?.setNeedsLayout()
     }
 
+    private func unscaledPoint(fromDiscPoint pt: CGPoint) -> CGPoint {
+        let inv = 1.0 / max(0.001, effectiveScale)
+        return CGPoint(x: pt.x * inv, y: pt.y * inv)
+    }
+
+    private func updateEarMetrics() {
+        let scale = effectiveScale
+        earWidthConstraint.constant = 44 * scale
+        earHeightConstraint.constant = 48 * scale
+        earCapsuleWidthConstraint.constant = 20 * scale
+        earCapsuleHeightConstraint.constant = 40 * scale
+        earCapsuleTrailingConstraint.constant = (showOuterTools ? -4 : -9) * scale
+        earCapsule.layer.cornerRadius = 10 * scale
+        earChevron.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13 * scale, weight: .bold))
+    }
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        discBg.contentScaleFactor = sfPixelScale(for: self)
         refreshControlSurfaces()
         refreshPin()
         updateBrushVisuals()
@@ -2174,7 +2349,8 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         if !isExpanded {
             return nil // Collapsed state uses shared SFQuickToolsCollapsedTabView in workspace!
         }
-        let basePoint = convert(point, to: discContent)
+        let discPoint = convert(point, to: discContent)
+        let basePoint = unscaledPoint(fromDiscPoint: discPoint)
         let r = activeRadius
         guard SFQuickWheelGeometry.isInsideHalfDisc(basePoint, radius: r) else { return nil }
 
@@ -2208,8 +2384,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         // Dual-ring mode
         let earLocal = convert(point, to: earBtn)
         if earBtn.bounds.contains(earLocal) { return earBtn }
-        func dist(_ view: UIView) -> CGFloat { hypot(basePoint.x - view.center.x, basePoint.y - view.center.y) }
-        if let closestRim = [pinBtn, settingsBtn].min(by: { dist($0) < dist($1) }), dist(closestRim) <= 22 {
+        let rimHit = 22 * effectiveScale
+        func dist(_ view: UIView) -> CGFloat { hypot(discPoint.x - view.center.x, discPoint.y - view.center.y) }
+        if let closestRim = [pinBtn, settingsBtn].min(by: { dist($0) < dist($1) }), dist(closestRim) <= rimHit {
             return closestRim
         }
         return super.hitTest(point, with: event)
@@ -2234,10 +2411,11 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                 self.heightConstraint.constant = nextEffR * 2
                 self.wheelGlass.frame = CGRect(x: 0, y: 0, width: nextEffR * 2, height: nextEffR * 2)
                 self.wheelGlass.updateShape(.capsule)
-                self.discContent.bounds = CGRect(x: 0, y: 0, width: nextBaseR, height: nextBaseR * 2)
-                self.discContent.layer.anchorPoint = CGPoint(x: 1, y: 0.5)
-                self.discContent.center = CGPoint(x: nextEffR, y: nextEffR)
-                self.discContent.transform = CGAffineTransform(scaleX: self.effectiveScale, y: self.effectiveScale)
+                self.discContent.transform = .identity
+                self.discContent.frame = CGRect(x: 0, y: 0, width: nextEffR, height: nextEffR * 2)
+                self.lastRenderedScale = self.effectiveScale
+                self.lastRenderedDisplayScale = sfPixelScale(for: self)
+                self.updateEarMetrics()
                 self.superview?.layoutIfNeeded()
                 self.rebuildSlots()
                 self.updateBrushVisuals()
@@ -2336,15 +2514,18 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func refreshControlSurfaces() {
+        let scale = effectiveScale
         let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
         earCapsule.backgroundColor = fill
         earChevron.tintColor = .secondaryLabel
+        settingsBtn.setImage(UIImage(systemName: "gearshape.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13 * scale, weight: .medium)), for: .normal)
         settingsBtn.backgroundColor = fill
         settingsBtn.tintColor = .secondaryLabel
     }
 
     private func refreshPin() {
-        pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
+        let scale = effectiveScale
+        pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12 * scale, weight: .semibold)), for: .normal)
         pinBtn.accessibilityValue = isPinned ? "已固定" : "未固定"
         if isPinned {
             pinBtn.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.14)
@@ -2384,75 +2565,91 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         outerSlotTools.removeAll()
 
         let r = activeRadius
-        let effR = r * effectiveScale
-        widthConstraint.constant = effR
-        heightConstraint.constant = effR * 2
+        let scale = effectiveScale
+        let effR = r * scale
+        let px = sfPixelScale(for: self)
+        if abs(widthConstraint.constant - effR) > 0.01 { widthConstraint.constant = effR }
+        if abs(heightConstraint.constant - effR * 2) > 0.01 { heightConstraint.constant = effR * 2 }
+        discBg.contentScaleFactor = px
         discBg.showsSeparatorArc = showOuterTools && showSeparatorArc
         discBg.setNeedsDisplay()
+        updateEarMetrics()
+
+        let ctrlD = 30 * scale
+        let ctrlSize = CGSize(width: ctrlD, height: ctrlD)
+        pinBtn.layer.cornerRadius = ctrlD * 0.5
+        settingsBtn.layer.cornerRadius = ctrlD * 0.5
 
         if showOuterTools {
-            earCapsuleTrailingConstraint.constant = -4
             midButtons.forEach { $0.isHidden = true }
             let slots = SFQuickToolsPreferences.dualSlots()
             for (i, optTool) in slots.enumerated() {
                 guard let tool = optTool else { continue }
-                let pt = SFQuickWheelGeometry.dualPoint(index: i, radius: r)
-                let btn = makeToolButton(tool: tool, center: pt)
+                let unscaledPt = SFQuickWheelGeometry.dualPoint(index: i, radius: r)
+                let scaledPt = SFQuickWheelGeometry.dualPoint(index: i, radius: effR)
+                let btn = makeToolButton(tool: tool, center: scaledPt, scale: scale, pixelScale: px)
                 discContent.addSubview(btn)
                 slotButtons.append(btn)
-                outerSlotCenters.append(pt)
+                outerSlotCenters.append(unscaledPt)
                 outerSlotTools.append(tool)
             }
-            pinBtn.center = SFQuickWheelGeometry.dualPoint(index: 9, radius: r)
-            settingsBtn.center = SFQuickWheelGeometry.dualPoint(index: 10, radius: r)
+            pinBtn.frame = sfSnappedFrame(center: SFQuickWheelGeometry.dualPoint(index: 9, radius: effR), size: ctrlSize, scale: px)
+            settingsBtn.frame = sfSnappedFrame(center: SFQuickWheelGeometry.dualPoint(index: 10, radius: effR), size: ctrlSize, scale: px)
             earCenterYConstraint.constant = 0
         } else {
-            earCapsuleTrailingConstraint.constant = -9
             let activeTools = SFQuickToolsPreferences.singleSlots().compactMap { $0 }
             let angles = SFQuickWheelGeometry.singleOuterAngles(count: activeTools.count)
             for (i, tool) in activeTools.enumerated() {
-                let pt = SFQuickWheelGeometry.singlePoint(radius: r, track: SFQuickWheelGeometry.singleOuterTrack, angleDeg: angles[i])
-                let btn = makeToolButton(tool: tool, center: pt)
+                let unscaledPt = SFQuickWheelGeometry.singlePoint(radius: r, track: SFQuickWheelGeometry.singleOuterTrack, angleDeg: angles[i])
+                let scaledPt = SFQuickWheelGeometry.singlePoint(radius: effR, track: SFQuickWheelGeometry.singleOuterTrack * scale, angleDeg: angles[i])
+                let btn = makeToolButton(tool: tool, center: scaledPt, scale: scale, pixelScale: px)
                 discContent.addSubview(btn)
                 slotButtons.append(btn)
-                outerSlotCenters.append(pt)
+                outerSlotCenters.append(unscaledPt)
                 outerSlotTools.append(tool)
             }
-            pinBtn.center = CGPoint(x: SFQuickWheelGeometry.singleControlVisualCenterX, y: SFQuickWheelGeometry.singlePinCenterY)
-            settingsBtn.center = CGPoint(x: SFQuickWheelGeometry.singleControlVisualCenterX, y: SFQuickWheelGeometry.singleSettingsCenterY)
+            let pinCenter = CGPoint(x: SFQuickWheelGeometry.singleControlVisualCenterX * scale, y: SFQuickWheelGeometry.singlePinCenterY * scale)
+            let setCenter = CGPoint(x: SFQuickWheelGeometry.singleControlVisualCenterX * scale, y: SFQuickWheelGeometry.singleSettingsCenterY * scale)
+            pinBtn.frame = sfSnappedFrame(center: pinCenter, size: ctrlSize, scale: px)
+            settingsBtn.frame = sfSnappedFrame(center: setCenter, size: ctrlSize, scale: px)
             earCenterYConstraint.constant = 0
 
+            let midD = SFQuickWheelGeometry.midRingDiameter * scale
+            let midSize = CGSize(width: midD, height: midD)
             midCenters = SFQuickWheelGeometry.midRingAnglesDeg.map {
                 SFQuickWheelGeometry.singlePoint(radius: r, track: SFQuickWheelGeometry.midRingTrack, angleDeg: $0)
             }
             for (i, b) in midButtons.enumerated() {
                 b.isHidden = false
-                b.center = midCenters[i]
+                let scaledPt = CGPoint(x: midCenters[i].x * scale, y: midCenters[i].y * scale)
+                b.frame = sfSnappedFrame(center: scaledPt, size: midSize, scale: px)
+                b.layer.cornerRadius = midD * 0.5
             }
         }
         refreshSlotHighlights()
     }
 
-    private func makeToolButton(tool: SFQuickToolID, center: CGPoint) -> UIButton {
+    private func makeToolButton(tool: SFQuickToolID, center: CGPoint, scale: CGFloat, pixelScale px: CGFloat) -> UIButton {
         let b = UIButton(type: .system)
         var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: tool.sfSymbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+        config.image = UIImage(systemName: tool.sfSymbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17 * scale, weight: .medium))
         if showLabels {
             config.title = tool.displayName
             config.imagePlacement = .top
-            config.imagePadding = 4
+            config.imagePadding = 4 * scale
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming
-                out.font = .systemFont(ofSize: 11, weight: .medium)
+                out.font = .systemFont(ofSize: 11 * scale, weight: .medium)
                 return out
             }
         }
         config.baseForegroundColor = tool.defaultTint
-        config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
+        let inset = 2 * scale
+        config.contentInsets = NSDirectionalEdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
         b.configuration = config
         b.accessibilityLabel = tool.displayName
-        b.bounds = CGRect(x: 0, y: 0, width: 48, height: 48)
-        b.center = center
+        let btnSize = 48 * scale
+        b.frame = sfSnappedFrame(center: center, size: CGSize(width: btnSize, height: btnSize), scale: px)
         b.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.onToolAction?(tool)
@@ -2511,11 +2708,15 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         let isStrokeEraser = isEraser && currentBrush.eraserMode == SFEraserMode.stroke.rawValue
         let sepColor = UIColor.separator.resolvedColor(with: traitCollection)
 
+        let scale = effectiveScale
+        let px = sfPixelScale(for: self)
+        let midD = SFQuickWheelGeometry.midRingDiameter * scale
+
         // Button 0: Pen nib / eraser icon
         let topBtn = midButtons[0]
         topBtn.subviews.filter { $0.tag == 777 }.forEach { $0.removeFromSuperview() }
         let topActive = activeTempSourceIndex == 0
-        topBtn.setImage(UIImage(systemName: symbolForCurrentTool(), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        topBtn.setImage(UIImage(systemName: symbolForCurrentTool(), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15 * scale, weight: .semibold)), for: .normal)
         topBtn.setTitle(nil, for: .normal)
         topBtn.tintColor = (topActive || isEraser) ? SFDesignTokens.brandAccent : .label
         topBtn.layer.borderColor = (topActive ? SFDesignTokens.brandAccent : sepColor).cgColor
@@ -2545,7 +2746,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         midBtn.alpha = enabled[1] ? 1.0 : 0.28
         if isEraser {
             midBtn.setTitle(isStrokeEraser ? "整" : "局", for: .normal)
-            midBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+            midBtn.titleLabel?.font = .systemFont(ofSize: 12 * scale, weight: .bold)
             midBtn.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
             midBtn.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
             midBtn.accessibilityLabel = "橡皮擦除方式"
@@ -2563,11 +2764,12 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         } else {
             midBtn.setTitle(nil, for: .normal)
             let inkColor = SFInkPaletteStore.color(from: currentBrush.colorARGB)
-            let dot = UIView(frame: CGRect(x: 6, y: 6, width: 18, height: 18))
+            let dotD = 18 * scale
+            let dot = UIView(frame: sfSnappedFrame(center: CGPoint(x: midD * 0.5, y: midD * 0.5), size: CGSize(width: dotD, height: dotD), scale: px))
             dot.tag = 777
             dot.isUserInteractionEnabled = false
             dot.backgroundColor = inkColor
-            dot.layer.cornerRadius = 9
+            dot.layer.cornerRadius = dotD * 0.5
             dot.layer.borderWidth = 0.5
             dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
             midBtn.addSubview(dot)
@@ -2600,8 +2802,8 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         let dotSizes: [CGFloat] = [5, 8, 11, 15, 19]
         let steps = SFBrushWidthScale.steps(for: isEraser ? .eraser : currentBrush.tool)
         let nearest = SFBrushWidthScale.nearestStepIndex(for: currentBrush.width, tool: isEraser ? .eraser : currentBrush.tool)
-        let d = dotSizes[max(0, min(4, nearest))]
-        let dot = UIView(frame: CGRect(x: (30 - d) * 0.5, y: (30 - d) * 0.5, width: d, height: d))
+        let d = dotSizes[max(0, min(4, nearest))] * scale
+        let dot = UIView(frame: sfSnappedFrame(center: CGPoint(x: midD * 0.5, y: midD * 0.5), size: CGSize(width: d, height: d), scale: px))
         dot.tag = 777
         dot.isUserInteractionEnabled = false
         dot.layer.cornerRadius = d * 0.5
@@ -2661,7 +2863,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handleMidRingLongPress(_ gr: UILongPressGestureRecognizer) {
         guard !showOuterTools, isExpanded else { return }
-        let pt = gr.location(in: discContent)
+        let pt = unscaledPoint(fromDiscPoint: gr.location(in: discContent))
         switch gr.state {
         case .began:
             let enabled = midButtonEnabledStates()
@@ -2706,6 +2908,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         }
         activeTempKind = kind
 
+        let scale = effectiveScale
+        let px = sfPixelScale(for: self)
+        let candD = 30 * scale
         let r = SFQuickWheelGeometry.singleRadius
         let track = SFQuickWheelGeometry.singleOuterTrack
         let sep = UIColor.separator.resolvedColor(with: traitCollection)
@@ -2723,10 +2928,11 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             let angles = SFQuickWheelGeometry.singleTempAngles(count: defs.count)
             for (i, d) in defs.enumerated() {
                 let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
-                let v = makeCandidateCircle(center: c, border: sep)
-                let icon = UIImageView(image: UIImage(systemName: d.1, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+                let v = makeCandidateCircle(center: CGPoint(x: c.x * scale, y: c.y * scale), diameter: candD, border: sep, pixelScale: px)
+                let icon = UIImageView(image: UIImage(systemName: d.1, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14 * scale, weight: .semibold)))
                 icon.tintColor = .label
-                icon.frame = CGRect(x: 6, y: 6, width: 18, height: 18)
+                let iconSide = 18 * scale
+                icon.frame = sfSnappedFrame(center: CGPoint(x: candD * 0.5, y: candD * 0.5), size: CGSize(width: iconSide, height: iconSide), scale: px)
                 icon.contentMode = .scaleAspectFit
                 v.addSubview(icon)
                 tempOverlay.addSubview(v)
@@ -2735,13 +2941,14 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         case .colors:
             let colors = SFInkPaletteStore.loadColors()
             let angles = SFQuickWheelGeometry.singleTempAngles(count: colors.count)
+            let dotD = 20 * scale
             for (i, argb) in colors.enumerated() {
                 let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
                 let ink = SFInkPaletteStore.color(from: argb)
                 let isCurrent = argb == currentBrush.colorARGB
-                let v = makeCandidateCircle(center: c, border: isCurrent ? ink : sep)
-                let dot = UIView(frame: CGRect(x: 5, y: 5, width: 20, height: 20))
-                dot.layer.cornerRadius = 10
+                let v = makeCandidateCircle(center: CGPoint(x: c.x * scale, y: c.y * scale), diameter: candD, border: isCurrent ? ink : sep, pixelScale: px)
+                let dot = UIView(frame: sfSnappedFrame(center: CGPoint(x: candD * 0.5, y: candD * 0.5), size: CGSize(width: dotD, height: dotD), scale: px))
+                dot.layer.cornerRadius = dotD * 0.5
                 dot.backgroundColor = ink
                 dot.layer.borderWidth = 0.5
                 dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
@@ -2755,10 +2962,10 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             for (i, d) in defs.enumerated() {
                 let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
                 let selected = currentBrush.eraserMode == d.1
-                let v = makeCandidateCircle(center: c, border: selected ? SFDesignTokens.brandAccent : sep)
+                let v = makeCandidateCircle(center: CGPoint(x: c.x * scale, y: c.y * scale), diameter: candD, border: selected ? SFDesignTokens.brandAccent : sep, pixelScale: px)
                 let lbl = UILabel(frame: v.bounds)
                 lbl.text = String(d.0.prefix(1))
-                lbl.font = .systemFont(ofSize: 12, weight: .bold)
+                lbl.font = .systemFont(ofSize: 12 * scale, weight: .bold)
                 lbl.textAlignment = .center
                 lbl.textColor = selected ? SFDesignTokens.brandAccent : .label
                 v.addSubview(lbl)
@@ -2772,9 +2979,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             let dotSizes: [CGFloat] = [5, 8, 11, 15, 19]
             for (i, val) in steps.enumerated() {
                 let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
-                let v = makeCandidateCircle(center: c, border: sep)
-                let d = dotSizes[max(0, min(4, i))]
-                let dot = UIView(frame: CGRect(x: (30 - d) * 0.5, y: (30 - d) * 0.5, width: d, height: d))
+                let v = makeCandidateCircle(center: CGPoint(x: c.x * scale, y: c.y * scale), diameter: candD, border: sep, pixelScale: px)
+                let d = dotSizes[max(0, min(4, i))] * scale
+                let dot = UIView(frame: sfSnappedFrame(center: CGPoint(x: candD * 0.5, y: candD * 0.5), size: CGSize(width: d, height: d), scale: px))
                 dot.layer.cornerRadius = d * 0.5
                 dot.backgroundColor = isEraser ? SFDesignTokens.brandAccent : SFInkPaletteStore.color(from: currentBrush.colorARGB)
                 v.addSubview(dot)
@@ -2805,10 +3012,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func makeCandidateCircle(center: CGPoint, border: UIColor) -> UIView {
-        let v = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
-        v.center = center
-        v.layer.cornerRadius = 15
+    private func makeCandidateCircle(center: CGPoint, diameter: CGFloat, border: UIColor, pixelScale px: CGFloat) -> UIView {
+        let v = UIView(frame: sfSnappedFrame(center: center, size: CGSize(width: diameter, height: diameter), scale: px))
+        v.layer.cornerRadius = diameter * 0.5
         v.layer.borderWidth = 1.2
         v.layer.borderColor = border.cgColor
         v.backgroundColor = UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).withAlphaComponent(0.75)
@@ -2871,7 +3077,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard !showOuterTools, isExpanded, touch.type == .direct else { return false }
-        let pt = touch.location(in: discContent)
+        let pt = unscaledPoint(fromDiscPoint: touch.location(in: discContent))
         let enabled = midButtonEnabledStates()
         return midCenters.indices.contains(where: { enabled[$0] && hypot(pt.x - midCenters[$0].x, pt.y - midCenters[$0].y) <= SFQuickWheelGeometry.midRingHitRadius })
     }
@@ -2885,10 +3091,22 @@ private final class QuickHalfDiscCanvasView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        contentScaleFactor = sfPixelScale(for: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        contentScaleFactor = sfPixelScale(for: self)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        contentScaleFactor = sfPixelScale(for: self)
+        setNeedsDisplay()
+    }
 
     override func draw(_ rect: CGRect) {
         guard showsSeparatorArc, let ctx = UIGraphicsGetCurrentContext() else { return }

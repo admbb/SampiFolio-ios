@@ -730,28 +730,51 @@ final class WorkspaceAppearanceTests: XCTestCase {
         }
         #endif
 
-        // 2. Independent wheel scaling baselines (80% / 100% / 130%) & synced true-circle frame
+        // 2. Independent wheel scaling baselines (80% / 100% / 130%) & true vector layout (identity transform + pixel-snapped frames)
+        XCTAssertEqual(leftContent.transform, .identity)
+        XCTAssertEqual(rightContent.transform, .identity)
         leftWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))
         leftWheel.layoutIfNeeded()
         XCTAssertEqual(leftWheel.effectiveRadius, 179.2, accuracy: 0.1)
         XCTAssertEqual(leftGlass.frame.origin.x, -179.2, accuracy: 0.2)
         XCTAssertEqual(leftGlass.frame.width, 358.4, accuracy: 0.4)
+        XCTAssertEqual(leftContent.transform, .identity)
+        XCTAssertEqual(leftContent.frame.origin.x, 179.2, accuracy: 0.2)
+        XCTAssertEqual(leftContent.frame.width, 179.2, accuracy: 0.2)
         leftWheel.updateScale(preferredPercent: 130, maxAvailableSize: CGSize(width: 800, height: 800))
         leftWheel.layoutIfNeeded()
         XCTAssertEqual(leftWheel.effectiveRadius, 291.2, accuracy: 0.1)
         XCTAssertEqual(leftGlass.frame.origin.x, -291.2, accuracy: 0.2)
         XCTAssertEqual(leftGlass.frame.width, 582.4, accuracy: 0.4)
+        XCTAssertEqual(leftContent.transform, .identity)
+        XCTAssertEqual(leftContent.frame.origin.x, 291.2, accuracy: 0.2)
+        XCTAssertEqual(leftContent.frame.width, 291.2, accuracy: 0.2)
+        let leftPx = max(1, leftWheel.traitCollection.displayScale > 0 ? leftWheel.traitCollection.displayScale : 2)
+        let leftPinBtn = try XCTUnwrap(descendants(leftWheel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定画笔圆盘" })
+        XCTAssertEqual(leftPinBtn.frame.origin.x * leftPx, (leftPinBtn.frame.origin.x * leftPx).rounded(), accuracy: 0.01)
+        XCTAssertEqual(leftPinBtn.frame.origin.y * leftPx, (leftPinBtn.frame.origin.y * leftPx).rounded(), accuracy: 0.01)
+        let leftPinPt = leftPinBtn.convert(CGPoint(x: leftPinBtn.bounds.midX, y: leftPinBtn.bounds.midY), to: leftWheel)
+        XCTAssertTrue(leftWheel.hitTest(leftPinPt, with: nil) === leftPinBtn)
+
         rightWheel.updateScale(preferredPercent: 80, maxAvailableSize: CGSize(width: 800, height: 800))
         rightWheel.layoutIfNeeded()
         XCTAssertEqual(rightWheel.effectiveRadius, 156.8, accuracy: 0.1)
         XCTAssertEqual(rightGlass.frame.width, 313.6, accuracy: 0.4)
+        XCTAssertEqual(rightContent.transform, .identity)
+        XCTAssertEqual(rightContent.frame.width, 156.8, accuracy: 0.2)
         rightWheel.updateScale(preferredPercent: 130, maxAvailableSize: CGSize(width: 800, height: 800))
         rightWheel.layoutIfNeeded()
         XCTAssertEqual(rightWheel.effectiveRadius, 254.8, accuracy: 0.1)
         XCTAssertEqual(rightGlass.frame.width, 509.6, accuracy: 0.4)
-        // Pin/settings live inside scaled discContent and stay hit-testable at 130%
+        XCTAssertEqual(rightContent.transform, .identity)
+        XCTAssertEqual(rightContent.frame.width, 254.8, accuracy: 0.2)
+        XCTAssertEqual(rightContent.frame.height, 509.6, accuracy: 0.4)
+        // Pin/settings live inside vector-scaled discContent, pixel-aligned, and stay hit-testable at 130%
+        let rightPx = max(1, rightWheel.traitCollection.displayScale > 0 ? rightWheel.traitCollection.displayScale : 2)
         let rightButtons = descendants(rightWheel).compactMap { $0 as? UIButton }
         let pinBtn = try XCTUnwrap(rightButtons.first { $0.accessibilityLabel == "固定快捷转盘" })
+        XCTAssertEqual(pinBtn.frame.origin.x * rightPx, (pinBtn.frame.origin.x * rightPx).rounded(), accuracy: 0.01)
+        XCTAssertEqual(pinBtn.frame.origin.y * rightPx, (pinBtn.frame.origin.y * rightPx).rounded(), accuracy: 0.01)
         let pinPt = pinBtn.convert(CGPoint(x: pinBtn.bounds.midX, y: pinBtn.bounds.midY), to: rightWheel)
         XCTAssertTrue(rightWheel.hitTest(pinPt, with: nil) === pinBtn)
 
