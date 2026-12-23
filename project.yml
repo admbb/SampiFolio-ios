@@ -287,7 +287,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad
         INFOPLIST_FILE: ios-app/App/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        OTHER_LDFLAGS: "-ObjC -lc++"
+        # SFOCRFeature is static, so libtool embeds OnnxRuntimeBindings.o without
+        # merging the static onnxruntime.framework binary slice. Link it once here
+        # (with CoreML weak-linked per the official onnxruntime-c 1.24.2 podspec).
+        OTHER_LDFLAGS: "-ObjC -lc++ -framework onnxruntime -weak_framework CoreML"
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
