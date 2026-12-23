@@ -1175,13 +1175,23 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
     /// Updates preferred scale (80–130%) and optional available-space cap (V10 §15.4).
     func updateScale(preferredPercent: Int? = nil, maxAvailableSize: CGSize? = nil) {
-        preferredScalePercent = preferredPercent.map(SFBrushControlPreferences.sanitizeScalePercent)
+        let nextPref = preferredPercent.map(SFBrushControlPreferences.sanitizeScalePercent)
             ?? SFBrushControlPreferences.wheelScalePercent()
+        let nextCap: CGFloat
         if let maxAvailableSize, maxAvailableSize.width > 0, maxAvailableSize.height > 0 {
             let cap = min(maxAvailableSize.width / Self.wheelSize, maxAvailableSize.height / Self.wheelSize)
-            maxAvailableScale = cap.isFinite ? max(0.5, cap) : 1.30
+            nextCap = cap.isFinite ? max(0.5, cap) : 1.30
+        } else {
+            nextCap = maxAvailableScale
         }
+        let prevR = effectiveRadius
+        guard nextPref != preferredScalePercent || abs(nextCap - maxAvailableScale) > 0.001 else { return }
+        preferredScalePercent = nextPref
+        maxAvailableScale = nextCap
         let r = effectiveRadius
+        guard abs(r - prevR) > 0.01 || abs(widthConstraint.constant - r) > 0.01 || abs(heightConstraint.constant - r) > 0.01 else {
+            return
+        }
         widthConstraint.constant = r
         heightConstraint.constant = r
         wheelGlass.updateShape(.topRightCorner(r))
@@ -2127,12 +2137,15 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         } else {
             nextCap = maxAvailableScale
         }
-        if nextPref != preferredScalePercent || abs(nextCap - maxAvailableScale) > 0.001 {
-            cancelMidRingSlide()
-        }
+        guard nextPref != preferredScalePercent || abs(nextCap - maxAvailableScale) > 0.001 else { return }
+        let prevR = effectiveRadius
+        cancelMidRingSlide()
         preferredScalePercent = nextPref
         maxAvailableScale = nextCap
         let effR = effectiveRadius
+        guard abs(effR - prevR) > 0.01 || abs(widthConstraint.constant - effR) > 0.01 || abs(heightConstraint.constant - effR * 2) > 0.01 else {
+            return
+        }
         widthConstraint.constant = effR
         heightConstraint.constant = effR * 2
         wheelGlass.updateShape(.leftCorners(effR))

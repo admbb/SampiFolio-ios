@@ -519,8 +519,12 @@ final class InsertHubViewController: UIViewController, UICollectionViewDataSourc
         let contentH = collectionView.collectionViewLayout.collectionViewContentSize.height
         let viewH = collectionView.bounds.height
         let needsScroll = viewH > 0 && contentH > viewH + 2
-        collectionView.isScrollEnabled = needsScroll
-        collectionView.alwaysBounceVertical = needsScroll
+        if collectionView.isScrollEnabled != needsScroll {
+            collectionView.isScrollEnabled = needsScroll
+        }
+        if collectionView.alwaysBounceVertical != needsScroll {
+            collectionView.alwaysBounceVertical = needsScroll
+        }
     }
 
     private func makeMinimalCloseButton() -> UIButton {
