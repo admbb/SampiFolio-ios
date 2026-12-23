@@ -70,21 +70,41 @@ public final class AITutorViewController: UIViewController {
         let snapshotRow = UIStackView(arrangedSubviews: [snapshotLabel, snapshotSwitch])
         snapshotRow.spacing = 8
 
-        let sendBtn = makeBtn("开始解答（SSE）", color: SFDesignTokens.accentBlue) { [weak self] in
+        let stageSeg = UISegmentedControl(items: SFTeachingStage.allCases.map(\.rawValue))
+        stageSeg.selectedSegmentIndex = SFTeachingStage.allCases.firstIndex(of: selectedStage) ?? 2
+        stageSeg.addAction(UIAction { [weak self] _ in
+            guard SFTeachingStage.allCases.indices.contains(stageSeg.selectedSegmentIndex) else { return }
+            self?.selectedStage = SFTeachingStage.allCases[stageSeg.selectedSegmentIndex]
+        }, for: .valueChanged)
+
+        let sendBtn = makeBtn("开始解答", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.sendPrompt()
         }
-        let insertBtn = makeBtn("插入解答卡片到画布", color: .systemGreen) { [weak self] in
+        let stopBtn = makeBtn("停止", color: .systemRed.withAlphaComponent(0.16)) { [weak self] in
+            guard let self = self else { return }
+            self.streamTask?.cancel()
+            self.requestID = UUID()
+        }
+        stopBtn.setTitleColor(.systemRed, for: .normal)
+        let copyBtn = makeBtn("复制", color: .secondarySystemGroupedBackground) { [weak self] in
+            guard let self = self else { return }
+            let txt = self.responseView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !txt.isEmpty else { return }
+            UIPasteboard.general.string = txt
+        }
+        copyBtn.setTitleColor(.label, for: .normal)
+        let insertBtn = makeBtn("插入卡片", color: .systemGreen) { [weak self] in
             guard let self = self else { return }
             let txt = self.responseView.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt))
             self.dismiss(animated: true)
         }
-        let btnRow = UIStackView(arrangedSubviews: [sendBtn, insertBtn])
-        btnRow.spacing = 8
+        let btnRow = UIStackView(arrangedSubviews: [sendBtn, stopBtn, copyBtn, insertBtn])
+        btnRow.spacing = 6
         btnRow.distribution = .fillEqually
 
-        let stack = UIStackView(arrangedSubviews: [providerSeg, endpointField, modelField, apiKeyField, promptField, snapshotRow, btnRow, responseView])
+        let stack = UIStackView(arrangedSubviews: [providerSeg, stageSeg, endpointField, modelField, apiKeyField, promptField, snapshotRow, btnRow, responseView])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false

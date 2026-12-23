@@ -92,20 +92,25 @@ public final class NotebookShelfViewController: UIViewController {
             stack.addArrangedSubview(b)
         }
 
-        // Paper themes
+        // Paper themes with live color swatches
         stack.addArrangedSubview(makeHeader("纸张主题（0ms Metal 解析切换）"))
         let themeRow = UIStackView()
         themeRow.spacing = 6
         themeRow.distribution = .fillEqually
         for theme in SFPaperTheme.allCases {
+            let pageRGB = SFColorUtil.rgbaTuple(argb: theme.pageARGB)
+            let ruleRGB = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
             let tb = UIButton(type: .system)
             tb.setTitle(theme.displayName, for: .normal)
-            tb.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-            tb.backgroundColor = .secondarySystemGroupedBackground
-            tb.layer.cornerRadius = 8
-            tb.layer.borderWidth = theme == currentTheme ? 2 : 0
-            tb.layer.borderColor = SFDesignTokens.accentBlue.cgColor
-            tb.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            tb.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            tb.backgroundColor = UIColor(red: CGFloat(pageRGB.0), green: CGFloat(pageRGB.1), blue: CGFloat(pageRGB.2), alpha: 1)
+            tb.setTitleColor(theme.isDark ? .white : .label, for: .normal)
+            tb.layer.cornerRadius = 10
+            tb.layer.borderWidth = theme == currentTheme ? 2.5 : 1.0
+            tb.layer.borderColor = (theme == currentTheme
+                ? SFDesignTokens.accentBlue
+                : UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: 1)).cgColor
+            tb.heightAnchor.constraint(equalToConstant: 44).isActive = true
             tb.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 self.currentTheme = theme

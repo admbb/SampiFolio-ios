@@ -6,10 +6,12 @@ import SFUIKitDesign
 /// Pure UIKit LaTeX formula editor with live preview, symbol bar, and HS/University presets.
 public final class FormulaEditorViewController: UIViewController {
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
+    public var onSendToGeoGebra: ((String) -> Void)?
 
     private let latexView = UITextView()
     private let previewLabel = UILabel()
     private let sizeSlider = UISlider()
+    private let sizeLabel = UILabel()
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -83,6 +85,51 @@ public final class FormulaEditorViewController: UIViewController {
         sizeSlider.minimumValue = 22
         sizeSlider.maximumValue = 64
         sizeSlider.value = 34
+        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        sizeLabel.textColor = .secondaryLabel
+        sizeLabel.text = "字号：34pt"
+        sizeLabel.widthAnchor.constraint(equalToConstant: 86).isActive = true
+        sizeSlider.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.sizeLabel.text = "字号：\(Int(self.sizeSlider.value.rounded()))pt"
+        }, for: .valueChanged)
+        let sizeRow = UIStackView(arrangedSubviews: [sizeLabel, sizeSlider])
+        sizeRow.spacing = 10
+        sizeRow.alignment = .center
+
+        let clearBtn = UIButton(type: .system)
+        clearBtn.setTitle("清空", for: .normal)
+        clearBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        clearBtn.backgroundColor = .secondarySystemGroupedBackground
+        clearBtn.setTitleColor(.label, for: .normal)
+        clearBtn.layer.cornerRadius = 12
+        clearBtn.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        clearBtn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        clearBtn.addAction(UIAction { [weak self] _ in
+            self?.latexView.text = ""
+            self?.updatePreview()
+        }, for: .touchUpInside)
+
+        let ggbBtn = UIButton(type: .system)
+        ggbBtn.setTitle("发 GGB", for: .normal)
+        ggbBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        ggbBtn.backgroundColor = .systemPurple
+        ggbBtn.setTitleColor(.white, for: .normal)
+        ggbBtn.layer.cornerRadius = 12
+        ggbBtn.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        ggbBtn.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        ggbBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let raw = self.latexView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return }
+            let cmd: String
+            switch RustMathBridge.latexToGeoGebra(raw) {
+            case .success(let c) where !c.isEmpty: cmd = c
+            default: cmd = raw
+            }
+            let callback = self.onSendToGeoGebra
+            self.dismiss(animated: true) { callback?(cmd) }
+        }, for: .touchUpInside)
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setTitle("插入公式到画布", for: .normal)
@@ -105,7 +152,10 @@ public final class FormulaEditorViewController: UIViewController {
             self.dismiss(animated: true)
         }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [previewLabel, latexView, symScroll, sizeSlider, presetScroll, insertBtn])
+        let btnRow = UIStackView(arrangedSubviews: [clearBtn, ggbBtn, insertBtn])
+        btnRow.spacing = 8
+
+        let stack = UIStackView(arrangedSubviews: [previewLabel, latexView, symScroll, sizeRow, presetScroll, btnRow])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -116,21 +166,25 @@ public final class FormulaEditorViewController: UIViewController {
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -14),
-            symStack.topAnchor.constraint(equalTo: symScroll.topAnchor),
-            symStack.bottomAnchor.constraint(equalTo: symScroll.bottomAnchor),
-            symStack.leadingAnchor.constraint(equalTo: symScroll.leadingAnchor),
-            symStack.trailingAnchor.constraint(equalTo: symScroll.trailingAnchor),
-            symStack.heightAnchor.constraint(equalTo: symScroll.heightAnchor),
-            presetStack.topAnchor.constraint(equalTo: presetScroll.topAnchor),
-            presetStack.bottomAnchor.constraint(equalTo: presetScroll.bottomAnchor),
-            presetStack.leadingAnchor.constraint(equalTo: presetScroll.leadingAnchor),
-            presetStack.trailingAnchor.constraint(equalTo: presetScroll.trailingAnchor),
-            presetStack.widthAnchor.constraint(equalTo: presetScroll.widthAnchor)
+            symStack.topAnchor.constraint(equalTo: symScroll.contentLayoutGuide.topAnchor),
+            symStack.bottomAnchor.constraint(equalTo: symScroll.contentLayoutGuide.bottomAnchor),
+            symStack.leadingAnchor.constraint(equalTo: symScroll.contentLayoutGuide.leadingAnchor),
+            symStack.trailingAnchor.constraint(equalTo: symScroll.contentLayoutGuide.trailingAnchor),
+            symStack.heightAnchor.constraint(equalTo: symScroll.frameLayoutGuide.heightAnchor),
+            presetStack.topAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.topAnchor),
+            presetStack.bottomAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.bottomAnchor),
+            presetStack.leadingAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.leadingAnchor),
+            presetStack.trailingAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.trailingAnchor),
+            presetStack.widthAnchor.constraint(equalTo: presetScroll.frameLayoutGuide.widthAnchor)
         ])
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleTextChange), name: UITextView.textDidChangeNotification, object: latexView
         )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     @objc private func dismissKeyboard() { view.endEditing(true) }

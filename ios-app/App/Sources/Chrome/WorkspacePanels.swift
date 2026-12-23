@@ -1,0 +1,574 @@
+import UIKit
+import SFModel
+import SFStorage
+import SFUIKitDesign
+
+/// Left-sliding Bookshelf drawer matching Android's `showBookshelfDrawer`:
+/// notebook list (switch / rename / delete) + quick actions (new, import .mathnote, problem bank, WebDAV).
+final class BookshelfDrawerView: UIView {
+    private let scrim = UIView()
+    private let panel = UIView()
+    private let listStack = UIStackView()
+    private let library = NotebookLibraryStore()
+    private var panelLeading: NSLayoutConstraint?
+
+    var activeNotebookId: String = "default-ipad-notebook"
+    var isOpenInWorkspace: ((String) -> Bool)?
+    var onSelectNotebook: ((SFNotebookMeta) -> Void)?
+    var onCreateNotebook: ((String, String) -> Void)?
+    var onRenameNotebook: ((SFNotebookMeta) -> Void)?
+    var onDeleteNotebook: ((SFNotebookMeta) -> Void)?
+    var onImportMathnote: (() -> Void)?
+    var onOpenProblemBank: (() -> Void)?
+    var onOpenWebDav: (() -> Void)?
+    var onOpenPaperSettings: (() -> Void)?
+    var onRequestAlert: ((UIAlertController) -> Void)?
+
+    private(set) var isOpen = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+
+        scrim.translatesAutoresizingMaskIntoConstraints = false
+        scrim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        scrim.alpha = 0
+        scrim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissDrawer)))
+        addSubview(scrim)
+
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.backgroundColor = .systemGroupedBackground
+        panel.layer.cornerRadius = 24
+        panel.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        panel.layer.cornerCurve = .continuous
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.18
+        panel.layer.shadowRadius = 20
+        panel.layer.shadowOffset = CGSize(width: 6, height: 0)
+        addSubview(panel)
+
+        let titleLabel = UILabel()
+        titleLabel.text = "我的书架"
+        titleLabel.font = .systemFont(ofSize: 20, weight: .bold)
+
+        let closeBtn = UIButton(type: .system)
+        closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        closeBtn.tintColor = .secondaryLabel
+        closeBtn.addAction(UIAction { [weak self] _ in self?.dismissDrawer() }, for: .touchUpInside)
+
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), closeBtn])
+        header.alignment = .center
+
+        let newBtn = makePrimaryBtn("新建笔记", symbol: "plus", color: SFDesignTokens.accentBlue) { [weak self] in
+            self?.promptNewNotebook()
+        }
+        let importBtn = makePrimaryBtn("导入", symbol: "square.and.arrow.down", color: .systemIndigo) { [weak self] in
+            self?.dismissDrawer()
+            self?.onImportMathnote?()
+        }
+        let topActions = UIStackView(arrangedSubviews: [newBtn, importBtn])
+        topActions.spacing = 8
+        topActions.distribution = .fillEqually
+
+        let paperBtn = makeQuickTile("底纸设置", symbol: "doc.richtext") { [weak self] in
+            self?.dismissDrawer()
+            self?.onOpenPaperSettings?()
+        }
+        let problemBtn = makeQuickTile("题库错题", symbol: "checklist") { [weak self] in
+            self?.dismissDrawer()
+            self?.onOpenProblemBank?()
+        }
+        let webdavBtn = makeQuickTile("WebDAV", symbol: "icloud") { [weak self] in
+            self?.dismissDrawer()
+            self?.onOpenWebDav?()
+        }
+        let tileRow = UIStackView(arrangedSubviews: [paperBtn, problemBtn, webdavBtn])
+        tileRow.spacing = 8
+        tileRow.distribution = .fillEqually
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        listStack.axis = .vertical
+        listStack.spacing = 8
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(listStack)
+
+        let root = UIStackView(arrangedSubviews: [header, topActions, tileRow, scroll])
+        root.axis = .vertical
+        root.spacing = 12
+        root.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(root)
+
+        let leading = panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -360)
+        panelLeading = leading
+        NSLayoutConstraint.activate([
+            scrim.topAnchor.constraint(equalTo: topAnchor),
+            scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrim.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrim.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            leading,
+            panel.topAnchor.constraint(equalTo: topAnchor),
+            panel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            panel.widthAnchor.constraint(equalToConstant: 340),
+
+            root.topAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.topAnchor, constant: 16),
+            root.bottomAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            root.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 16),
+            root.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16),
+
+            listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            listStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func presentDrawer() {
+        reloadList()
+        isOpen = true
+        isHidden = false
+        layoutIfNeeded()
+        panelLeading?.constant = 0
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
+            self.scrim.alpha = 1
+            self.layoutIfNeeded()
+        }
+    }
+
+    @objc func dismissDrawer() {
+        isOpen = false
+        panelLeading?.constant = -360
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn]) {
+            self.scrim.alpha = 0
+            self.layoutIfNeeded()
+        } completion: { _ in
+            if !self.isOpen { self.isHidden = true }
+        }
+    }
+
+    func reloadList() {
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let heading = UILabel()
+        heading.text = "笔记本列表"
+        heading.font = .systemFont(ofSize: 12, weight: .semibold)
+        heading.textColor = .secondaryLabel
+        listStack.addArrangedSubview(heading)
+
+        let books = library.loadNotebooks()
+        for meta in books {
+            let isCurrent = meta.id == activeNotebookId
+            let row = UIButton(type: .system)
+            row.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.14) : .secondarySystemGroupedBackground
+            row.layer.cornerRadius = 12
+            row.layer.borderWidth = isCurrent ? 1.2 : 0
+            row.layer.borderColor = SFDesignTokens.accentBlue.withAlphaComponent(0.45).cgColor
+            row.contentHorizontalAlignment = .leading
+            row.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+
+            let badge = isCurrent ? " · 当前" : ""
+            row.setTitle("\(meta.title)\(badge)\n\(meta.subject) · \(meta.paperStyle.displayName)", for: .normal)
+            row.setTitleColor(.label, for: .normal)
+            row.titleLabel?.numberOfLines = 2
+            row.titleLabel?.font = .systemFont(ofSize: 14, weight: isCurrent ? .semibold : .regular)
+            row.contentEdgeInsets = UIEdgeInsets(top: 12, left: 22, bottom: 12, right: 14)
+
+            // Colored cover spine indicator aligned with SFBookCover
+            let spine = UIView()
+            spine.backgroundColor = Self.coverColor(meta.cover)
+            spine.layer.cornerRadius = 2.5
+            spine.isUserInteractionEnabled = false
+            spine.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(spine)
+            NSLayoutConstraint.activate([
+                spine.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
+                spine.topAnchor.constraint(equalTo: row.topAnchor, constant: 10),
+                spine.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -10),
+                spine.widthAnchor.constraint(equalToConstant: 5)
+            ])
+            row.addAction(UIAction { [weak self] _ in
+                self?.dismissDrawer()
+                self?.onSelectNotebook?(meta)
+            }, for: .touchUpInside)
+            row.menu = UIMenu(children: [
+                UIAction(title: "重命名 / 修改学科", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                    self?.dismissDrawer()
+                    self?.onRenameNotebook?(meta)
+                },
+                UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                    guard let self = self else { return }
+                    if meta.id == self.activeNotebookId || self.isOpenInWorkspace?(meta.id) == true {
+                        let a = UIAlertController(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
+                        a.addAction(UIAlertAction(title: "好", style: .default))
+                        self.onRequestAlert?(a)
+                    } else {
+                        self.onDeleteNotebook?(meta)
+                        self.reloadList()
+                    }
+                }
+            ])
+            listStack.addArrangedSubview(row)
+        }
+    }
+
+    private func promptNewNotebook() {
+        let alert = UIAlertController(title: "新建笔记", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "标题（如：导数专题）" }
+        alert.addTextField { $0.placeholder = "学科（如：高等数学）" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "创建", style: .default) { [weak self, weak alert] _ in
+            let title = alert?.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let subject = alert?.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self?.dismissDrawer()
+            self?.onCreateNotebook?(title.isEmpty ? "新建笔记" : title, subject.isEmpty ? "数学" : subject)
+        })
+        onRequestAlert?(alert)
+    }
+
+    private func makePrimaryBtn(_ title: String, symbol: String, color: UIColor, action: @escaping () -> Void) -> UIButton {
+        let b = UIButton(type: .system)
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.image = UIImage(systemName: symbol)
+        config.imagePadding = 6
+        config.baseBackgroundColor = color
+        config.baseForegroundColor = .white
+        config.cornerStyle = .medium
+        b.configuration = config
+        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+
+    private func makeQuickTile(_ title: String, symbol: String, action: @escaping () -> Void) -> UIButton {
+        let b = UIButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.title = title
+        config.image = UIImage(systemName: symbol)
+        config.imagePlacement = .top
+        config.imagePadding = 4
+        config.baseForegroundColor = .label
+        config.background.backgroundColor = .secondarySystemGroupedBackground
+        config.background.cornerRadius = 12
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 6, bottom: 10, trailing: 6)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 11, weight: .medium)
+            return out
+        }
+        b.configuration = config
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+
+    private static func coverColor(_ cover: SFBookCover) -> UIColor {
+        switch cover {
+        case .navy: return UIColor(red: 0.14, green: 0.25, blue: 0.48, alpha: 1.0)
+        case .emerald: return UIColor(red: 0.08, green: 0.49, blue: 0.33, alpha: 1.0)
+        case .burgundy: return UIColor(red: 0.56, green: 0.14, blue: 0.22, alpha: 1.0)
+        case .amber: return UIColor(red: 0.80, green: 0.48, blue: 0.09, alpha: 1.0)
+        case .slate: return UIColor(red: 0.36, green: 0.42, blue: 0.49, alpha: 1.0)
+        }
+    }
+}
+
+/// Right-edge Insert Hub matching Android `InsertHubSheet` layout & sections.
+final class InsertHubViewController: UIViewController {
+    enum Item {
+        case tape, image, text, excalidraw, formula, calculator, geogebra, pdf, video, ocrFormula, ocrText
+    }
+
+    var onSelect: ((Item) -> Void)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "插入到画布"
+        view.backgroundColor = .systemGroupedBackground
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        view.addSubview(scroll)
+
+        addSection("常用快捷", to: stack)
+        addRow(icon: "rectangle.fill", tint: .systemOrange, title: "答案胶带", subtitle: "点击揭晓 / 遮盖答案", item: .tape, to: stack)
+        addRow(icon: "photo", tint: .systemBlue, title: "插入图片", subtitle: "从文件选取并缩放", item: .image, to: stack)
+        addRow(icon: "textformat", tint: .label, title: "文本注释", subtitle: "点击画布位置插入文本卡", item: .text, to: stack)
+
+        addSection("数学与科学", to: stack)
+        addRow(icon: "square.on.circle.dashed", tint: .systemTeal, title: "Excalidraw 元件库", subtitle: "坐标系 / 数轴 / 单位圆 / 立体几何", item: .excalidraw, to: stack)
+        addRow(icon: "sum", tint: SFDesignTokens.accentBlue, title: "LaTeX 公式", subtitle: "KaTeX 矢量公式卡片", item: .formula, to: stack)
+        addRow(icon: "chart.xyaxis.line", tint: SFDesignTokens.accentBlue, title: "Rust 计算绘图", subtitle: "求导 / 积分 / 函数图像", item: .calculator, to: stack)
+        addRow(icon: "globe", tint: .systemPurple, title: "离线 GeoGebra", subtitle: "动态几何浮动窗口", item: .geogebra, to: stack)
+
+        addSection("多媒体与文档", to: stack)
+        addRow(icon: "doc.richtext", tint: .systemRed, title: "导入 PDF 讲义", subtitle: "作为底图瓦片异步渲染", item: .pdf, to: stack)
+        addRow(icon: "play.circle", tint: .systemIndigo, title: "视频笔记卡片", subtitle: "浮动视频播放窗口", item: .video, to: stack)
+
+        addSection("AI 智能转换", to: stack)
+        addRow(icon: "function", tint: .systemIndigo, title: "手写转公式", subtitle: "识别当前画布内容为 LaTeX", item: .ocrFormula, to: stack)
+        addRow(icon: "text.viewfinder", tint: .systemIndigo, title: "手写转文字", subtitle: "识别当前画布内容为文本", item: .ocrText, to: stack)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+    }
+
+    private func addSection(_ text: String, to stack: UIStackView) {
+        let l = UILabel()
+        l.text = text
+        l.font = .systemFont(ofSize: 13, weight: .semibold)
+        l.textColor = SFDesignTokens.accentBlue
+        if let last = stack.arrangedSubviews.last {
+            stack.setCustomSpacing(16, after: last)
+        }
+        stack.addArrangedSubview(l)
+    }
+
+    private func addRow(icon: String, tint: UIColor, title: String, subtitle: String, item: Item, to stack: UIStackView) {
+        let btn = UIButton(type: .system)
+        btn.backgroundColor = .secondarySystemGroupedBackground
+        btn.layer.cornerRadius = 12
+        btn.contentHorizontalAlignment = .leading
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: icon)
+        config.imagePadding = 12
+        config.baseForegroundColor = tint
+        config.title = title
+        config.subtitle = subtitle
+        config.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.foregroundColor = UIColor.label
+            out.font = .systemFont(ofSize: 15, weight: .medium)
+            return out
+        }
+        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.foregroundColor = UIColor.secondaryLabel
+            out.font = .systemFont(ofSize: 12)
+            return out
+        }
+        btn.configuration = config
+        btn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let callback = self.onSelect
+            self.dismiss(animated: true) { callback?(item) }
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(btn)
+    }
+}
+
+/// More Hub matching Android `MoreHubSheet` layout:
+/// Export PNG, Focus Mode, Backup/Restore .mathnote, Collab, WebDAV, Problem Bank, Paper, Rename,
+/// Tape bulk actions, Classroom tools, and Pencil-only toggle.
+final class MoreHubViewController: UIViewController {
+    enum Action {
+        case exportPDF
+        case exportPNG
+        case toggleFocusMode
+        case exportMathnote
+        case importMathnote
+        case openCollab
+        case openWebDav
+        case openProblemBank
+        case openPaperSettings
+        case renameNotebook
+        case openScratchpad
+        case openTimer
+        case openSpotlight
+        case tapeHideAll
+        case tapeRevealAll
+        case tapeClearAll
+        case togglePencilOnly(Bool)
+    }
+
+    var pencilOnlyMode = false
+    var tapeCount = 0
+    var onAction: ((Action) -> Void)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "导出、同步与偏好"
+        view.backgroundColor = .systemGroupedBackground
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        view.addSubview(scroll)
+
+        // Grid row 1
+        stack.addArrangedSubview(makeCardRow([
+            ("doc.richtext", "导出批注 PDF", .systemRed, .exportPDF),
+            ("photo.on.rectangle", "导出当前页 PNG", .systemBlue, .exportPNG),
+            ("arrow.up.left.and.arrow.down.right", "专注全屏书写", .systemIndigo, .toggleFocusMode)
+        ]))
+
+        // Grid row 2
+        stack.addArrangedSubview(makeCardRow([
+            ("square.and.arrow.up", "备份 .mathnote", .systemGreen, .exportMathnote),
+            ("square.and.arrow.down", "恢复 .mathnote", .systemOrange, .importMathnote),
+            ("person.2", "局域网协作", .systemTeal, .openCollab)
+        ]))
+
+        // Grid row 3
+        stack.addArrangedSubview(makeCardRow([
+            ("icloud", "WebDAV 同步", .systemCyan, .openWebDav),
+            ("checklist", "题库与错题本", .systemOrange, .openProblemBank),
+            ("pencil.and.list.clipboard", "重命名笔记", .label, .renameNotebook)
+        ]))
+
+        // Paper & classroom helpers
+        stack.addArrangedSubview(makeSectionHeader("底纸与课堂辅助"))
+        stack.addArrangedSubview(makeCardRow([
+            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings),
+            ("note.text", "随堂草稿纸", .label, .openScratchpad),
+            ("timer", "课堂计时器", .label, .openTimer)
+        ]))
+        let spotRow = UIStackView(arrangedSubviews: [
+            makeTextPill("聚光灯演示", color: .label, action: .openSpotlight)
+        ])
+        stack.addArrangedSubview(spotRow)
+
+        // Tape bulk controls if present on page
+        if tapeCount > 0 {
+            stack.addArrangedSubview(makeSectionHeader("本页答案胶带（\(tapeCount) 条）"))
+            let tapeRow = UIStackView(arrangedSubviews: [
+                makeTextPill("全部盖上", color: .label, action: .tapeHideAll),
+                makeTextPill("全部揭开", color: SFDesignTokens.accentBlue, action: .tapeRevealAll),
+                makeTextPill("清除本页", color: .systemRed, action: .tapeClearAll)
+            ])
+            tapeRow.spacing = 8
+            tapeRow.distribution = .fillEqually
+            stack.addArrangedSubview(tapeRow)
+        }
+
+        // Preference switches
+        stack.addArrangedSubview(makeSectionHeader("输入偏好"))
+        let prefCard = UIView()
+        prefCard.backgroundColor = .secondarySystemGroupedBackground
+        prefCard.layer.cornerRadius = 14
+        let labelStack = UIStackView()
+        labelStack.axis = .vertical
+        labelStack.spacing = 2
+        let pTitle = UILabel()
+        pTitle.text = "仅 Apple Pencil 书写"
+        pTitle.font = .systemFont(ofSize: 15, weight: .medium)
+        let pSub = UILabel()
+        pSub.text = "开启后手指仅用于平移与双指缩放"
+        pSub.font = .systemFont(ofSize: 12)
+        pSub.textColor = .secondaryLabel
+        labelStack.addArrangedSubview(pTitle)
+        labelStack.addArrangedSubview(pSub)
+
+        let sw = UISwitch()
+        sw.isOn = pencilOnlyMode
+        sw.addAction(UIAction { [weak self] _ in
+            self?.onAction?(.togglePencilOnly(sw.isOn))
+        }, for: .valueChanged)
+
+        let prefRow = UIStackView(arrangedSubviews: [labelStack, sw])
+        prefRow.alignment = .center
+        prefRow.spacing = 12
+        prefRow.translatesAutoresizingMaskIntoConstraints = false
+        prefCard.addSubview(prefRow)
+        NSLayoutConstraint.activate([
+            prefRow.topAnchor.constraint(equalTo: prefCard.topAnchor, constant: 12),
+            prefRow.bottomAnchor.constraint(equalTo: prefCard.bottomAnchor, constant: -12),
+            prefRow.leadingAnchor.constraint(equalTo: prefCard.leadingAnchor, constant: 14),
+            prefRow.trailingAnchor.constraint(equalTo: prefCard.trailingAnchor, constant: -14)
+        ])
+        stack.addArrangedSubview(prefCard)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+    }
+
+    private func makeSectionHeader(_ text: String) -> UILabel {
+        let l = UILabel()
+        l.text = text
+        l.font = .systemFont(ofSize: 13, weight: .semibold)
+        l.textColor = .secondaryLabel
+        return l
+    }
+
+    private func makeCardRow(_ items: [(String, String, UIColor, Action)]) -> UIStackView {
+        let row = UIStackView()
+        row.spacing = 10
+        row.distribution = .fillEqually
+        for (symbol, title, tint, action) in items {
+            let b = UIButton(type: .system)
+            var config = UIButton.Configuration.plain()
+            config.image = UIImage(systemName: symbol)
+            config.title = title
+            config.imagePlacement = .top
+            config.imagePadding = 6
+            config.baseForegroundColor = tint
+            config.background.backgroundColor = .secondarySystemGroupedBackground
+            config.background.cornerRadius = 14
+            config.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 8, bottom: 14, trailing: 8)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.foregroundColor = UIColor.label
+                out.font = .systemFont(ofSize: 12, weight: .medium)
+                return out
+            }
+            b.configuration = config
+            b.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                let callback = self.onAction
+                self.dismiss(animated: true) { callback?(action) }
+            }, for: .touchUpInside)
+            row.addArrangedSubview(b)
+        }
+        return row
+    }
+
+    private func makeTextPill(_ title: String, color: UIColor, action: Action) -> UIButton {
+        let b = UIButton(type: .system)
+        b.setTitle(title, for: .normal)
+        b.setTitleColor(color, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        b.backgroundColor = .secondarySystemGroupedBackground
+        b.layer.cornerRadius = 10
+        b.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        b.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let callback = self.onAction
+            self.dismiss(animated: true) { callback?(action) }
+        }, for: .touchUpInside)
+        return b
+    }
+}

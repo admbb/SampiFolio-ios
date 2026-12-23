@@ -69,6 +69,57 @@ public final class PDFTileRasterizer {
         return box.size
     }
 
+    /// Renders a lightweight page thumbnail on the serial CGPDF queue (thread-safe, UIKit-free).
+    public func renderThumbnail(
+        pageIndex: Int,
+        maxDimension: Int = 160,
+        completion: @escaping (CGImage?) -> Void
+    ) {
+        lock.lock()
+        guard let doc = document, let page = doc.page(at: pageIndex + 1) else {
+            lock.unlock()
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        let requestGeneration = generation
+        lock.unlock()
+
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            let box = page.getBoxRect(.mediaBox)
+            let w = max(1, box.width)
+            let h = max(1, box.height)
+            let scale = min(CGFloat(maxDimension) / w, CGFloat(maxDimension) / h)
+            let pxW = max(16, Int((w * scale).rounded()))
+            let pxH = max(16, Int((h * scale).rounded()))
+            guard let ctx = CGContext(
+                data: nil,
+                width: pxW,
+                height: pxH,
+                bitsPerComponent: 8,
+                bytesPerRow: pxW * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -box.minX, y: -box.minY)
+            ctx.drawPDFPage(page)
+            let cgImage = ctx.makeImage()
+
+            self.lock.lock()
+            let stillValid = (self.generation == requestGeneration)
+            self.lock.unlock()
+            DispatchQueue.main.async {
+                completion(stillValid ? cgImage : nil)
+            }
+        }
+    }
+
     public func requestTile(
         pageIndex: Int,
         lodLevel: Int,

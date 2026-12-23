@@ -9,8 +9,16 @@ final class CanvasOverlayLayerView: UIView {
     private var cards: [OverlayCard] = []
     private var cardViews: [UIView] = []
     var onEdit: ((Int) -> Void)?
+    var onDuplicate: ((Int) -> Void)?
+    var onScale: ((Int, CGFloat) -> Void)?
+    var onDelete: ((Int) -> Void)?
     var onChange: ((Int, OverlayCard) -> Void)?
-    var editingCards = false { didSet { updateInteractions() } }
+    var editingCards = false {
+        didSet {
+            updateInteractions()
+            if !editingCards { selectedCardIndex = nil }
+        }
+    }
     var lassoScreenRect: CGRect? {
         didSet { updateLassoBar() }
     }
@@ -18,9 +26,16 @@ final class CanvasOverlayLayerView: UIView {
     var onDeleteSelection: (() -> Void)?
     var onMoveSelection: ((CGFloat, CGFloat) -> Void)?
     var onClearSelection: (() -> Void)?
+    var onOcrTextSelection: (() -> Void)?
+    var onOcrFormulaSelection: (() -> Void)?
+    var onAskAISelection: (() -> Void)?
 
     private let lassoBox = UIView()
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
+    private let cardBar = SFFloatingPillView(axis: .horizontal)
+    private var selectedCardIndex: Int? {
+        didSet { updateCardBar() }
+    }
     private var original = CGRect.zero
     private var lastScale: CGFloat = 1.0
 
@@ -37,29 +52,103 @@ final class CanvasOverlayLayerView: UIView {
         lassoBar.translatesAutoresizingMaskIntoConstraints = true
         addSubview(lassoBox)
 
+        let toText = UIButton(type: .system)
+        toText.setTitle("转文字", for: .normal)
+        toText.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        toText.addAction(UIAction { [weak self] _ in self?.onOcrTextSelection?() }, for: .touchUpInside)
+
+        let toFormula = UIButton(type: .system)
+        toFormula.setTitle("转公式", for: .normal)
+        toFormula.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        toFormula.addAction(UIAction { [weak self] _ in self?.onOcrFormulaSelection?() }, for: .touchUpInside)
+
+        let askAI = UIButton(type: .system)
+        askAI.setTitle("AI 解答", for: .normal)
+        askAI.tintColor = .systemOrange
+        askAI.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        askAI.addAction(UIAction { [weak self] _ in self?.onAskAISelection?() }, for: .touchUpInside)
+
         let moveRight = UIButton(type: .system)
         moveRight.setTitle("右移", for: .normal)
-        moveRight.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        moveRight.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         moveRight.addAction(UIAction { [weak self] _ in self?.onMoveSelection?(40, 0) }, for: .touchUpInside)
 
         let moveDown = UIButton(type: .system)
         moveDown.setTitle("下移", for: .normal)
-        moveDown.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        moveDown.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         moveDown.addAction(UIAction { [weak self] _ in self?.onMoveSelection?(0, 40) }, for: .touchUpInside)
 
         let delBtn = UIButton(type: .system)
-        delBtn.setTitle("删除", for: .normal)
+        delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
         delBtn.tintColor = .systemRed
-        delBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        delBtn.accessibilityLabel = "删除"
         delBtn.addAction(UIAction { [weak self] _ in self?.onDeleteSelection?() }, for: .touchUpInside)
 
         let closeBtn = UIButton(type: .system)
         closeBtn.setImage(UIImage(systemName: "xmark"), for: .normal)
+        closeBtn.accessibilityLabel = "取消选择"
         closeBtn.addAction(UIAction { [weak self] _ in self?.onClearSelection?() }, for: .touchUpInside)
 
-        [moveRight, moveDown, delBtn, closeBtn].forEach { lassoBar.contentStack.addArrangedSubview($0) }
+        lassoBar.contentStack.spacing = 8
+        [toText, toFormula, askAI, moveRight, moveDown, delBtn, closeBtn].forEach { lassoBar.contentStack.addArrangedSubview($0) }
         lassoBar.isHidden = true
         addSubview(lassoBar)
+
+        // Floating card action pill shown when tapping a card in POINTER mode (aligned with Android).
+        cardBar.translatesAutoresizingMaskIntoConstraints = true
+        cardBar.contentStack.spacing = 8
+        let cEdit = UIButton(type: .system)
+        cEdit.setTitle("编辑", for: .normal)
+        cEdit.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        cEdit.addAction(UIAction { [weak self] _ in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.selectedCardIndex = nil
+            self?.onEdit?(i)
+        }, for: .touchUpInside)
+
+        let cDup = UIButton(type: .system)
+        cDup.setTitle("复制", for: .normal)
+        cDup.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        cDup.addAction(UIAction { [weak self] _ in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.onDuplicate?(i)
+            self?.selectedCardIndex = nil
+        }, for: .touchUpInside)
+
+        let cUp = UIButton(type: .system)
+        cUp.setImage(UIImage(systemName: "plus.magnifyingglass"), for: .normal)
+        cUp.accessibilityLabel = "放大卡片"
+        cUp.addAction(UIAction { [weak self] _ in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.onScale?(i, 1.16)
+        }, for: .touchUpInside)
+
+        let cDown = UIButton(type: .system)
+        cDown.setImage(UIImage(systemName: "minus.magnifyingglass"), for: .normal)
+        cDown.accessibilityLabel = "缩小卡片"
+        cDown.addAction(UIAction { [weak self] _ in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.onScale?(i, 0.86)
+        }, for: .touchUpInside)
+
+        let cDel = UIButton(type: .system)
+        cDel.setImage(UIImage(systemName: "trash"), for: .normal)
+        cDel.tintColor = .systemRed
+        cDel.accessibilityLabel = "删除卡片"
+        cDel.addAction(UIAction { [weak self] _ in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.selectedCardIndex = nil
+            self?.onDelete?(i)
+        }, for: .touchUpInside)
+
+        let cClose = UIButton(type: .system)
+        cClose.setImage(UIImage(systemName: "xmark"), for: .normal)
+        cClose.accessibilityLabel = "关闭"
+        cClose.addAction(UIAction { [weak self] _ in self?.selectedCardIndex = nil }, for: .touchUpInside)
+
+        [cEdit, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
+        cardBar.isHidden = true
+        addSubview(cardBar)
     }
 
     @available(*, unavailable)
@@ -135,6 +224,12 @@ final class CanvasOverlayLayerView: UIView {
         updateInteractions()
         bringSubviewToFront(lassoBox)
         bringSubviewToFront(lassoBar)
+        bringSubviewToFront(cardBar)
+        if let idx = selectedCardIndex, !cards.indices.contains(idx) {
+            selectedCardIndex = nil
+        } else {
+            updateCardBar()
+        }
     }
 
     func position(worldToScreen: (CGPoint) -> CGPoint, scale: CGFloat) {
@@ -145,15 +240,45 @@ final class CanvasOverlayLayerView: UIView {
             v.center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
             v.transform = CGAffineTransform(scaleX: scale, y: scale)
         }
+        updateCardBar()
     }
 
     @objc private func tapCard(_ gesture: UITapGestureRecognizer) {
         guard let i = gesture.view?.tag, cards.indices.contains(i) else { return }
-        if editingCards { onEdit?(i) }
-        else if case .tape(var tape) = cards[i] {
+        if editingCards {
+            selectedCardIndex = (selectedCardIndex == i) ? nil : i
+        } else if case .tape(var tape) = cards[i] {
             tape.revealed.toggle()
             onChange?(i, .tape(tape))
         }
+    }
+
+    private func updateCardBar() {
+        for (i, v) in cardViews.enumerated() {
+            if editingCards && selectedCardIndex == i {
+                v.layer.borderWidth = 2
+                v.layer.borderColor = SFDesignTokens.accentBlue.cgColor
+            } else {
+                v.layer.borderWidth = 0
+            }
+        }
+        guard editingCards, let idx = selectedCardIndex, cardViews.indices.contains(idx) else {
+            cardBar.isHidden = true
+            return
+        }
+        let rect = cardViews[idx].frame
+        cardBar.isHidden = false
+        let fitted = cardBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let width = max(210, min(bounds.width - 24, fitted.width + 8))
+        let height = max(38, fitted.height)
+        let maxX = max(12, bounds.width - width - 12)
+        let x = max(12, min(maxX, rect.midX - width * 0.5))
+        let safeTop = safeAreaInsets.top + 60
+        let safeBottom = max(safeTop, bounds.height - safeAreaInsets.bottom - 76 - height)
+        let preferredY = rect.minY - height - 10 >= safeTop ? rect.minY - height - 10 : rect.maxY + 10
+        let y = max(safeTop, min(safeBottom, preferredY))
+        cardBar.frame = CGRect(x: x, y: y, width: width, height: height)
+        bringSubviewToFront(cardBar)
     }
 
     @objc private func transformCard(_ gesture: UIGestureRecognizer) {
@@ -198,7 +323,16 @@ final class CanvasOverlayLayerView: UIView {
         lassoBox.isHidden = false
         lassoBox.frame = rect
         lassoBar.isHidden = false
-        lassoBar.frame = CGRect(x: max(12, rect.midX - 96), y: max(60, rect.minY - 46), width: 192, height: 38)
+        let fitted = lassoBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let width = max(240, min(bounds.width - 24, fitted.width + 8))
+        let height = max(38, fitted.height)
+        let maxX = max(12, bounds.width - width - 12)
+        let x = max(12, min(maxX, rect.midX - width * 0.5))
+        let safeTop = safeAreaInsets.top + 60
+        let safeBottom = max(safeTop, bounds.height - safeAreaInsets.bottom - 76 - height)
+        let preferredY = rect.minY - height - 10 >= safeTop ? rect.minY - height - 10 : rect.maxY + 10
+        let y = max(safeTop, min(safeBottom, preferredY))
+        lassoBar.frame = CGRect(x: x, y: y, width: width, height: height)
     }
 }
 

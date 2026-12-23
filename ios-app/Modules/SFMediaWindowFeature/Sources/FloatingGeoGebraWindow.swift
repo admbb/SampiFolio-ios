@@ -22,6 +22,8 @@ public final class FloatingWindowContainerView: UIView {
 
     private var dragStartCenter: CGPoint = .zero
     private var resizeStartSize: CGSize = .zero
+    private var restoredFrame: CGRect?
+    private let expandBtn = UIButton(type: .system)
 
     public init(title: String, frame: CGRect) {
         super.init(frame: frame)
@@ -46,6 +48,12 @@ public final class FloatingWindowContainerView: UIView {
         titleLabel.textColor = .label
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
+        expandBtn.tintColor = .secondaryLabel
+        expandBtn.accessibilityLabel = "切换全屏窗口"
+        expandBtn.translatesAutoresizingMaskIntoConstraints = false
+        expandBtn.addAction(UIAction { [weak self] _ in self?.toggleMaximize() }, for: .touchUpInside)
+
         let closeBtn = UIButton(type: .system)
         closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         closeBtn.tintColor = .secondaryLabel
@@ -60,12 +68,18 @@ public final class FloatingWindowContainerView: UIView {
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
-        let resizeHandle = UIView()
-        resizeHandle.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.65)
-        resizeHandle.layer.cornerRadius = 5
+        let resizeHandle = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
+        resizeHandle.tintColor = SFDesignTokens.accentBlue
+        resizeHandle.backgroundColor = SFDesignTokens.surfaceLight
+        resizeHandle.contentMode = .center
+        resizeHandle.layer.cornerRadius = 11
+        resizeHandle.layer.borderWidth = 0.5
+        resizeHandle.layer.borderColor = UIColor.separator.cgColor
+        resizeHandle.isUserInteractionEnabled = true
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
 
         headerBar.addSubview(titleLabel)
+        headerBar.addSubview(expandBtn)
         headerBar.addSubview(closeBtn)
         addSubview(headerBar)
         addSubview(contentContainer)
@@ -77,7 +91,12 @@ public final class FloatingWindowContainerView: UIView {
             headerBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             headerBar.heightAnchor.constraint(equalToConstant: 36),
             titleLabel.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: expandBtn.leadingAnchor, constant: -8),
             titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            expandBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -4),
+            expandBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            expandBtn.widthAnchor.constraint(equalToConstant: 28),
+            expandBtn.heightAnchor.constraint(equalToConstant: 28),
             closeBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             closeBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             closeBtn.widthAnchor.constraint(equalToConstant: 28),
@@ -101,6 +120,10 @@ public final class FloatingWindowContainerView: UIView {
 
     public func fitInsideParent() {
         guard let area = superview?.safeAreaLayoutGuide.layoutFrame, area.width > 0, area.height > 0 else { return }
+        if restoredFrame != nil {
+            frame = area.insetBy(dx: 8, dy: 8)
+            return
+        }
         let width = min(frame.width, area.width)
         let height = min(frame.height, area.height)
         frame = CGRect(x: min(max(frame.minX, area.minX), area.maxX - width),
@@ -108,8 +131,27 @@ public final class FloatingWindowContainerView: UIView {
                        width: width, height: height)
     }
 
+    private func toggleMaximize() {
+        guard let area = superview?.safeAreaLayoutGuide.layoutFrame, area.width > 0, area.height > 0 else { return }
+        superview?.bringSubviewToFront(self)
+        if let saved = restoredFrame {
+            restoredFrame = nil
+            expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
+            UIView.animate(withDuration: 0.22) {
+                self.frame = saved
+                self.fitInsideParent()
+            }
+        } else {
+            restoredFrame = frame
+            expandBtn.setImage(UIImage(systemName: "arrow.down.right.and.arrow.up.left"), for: .normal)
+            UIView.animate(withDuration: 0.22) {
+                self.frame = area.insetBy(dx: 8, dy: 8)
+            }
+        }
+    }
+
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {
-        guard let parent = superview else { return }
+        guard restoredFrame == nil, let parent = superview else { return }
         if gr.state == .began {
             dragStartCenter = center
             parent.bringSubviewToFront(self)
@@ -121,6 +163,7 @@ public final class FloatingWindowContainerView: UIView {
     }
 
     @objc private func handleResize(_ gr: UIPanGestureRecognizer) {
+        guard restoredFrame == nil else { return }
         if gr.state == .began {
             resizeStartSize = bounds.size
         } else if gr.state == .changed {

@@ -42,6 +42,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     private let scratchpad = ScratchpadDrawerView()
     private let timerPill = ClassroomTimerPillView()
     private let spotlight = SpotlightOverlayView()
+    private let topLeftPill = WorkspaceTopLeftPill()
+    private let topRightPill = WorkspaceTopRightPill()
+    private let pagePill = WorkspacePagePill()
+    private let focusExitPill = SFFloatingPillView(axis: .horizontal)
+    private let brushWheel = BrushQuickWheelView()
+    private let quickWheel = QuickActionWheelView()
+    private let bookshelfDrawer = BookshelfDrawerView()
     private let dock = MovableToolDockView()
 
     private let walStore = WALNotebookStore()
@@ -63,9 +70,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     private lazy var roomSync = RoomSync(collaboration)
     private let deviceID = UIDevice.current.identifierForVendor ?? UUID()
 
-    private let zoomLabel = UILabel()
-    private let pageLabel = UILabel()
     private var lastZoomPercent = -1
+    private var focusMode = false
+    private var currentPageCount = 1
     private enum Pick { case mathnote, pdf, video, image }
     private var picking: Pick = .pdf
     private weak var geoFloatingWindow: FloatingWindowContainerView?
@@ -97,7 +104,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        dock.fit(in: view.safeAreaLayoutGuide.layoutFrame)
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let isCompact = safe.width < 600
+        topRightPill.updateCompact(isCompact: isCompact)
+
+        // Reserve corner space so the draggable dock never collides with BrushWheel or PagePill.
+        let showBrush = !brushWheel.isHidden && !focusMode
+        let bottomLeftReserve: CGFloat = showBrush ? (brushWheel.isExpanded ? 248 : 64) : 0
+        let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
+        let topClearance: CGFloat = dock.edge == .top ? 54 : 60
+        dock.fit(in: safe, avoidBottomLeft: bottomLeftReserve, avoidBottomRight: bottomRightReserve, topOffset: topClearance)
+
         for case let window as FloatingWindowContainerView in view.subviews { window.fitInsideParent() }
         syncOverlayCards()
     }
@@ -137,7 +154,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             guard walStore.openNotebook(engine: eng, notebookId: activeNotebookId) else {
                 sf_engine_destroy(eng)
                 engine = nil
-                pageLabel.text = "无法打开笔记"
+                DispatchQueue.main.async { [weak self] in self?.report("无法打开笔记") }
                 return
             }
         }
@@ -170,7 +187,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             let pct = Int((scale * 100.0).rounded())
             if pct != self.lastZoomPercent {
                 self.lastZoomPercent = pct
-                self.zoomLabel.text = "\(pct)%"
+                self.pagePill.updateZoomPercent(pct)
             }
         }
         canvas.pencilBridge.onSqueeze = { [weak self] in
@@ -184,7 +201,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
                 : (self.brush.tool == .pen ? .highlighter : .pen)
             self.overlayView.editingCards = self.brush.tool == .pointer
             self.dock.syncBrush(self.brush)
+            self.brushWheel.syncBrush(self.brush)
             self.canvasView?.applyBrush(self.brush)
+            self.view.setNeedsLayout()
         }
         canvas.onSelectionChanged = { [weak self] rect in
             self?.overlayView.lassoScreenRect = rect
@@ -212,6 +231,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             sf_engine_clear_selection(eng)
             self.overlayView.lassoScreenRect = nil
         }
+        overlayView.onOcrTextSelection = { [weak self] in
+            self?.presentOCR()
+        }
+        overlayView.onOcrFormulaSelection = { [weak self] in
+            self?.presentOCR()
+        }
+        overlayView.onAskAISelection = { [weak self] in
+            self?.presentAITutor(attachCanvas: true)
+        }
         overlayView.onChange = { [weak self] i, card in
             guard let self, self.pageOverlay.cards.indices.contains(i) else { return }
             var next = self.pageOverlay
@@ -219,6 +247,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             self.store(next)
         }
         overlayView.onEdit = { [weak self] in self?.editCard($0) }
+        overlayView.onDuplicate = { [weak self] in self?.duplicateCard($0) }
+        overlayView.onScale = { [weak self] i, factor in self?.scaleCard(i, factor: factor) }
+        overlayView.onDelete = { [weak self] i in
+            guard let self, self.pageOverlay.cards.indices.contains(i) else { return }
+            var next = self.pageOverlay
+            next.cards.remove(at: i)
+            self.store(next)
+        }
         view.addSubview(overlayView)
 
         NSLayoutConstraint.activate([
@@ -247,6 +283,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             return nil
         }
         overlayView.display(page.cards)
+        topRightPill.updateBookmark(page.bookmarked)
         syncOverlayCards()
         canvasView?.wakeDisplayLink()
     }
@@ -345,23 +382,106 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     }
 
     private func setupFloatingChrome() {
-        let topPill = SFFloatingPillView(axis: .horizontal)
-        let titleLabel = UILabel()
-        titleLabel.text = "SampiFolio"
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        zoomLabel.text = "100%"
-        zoomLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        zoomLabel.textColor = .secondaryLabel
-        if engine != nil { pageLabel.text = "P1/1" }
-        pageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        pageLabel.textColor = .secondaryLabel
-        let hzBadge = UILabel()
-        hzBadge.text = "120Hz"
-        hzBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        hzBadge.textColor = SFDesignTokens.accentBlue
-        [titleLabel, zoomLabel, pageLabel, hzBadge].forEach { topPill.contentStack.addArrangedSubview($0) }
-        view.addSubview(topPill)
+        // Top-left pill: [Bookshelf | Title (rename) | A4/无限▾]
+        topLeftPill.onOpenBookshelf = { [weak self] in
+            guard let self = self else { return }
+            self.bookshelfDrawer.activeNotebookId = self.activeNotebookId
+            self.bookshelfDrawer.isOpenInWorkspace = Self.isOpen
+            self.bookshelfDrawer.presentDrawer()
+        }
+        topLeftPill.onRenameNotebook = { [weak self] in
+            guard let self = self,
+                  let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) else { return }
+            self.promptRenameNotebook(meta)
+        }
+        topLeftPill.onSelectMode = { [weak self] mode in
+            guard let self = self else { return }
+            self.canvasMode = mode
+            self.canvasView?.applyCanvasMode(mode.rawValue)
+            self.syncTopChrome()
+        }
+        topLeftPill.onOpenNotebookSettings = { [weak self] in
+            self?.presentNotebookShelf()
+        }
+        view.addSubview(topLeftPill)
 
+        // Top-right pill: [Expand classroom/collab | AI | GeoGebra | Bookmark | PageNav | More]
+        topRightPill.onOpenCollab = { [weak self] in self?.presentCollaboration() }
+        topRightPill.onToggleTimer = { [weak self] in
+            guard let self = self else { return }
+            self.timerPill.isHidden.toggle()
+            if self.timerPill.isHidden { self.timerPill.pause() }
+            self.syncTopChrome()
+        }
+        topRightPill.onToggleSpotlight = { [weak self] in
+            guard let self = self else { return }
+            self.spotlight.isHidden.toggle()
+            self.syncTopChrome()
+        }
+        topRightPill.onToggleScratchpad = { [weak self] in
+            guard let self = self else { return }
+            self.scratchpad.isHidden.toggle()
+            self.syncTopChrome()
+        }
+        topRightPill.onOpenAI = { [weak self] in self?.presentAITutor(attachCanvas: true) }
+        topRightPill.onToggleGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: nil) }
+        topRightPill.onToggleBookmark = { [weak self] in self?.toggleCurrentPageBookmark() }
+        topRightPill.onOpenPageNav = { [weak self] in self?.presentPageManager() }
+        topRightPill.onOpenMore = { [weak self] in self?.presentMoreHub() }
+        view.addSubview(topRightPill)
+
+        // Focus mode exit pill (visible only in focus mode)
+        let exitBtn = UIButton(type: .system)
+        exitBtn.setImage(UIImage(systemName: "arrow.down.right.and.arrow.up.left"), for: .normal)
+        exitBtn.setTitle(" 退出专注", for: .normal)
+        exitBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        exitBtn.tintColor = .label
+        exitBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        exitBtn.addAction(UIAction { [weak self] _ in self?.toggleFocusMode() }, for: .touchUpInside)
+        focusExitPill.contentStack.addArrangedSubview(exitBtn)
+        focusExitPill.isHidden = true
+        view.addSubview(focusExitPill)
+
+        // Bottom-right page & zoom pill: [< 1/N > | 100%]
+        pagePill.onPrevPage = { [weak self] in
+            guard let self = self, let canvas = self.canvasView else { return }
+            self.switchPage(to: Int(canvas.currentPageIndex) - 1)
+        }
+        pagePill.onNextPage = { [weak self] in
+            guard let self = self, let canvas = self.canvasView else { return }
+            self.switchPage(to: Int(canvas.currentPageIndex) + 1)
+        }
+        pagePill.onOpenPageManager = { [weak self] in self?.presentPageManager() }
+        pagePill.onResetZoom = { [weak self] in
+            guard let self = self, let canvas = self.canvasView else { return }
+            canvas.physics.resetZoom(viewportSize: canvas.bounds.size)
+            self.lastZoomPercent = -1
+            self.pagePill.updateZoomPercent(Int((canvas.physics.scale * 100).rounded()))
+            self.syncOverlayCards()
+            canvas.wakeDisplayLink()
+        }
+        view.addSubview(pagePill)
+
+        // Bottom-left brush quick wheel (color + continuous width slider)
+        brushWheel.syncBrush(brush)
+        brushWheel.onBrushChanged = { [weak self] b in
+            guard let self = self else { return }
+            self.brush = b
+            self.dock.syncBrush(b)
+            self.canvasView?.applyBrush(b)
+        }
+        brushWheel.onExpansionChanged = { [weak self] _ in
+            self?.view.setNeedsLayout()
+        }
+        view.addSubview(brushWheel)
+
+        // Right-edge quick action wheel (9 Android shortcuts + pin toggle)
+        quickWheel.onAction = { [weak self] action in
+            self?.handleQuickWheelAction(action)
+        }
+        view.addSubview(quickWheel)
+
+        // Draggable slimmed-down tool dock matching Android CanvasToolDock
         dock.onSelectTool = { [weak self] tool in
             self?.brush.tool = tool
             if tool != .lasso {
@@ -370,17 +490,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             }
         }
         dock.onBrushChanged = { [weak self] b in
-            self?.overlayView.editingCards = b.tool == .pointer
-            self?.brush = b
-            self?.canvasView?.applyBrush(b)
+            guard let self = self else { return }
+            self.overlayView.editingCards = b.tool == .pointer
+            self.brush = b
+            self.brushWheel.syncBrush(b)
+            self.canvasView?.applyBrush(b)
+            self.view.setNeedsLayout()
         }
         dock.onAction = { [weak self] action in
             self?.handleDockAction(action)
         }
         view.addSubview(dock)
 
+        // Classroom overlays
         scratchpad.translatesAutoresizingMaskIntoConstraints = false
         scratchpad.isHidden = true
+        scratchpad.onClose = { [weak self] in self?.syncTopChrome() }
         view.addSubview(scratchpad)
 
         timerPill.translatesAutoresizingMaskIntoConstraints = false
@@ -392,20 +517,82 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         spotlight.isHidden = true
         view.addSubview(spotlight)
 
+        // Left-sliding bookshelf drawer (sits above floating bars)
+        bookshelfDrawer.activeNotebookId = activeNotebookId
+        bookshelfDrawer.isOpenInWorkspace = Self.isOpen
+        bookshelfDrawer.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
+        bookshelfDrawer.onCreateNotebook = { [weak self] title, subject in
+            guard let self = self else { return }
+            let meta = self.library.createNotebook(title: title, subject: subject, style: self.paperStyle, theme: self.paperTheme)
+            self.switchNotebook(to: meta)
+        }
+        bookshelfDrawer.onRenameNotebook = { [weak self] meta in self?.promptRenameNotebook(meta) }
+        bookshelfDrawer.onDeleteNotebook = { [weak self] meta in self?.library.deleteNotebook(id: meta.id) }
+        bookshelfDrawer.onImportMathnote = { [weak self] in
+            self?.picking = .mathnote
+            self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
+        }
+        bookshelfDrawer.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
+        bookshelfDrawer.onOpenWebDav = { [weak self] in self?.presentWebDav() }
+        bookshelfDrawer.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
+        bookshelfDrawer.onRequestAlert = { [weak self] alert in self?.present(alert, animated: true) }
+        view.addSubview(bookshelfDrawer)
+
         NSLayoutConstraint.activate([
-            topPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            topPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            timerPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            topLeftPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+
+            topRightPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            topRightPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            topRightPill.leadingAnchor.constraint(greaterThanOrEqualTo: topLeftPill.trailingAnchor, constant: 10),
+
+            focusExitPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            focusExitPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+
+            pagePill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            pagePill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+
+            brushWheel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            brushWheel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+
+            quickWheel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            quickWheel.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+            quickWheel.topAnchor.constraint(greaterThanOrEqualTo: topRightPill.bottomAnchor, constant: 10),
+            quickWheel.bottomAnchor.constraint(lessThanOrEqualTo: pagePill.topAnchor, constant: -10),
+
+            timerPill.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
             timerPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+
             scratchpad.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             scratchpad.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -72),
             scratchpad.widthAnchor.constraint(equalToConstant: 290),
             scratchpad.heightAnchor.constraint(equalToConstant: 220),
+
             spotlight.topAnchor.constraint(equalTo: view.topAnchor),
             spotlight.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             spotlight.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            spotlight.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            spotlight.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            bookshelfDrawer.topAnchor.constraint(equalTo: view.topAnchor),
+            bookshelfDrawer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            bookshelfDrawer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bookshelfDrawer.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
+        syncTopChrome()
+    }
+
+    private func syncTopChrome() {
+        let title = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? "数学讲义"
+        topLeftPill.update(title: title, mode: canvasMode)
+        topRightPill.updateBookmark(pageOverlay.bookmarked)
+        let geoVisible = (geoFloatingWindow?.superview != nil && geoFloatingWindow?.isHidden == false)
+        topRightPill.updateGeoGebraActive(geoVisible)
+        quickWheel.isHidden = focusMode || geoVisible
+        topRightPill.updateClassroomStates(
+            timerVisible: !timerPill.isHidden,
+            spotlightVisible: !spotlight.isHidden,
+            scratchpadVisible: !scratchpad.isHidden
+        )
     }
 
     private func captureCanvas() -> UIImage? {
@@ -421,57 +608,428 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     private func handleDockAction(_ action: MovableToolDockView.DockAction) {
         switch action {
         case .undo:
-            if let eng = engine, sf_engine_undo(eng) { canvasView?.wakeDisplayLink() }
+            if let eng = engine, sf_engine_undo(eng) {
+                canvasView?.wakeDisplayLink()
+            } else {
+                showToast("没有可撤销的操作")
+            }
         case .redo:
-            if let eng = engine, sf_engine_redo(eng) { canvasView?.wakeDisplayLink() }
-        case .notebook:
+            if let eng = engine, sf_engine_redo(eng) {
+                canvasView?.wakeDisplayLink()
+            } else {
+                showToast("没有可重做的操作")
+            }
+        case .paperSettings:
             presentNotebookShelf()
-        case .pages:
-            presentPageManager()
+        case .insert:
+            presentInsertHub()
+        }
+    }
+
+    private func handleQuickWheelAction(_ action: QuickActionWheelView.Action) {
+        switch action {
+        case .image:
+            picking = .image
+            openFilePicker(types: [.image])
         case .formula:
-            let vc = FormulaEditorViewController()
-            vc.onInsertFormula = { [weak self] item in
-                self?.insert(.formula(item))
-            }
-            presentSheet(vc)
-        case .calculator:
-            let vc = CalculatorPanelViewController()
-            vc.onInsertFormula = { [weak self] item in
-                self?.insert(.formula(item))
-            }
-            vc.onInsertGraphCard = { [weak self] card in
-                self?.insert(.graph(card))
-            }
-            vc.onSendToGeoGebra = { [weak self] cmds in
-                self?.openOfflineGeoGebraWindow(initialCommands: cmds)
-            }
-            presentSheet(vc)
+            presentFormulaEditor()
+        case .graph, .calculator:
+            presentCalculator()
         case .geogebra:
             openOfflineGeoGebraWindow(initialCommands: nil)
-        case .ocr:
-            guard let img = captureCanvas() else { return }
-            let vc = OCRResultViewController(sourceImage: img)
-            vc.onInsertFormula = { [weak self] item in
-                self?.insert(.formula(item))
-            }
-            vc.onInsertText = { [weak self] card in
-                self?.insert(.text(card))
-            }
-            vc.onSendToGeoGebra = { [weak self] latex in
-                self?.openOfflineGeoGebraWindow(initialCommands: latex)
-            }
-            presentSheet(vc)
+        case .video:
+            picking = .video
+            openFilePicker(types: [.movie])
+        case .ocrFormula, .ocrText:
+            presentOCR()
         case .ai:
-            let vc = AITutorViewController()
-            vc.attachedSnapshot = captureCanvas()
-            vc.onInsertAnswerCard = { [weak self] card in
-                self?.insert(.text(card))
+            presentAITutor(attachCanvas: true)
+        }
+    }
+
+    private func presentInsertHub() {
+        let vc = InsertHubViewController()
+        vc.onSelect = { [weak self] item in
+            guard let self = self else { return }
+            switch item {
+            case .tape:
+                self.insert(.tape(SFTapeMask(worldRect: CGRect(x: 0, y: 0, width: 220, height: 56))))
+            case .image:
+                self.picking = .image
+                self.openFilePicker(types: [.image])
+            case .text:
+                self.brush.tool = .text
+                self.overlayView.editingCards = false
+                self.dock.syncBrush(self.brush)
+                self.brushWheel.syncBrush(self.brush)
+                self.canvasView?.applyBrush(self.brush)
+                self.view.setNeedsLayout()
+                self.showToast("轻点画布插入文本卡片")
+            case .excalidraw:
+                self.presentExcalidrawLibrary()
+            case .formula:
+                self.presentFormulaEditor()
+            case .calculator:
+                self.presentCalculator()
+            case .geogebra:
+                self.openOfflineGeoGebraWindow(initialCommands: nil)
+            case .pdf:
+                self.picking = .pdf
+                self.openFilePicker(types: [.pdf])
+            case .video:
+                self.picking = .video
+                self.openFilePicker(types: [.movie])
+            case .ocrFormula, .ocrText:
+                self.presentOCR()
             }
-            presentSheet(vc)
-        case .collab:
-            presentCollaboration()
-        case .quickWheel:
-            showQuickMenu()
+        }
+        presentSheet(vc)
+    }
+
+    private func presentMoreHub() {
+        let vc = MoreHubViewController()
+        vc.pencilOnlyMode = canvasView?.pencilOnlyMode ?? false
+        vc.tapeCount = pageOverlay.cards.reduce(0) { count, card in
+            if case .tape = card { return count + 1 }
+            return count
+        }
+        vc.onAction = { [weak self] action in
+            guard let self = self else { return }
+            switch action {
+            case .exportPDF:
+                self.exportCurrentPagePDF()
+            case .exportPNG:
+                self.exportCurrentPagePNG()
+            case .toggleFocusMode:
+                self.toggleFocusMode()
+            case .exportMathnote:
+                self.exportMathnoteShare()
+            case .importMathnote:
+                self.picking = .mathnote
+                self.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
+            case .openCollab:
+                self.presentCollaboration()
+            case .openWebDav:
+                self.presentWebDav()
+            case .openProblemBank:
+                self.presentProblemBank()
+            case .openPaperSettings:
+                self.presentNotebookShelf()
+            case .renameNotebook:
+                if let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) {
+                    self.promptRenameNotebook(meta)
+                }
+            case .openScratchpad:
+                self.scratchpad.isHidden.toggle()
+                self.syncTopChrome()
+            case .openTimer:
+                self.timerPill.isHidden.toggle()
+                if self.timerPill.isHidden { self.timerPill.pause() }
+                self.syncTopChrome()
+            case .openSpotlight:
+                self.spotlight.isHidden.toggle()
+                self.syncTopChrome()
+            case .tapeHideAll:
+                self.applyTapeBulkAction(revealed: false)
+            case .tapeRevealAll:
+                self.applyTapeBulkAction(revealed: true)
+            case .tapeClearAll:
+                self.applyTapeBulkAction(revealed: nil)
+            case .togglePencilOnly(let enabled):
+                self.canvasView?.pencilOnlyMode = enabled
+                self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
+            }
+        }
+        presentSheet(vc)
+    }
+
+    private func presentFormulaEditor() {
+        let vc = FormulaEditorViewController()
+        vc.onInsertFormula = { [weak self] item in
+            self?.insert(.formula(item))
+        }
+        vc.onSendToGeoGebra = { [weak self] cmds in
+            self?.openOfflineGeoGebraWindow(initialCommands: cmds)
+        }
+        presentSheet(vc)
+    }
+
+    private func presentCalculator(initialExpression: String? = nil) {
+        let vc = CalculatorPanelViewController()
+        vc.initialExpression = initialExpression
+        vc.onInsertFormula = { [weak self] item in
+            self?.insert(.formula(item))
+        }
+        vc.onInsertGraphCard = { [weak self] card in
+            self?.insert(.graph(card))
+        }
+        vc.onSendToGeoGebra = { [weak self] cmds in
+            self?.openOfflineGeoGebraWindow(initialCommands: cmds)
+        }
+        presentSheet(vc)
+    }
+
+    private func presentOCR() {
+        guard let img = captureCanvas() else { return }
+        let vc = OCRResultViewController(sourceImage: img)
+        vc.onInsertFormula = { [weak self] item in
+            self?.insert(.formula(item))
+        }
+        vc.onInsertText = { [weak self] card in
+            self?.insert(.text(card))
+        }
+        vc.onSendToGeoGebra = { [weak self] latex in
+            self?.openOfflineGeoGebraWindow(initialCommands: latex)
+        }
+        vc.onSendToCalculator = { [weak self] expr in
+            self?.presentCalculator(initialExpression: expr)
+        }
+        presentSheet(vc)
+    }
+
+    private func presentAITutor(attachCanvas: Bool) {
+        let vc = AITutorViewController()
+        if attachCanvas {
+            vc.attachedSnapshot = captureCanvas()
+        }
+        vc.onInsertAnswerCard = { [weak self] card in
+            self?.insert(.text(card))
+        }
+        presentSheet(vc)
+    }
+
+    private func presentProblemBank() {
+        let pb = ProblemBankViewController()
+        pb.notebookId = activeNotebookId
+        pb.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
+        pb.onJumpToPage = { [weak self] idx in self?.switchPage(to: idx) }
+        presentSheet(pb)
+    }
+
+    private func presentWebDav() {
+        let wv = WebDavSettingsViewController()
+        wv.onBackupRequested = { [weak self] client, user, pass in
+            guard let self = self,
+                  let url = self.walStore.walURL(for: self.activeNotebookId) else {
+                return "未找到当前 `.sfwal` 文件"
+            }
+            guard let engine = self.engine, sf_wal_flush(engine) else { return "笔记保存失败，已停止上传" }
+            do {
+                try await client.uploadFile(localURL: url, remotePath: "notebooks/\(self.activeNotebookId)/wal/\(self.deviceID.uuidString).sfwal", username: user, password: pass)
+                return "✅ 已上传设备 \(self.deviceID.uuidString) 的备份"
+            } catch {
+                return "❌ 上传失败：\(error.localizedDescription)"
+            }
+        }
+        wv.onMergeRequested = { [weak self] client, user, pass, device in
+            guard let self else { return "笔记已关闭" }
+            let book = self.activeNotebookId
+            do {
+                let data = try await client.downloadFile(remotePath: "notebooks/\(book)/wal/\(device).sfwal", username: user, password: pass)
+                guard book == self.activeNotebookId else { return "当前笔记已改变" }
+                let count = self.merge(data)
+                return count > 0 ? "已合并 \(count) 条记录" : "没有可合并的更新，请确认备份有效且属于当前笔记。"
+            } catch { return "下载失败：\(error.localizedDescription)" }
+        }
+        presentSheet(wv)
+    }
+
+    private func toggleFocusMode() {
+        dock.dismissOptionsBubble()
+        focusMode.toggle()
+        topLeftPill.isHidden = focusMode
+        topRightPill.isHidden = focusMode
+        pagePill.isHidden = focusMode
+        dock.isHidden = focusMode
+        let geoVisible = (geoFloatingWindow?.superview != nil && geoFloatingWindow?.isHidden == false)
+        quickWheel.isHidden = focusMode || geoVisible
+        focusExitPill.isHidden = !focusMode
+        if focusMode {
+            brushWheel.isHidden = true
+        } else {
+            brushWheel.syncBrush(brush)
+        }
+        view.setNeedsLayout()
+    }
+
+    private func toggleCurrentPageBookmark() {
+        guard let canvas = canvasView, overlayReadable else { return }
+        var next = pageOverlay
+        next.bookmarked.toggle()
+        store(next, at: canvas.currentPageIndex)
+        showToast(next.bookmarked ? "已添加书签" : "已取消书签")
+    }
+
+    private func duplicateCard(_ index: Int) {
+        guard pageOverlay.cards.indices.contains(index) else { return }
+        var copy: OverlayCard
+        switch pageOverlay.cards[index] {
+        case .text(let v):
+            copy = .text(SFTextCard(worldRect: v.worldRect.offsetBy(dx: 28, dy: 28), text: v.text, colorARGB: v.colorARGB, fontSize: v.fontSize, bgColorARGB: v.bgColorARGB))
+        case .image(let v, let data):
+            copy = .image(SFImageCard(worldRect: v.worldRect.offsetBy(dx: 28, dy: 28), fileName: v.fileName, caption: v.caption), data)
+        case .graph(let v):
+            copy = .graph(SFGraphCard(worldRect: v.worldRect.offsetBy(dx: 28, dy: 28), title: v.title, expressions: v.expressions))
+        case .tape(let v):
+            copy = .tape(SFTapeMask(worldRect: v.worldRect.offsetBy(dx: 28, dy: 28), revealed: v.revealed, label: v.label))
+        case .formula(let v):
+            copy = .formula(SFFormulaItem(worldRect: v.worldRect.offsetBy(dx: 28, dy: 28), latex: v.latex, fontSize: v.fontSize, tintARGB: v.tintARGB))
+        }
+        var next = pageOverlay
+        next.cards.append(copy)
+        store(next)
+        showToast("已复制卡片")
+    }
+
+    private func scaleCard(_ index: Int, factor: CGFloat) {
+        guard pageOverlay.cards.indices.contains(index) else { return }
+        var next = pageOverlay
+        let old = next.cards[index].rect
+        let nw = max(48, min(4096, old.width * factor))
+        let nh = max(32, min(4096, old.height * factor))
+        next.cards[index].rect = CGRect(x: old.midX - nw * 0.5, y: old.midY - nh * 0.5, width: nw, height: nh)
+        store(next)
+    }
+
+    private func presentExcalidrawLibrary() {
+        let vc = ExcalidrawLibraryViewController()
+        vc.onInsertStencil = { [weak self] name, size, png in
+            guard let self = self else { return }
+            let card = SFImageCard(worldRect: CGRect(origin: .zero, size: size), fileName: "\(name).png", caption: name)
+            self.insert(.image(card, png))
+            self.showToast("已插入元件：\(name)")
+        }
+        presentSheet(vc)
+    }
+
+    private func exportCurrentPagePDF() {
+        guard let image = captureCanvas() else {
+            report("无法导出当前页面 PDF。")
+            return
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let pageNum = Int(canvasView?.currentPageIndex ?? 0) + 1
+        let out = directory.appendingPathComponent("\(activeNotebookId)-p\(pageNum).pdf")
+        let pageBounds = CGRect(origin: .zero, size: image.size)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
+                let data = renderer.pdfData { ctx in
+                    ctx.beginPage()
+                    image.draw(in: pageBounds)
+                }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                try data.write(to: out, options: .atomic)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    let share = UIActivityViewController(activityItems: [out], applicationActivities: nil)
+                    share.popoverPresentationController?.sourceView = self.topRightPill
+                    share.popoverPresentationController?.sourceRect = self.topRightPill.bounds
+                    share.completionWithItemsHandler = { _, _, _, _ in
+                        DispatchQueue.global().async { try? FileManager.default.removeItem(at: directory) }
+                    }
+                    self.present(share, animated: true)
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in self?.report("导出失败：\(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private func showToast(_ text: String) {
+        let pill = SFFloatingPillView(axis: .horizontal)
+        pill.alpha = 0
+        pill.isUserInteractionEnabled = false
+        let label = UILabel()
+        label.text = text
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .label
+        pill.contentStack.addArrangedSubview(label)
+        view.addSubview(pill)
+        NSLayoutConstraint.activate([
+            pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 62)
+        ])
+        UIView.animate(withDuration: 0.18) {
+            pill.alpha = 1
+        } completion: { _ in
+            UIView.animate(withDuration: 0.25, delay: 1.4, options: []) {
+                pill.alpha = 0
+            } completion: { _ in
+                pill.removeFromSuperview()
+            }
+        }
+    }
+
+    private func applyTapeBulkAction(revealed: Bool?) {
+        guard overlayReadable else { return }
+        var next = pageOverlay
+        if let revealed = revealed {
+            next.cards = next.cards.map { card in
+                if case .tape(var tape) = card {
+                    tape.revealed = revealed
+                    return .tape(tape)
+                }
+                return card
+            }
+        } else {
+            next.cards.removeAll {
+                if case .tape = $0 { return true }
+                return false
+            }
+        }
+        store(next)
+    }
+
+    private func promptRenameNotebook(_ meta: SFNotebookMeta) {
+        let alert = UIAlertController(title: "编辑笔记本信息", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = meta.title; $0.placeholder = "标题" }
+        alert.addTextField { $0.text = meta.subject; $0.placeholder = "学科" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let newTitle = alert?.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let newSubject = alert?.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var books = self.library.loadNotebooks()
+            guard let idx = books.firstIndex(where: { $0.id == meta.id }) else { return }
+            if !newTitle.isEmpty { books[idx].title = newTitle }
+            if !newSubject.isEmpty { books[idx].subject = newSubject }
+            books[idx].updatedAt = Date()
+            self.library.saveNotebooks(books)
+            self.syncTopChrome()
+        })
+        present(alert, animated: true)
+    }
+
+    private func exportCurrentPagePNG() {
+        guard let image = captureCanvas() else {
+            report("无法导出当前页面截图。")
+            return
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let pageNum = Int(canvasView?.currentPageIndex ?? 0) + 1
+        let out = directory.appendingPathComponent("\(activeNotebookId)-p\(pageNum).png")
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                guard let png = image.pngData() else {
+                    DispatchQueue.main.async { [weak self] in self?.report("PNG 编码失败。") }
+                    return
+                }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                try png.write(to: out, options: .atomic)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    let share = UIActivityViewController(activityItems: [out], applicationActivities: nil)
+                    share.popoverPresentationController?.sourceView = self.topRightPill
+                    share.popoverPresentationController?.sourceRect = self.topRightPill.bounds
+                    share.completionWithItemsHandler = { _, _, _, _ in
+                        DispatchQueue.global().async { try? FileManager.default.removeItem(at: directory) }
+                    }
+                    self.present(share, animated: true)
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in self?.report("导出失败：\(error.localizedDescription)") }
+            }
         }
     }
 
@@ -552,8 +1110,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
 
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
         if let existing = geoFloatingWindow, existing.superview != nil {
-            view.bringSubviewToFront(existing)
-            if let cmds = initialCommands { geoWindowView?.evalCommands(cmds) }
+            if let cmds = initialCommands, !cmds.isEmpty {
+                existing.isHidden = false
+                view.bringSubviewToFront(existing)
+                geoWindowView?.evalCommands(cmds)
+            } else {
+                existing.isHidden.toggle()
+                if !existing.isHidden { view.bringSubviewToFront(existing) }
+            }
+            syncTopChrome()
             return
         }
         let w = min(680, view.bounds.width - 48)
@@ -580,9 +1145,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             gv.leadingAnchor.constraint(equalTo: win.contentContainer.leadingAnchor),
             gv.trailingAnchor.constraint(equalTo: win.contentContainer.trailingAnchor)
         ])
+        win.onClose = { [weak self] in
+            self?.geoFloatingWindow = nil
+            self?.geoWindowView = nil
+            self?.syncTopChrome()
+        }
         view.addSubview(win)
         self.geoFloatingWindow = win
         self.geoWindowView = gv
+        syncTopChrome()
         if let cmds = initialCommands, !cmds.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                 gv.evalCommands(cmds)
@@ -612,6 +1183,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         vc.onSelectMode = { [weak self] mode in
             self?.canvasMode = mode
             self?.canvasView?.applyCanvasMode(mode.rawValue)
+            self?.syncTopChrome()
         }
         vc.onSelectNotebook = { [weak self] meta in
             self?.switchNotebook(to: meta)
@@ -628,38 +1200,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             self?.exportMathnoteShare()
         }
         vc.onOpenProblemBank = { [weak self] in
-            let pb = ProblemBankViewController()
-            pb.notebookId = self?.activeNotebookId ?? "default-ipad-notebook"
-            pb.currentPageIndex = Int(self?.canvasView?.currentPageIndex ?? 0)
-            pb.onJumpToPage = { [weak self] idx in self?.switchPage(to: idx) }
-            self?.presentSheet(pb)
+            self?.presentProblemBank()
         }
         vc.onOpenWebDav = { [weak self] in
-            let wv = WebDavSettingsViewController()
-            wv.onBackupRequested = { [weak self] client, user, pass in
-                guard let self = self,
-                      let url = self.walStore.walURL(for: self.activeNotebookId) else {
-                    return "未找到当前 `.sfwal` 文件"
-                }
-                guard let engine = self.engine, sf_wal_flush(engine) else { return "笔记保存失败，已停止上传" }
-                do {
-                    try await client.uploadFile(localURL: url, remotePath: "notebooks/\(self.activeNotebookId)/wal/\(self.deviceID.uuidString).sfwal", username: user, password: pass)
-                    return "✅ 已上传设备 \(self.deviceID.uuidString) 的备份"
-                } catch {
-                    return "❌ 上传失败：\(error.localizedDescription)"
-                }
-            }
-            wv.onMergeRequested = { [weak self] client, user, pass, device in
-                guard let self else { return "笔记已关闭" }
-                let book = self.activeNotebookId
-                do {
-                    let data = try await client.downloadFile(remotePath: "notebooks/\(book)/wal/\(device).sfwal", username: user, password: pass)
-                    guard book == self.activeNotebookId else { return "当前笔记已改变" }
-                    let count = self.merge(data)
-                    return count > 0 ? "已合并 \(count) 条记录" : "没有可合并的更新，请确认备份有效且属于当前笔记。"
-                } catch { return "下载失败：\(error.localizedDescription)" }
-            }
-            self?.presentSheet(wv)
+            self?.presentWebDav()
         }
         presentSheet(vc)
     }
@@ -671,6 +1215,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         vc.pageCount = max(1, count)
         vc.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
         vc.bookmarkedPages = Set((0..<count).filter { sf_engine_page_bookmarked(eng, UInt32($0)) })
+        if let rasterizer = canvasView?.compositor.pdfRasterizer, canvasView?.compositor.hasPDF == true {
+            vc.thumbnailProvider = { pageIndex, done in
+                rasterizer.renderThumbnail(pageIndex: pageIndex, maxDimension: 140) { cg in
+                    done(cg.map { UIImage(cgImage: $0) })
+                }
+            }
+        }
         vc.onSelectPage = { [weak self] idx in self?.switchPage(to: idx) }
         vc.onAddPage = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
@@ -731,7 +1282,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
             self?.overlayReadable = true
             self?.showOverlay(page)
         }
-        pageLabel.text = "P\(safe + 1)/\(count)"
+        currentPageCount = count
+        pagePill.updatePage(index: safe, count: count)
+        syncTopChrome()
         canvasView?.wakeDisplayLink()
     }
 
@@ -752,7 +1305,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
         canvasView?.applyBrush(brush)
         if let canvas = canvasView {
             canvas.physics.resetZoom(viewportSize: canvas.bounds.size)
-            zoomLabel.text = "\(Int((canvas.physics.scale * 100).rounded()))%"
+            pagePill.updateZoomPercent(Int((canvas.physics.scale * 100).rounded()))
             lastZoomPercent = -1
         }
         switchPage(to: 0)
@@ -773,6 +1326,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate 
     }
 
     private func presentSheet(_ vc: UIViewController) {
+        dock.dismissOptionsBubble()
         let nav = UINavigationController(rootViewController: vc)
         vc.navigationItem.rightBarButtonItem = UIBarButtonItem(
             systemItem: .close,

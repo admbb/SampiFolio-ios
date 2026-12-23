@@ -4,17 +4,22 @@ import SFStorage
 import SFNetwork
 import SFUIKitDesign
 
-/// Multi-page management sheet: switch, add, duplicate, bookmark, delete, and jump to page.
+/// Multi-page management sheet: switch, add, duplicate, bookmark filter, optional PDF thumbnails, jump, and delete.
 public final class PageManagerSheetViewController: UIViewController {
     public var pageCount: Int = 1
     public var currentPageIndex: Int = 0
     public var bookmarkedPages: Set<Int> = []
+    public var thumbnailProvider: ((Int, @escaping (UIImage?) -> Void) -> Void)?
 
     public var onSelectPage: ((Int) -> Void)?
     public var onAddPage: (() -> Void)?
     public var onDuplicatePage: ((Int) -> Void)?
     public var onDeletePage: ((Int) -> Void)?
     public var onToggleBookmark: ((Int) -> Void)?
+
+    private var bookmarkFilterOnly = false
+    private let listStack = UIStackView()
+    private let filterSeg = UISegmentedControl(items: ["全部页面", "仅书签"])
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -27,24 +32,98 @@ public final class PageManagerSheetViewController: UIViewController {
         addBtn.backgroundColor = SFDesignTokens.accentBlue
         addBtn.setTitleColor(.white, for: .normal)
         addBtn.layer.cornerRadius = 12
-        addBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        addBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         addBtn.addAction(UIAction { [weak self] _ in
             self?.onAddPage?()
             self?.dismiss(animated: true)
         }, for: .touchUpInside)
 
-        let scroll = UIScrollView()
-        let list = UIStackView()
-        list.axis = .vertical
-        list.spacing = 8
-        list.translatesAutoresizingMaskIntoConstraints = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(list)
+        let jumpBtn = UIButton(type: .system)
+        jumpBtn.setTitle("跳转", for: .normal)
+        jumpBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        jumpBtn.backgroundColor = .secondarySystemGroupedBackground
+        jumpBtn.layer.cornerRadius = 12
+        jumpBtn.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        jumpBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        jumpBtn.isHidden = pageCount <= 3
+        jumpBtn.addAction(UIAction { [weak self] _ in self?.promptJumpToPage() }, for: .touchUpInside)
 
-        for idx in 0..<max(1, pageCount) {
+        let topRow = UIStackView(arrangedSubviews: [addBtn, jumpBtn])
+        topRow.spacing = 8
+
+        filterSeg.setTitle("全部页面 (\(pageCount))", forSegmentAt: 0)
+        filterSeg.setTitle("仅书签 (\(bookmarkedPages.count))", forSegmentAt: 1)
+        filterSeg.selectedSegmentIndex = 0
+        filterSeg.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.bookmarkFilterOnly = (self.filterSeg.selectedSegmentIndex == 1)
+            self.reloadPages()
+        }, for: .valueChanged)
+
+        let scroll = UIScrollView()
+        listStack.axis = .vertical
+        listStack.spacing = 8
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(listStack)
+
+        let stack = UIStackView(arrangedSubviews: [topRow, filterSeg, scroll])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            listStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+        ])
+        reloadPages()
+    }
+
+    private func reloadPages() {
+        filterSeg.setTitle("仅书签 (\(bookmarkedPages.count))", forSegmentAt: 1)
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let all = Array(0..<max(1, pageCount))
+        let indices = bookmarkFilterOnly ? all.filter { bookmarkedPages.contains($0) } : all
+        if indices.isEmpty {
+            let empty = UILabel()
+            empty.text = "暂无书签页面。点击星标即可收藏重点页。"
+            empty.textColor = .secondaryLabel
+            empty.numberOfLines = 0
+            listStack.addArrangedSubview(empty)
+            return
+        }
+
+        for idx in indices {
             let row = UIStackView()
             row.spacing = 8
             row.alignment = .center
+
+            if let thumbProvider = thumbnailProvider {
+                let thumb = UIImageView()
+                thumb.contentMode = .scaleAspectFit
+                thumb.backgroundColor = .white
+                thumb.layer.cornerRadius = 6
+                thumb.layer.borderWidth = 0.5
+                thumb.layer.borderColor = UIColor.separator.cgColor
+                thumb.clipsToBounds = true
+                thumb.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    thumb.widthAnchor.constraint(equalToConstant: 42),
+                    thumb.heightAnchor.constraint(equalToConstant: 56)
+                ])
+                thumbProvider(idx) { [weak thumb] img in
+                    thumb?.image = img
+                }
+                row.addArrangedSubview(thumb)
+            }
 
             let selectBtn = UIButton(type: .system)
             let mark = bookmarkedPages.contains(idx) ? " ★" : ""
@@ -53,7 +132,7 @@ public final class PageManagerSheetViewController: UIViewController {
             selectBtn.contentHorizontalAlignment = .leading
             selectBtn.backgroundColor = idx == currentPageIndex ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .secondarySystemGroupedBackground
             selectBtn.layer.cornerRadius = 10
-            selectBtn.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+            selectBtn.contentEdgeInsets = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
             selectBtn.addAction(UIAction { [weak self] _ in
                 self?.onSelectPage?(idx)
                 self?.dismiss(animated: true)
@@ -64,8 +143,14 @@ public final class PageManagerSheetViewController: UIViewController {
             starBtn.tintColor = .systemOrange
             starBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
             starBtn.addAction(UIAction { [weak self] _ in
-                self?.onToggleBookmark?(idx)
-                self?.dismiss(animated: true)
+                guard let self = self else { return }
+                if self.bookmarkedPages.contains(idx) {
+                    self.bookmarkedPages.remove(idx)
+                } else {
+                    self.bookmarkedPages.insert(idx)
+                }
+                self.onToggleBookmark?(idx)
+                self.reloadPages()
             }, for: .touchUpInside)
 
             let dupBtn = UIButton(type: .system)
@@ -91,26 +176,23 @@ public final class PageManagerSheetViewController: UIViewController {
                 }, for: .touchUpInside)
                 row.addArrangedSubview(delBtn)
             }
-            list.addArrangedSubview(row)
+            listStack.addArrangedSubview(row)
         }
+    }
 
-        let stack = UIStackView(arrangedSubviews: [addBtn, scroll])
-        stack.axis = .vertical
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            list.topAnchor.constraint(equalTo: scroll.topAnchor),
-            list.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            list.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            list.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            list.widthAnchor.constraint(equalTo: scroll.widthAnchor)
-        ])
+    private func promptJumpToPage() {
+        let alert = UIAlertController(title: "跳转到页面", message: "输入页码（1–\(pageCount)）", preferredStyle: .alert)
+        alert.addTextField { $0.keyboardType = .numberPad; $0.placeholder = "\(self.currentPageIndex + 1)" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
+            guard let self = self,
+                  let text = alert?.textFields?.first?.text,
+                  let num = Int(text.trimmingCharacters(in: .whitespaces)),
+                  (1...self.pageCount).contains(num) else { return }
+            self.onSelectPage?(num - 1)
+            self.dismiss(animated: true)
+        })
+        present(alert, animated: true)
     }
 }
 
@@ -120,6 +202,7 @@ public final class ProblemBankViewController: UIViewController {
     private let library = NotebookLibraryStore()
     private var problems: [SFProblemMeta] = []
     private var filterMistakeOnly = false
+    private var filterStage: SFTeachingStage? = nil
     private let listStack = UIStackView()
     public var currentPageIndex: Int = 0
     public var onJumpToPage: ((Int) -> Void)?
@@ -137,6 +220,31 @@ public final class ProblemBankViewController: UIViewController {
             self?.reloadList()
         }, for: .valueChanged)
 
+        let stageScroll = UIScrollView()
+        stageScroll.showsHorizontalScrollIndicator = false
+        let stageStack = UIStackView()
+        stageStack.spacing = 6
+        stageStack.translatesAutoresizingMaskIntoConstraints = false
+        stageScroll.addSubview(stageStack)
+        stageScroll.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        let allBtn = makeStageChip("全部阶段", active: true) { [weak self] in
+            self?.filterStage = nil
+            self?.updateStageChips(in: stageStack, selectedTag: -1)
+            self?.reloadList()
+        }
+        allBtn.tag = -1
+        stageStack.addArrangedSubview(allBtn)
+        for (i, stage) in SFTeachingStage.allCases.enumerated() {
+            let chip = makeStageChip(stage.rawValue, active: false) { [weak self] in
+                self?.filterStage = stage
+                self?.updateStageChips(in: stageStack, selectedTag: i)
+                self?.reloadList()
+            }
+            chip.tag = i
+            stageStack.addArrangedSubview(chip)
+        }
+
         let addBtn = UIButton(type: .system)
         addBtn.setTitle("+ 录入当前页为题目", for: .normal)
         addBtn.backgroundColor = SFDesignTokens.accentBlue
@@ -152,9 +260,9 @@ public final class ProblemBankViewController: UIViewController {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(listStack)
 
-        let outer = UIStackView(arrangedSubviews: [filterSeg, addBtn, scroll])
+        let outer = UIStackView(arrangedSubviews: [filterSeg, stageScroll, addBtn, scroll])
         outer.axis = .vertical
-        outer.spacing = 12
+        outer.spacing = 10
         outer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(outer)
 
@@ -163,21 +271,48 @@ public final class ProblemBankViewController: UIViewController {
             outer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             outer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             outer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            listStack.topAnchor.constraint(equalTo: scroll.topAnchor),
-            listStack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            listStack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            listStack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            listStack.widthAnchor.constraint(equalTo: scroll.widthAnchor)
+            stageStack.topAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.topAnchor),
+            stageStack.bottomAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.bottomAnchor),
+            stageStack.leadingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.leadingAnchor),
+            stageStack.trailingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.trailingAnchor),
+            listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            listStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
         reloadList()
     }
 
+    private func makeStageChip(_ title: String, active: Bool, action: @escaping () -> Void) -> UIButton {
+        let b = UIButton(type: .system)
+        b.setTitle(title, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        b.layer.cornerRadius = 15
+        b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        b.backgroundColor = active ? SFDesignTokens.accentBlue : .secondarySystemGroupedBackground
+        b.setTitleColor(active ? .white : .label, for: .normal)
+        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return b
+    }
+
+    private func updateStageChips(in stack: UIStackView, selectedTag: Int) {
+        for case let b as UIButton in stack.arrangedSubviews {
+            let active = b.tag == selectedTag
+            b.backgroundColor = active ? SFDesignTokens.accentBlue : .secondarySystemGroupedBackground
+            b.setTitleColor(active ? .white : .label, for: .normal)
+        }
+    }
+
     private func reloadList() {
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let items = filterMistakeOnly ? problems.filter(\.isMistake) : problems
+        var items = filterMistakeOnly ? problems.filter(\.isMistake) : problems
+        if let stage = filterStage {
+            items = items.filter { $0.stage == stage }
+        }
         if items.isEmpty {
             let empty = UILabel()
-            empty.text = "暂无题目记录，点击上方按钮将当前页归档到题库。"
+            empty.text = "暂无匹配题目，点击上方按钮将当前页归档到题库。"
             empty.textColor = .secondaryLabel
             empty.numberOfLines = 0
             listStack.addArrangedSubview(empty)
@@ -187,8 +322,9 @@ public final class ProblemBankViewController: UIViewController {
             let card = UIButton(type: .system)
             let stars = String(repeating: "★", count: item.difficulty)
             let flag = item.isMistake ? " [错题]" : ""
-            card.setTitle("\(item.title)\(flag)\n\(item.stage.rawValue) · \(item.knowledgeTag) · \(stars) · 第\(item.pageIndex + 1)页", for: .normal)
-            card.titleLabel?.numberOfLines = 2
+            let hintSuffix = item.answerHint.isEmpty ? "" : "\n提示：\(item.answerHint)"
+            card.setTitle("\(item.title)\(flag)\n\(item.stage.rawValue) · \(item.knowledgeTag) · \(stars) · 第\(item.pageIndex + 1)页\(hintSuffix)", for: .normal)
+            card.titleLabel?.numberOfLines = 3
             card.contentHorizontalAlignment = .leading
             card.backgroundColor = .secondarySystemGroupedBackground
             card.layer.cornerRadius = 10
@@ -198,6 +334,12 @@ public final class ProblemBankViewController: UIViewController {
                 self?.dismiss(animated: true)
             }, for: .touchUpInside)
             card.menu = UIMenu(children: [
+                UIAction(title: item.isMistake ? "移出错题本" : "标为错题", image: UIImage(systemName: "exclamationmark.triangle")) { [weak self] _ in
+                    guard let self = self, let idx = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
+                    self.problems[idx].isMistake.toggle()
+                    self.library.saveProblems(self.problems, notebookId: self.notebookId)
+                    self.reloadList()
+                },
                 UIAction(title: "编辑", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editProblem(item) },
                 UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteProblem(item) }
             ])
@@ -209,18 +351,32 @@ public final class ProblemBankViewController: UIViewController {
         let alert = UIAlertController(title: "录入题目", message: "关联第 \(currentPageIndex + 1) 页", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "题目标题（如：含参单调性讨论）" }
         alert.addTextField { $0.placeholder = "知识点（如：导数 / 解析几何）" }
+        alert.addTextField { $0.placeholder = "难度 1–5（默认 3）"; $0.keyboardType = .numberPad }
+        alert.addTextField { $0.placeholder = "答案提示 / 易错要点（可选）" }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "保存为普通题", style: .default) { [weak self] _ in
-            self?.saveProblem(title: alert.textFields?[0].text ?? "未命名题目", tag: alert.textFields?[1].text ?? "数学", mistake: false)
+            let diff = Int(alert.textFields?[2].text ?? "") ?? 3
+            let hint = alert.textFields?[3].text ?? ""
+            self?.saveProblem(title: alert.textFields?[0].text ?? "未命名题目", tag: alert.textFields?[1].text ?? "数学", difficulty: diff, answerHint: hint, mistake: false)
         })
         alert.addAction(UIAlertAction(title: "标记为错题", style: .destructive) { [weak self] _ in
-            self?.saveProblem(title: alert.textFields?[0].text ?? "未命名错题", tag: alert.textFields?[1].text ?? "易错", mistake: true)
+            let diff = Int(alert.textFields?[2].text ?? "") ?? 3
+            let hint = alert.textFields?[3].text ?? ""
+            self?.saveProblem(title: alert.textFields?[0].text ?? "未命名错题", tag: alert.textFields?[1].text ?? "易错", difficulty: diff, answerHint: hint, mistake: true)
         })
         present(alert, animated: true)
     }
 
-    private func saveProblem(title: String, tag: String, mistake: Bool) {
-        let meta = SFProblemMeta(title: title.isEmpty ? "未命名题目" : title, knowledgeTag: tag.isEmpty ? "数学" : tag, difficulty: 3, isMistake: mistake, stage: mistake ? .mistake : .example, pageIndex: currentPageIndex)
+    private func saveProblem(title: String, tag: String, difficulty: Int, answerHint: String, mistake: Bool) {
+        let meta = SFProblemMeta(
+            title: title.isEmpty ? "未命名题目" : title,
+            knowledgeTag: tag.isEmpty ? "数学" : tag,
+            difficulty: difficulty,
+            isMistake: mistake,
+            stage: mistake ? .mistake : (filterStage ?? .example),
+            pageIndex: currentPageIndex,
+            answerHint: answerHint
+        )
         problems.insert(meta, at: 0)
         library.saveProblems(problems, notebookId: notebookId)
         reloadList()
@@ -230,11 +386,17 @@ public final class ProblemBankViewController: UIViewController {
         let alert = UIAlertController(title: "编辑题目", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.text = item.title; $0.placeholder = "题目标题" }
         alert.addTextField { $0.text = item.knowledgeTag; $0.placeholder = "知识点" }
+        alert.addTextField { $0.text = "\(item.difficulty)"; $0.placeholder = "难度 1–5"; $0.keyboardType = .numberPad }
+        alert.addTextField { $0.text = item.answerHint; $0.placeholder = "答案提示 / 易错要点" }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
             guard let self = self, let index = self.problems.firstIndex(where: { $0.id == item.id }) else { return }
             self.problems[index].title = alert.textFields?[0].text ?? item.title
             self.problems[index].knowledgeTag = alert.textFields?[1].text ?? item.knowledgeTag
+            if let diff = Int(alert.textFields?[2].text ?? "") {
+                self.problems[index].difficulty = max(1, min(5, diff))
+            }
+            self.problems[index].answerHint = alert.textFields?[3].text ?? item.answerHint
             self.library.saveProblems(self.problems, notebookId: self.notebookId)
             self.reloadList()
         })

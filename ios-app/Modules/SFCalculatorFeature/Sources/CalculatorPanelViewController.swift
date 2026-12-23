@@ -100,7 +100,9 @@ public final class CalculatorPanelViewController: UIViewController {
     private let angleSeg = UISegmentedControl(items: ["弧度 RAD", "角度 DEG"])
     private let outputLabel = UILabel()
     private let graphView = GraphViewportView()
+    private var lastResultText: String?
 
+    public var initialExpression: String?
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
     public var onInsertGraphCard: ((SFGraphCard) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
@@ -110,8 +112,8 @@ public final class CalculatorPanelViewController: UIViewController {
         title = "Rust 数学工作台"
         view.backgroundColor = .systemGroupedBackground
 
-        inputField.placeholder = "例如: x^3 - 3*x 或 sin(x)"
-        inputField.text = "x^3 - 3*x"
+        inputField.placeholder = "例如: x^3 - 3*x 或 sin(x); cos(x)"
+        inputField.text = initialExpression?.isEmpty == false ? initialExpression : "x^3 - 3*x"
         inputField.borderStyle = .roundedRect
         inputField.autocapitalizationType = .none
         inputField.autocorrectionType = .no
@@ -159,8 +161,10 @@ public final class CalculatorPanelViewController: UIViewController {
                 btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
                 btn.addAction(UIAction { [weak self] _ in
                     if op == -1 {
-                        guard let self, let expr = self.expression() else { return }
-                        self.graphView.expressions = [expr]
+                        guard let self else { return }
+                        let exprs = self.plotExpressions()
+                        guard !exprs.isEmpty else { return }
+                        self.graphView.expressions = exprs
                     } else {
                         self?.runCalc(op: op)
                     }
@@ -172,20 +176,27 @@ public final class CalculatorPanelViewController: UIViewController {
 
         graphView.heightAnchor.constraint(equalToConstant: 190).isActive = true
 
+        let copyBtn = makeActionButton("复制结果", color: .secondarySystemGroupedBackground) { [weak self] in
+            guard let self = self, let txt = self.lastResultText, !txt.isEmpty else { return }
+            UIPasteboard.general.string = txt
+            self.outputLabel.text = "= \(txt)（已复制）"
+        }
+        copyBtn.setTitleColor(.label, for: .normal)
         let insertFormulaBtn = makeActionButton("插入公式", color: .systemBlue) { [weak self] in
             guard let self = self else { return }
-            let expr = self.inputField.text ?? ""
+            let expr = (self.lastResultText?.isEmpty == false ? self.lastResultText : self.inputField.text) ?? ""
             guard !expr.isEmpty else { return }
             self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 220, width: 380, height: 68), latex: expr, fontSize: 32))
             self.dismiss(animated: true)
         }
         let insertGraphBtn = makeActionButton("插入图像卡", color: .systemTeal) { [weak self] in
             guard let self = self else { return }
-            guard let expr = self.expression(), !expr.isEmpty else { return }
-            self.onInsertGraphCard?(SFGraphCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240), title: "f(x) = \(expr)", expressions: [expr]))
+            let exprs = self.plotExpressions()
+            guard !exprs.isEmpty else { return }
+            self.onInsertGraphCard?(SFGraphCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240), title: exprs.joined(separator: "; "), expressions: exprs))
             self.dismiss(animated: true)
         }
-        let ggbBtn = makeActionButton("发送到 GeoGebra", color: .systemPurple) { [weak self] in
+        let ggbBtn = makeActionButton("发 GeoGebra", color: .systemPurple) { [weak self] in
             guard let self = self else { return }
             let expr = self.inputField.text ?? ""
             let cmd: String
@@ -193,11 +204,11 @@ public final class CalculatorPanelViewController: UIViewController {
             case .success(let c) where !c.isEmpty: cmd = c
             default: cmd = "f(x)=\(expr)"
             }
-            self.onSendToGeoGebra?(cmd)
-            self.dismiss(animated: true)
+            let callback = self.onSendToGeoGebra
+            self.dismiss(animated: true) { callback?(cmd) }
         }
-        let exportRow = UIStackView(arrangedSubviews: [insertFormulaBtn, insertGraphBtn, ggbBtn])
-        exportRow.spacing = 8
+        let exportRow = UIStackView(arrangedSubviews: [copyBtn, insertFormulaBtn, insertGraphBtn, ggbBtn])
+        exportRow.spacing = 6
         exportRow.distribution = .fillEqually
 
         let scroll = UIScrollView()
@@ -248,15 +259,33 @@ public final class CalculatorPanelViewController: UIViewController {
         return expr
     }
 
+    private func plotExpressions() -> [String] {
+        let raw = inputField.text ?? ""
+        let parts = raw.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var out: [String] = []
+        for p in parts.prefix(4) {
+            if angleSeg.selectedSegmentIndex == 1 {
+                if case .success(let converted) = RustMathBridge.calculate(p, op: 10) {
+                    out.append(converted)
+                }
+            } else {
+                out.append(p)
+            }
+        }
+        return out
+    }
+
     private func runCalc(op: Int32) {
         guard let expr = expression() else { return }
         let a = Double(paramAField.text ?? "") ?? 0
         let b = Double(paramBField.text ?? "") ?? 0
         switch RustMathBridge.calculate(expr, op: op, a: a, b: b) {
         case .success(let val):
+            lastResultText = val
             outputLabel.textColor = .label
             outputLabel.text = "= \(val)"
         case .failure(let err):
+            lastResultText = nil
             outputLabel.textColor = .systemRed
             outputLabel.text = "错误: \(err)"
         }
