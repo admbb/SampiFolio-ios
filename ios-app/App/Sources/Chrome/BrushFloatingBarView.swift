@@ -37,10 +37,11 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     private let toggleBtn = UIButton(type: .system)
 
     private var brush = SFBrushState()
-    private var palette: [UInt32] = SFDesignTokens.inkPalette
+    private var paletteSlots: [SFInkPaletteSlot] = SFInkPaletteStore.loadSlots()
     private var quickSlots: [SFBrushQuickAction] = SFBrushControlPreferences.quickSlots()
     private var activeActionKinds = Set<SFFloatingWindowKind>()
     private var lastPrecisionEraserStep: Int = 2
+    private var colorLongPressTriggered = false
 
     private(set) var isPinned = true
     private(set) var isExpanded = true
@@ -59,6 +60,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     var onExpansionChanged: ((Bool) -> Void)?
     var onQuickAction: ((SFBrushQuickAction) -> Void)?
     var onOpenColorPicker: (() -> Void)?
+    var onEditPaletteSlot: ((Int?) -> Void)?
     var onOpenPaperSettings: (() -> Void)?
     var onOpenAppSettings: (() -> Void)?
     var onRequestLayout: (() -> Void)?
@@ -68,10 +70,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         super.init(frame: CGRect(x: 0, y: 0, width: 748, height: SFBrushBarGeometry.barHeight))
         backgroundColor = .clear
 
-        if let savedColors = UserDefaults.standard.array(forKey: SFBrushControlPreferences.customPaletteKey) as? [NSNumber],
-           !savedColors.isEmpty {
-            palette = savedColors.map { $0.uint32Value }
-        }
+        paletteSlots = SFInkPaletteStore.loadSlots()
         if UserDefaults.standard.object(forKey: SFBrushControlPreferences.pinnedKey) == nil {
             isPinned = true
         } else {
@@ -209,11 +208,14 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         SFBrushBarGeometry.separatorCount(showQuick: showQuickActions, showPinSettings: showPinAndSettings)
     }
 
+    func reloadPalette() {
+        paletteSlots = SFInkPaletteStore.loadSlots()
+        rebuildGroupA()
+        refreshVisuals()
+    }
+
     func reloadPreferences() {
-        if let savedColors = UserDefaults.standard.array(forKey: SFBrushControlPreferences.customPaletteKey) as? [NSNumber],
-           !savedColors.isEmpty {
-            palette = savedColors.map { $0.uint32Value }
-        }
+        paletteSlots = SFInkPaletteStore.loadSlots()
         isPinned = UserDefaults.standard.object(forKey: SFBrushControlPreferences.pinnedKey) == nil
             ? true
             : UserDefaults.standard.bool(forKey: SFBrushControlPreferences.pinnedKey)
@@ -308,27 +310,14 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     }
 
     func addCustomColor(_ color: UIColor) {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
-        let argb: UInt32 = 0xFF000000
-            | (UInt32((r * 255).rounded()) << 16)
-            | (UInt32((g * 255).rounded()) << 8)
-            | UInt32((b * 255).rounded())
-        if let idx = palette.firstIndex(of: argb) { palette.remove(at: idx) }
-        palette.insert(argb, at: 0)
-        if palette.count > 6 { palette = Array(palette.prefix(6)) }
-        UserDefaults.standard.set(palette.map { NSNumber(value: $0) }, forKey: SFBrushControlPreferences.customPaletteKey)
-        brush.colorARGB = argb
-        rebuildGroupA()
-        refreshVisuals()
-        onBrushChanged?(brush)
+        _ = color
+        reloadPalette()
+        onEditPaletteSlot?(nil)
     }
 
     func resetPalette() {
-        palette = Array(SFDesignTokens.inkPalette.prefix(6))
-        UserDefaults.standard.removeObject(forKey: SFBrushControlPreferences.customPaletteKey)
-        rebuildGroupA()
-        refreshVisuals()
+        try? SFInkPaletteStore.commit(slots: SFInkPaletteStore.defaultSlots(), didResetDefaults: true)
+        reloadPalette()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -413,14 +402,15 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             let slotW: CGFloat = 36
             let outerD = SFBrushWheelGeometry.outerDiameter
             let coreD = SFBrushWheelGeometry.inkCoreDiameter
-            for i in 0..<min(6, palette.count) {
-                let argb = palette[i]
+            for i in 0..<min(6, paletteSlots.count) {
+                let argb = paletteSlots[i].colorARGB
                 let b = UIButton(type: .system)
                 b.bounds = CGRect(x: 0, y: 0, width: outerD, height: outerD)
                 b.center = CGPoint(x: slotW * (CGFloat(i) + 0.5), y: SFBrushBarGeometry.barHeight * 0.5)
                 b.layer.cornerRadius = outerD * 0.5
                 b.layer.borderWidth = 1.2
                 b.backgroundColor = .clear
+                b.accessibilityIdentifier = "bar.color.\(i)"
 
                 let core = UIView()
                 core.isUserInteractionEnabled = false
@@ -433,14 +423,34 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
 
                 let name = SFDesignTokens.inkPalette.firstIndex(of: argb).map { names[$0] }
                 b.accessibilityLabel = name ?? String(format: "自定义颜色 #%06X", argb & 0xFFFFFF)
+                b.accessibilityHint = "轻点选色，长按编辑此色位"
+                b.accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: "编辑此色") { [weak self] _ in
+                        self?.onEditPaletteSlot?(i)
+                        return true
+                    }
+                ]
                 b.tag = Int(bitPattern: UInt(argb))
                 b.addAction(UIAction { [weak self] _ in
                     guard let self else { return }
+                    if self.colorLongPressTriggered {
+                        self.colorLongPressTriggered = false
+                        return
+                    }
                     self.brush.colorARGB = argb
                     self.refreshVisuals()
                     self.onBrushChanged?(self.brush)
                     if !self.isPinned { self.setExpanded(false) }
                 }, for: .touchUpInside)
+                let editLP = UILongPressGestureRecognizer(target: self, action: #selector(handleBarColorLongPress(_:)))
+                editLP.minimumPressDuration = 0.4
+                editLP.cancelsTouchesInView = true
+                editLP.allowedTouchTypes = [
+                    NSNumber(value: UITouch.TouchType.direct.rawValue),
+                    NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+                ]
+                editLP.delegate = self
+                b.addGestureRecognizer(editLP)
                 groupA.addSubview(b)
                 colorButtons.append(b)
             }
@@ -506,11 +516,9 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
 
     private func makeSettingsMenu() -> UIMenu {
         UIMenu(title: "画笔与色板", children: [
-            UIAction(title: "自定义画笔颜色…", image: UIImage(systemName: "eyedropper")) { [weak self] _ in
-                self?.onOpenColorPicker?()
-            },
-            UIAction(title: "重置默认 6 色", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in
-                self?.resetPalette()
+            UIAction(title: "编辑六色", image: UIImage(systemName: "eyedropper")) { [weak self] _ in
+                if let cb = self?.onEditPaletteSlot { cb(nil) }
+                else { self?.onOpenColorPicker?() }
             },
             UIAction(title: "纸张与底纸设置", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in
                 self?.onOpenPaperSettings?()
@@ -522,6 +530,18 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
                 self?.setPinned(false)
             }
         ])
+    }
+
+    @objc private func handleBarColorLongPress(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began, !scrollView.isDragging, let btn = gr.view as? UIButton else { return }
+        let idx = btn.accessibilityIdentifier.flatMap { Int($0.replacingOccurrences(of: "bar.color.", with: "")) }
+        colorLongPressTriggered = true
+        impactHaptic.impactOccurred()
+        if let cb = onEditPaletteSlot {
+            cb(idx)
+        } else {
+            onOpenColorPicker?()
+        }
     }
 
     private func refreshVisuals() {
@@ -625,9 +645,10 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     // MARK: - Long-Press Border Drag
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer is UILongPressGestureRecognizer {
+        if let lp = gestureRecognizer as? UILongPressGestureRecognizer, lp.view === self {
             guard isExpanded else { return false }
             let pt = touch.location(in: self)
+            // Keep border drag strictly on outer capsule border; color buttons handle their own edit long-press.
             return SFBrushBarGeometry.isPointOnCapsuleBorder(pt, size: bounds.size)
         }
         return true

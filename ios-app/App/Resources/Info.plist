@@ -51,6 +51,8 @@
     <true/>
     <key>UIRequiresFullScreen</key>
     <false/>
+    <key>UIViewControllerBasedStatusBarAppearance</key>
+    <true/>
     <key>UILaunchStoryboardName</key>
     <string>LaunchScreen</string>
     <key>UISupportedInterfaceOrientations~ipad</key>

@@ -38,6 +38,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let workspace = window?.rootViewController as? WorkspaceViewController {
             Self.activeWorkspaces.add(workspace)
             WorkspaceViewController.presentationSource = workspace
+            workspace.setNeedsStatusBarAppearanceUpdate()
+            workspace.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         }
     }
 

@@ -60,7 +60,7 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
             title = "GeoGebra"
             let gv = GeoGebraWindowView(frame: .zero)
             gv.translatesAutoresizingMaskIntoConstraints = false
-            gv.onSnapshotExported = { [weak self] img in
+            gv.onSnapshotExported = { [weak self] img, _ in
                 self?.onSnapshotExported?(img)
             }
             view.addSubview(gv)

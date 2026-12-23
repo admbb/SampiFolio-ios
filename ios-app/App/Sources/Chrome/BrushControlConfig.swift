@@ -5,6 +5,239 @@ import SFUIKitDesign
 extension Notification.Name {
     /// Posted whenever brush layout, bar group visibility, bar reset, or 4-slot quick actions change.
     static let sfBrushControlConfigDidChange = Notification.Name("sf.brushControl.configDidChange")
+    /// Posted whenever the global 6-slot ink palette is saved.
+    static let sfInkPaletteDidChange = Notification.Name("sf.inkPalette.didChange")
+}
+
+/// Stable-identity slot in the global 6-color ink palette (V9 §13).
+struct SFInkPaletteSlot: Equatable, Codable {
+    let id: String
+    var colorARGB: UInt32
+
+    init(id: String = UUID().uuidString, colorARGB: UInt32) {
+        self.id = id
+        self.colorARGB = 0xFF000000 | (colorARGB & 0x00FFFFFF)
+    }
+}
+
+struct SFInkPaletteCommitResult: Equatable {
+    let version: Int
+    let oldSlots: [SFInkPaletteSlot]
+    let newSlots: [SFInkPaletteSlot]
+    let didResetDefaults: Bool
+}
+
+/// Centralized manager for the global 6-slot ink palette (`sf.custom.inkPalette`).
+/// Preserves legacy `[UInt32]` compatibility while storing stable slot IDs & version numbers.
+enum SFInkPaletteStore {
+    static let paletteKey = SFBrushControlPreferences.customPaletteKey
+    static let slotIDsKey = "sf.custom.inkPalette.slotIDs"
+    static let versionKey = "sf.custom.inkPalette.version"
+    static let slotCount = 6
+
+    enum SaveError: Error, LocalizedError {
+        case versionConflict
+
+        var errorDescription: String? {
+            "色板已在其他窗口更新，请重新打开后再保存。"
+        }
+    }
+
+    static var defaultColors: [UInt32] {
+        Array(SFDesignTokens.inkPalette.prefix(slotCount))
+    }
+
+    static func defaultSlots() -> [SFInkPaletteSlot] {
+        defaultColors.enumerated().map { idx, argb in
+            SFInkPaletteSlot(id: "default-slot-\(idx)", colorARGB: argb)
+        }
+    }
+
+    static func version(defaults: UserDefaults = .standard) -> Int {
+        defaults.integer(forKey: versionKey)
+    }
+
+    /// Loads 6 palette slots preserving valid colors and order (including legitimate duplicates).
+    static func loadSlots(defaults: UserDefaults = .standard) -> [SFInkPaletteSlot] {
+        let defs = defaultColors
+        let rawObj = defaults.array(forKey: paletteKey)
+        let savedIDs = defaults.stringArray(forKey: slotIDsKey) ?? []
+        var usedIDs = Set<String>()
+        var slots: [SFInkPaletteSlot] = []
+        slots.reserveCapacity(slotCount)
+
+        for i in 0..<slotCount {
+            let fallbackColor = defs.indices.contains(i) ? defs[i] : 0xFF0F172A
+            let color: UInt32
+            if let rawObj, rawObj.indices.contains(i), let num = rawObj[i] as? NSNumber {
+                color = 0xFF000000 | (num.uint32Value & 0x00FFFFFF)
+            } else {
+                color = fallbackColor
+            }
+            let rawID = savedIDs.indices.contains(i) ? savedIDs[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let id: String
+            if !rawID.isEmpty && !usedIDs.contains(rawID) {
+                id = rawID
+            } else {
+                id = "default-slot-\(i)"
+            }
+            usedIDs.insert(id)
+            slots.append(SFInkPaletteSlot(id: id, colorARGB: color))
+        }
+        return slots
+    }
+
+    static func loadColors(defaults: UserDefaults = .standard) -> [UInt32] {
+        loadSlots(defaults: defaults).map(\.colorARGB)
+    }
+
+    /// Atomically commits all 6 slots if `expectedVersion` matches the stored version.
+    @discardableResult
+    static func commit(
+        slots: [SFInkPaletteSlot],
+        expectedVersion: Int? = nil,
+        didResetDefaults: Bool = false,
+        defaults: UserDefaults = .standard
+    ) throws -> SFInkPaletteCommitResult {
+        let currentVersion = version(defaults: defaults)
+        if let expectedVersion, expectedVersion != currentVersion {
+            throw SaveError.versionConflict
+        }
+        let oldSlots = loadSlots(defaults: defaults)
+        let normalized = sanitize(slots)
+        let nextVersion = currentVersion + 1
+        defaults.set(normalized.map { NSNumber(value: $0.colorARGB) }, forKey: paletteKey)
+        defaults.set(normalized.map(\.id), forKey: slotIDsKey)
+        defaults.set(nextVersion, forKey: versionKey)
+        let result = SFInkPaletteCommitResult(
+            version: nextVersion,
+            oldSlots: oldSlots,
+            newSlots: normalized,
+            didResetDefaults: didResetDefaults
+        )
+        NotificationCenter.default.post(name: .sfInkPaletteDidChange, object: result)
+        return result
+    }
+
+    static func sanitize(_ slots: [SFInkPaletteSlot]) -> [SFInkPaletteSlot] {
+        let defs = defaultColors
+        var usedIDs = Set<String>()
+        var out: [SFInkPaletteSlot] = []
+        for i in 0..<slotCount {
+            if slots.indices.contains(i) {
+                var candidate = slots[i]
+                let id = (!candidate.id.isEmpty && !usedIDs.contains(candidate.id)) ? candidate.id : UUID().uuidString
+                usedIDs.insert(id)
+                candidate = SFInkPaletteSlot(id: id, colorARGB: candidate.colorARGB)
+                out.append(candidate)
+            } else {
+                let fallbackColor = defs.indices.contains(i) ? defs[i] : 0xFF0F172A
+                var id = "default-slot-\(i)"
+                if usedIDs.contains(id) { id = UUID().uuidString }
+                usedIDs.insert(id)
+                out.append(SFInkPaletteSlot(id: id, colorARGB: fallbackColor))
+            }
+        }
+        return out
+    }
+
+    static func reorder(_ slots: [SFInkPaletteSlot], from: Int, to: Int) -> [SFInkPaletteSlot] {
+        guard slots.indices.contains(from), slots.indices.contains(to), from != to else { return slots }
+        var copy = slots
+        let moved = copy.remove(at: from)
+        copy.insert(moved, at: to)
+        return copy
+    }
+
+    static func resolveActiveColorAfterCommit(
+        previousColor: UInt32,
+        previousSlotID: String?,
+        oldSlots: [SFInkPaletteSlot],
+        newSlots: [SFInkPaletteSlot],
+        didResetDefaults: Bool
+    ) -> (color: UInt32, slotID: String?) {
+        let normalizedPrev = 0xFF000000 | (previousColor & 0x00FFFFFF)
+        if didResetDefaults {
+            if let existing = newSlots.first(where: { $0.colorARGB == normalizedPrev }) {
+                return (existing.colorARGB, existing.id)
+            }
+            if let sid = previousSlotID,
+               let oldIdx = oldSlots.firstIndex(where: { $0.id == sid }),
+               newSlots.indices.contains(oldIdx) {
+                return (newSlots[oldIdx].colorARGB, newSlots[oldIdx].id)
+            }
+            return (normalizedPrev, nil)
+        }
+        if let sid = previousSlotID,
+           let match = newSlots.first(where: { $0.id == sid }) {
+            return (match.colorARGB, match.id)
+        }
+        if let sid = previousSlotID,
+           let oldIdx = oldSlots.firstIndex(where: { $0.id == sid }),
+           newSlots.indices.contains(oldIdx) {
+            return (newSlots[oldIdx].colorARGB, newSlots[oldIdx].id)
+        }
+        return (normalizedPrev, nil)
+    }
+
+    static func color(from argb: UInt32) -> UIColor {
+        let r = CGFloat((argb >> 16) & 0xFF) / 255.0
+        let g = CGFloat((argb >> 8) & 0xFF) / 255.0
+        let b = CGFloat(argb & 0xFF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    static func argb(from color: UIColor) -> UInt32 {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+           let converted = color.cgColor.converted(to: srgb, intent: .defaultIntent, options: nil),
+           let comps = converted.components, comps.count >= 3 {
+            r = comps[0]; g = comps[1]; b = comps[2]
+        } else if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            // fallback already populated
+        }
+        let ri = UInt32(max(0, min(255, Int((r * 255.0).rounded()))))
+        let gi = UInt32(max(0, min(255, Int((g * 255.0).rounded()))))
+        let bi = UInt32(max(0, min(255, Int((b * 255.0).rounded()))))
+        return 0xFF000000 | (ri << 16) | (gi << 8) | bi
+    }
+
+    static func components(of argb: UInt32) -> (r: Int, g: Int, b: Int) {
+        (Int((argb >> 16) & 0xFF), Int((argb >> 8) & 0xFF), Int(argb & 0xFF))
+    }
+
+    static func makeARGB(r: Int, g: Int, b: Int) -> UInt32? {
+        guard (0...255).contains(r), (0...255).contains(g), (0...255).contains(b) else { return nil }
+        return 0xFF000000 | (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
+    }
+
+    static func formatHex(_ argb: UInt32) -> String {
+        String(format: "#%06X", argb & 0x00FFFFFF)
+    }
+
+    static func parseHex(_ text: String) -> UInt32? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("#") {
+            trimmed.removeFirst()
+        }
+        guard trimmed.count == 6,
+              trimmed.allSatisfy({ $0.isASCII && ($0.isNumber || ("a"..."f").contains($0.lowercased())) }),
+              let value = UInt32(trimmed, radix: 16) else {
+            return nil
+        }
+        return 0xFF000000 | value
+    }
+
+    static func parseRGBComponent(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int(trimmed),
+              (0...255).contains(value) else {
+            return nil
+        }
+        return value
+    }
 }
 
 /// Active brush control layout (one visible at a time, sharing brush state & 4-slot config).

@@ -3,6 +3,7 @@ import XCTest
 import SFUIKitDesign
 import SFModel
 import SFMediaWindowFeature
+import SFAIFeature
 @testable import SampiFolioApp
 
 @MainActor
@@ -116,7 +117,96 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let wheel = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
         wheel.setExpanded(false)
         wheel.layoutIfNeeded()
-        XCTAssertEqual(wheel.hitTest(CGPoint(x: 155, y: 196), with: nil)?.accessibilityLabel, "展开快捷转盘")
+        XCTAssertNil(wheel.hitTest(CGPoint(x: 155, y: 196), with: nil))
+        let tab = SFQuickToolsCollapsedTabView()
+        tab.layoutIfNeeded()
+        XCTAssertEqual(tab.accessibilityLabel, "展开快捷工具")
+        XCTAssertEqual(tab.bounds.width, 44, accuracy: 0.5)
+        XCTAssertEqual(tab.bounds.height, 52, accuracy: 0.5)
+    }
+
+    func testV9PaletteStoreAndQuickToolsGeometry() throws {
+        // Palette HEX / RGB validation (V9 §13.3)
+        XCTAssertEqual(SFInkPaletteStore.parseHex("#008899"), 0xFF008899)
+        XCTAssertEqual(SFInkPaletteStore.parseHex("008899"), 0xFF008899)
+        XCTAssertEqual(SFInkPaletteStore.parseHex("ff00aa"), 0xFFFF00AA)
+        XCTAssertNil(SFInkPaletteStore.parseHex("#12345"))
+        XCTAssertNil(SFInkPaletteStore.parseHex("GGGGGG"))
+        XCTAssertEqual(SFInkPaletteStore.parseRGBComponent("0"), 0)
+        XCTAssertEqual(SFInkPaletteStore.parseRGBComponent("255"), 255)
+        XCTAssertNil(SFInkPaletteStore.parseRGBComponent("256"))
+        XCTAssertNil(SFInkPaletteStore.parseRGBComponent("-1"))
+        XCTAssertNil(SFInkPaletteStore.parseRGBComponent(""))
+
+        // Reordering active slot preserves actual ink color (V9 §13.2)
+        let base = SFInkPaletteStore.defaultSlots()
+        let reordered = SFInkPaletteStore.reorder(base, from: 1, to: 4)
+        let resolved = SFInkPaletteStore.resolveActiveColorAfterCommit(
+            previousColor: base[1].colorARGB,
+            previousSlotID: base[1].id,
+            oldSlots: base,
+            newSlots: reordered,
+            didResetDefaults: false
+        )
+        XCTAssertEqual(resolved.color, base[1].colorARGB)
+        XCTAssertEqual(resolved.slotID, base[1].id)
+
+        // Bar reference heights (V9 §5)
+        XCTAssertEqual(SFQuickWheelGeometry.barHeight(toolCount: 10, showLabels: true), 350, accuracy: 0.5)
+        XCTAssertEqual(SFQuickWheelGeometry.barHeight(toolCount: 10, showLabels: false), 310, accuracy: 0.5)
+
+        // Single-ring 6 default angles & deterministic hit arbitration (V9 §4 & §12.1)
+        let angles = SFQuickWheelGeometry.singleOuterAngles(count: 6)
+        XCTAssertEqual(angles.count, 6)
+        XCTAssertEqual(angles[0], -74.5, accuracy: 0.01)
+        XCTAssertEqual(angles[5], 74.5, accuracy: 0.01)
+        let centers = angles.map {
+            SFQuickWheelGeometry.singlePoint(track: SFQuickWheelGeometry.singleOuterTrack, angleDeg: $0)
+        }
+        for (i, c) in centers.enumerated() {
+            let hit = SFQuickWheelGeometry.singleRingHitTarget(
+                at: c,
+                outerCenters: centers,
+                showingTempCandidates: false,
+                tempCenters: [],
+                midEnabled: [true, true, true]
+            )
+            XCTAssertEqual(hit, .outerTool(i))
+        }
+        let pinHit = SFQuickWheelGeometry.singleRingHitTarget(
+            at: CGPoint(x: 109, y: 80),
+            outerCenters: centers,
+            showingTempCandidates: false,
+            tempCenters: [],
+            midEnabled: [true, true, true]
+        )
+        XCTAssertEqual(pinHit, .pin)
+
+        // AI request body omits image_url strictly for textOnly / unknown models (V9 §14.7)
+        let textOnlyData = try SFAIModelCatalogStore.buildChatRequestBody(
+            modelID: "test-model",
+            systemPrompt: "sys",
+            history: [],
+            userText: "hello",
+            attachImage: true,
+            vision: .textOnly,
+            jpegBase64: "AAAA"
+        )
+        let textOnlyStr = String(decoding: textOnlyData, as: UTF8.self)
+        XCTAssertFalse(textOnlyStr.contains("image_url"))
+        XCTAssertFalse(textOnlyStr.contains("data:image/jpeg"))
+
+        let visionData = try SFAIModelCatalogStore.buildChatRequestBody(
+            modelID: "test-vision",
+            systemPrompt: "sys",
+            history: [],
+            userText: "hello",
+            attachImage: true,
+            vision: .supported,
+            jpegBase64: "AAAA"
+        )
+        let visionStr = String(decoding: visionData, as: UTF8.self)
+        XCTAssertTrue(visionStr.contains("image_url"))
     }
 
     func testGlassSheetsAndScrollablePalettes() throws {
@@ -199,6 +289,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
             let geo = GeoGebraWindowView(frame: panel.contentContainer.bounds)
             geo.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             panel.contentContainer.addSubview(geo)
+            geo.attachHeader(to: panel)
             geo.evalCommands("f(x)=sin(x)\nA=(1,sin(1))")
             return demo
         }

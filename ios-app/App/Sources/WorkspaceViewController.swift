@@ -61,9 +61,23 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var hudLeadingConstraint: NSLayoutConstraint?
     private var brushBottomConstraint: NSLayoutConstraint?
     private var brushLeadingConstraint: NSLayoutConstraint?
+    private var topLeftTopHiddenConstraint: NSLayoutConstraint?
+    private var topLeftTopShownConstraint: NSLayoutConstraint?
+    private var topRightTopHiddenConstraint: NSLayoutConstraint?
+    private var topRightTopShownConstraint: NSLayoutConstraint?
+    private var focusExitTopHiddenConstraint: NSLayoutConstraint?
+    private var focusExitTopShownConstraint: NSLayoutConstraint?
     private var timerTrailingFreeConstraint: NSLayoutConstraint?
     private var timerTrailingBesidePanelConstraint: NSLayoutConstraint?
     private var sidebarWidth: CGFloat = 0
+
+    override var prefersStatusBarHidden: Bool {
+        AppSettingsViewController.isStatusBarHiddenPreferred()
+    }
+
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
+
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { [.top, .bottom] }
 
     // Extracted thin coordinators (keep WorkspaceViewController focused on orchestration)
     private let overlayStore = WorkspaceOverlayStore()
@@ -91,7 +105,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private let brushWheel = BrushQuickWheelView()
     private lazy var brushBar = BrushFloatingBarView(workspaceId: floatingWindows.workspaceId)
     private var brushConfigObserver: NSObjectProtocol?
+    private var inkPaletteObserver: NSObjectProtocol?
+    private var quickToolsObserver: NSObjectProtocol?
+    private var statusBarObserver: NSObjectProtocol?
+    private var bgObserver: NSObjectProtocol?
     private let quickWheel = QuickActionWheelView()
+    private lazy var quickBar = QuickToolsBarView(workspaceId: floatingWindows.workspaceId)
+    private let quickCollapsedTab = SFQuickToolsCollapsedTabView()
+    private var quickToolsManuallyCollapsed = false
+    private var activeBrushSlotID: String?
+    private var lastWritingBrushTool: SFToolType = .pen
+    private var lastWritingBrushNib: SFPenNibStyle = .fountain
     private let sidePanel = SideDockedPanelHostView()
     private let bookshelfDrawer = BookshelfDrawerView()
     private let dock = MovableToolDockView()
@@ -153,6 +177,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         autoBackupTimer?.invalidate()
         autoBackupTimer = nil
         if let brushConfigObserver { NotificationCenter.default.removeObserver(brushConfigObserver) }
+        if let inkPaletteObserver { NotificationCenter.default.removeObserver(inkPaletteObserver) }
+        if let quickToolsObserver { NotificationCenter.default.removeObserver(quickToolsObserver) }
+        if let statusBarObserver { NotificationCenter.default.removeObserver(statusBarObserver) }
+        if let bgObserver { NotificationCenter.default.removeObserver(bgObserver) }
         splitCompare.tearDown()
         canvasView?.tearDown()
         if let engine = engine {
@@ -186,24 +214,41 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
         let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? SFBrushWheelGeometry.discRadius : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
-        let topClearance: CGFloat = 68
+        let topBarHidden = AppSettingsViewController.isStatusBarHiddenPreferred()
+        let dockTopY = topBarHidden ? view.bounds.minY : safe.minY - 6
+        let topClearance: CGFloat = 58
         if showBar {
             let barArea = CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height)
             brushBar.fit(in: barArea)
         }
+        let rightLayout = SFQuickToolsPreferences.layout()
+        let temporarilySuppressed = focusMode || geoExpanded || sidePanel.isShowing
+        var effectiveRightClearance: CGFloat = 0
+        if rightLayout == .bar && !temporarilySuppressed && !quickToolsManuallyCollapsed {
+            let fits = quickBar.fit(
+                in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
+                avoidTop: topClearance,
+                avoidBottom: max(60, pagePill.bounds.height + 16)
+            )
+            quickBar.isHidden = !fits
+            quickCollapsedTab.isHidden = fits
+            effectiveRightClearance = fits ? (SFQuickWheelGeometry.barWidth + SFQuickWheelGeometry.barRightMargin) : 42
+        } else if !quickCollapsedTab.isHidden {
+            effectiveRightClearance = 42
+        }
         dock.fit(
-            in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
+            in: CGRect(x: safe.minX + sidebarWidth, y: dockTopY, width: max(0, safe.width - sidebarWidth), height: max(0, view.bounds.maxY - dockTopY - view.safeAreaInsets.bottom)),
             avoidTopLeft: topLeftReserve,
             avoidTopRight: topRightReserve,
             avoidBottomLeft: bottomLeftReserve + lift,
             avoidBottomRight: bottomRightReserve,
             topOffset: topClearance,
-            rightClearance: quickWheel.isHidden ? 0 : 42,
+            rightClearance: effectiveRightClearance,
             rightPanelOpen: sidePanel.isShowing || (!quickWheel.isHidden && quickWheel.isExpanded)
         )
         if !perfHUD.isHidden {
-            let anchor = CGPoint(x: safe.minX + sidebarWidth + 12, y: topLeftPill.frame.maxY + 8)
-            perfHUD.position(from: anchor, within: safe, avoiding: dock.isHidden ? .null : dock.frame)
+            let anchor = CGPoint(x: view.bounds.minX + sidebarWidth + 10, y: topLeftPill.frame.maxY + 6)
+            perfHUD.position(from: anchor, within: view.bounds, avoiding: dock.isHidden ? .null : dock.frame)
         }
 
         floatingWindows.relayoutAll()
@@ -649,19 +694,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.splitCompare.applyBrush(b)
         }
         let handleOpenColorPicker: () -> Void = { [weak self] in
-            guard let self = self else { return }
-            let picker = UIColorPickerViewController()
-            picker.delegate = self
-            picker.supportsAlpha = false
-            let rgb = SFColorUtil.rgbaTuple(argb: self.brush.colorARGB)
-            picker.selectedColor = UIColor(red: CGFloat(rgb.0), green: CGFloat(rgb.1), blue: CGFloat(rgb.2), alpha: 1)
-            self.present(picker, animated: true)
+            self?.presentPaletteEditor(initialSlotIndex: nil)
+        }
+        let handleEditPaletteSlot: (Int?) -> Void = { [weak self] idx in
+            self?.presentPaletteEditor(initialSlotIndex: idx)
         }
 
         brushWheel.onBrushChanged = handleBrushUpdate
         brushWheel.onExpansionChanged = { [weak self] _ in self?.view.setNeedsLayout() }
         brushWheel.onQuickAction = { [weak self] action in self?.handleBrushQuickAction(action) }
         brushWheel.onOpenColorPicker = handleOpenColorPicker
+        brushWheel.onEditPaletteSlot = handleEditPaletteSlot
         brushWheel.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         brushWheel.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         view.addSubview(brushWheel)
@@ -670,6 +713,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         brushBar.onExpansionChanged = { [weak self] _ in self?.view.setNeedsLayout() }
         brushBar.onQuickAction = { [weak self] action in self?.handleBrushQuickAction(action) }
         brushBar.onOpenColorPicker = handleOpenColorPicker
+        brushBar.onEditPaletteSlot = handleEditPaletteSlot
         brushBar.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         brushBar.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         brushBar.onRequestLayout = { [weak self] in self?.view.setNeedsLayout() }
@@ -686,13 +730,107 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.syncBrushControls()
             self.view.setNeedsLayout()
         }
+        inkPaletteObserver = NotificationCenter.default.addObserver(
+            forName: .sfInkPaletteDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self else { return }
+            self.brushWheel.reloadPalette()
+            self.brushBar.reloadPalette()
+            if let commit = note.object as? SFInkPaletteCommitResult {
+                let resolved = SFInkPaletteStore.resolveActiveColorAfterCommit(
+                    previousColor: self.brush.colorARGB,
+                    previousSlotID: self.activeBrushSlotID,
+                    oldSlots: commit.oldSlots,
+                    newSlots: commit.newSlots,
+                    didResetDefaults: commit.didResetDefaults
+                )
+                self.activeBrushSlotID = resolved.slotID
+                if self.brush.colorARGB != resolved.color {
+                    self.brush.colorARGB = resolved.color
+                    self.dock.syncBrush(self.brush)
+                    self.canvasView?.applyBrush(self.brush)
+                    self.splitCompare.applyBrush(self.brush)
+                }
+            }
+            self.syncBrushControls()
+        }
+        quickToolsObserver = NotificationCenter.default.addObserver(
+            forName: .sfQuickToolsConfigDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.quickWheel.reloadPreferences()
+            self.quickBar.reloadPreferences()
+            self.quickToolsManuallyCollapsed = !SFQuickToolsPreferences.isPinned() && SFQuickToolsPreferences.layout() == .wheel ? self.quickToolsManuallyCollapsed : false
+            self.updateRightQuickTools()
+            self.view.setNeedsLayout()
+        }
+        statusBarObserver = NotificationCenter.default.addObserver(
+            forName: .sfStatusBarPreferenceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.applyStatusBarPreference()
+        }
+        bgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.quickWheel.cancelMidRingSlide()
+        }
         syncBrushControls()
 
-        // Right-edge quick action wheel (9 Android shortcuts + pin toggle)
-        quickWheel.onAction = { [weak self] action in
-            self?.handleQuickWheelAction(action)
+        // Right-edge quick tools (wheel, 2-column bar, shared collapsed tab)
+        quickWheel.onToolAction = { [weak self] tool in
+            self?.handleQuickToolAction(tool)
+        }
+        quickWheel.onBrushIntent = { [weak self] intent in
+            self?.handleQuickWheelBrushIntent(intent)
+        }
+        quickWheel.onOpenSettings = { [weak self] in
+            self?.presentQuickToolsSettings()
+        }
+        quickWheel.onOpenPalette = { [weak self] in
+            self?.presentPaletteEditor(initialSlotIndex: nil)
+        }
+        quickWheel.onCollapseRequested = { [weak self] in
+            self?.quickToolsManuallyCollapsed = true
+            self?.updateRightQuickTools()
+            self?.view.setNeedsLayout()
         }
         view.addSubview(quickWheel)
+
+        quickBar.onAction = { [weak self] tool in
+            self?.handleQuickToolAction(tool)
+        }
+        quickBar.onCollapseRequested = { [weak self] in
+            self?.quickToolsManuallyCollapsed = true
+            self?.updateRightQuickTools()
+            self?.view.setNeedsLayout()
+        }
+        quickBar.onOpenSettings = { [weak self] in
+            self?.presentQuickToolsSettings()
+        }
+        quickBar.onOpenPalette = { [weak self] in
+            self?.presentPaletteEditor(initialSlotIndex: nil)
+        }
+        quickBar.onRequestLayout = { [weak self] in
+            self?.view.setNeedsLayout()
+        }
+        view.addSubview(quickBar)
+
+        quickCollapsedTab.onExpand = { [weak self] in
+            guard let self else { return }
+            self.quickToolsManuallyCollapsed = false
+            self.quickWheel.setExpanded(true)
+            self.updateRightQuickTools()
+            self.view.setNeedsLayout()
+        }
+        view.addSubview(quickCollapsedTab)
 
         // Wide-screen non-modal right-edge side panel (Insert / More hubs)
         sidePanel.onVisibilityChanged = { [weak self] showing in
@@ -816,15 +954,28 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.sidebarWidth = width
             self.canvasLeadingConstraint?.constant = width
             self.overlayLeadingConstraint?.constant = width
-            self.chromeLeadingConstraint?.constant = width + 12
-            self.hudLeadingConstraint?.constant = width + 12
+            self.chromeLeadingConstraint?.constant = width + 10
+            self.hudLeadingConstraint?.constant = width + 10
             self.brushLeadingConstraint?.constant = width
             self.view.setNeedsLayout()
         }
         view.addSubview(bookshelfDrawer)
 
-        let chromeLeading = topLeftPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)
-        let hudLeading = perfHUD.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let chromeLeading = topLeftPill.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10)
+        let hudLeading = perfHUD.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10)
+        let topLeftHidden = topLeftPill.topAnchor.constraint(equalTo: view.topAnchor, constant: 10)
+        let topLeftShown = topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4)
+        let topRightHidden = topRightPill.topAnchor.constraint(equalTo: view.topAnchor, constant: 10)
+        let topRightShown = topRightPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4)
+        let focusHidden = focusExitPill.topAnchor.constraint(equalTo: view.topAnchor, constant: 10)
+        let focusShown = focusExitPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4)
+        topLeftTopHiddenConstraint = topLeftHidden
+        topLeftTopShownConstraint = topLeftShown
+        topRightTopHiddenConstraint = topRightHidden
+        topRightTopShownConstraint = topRightShown
+        focusExitTopHiddenConstraint = focusHidden
+        focusExitTopShownConstraint = focusShown
+
         let brushBottom = brushWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         brushBottomConstraint = brushBottom
         let brushLeading = brushWheel.leadingAnchor.constraint(equalTo: view.leadingAnchor)
@@ -841,28 +992,28 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         timerTrailingFreeConstraint = timerFree
         timerTrailingBesidePanelConstraint = timerBeside
         NSLayoutConstraint.activate([
-            topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             chromeLeading,
 
-            perfHUD.topAnchor.constraint(equalTo: topLeftPill.bottomAnchor, constant: 8),
+            perfHUD.topAnchor.constraint(equalTo: topLeftPill.bottomAnchor, constant: 6),
             hudLeading,
-            perfHUD.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24),
+            perfHUD.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -20),
 
-            topRightPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            topRightPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            topRightPill.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
             topRightPill.leadingAnchor.constraint(greaterThanOrEqualTo: topLeftPill.trailingAnchor, constant: 10),
 
-            focusExitPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            focusExitPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            focusExitPill.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
 
-            pagePill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            pagePill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            pagePill.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            pagePill.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
 
             brushLeading,
             brushBottom,
 
             quickWheel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             quickWheel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+
+            quickCollapsedTab.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            quickCollapsedTab.centerYAnchor.constraint(equalTo: view.centerYAnchor),
 
             sidePanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             sidePanel.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
@@ -885,6 +1036,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             bookshelfDrawer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bookshelfDrawer.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
+        applyStatusBarPreference()
         syncTopChrome()
     }
 
@@ -899,7 +1051,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let geoVisible = geoExpanded
         topRightPill.updateGeoGebraActive(geoVisible)
         topRightPill.updateCompareActive(splitCompare.isOpen)
-        quickWheel.isHidden = focusMode || geoVisible || sidePanel.isShowing
+        updateRightQuickTools()
         topRightPill.updateClassroomStates(
             timerVisible: !timerPill.isHidden,
             spotlightVisible: !spotlight.isHidden,
@@ -1050,7 +1202,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func handleQuickWheelAction(_ action: QuickActionWheelView.Action) {
-        switch action {
+        handleQuickToolAction(action.toolID)
+    }
+
+    private func handleQuickToolAction(_ tool: SFQuickToolID) {
+        switch tool {
         case .image:
             picking = .image
             openFilePicker(types: [.image])
@@ -1070,7 +1226,170 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             presentOCR(mode: .text)
         case .ai:
             presentAITutor(attachCanvas: true)
+        case .scratchpad:
+            openHandwritingScratchpad()
         }
+    }
+
+    private func applyStatusBarPreference() {
+        let hide = AppSettingsViewController.isStatusBarHiddenPreferred()
+        topLeftTopHiddenConstraint?.isActive = hide
+        topLeftTopShownConstraint?.isActive = !hide
+        topRightTopHiddenConstraint?.isActive = hide
+        topRightTopShownConstraint?.isActive = !hide
+        focusExitTopHiddenConstraint?.isActive = hide
+        focusExitTopShownConstraint?.isActive = !hide
+        setNeedsStatusBarAppearanceUpdate()
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        view.setNeedsLayout()
+    }
+
+    private func updateRightQuickTools() {
+        let layout = SFQuickToolsPreferences.layout()
+        let temporarilySuppressed = focusMode || geoExpanded || sidePanel.isShowing
+        let expandedKinds = floatingWindows.expandedKinds()
+        let collapsedKinds = floatingWindows.collapsedKinds()
+        let ocrMode = floatingWindows.activeOCRMode()
+        quickWheel.updateWindowStates(expanded: expandedKinds, collapsed: collapsedKinds, activeOCRMode: ocrMode)
+        quickBar.updateWindowStates(expanded: expandedKinds, collapsed: collapsedKinds, activeOCRMode: ocrMode)
+
+        if layout == .hidden || temporarilySuppressed {
+            quickWheel.cancelMidRingSlide()
+            quickWheel.isHidden = true
+            quickBar.isHidden = true
+            quickCollapsedTab.isHidden = true
+            quickWheel.accessibilityElementsHidden = true
+            quickBar.accessibilityElementsHidden = true
+            quickCollapsedTab.accessibilityElementsHidden = true
+            return
+        }
+
+        switch layout {
+        case .wheel:
+            quickBar.isHidden = true
+            quickBar.accessibilityElementsHidden = true
+            let expanded = !quickToolsManuallyCollapsed && quickWheel.isExpanded
+            quickWheel.isHidden = !expanded
+            quickWheel.accessibilityElementsHidden = !expanded
+            quickCollapsedTab.isHidden = expanded
+            quickCollapsedTab.accessibilityElementsHidden = expanded
+        case .bar:
+            quickWheel.cancelMidRingSlide()
+            quickWheel.isHidden = true
+            quickWheel.accessibilityElementsHidden = true
+            let collapsed = quickToolsManuallyCollapsed
+            quickBar.isHidden = collapsed
+            quickBar.accessibilityElementsHidden = collapsed
+            quickCollapsedTab.isHidden = !collapsed
+            quickCollapsedTab.accessibilityElementsHidden = !collapsed
+        case .hidden:
+            break
+        }
+    }
+
+    private func presentQuickToolsSettings() {
+        let vc = QuickToolsSettingsViewController(workspaceId: floatingWindows.workspaceId)
+        vc.onChanged = { [weak self] in
+            self?.quickWheel.reloadPreferences()
+            self?.quickBar.reloadPreferences()
+            self?.updateRightQuickTools()
+            self?.view.setNeedsLayout()
+        }
+        present(vc, animated: true)
+    }
+
+    private func presentPaletteEditor(initialSlotIndex: Int?) {
+        let editor = InkPaletteEditorViewController(
+            initialSlotIndex: initialSlotIndex,
+            currentBrushColorARGB: brush.colorARGB,
+            activeSlotID: activeBrushSlotID,
+            isErasing: brush.tool == .eraser
+        )
+        editor.onSaved = { [weak self] _, resolvedColor, resolvedSlotID in
+            guard let self else { return }
+            self.activeBrushSlotID = resolvedSlotID
+            if self.brush.tool != .eraser {
+                self.brush.colorARGB = resolvedColor
+                self.dock.syncBrush(self.brush)
+                self.canvasView?.applyBrush(self.brush)
+                self.splitCompare.applyBrush(self.brush)
+            }
+            self.brushWheel.reloadPalette()
+            self.brushBar.reloadPalette()
+            self.syncBrushControls()
+        }
+        present(editor, animated: true)
+    }
+
+    private func handleQuickWheelBrushIntent(_ intent: QuickActionWheelView.BrushIntent) {
+        if [.pen, .pencil, .highlighter].contains(brush.tool) {
+            lastWritingBrushTool = brush.tool
+            if brush.tool == .pen { lastWritingBrushNib = brush.nibStyle }
+        }
+        var next = brush
+        switch intent {
+        case .toggleWritingAndEraser:
+            if next.tool == .eraser {
+                next.tool = lastWritingBrushTool
+                if next.tool == .pen { next.nibStyle = lastWritingBrushNib }
+            } else {
+                next.tool = .eraser
+            }
+        case .selectTool(let tool, let nib):
+            next.tool = tool
+            if let nib { next.nibStyle = nib }
+            if [.pen, .pencil, .highlighter].contains(tool) {
+                lastWritingBrushTool = tool
+                if let nib { lastWritingBrushNib = nib }
+            }
+        case .cycleColor:
+            guard [.pen, .pencil, .highlighter].contains(next.tool) else { return }
+            let slots = SFInkPaletteStore.loadSlots()
+            guard !slots.isEmpty else { return }
+            if let idx = slots.firstIndex(where: { $0.colorARGB == (0xFF000000 | (next.colorARGB & 0x00FFFFFF)) }) {
+                let target = slots[(idx + 1) % slots.count]
+                next.colorARGB = target.colorARGB
+                activeBrushSlotID = target.id
+            } else {
+                next.colorARGB = slots[0].colorARGB
+                activeBrushSlotID = slots[0].id
+            }
+        case .selectColor(let argb):
+            guard [.pen, .pencil, .highlighter].contains(next.tool) else { return }
+            next.colorARGB = argb
+            activeBrushSlotID = SFInkPaletteStore.loadSlots().first(where: { $0.colorARGB == (0xFF000000 | (argb & 0x00FFFFFF)) })?.id
+        case .toggleEraserMode:
+            guard next.tool == .eraser else { return }
+            next.eraserMode = next.eraserMode == SFEraserMode.stroke.rawValue
+                ? SFEraserMode.precision.rawValue
+                : SFEraserMode.stroke.rawValue
+        case .selectEraserMode(let mode):
+            guard next.tool == .eraser else { return }
+            next.eraserMode = mode
+        case .cycleWidthStep:
+            let isStrokeEraser = next.tool == .eraser && next.eraserMode == SFEraserMode.stroke.rawValue
+            guard !isStrokeEraser, [.pen, .pencil, .highlighter, .eraser].contains(next.tool) else { return }
+            let steps = SFBrushWidthScale.steps(for: next.tool)
+            if let strictlyGreater = steps.first(where: { $0 > next.width + 0.01 }) {
+                next.width = strictlyGreater
+            } else if let first = steps.first {
+                next.width = first
+            }
+        case .selectWidth(let width):
+            let isStrokeEraser = next.tool == .eraser && next.eraserMode == SFEraserMode.stroke.rawValue
+            guard !isStrokeEraser else { return }
+            next.width = width
+        case .openPaletteEditor:
+            guard [.pen, .pencil, .highlighter].contains(next.tool) else { return }
+            presentPaletteEditor(initialSlotIndex: nil)
+            return
+        }
+        guard next != brush else { return }
+        brush = next
+        dock.syncBrush(next)
+        syncBrushControls()
+        canvasView?.applyBrush(next)
+        splitCompare.applyBrush(next)
     }
 
     private func presentInsertHub() {
@@ -1265,22 +1584,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self?.openOCRWindow(sourceImage: img, mode: .formula, sourceLabel: "随堂草稿纸")
             }
             vc.onSendImageToAI = { [weak self] img in
-                guard let self else { return }
-                self.floatingWindows.openOrRecall(kind: .aiTutor, title: "AI 数学助教") {
-                    let ai = AITutorViewController()
-                    ai.isEmbedded = true
-                    ai.attachedSnapshot = img
-                    ai.onInsertAnswerCard = { [weak self] card in
-                        self?.insert(.text(card))
-                        self?.showToast("已插入解答卡片")
-                    }
-                    ai.onInsertFormula = { [weak self] latex in
-                        let cleaned = SFLatexSanitizer.sanitize(latex)
-                        self?.insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 84), latex: cleaned)))
-                        self?.showToast("已插入 AI 公式")
-                    }
-                    return ai
-                }
+                self?.presentAITutor(attachCanvas: true, explicitSource: img, explicitLabel: "随堂草稿纸")
             }
             return vc
         }
@@ -1422,12 +1726,41 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func presentAITutor(attachCanvas: Bool, preferSelection: Bool = false) {
-        let snapshot = attachCanvas ? captureSelectionOrCanvas(preferSelection: preferSelection) : nil
-        let id = floatingWindows.openOrRecall(kind: .aiTutor, title: "AI 数学助教") { [weak self] in
+    private func presentAITutor(
+        attachCanvas: Bool,
+        preferSelection: Bool = false,
+        explicitSource: UIImage? = nil,
+        explicitLabel: String? = nil
+    ) {
+        let snapshot: UIImage?
+        let sourceLabel: String?
+        if let explicitSource {
+            snapshot = explicitSource
+            sourceLabel = explicitLabel ?? "随堂草稿纸"
+        } else if attachCanvas {
+            snapshot = captureSelectionOrCanvas(preferSelection: preferSelection)
+            sourceLabel = (preferSelection && overlayView.lassoScreenRect != nil) ? "选区" : "画布"
+        } else {
+            snapshot = nil
+            sourceLabel = nil
+        }
+
+        let id = floatingWindows.openOrRecall(
+            kind: .aiTutor,
+            title: "AI 数学助教",
+            minSize: CGSize(width: 280, height: 220),
+            onCloseCleanup: { [weak self] in
+                guard let self else { return }
+                let wid = SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .aiTutor)
+                (self.floatingWindows.entries[wid]?.controller as? AITutorViewController)?.cancelPendingRequest()
+            },
+            onShellCreated: { shell, vc in
+                (vc as? AITutorViewController)?.attachHeader(to: shell)
+            }
+        ) { [weak self] in
             let vc = AITutorViewController()
             vc.isEmbedded = true
-            vc.attachedSnapshot = snapshot
+            vc.workspaceID = self?.floatingWindows.workspaceId ?? "default"
             vc.onInsertAnswerCard = { [weak self] card in
                 self?.insert(.text(card))
                 self?.showToast("已插入解答卡片")
@@ -1440,9 +1773,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             return vc
         }
-        if let snapshot,
-           let vc = floatingWindows.entries[id]?.controller as? AITutorViewController {
-            vc.attachedSnapshot = snapshot
+        // Always update the attachment source on the actual controller (handles open AND recall!).
+        if let vc = floatingWindows.entries[id]?.controller as? AITutorViewController {
+            vc.updateAttachmentSource(image: snapshot, label: sourceLabel)
         }
     }
 
@@ -1565,8 +1898,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topRightPill.isHidden = focusMode
         pagePill.isHidden = focusMode
         dock.isHidden = focusMode
-        let geoVisible = geoExpanded
-        quickWheel.isHidden = focusMode || geoVisible || sidePanel.isShowing
+        updateRightQuickTools()
         focusExitPill.isHidden = !focusMode
         if focusMode {
             brushWheel.isHidden = true
@@ -1606,8 +1938,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-        brushWheel.addCustomColor(viewController.selectedColor)
-        brushBar.addCustomColor(viewController.selectedColor)
+        _ = viewController
+        presentPaletteEditor(initialSlotIndex: nil)
     }
 
     private func toggleCurrentPageBookmark() {
@@ -1733,6 +2065,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.bringSubviewToFront(brushWheel)
         view.bringSubviewToFront(brushBar)
         view.bringSubviewToFront(quickWheel)
+        view.bringSubviewToFront(quickBar)
+        view.bringSubviewToFront(quickCollapsedTab)
         view.bringSubviewToFront(sidePanel)
         view.bringSubviewToFront(timerPill)
         view.bringSubviewToFront(spotlight)
@@ -2021,23 +2355,27 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         floatingWindows.openOrRecall(
             kind: .geogebra, title: "GeoGebra", defaultFrame: frame,
             minSize: CGSize(width: 352, height: 360),
-            onCloseCleanup: { [weak self] in self?.geoWindowView = nil }
+            onCloseCleanup: { [weak self] in self?.geoWindowView = nil },
+            onShellCreated: { shell, vc in
+                (vc.view as? GeoGebraWindowView)?.attachHeader(to: shell)
+            }
         ) {
             let controller = UIViewController()
             let gv = GeoGebraWindowView(frame: .zero)
             controller.view = gv
             self.geoWindowView = gv
             gv.onRequestPresenter = { [weak self] in self }
-            gv.onSnapshotExported = { [weak self] img in
-                let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot.png", caption: "GeoGebra")
+            gv.onRequestImportGgb = { [weak self] in
+                self?.picking = .ggb
+                self?.openFilePicker(types: [UTType(filenameExtension: "ggb") ?? .data, .data])
+            }
+            gv.onSnapshotExported = { [weak self] _, pngData in
+                let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot-\(UUID().uuidString.prefix(6)).png", caption: "GeoGebra")
                 guard let self else { return }
                 let revision = self.overlayRevision
-                DispatchQueue.global(qos: .userInitiated).async {
-                    guard let data = img.jpegData(compressionQuality: 0.8) else { return }
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.overlayRevision == revision else { return }
-                        self.insert(.image(card, data))
-                    }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.overlayRevision == revision else { return }
+                    self.insert(.image(card, pngData))
                 }
             }
             return controller
@@ -2053,6 +2391,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let allowBar = !focusMode && layout == .floatingBar
         brushWheel.syncBrush(brush, allowedByLayout: allowWheel)
         brushBar.syncBrush(brush, allowedByLayout: allowBar)
+        quickWheel.syncBrush(brush)
         syncBrushQuickActionHighlights()
     }
 
@@ -2085,10 +2424,25 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 barShowPinAndSettings: SFBrushControlPreferences.barShowsPinAndSettings(),
                 quickWheelPinned: quickWheel.isPinned,
                 quickWheelLabels: quickWheel.showLabels,
+                quickToolsLayout: SFQuickToolsPreferences.layout(),
+                hideStatusBar: AppSettingsViewController.isStatusBarHiddenPreferred(),
                 pencilOnlyMode: canvasView?.pencilOnlyMode ?? UserDefaults.standard.bool(forKey: "sf.input.pencilOnly"),
                 showPerfHUD: showPerfHUD
             )
         )
+        vc.workspaceId = floatingWindows.workspaceId
+        vc.onQuickToolsChanged = { [weak self] in
+            self?.quickWheel.reloadPreferences()
+            self?.quickBar.reloadPreferences()
+            self?.updateRightQuickTools()
+            self?.view.setNeedsLayout()
+        }
+        vc.onOpenPaletteEditor = { [weak self] in
+            self?.presentPaletteEditor(initialSlotIndex: nil)
+        }
+        vc.onHideStatusBarChanged = { [weak self] _ in
+            self?.applyStatusBarPreference()
+        }
         vc.onBrushWheelPinnedChanged = { [weak self] pinned in
             guard let self = self else { return }
             self.brushWheel.setPinned(pinned)

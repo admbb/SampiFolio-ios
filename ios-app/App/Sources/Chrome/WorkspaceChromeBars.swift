@@ -4,7 +4,8 @@ import SFUIKitDesign
 
 /// A true circle centered on the canvas edge. Only the visible arc receives touches.
 @MainActor
-private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool, quarterHeight: CGFloat = 200) {
+@discardableResult
+private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool, quarterHeight: CGFloat = 200) -> UIVisualEffectView {
     host.clipsToBounds = true
     let glass = SFDesignTokens.addGlass(to: host, shape: .rounded(radius))
     glass.autoresizingMask = []
@@ -12,6 +13,7 @@ private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool, 
                          width: radius * 2, height: radius * 2)
     SFDesignTokens.configureGlassShape(glass, shape: .rounded(radius))
     glass.accessibilityIdentifier = quarter ? "brush.material" : "quick.material"
+    return glass
 }
 
 /// Top-left floating pill matching Android `GeminiTopBar` left cluster:
@@ -348,26 +350,25 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private(set) var isExpanded = false
     private(set) var isPinned = false
     private var brush = SFBrushState()
-    private var palette: [UInt32] = SFDesignTokens.inkPalette
+    private var paletteSlots: [SFInkPaletteSlot] = SFInkPaletteStore.loadSlots()
     private var draggingArc = false
     private var activeDragStep: Int?
     private let haptic = UISelectionFeedbackGenerator()
     private var longPressActionIndex: Int?
+    private var colorLongPressTriggered = false
 
     var onBrushChanged: ((SFBrushState) -> Void)?
     var onExpansionChanged: ((Bool) -> Void)?
     var onQuickAction: ((SFBrushQuickAction) -> Void)?
     var onOpenColorPicker: (() -> Void)?
+    var onEditPaletteSlot: ((Int?) -> Void)?
     var onOpenPaperSettings: (() -> Void)?
     var onOpenAppSettings: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        if let savedColors = UserDefaults.standard.array(forKey: SFBrushControlPreferences.customPaletteKey) as? [NSNumber],
-           !savedColors.isEmpty {
-            palette = savedColors.map { $0.uint32Value }
-        }
+        paletteSlots = SFInkPaletteStore.loadSlots()
         if UserDefaults.standard.object(forKey: SFBrushControlPreferences.pinnedKey) == nil {
             isPinned = true
         } else {
@@ -599,30 +600,22 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         refreshQuickActionHighlights()
     }
 
-    func addCustomColor(_ color: UIColor) {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
-        let argb: UInt32 = 0xFF000000
-            | (UInt32((r * 255).rounded()) << 16)
-            | (UInt32((g * 255).rounded()) << 8)
-            | UInt32((b * 255).rounded())
-        if let idx = palette.firstIndex(of: argb) {
-            palette.remove(at: idx)
-        }
-        palette.insert(argb, at: 0)
-        if palette.count > 6 { palette = Array(palette.prefix(6)) }
-        UserDefaults.standard.set(palette.map { NSNumber(value: $0) }, forKey: SFBrushControlPreferences.customPaletteKey)
-        brush.colorARGB = argb
+    func reloadPalette() {
+        paletteSlots = SFInkPaletteStore.loadSlots()
         rebuildColorAndEraserSlots()
         refreshVisuals()
-        onBrushChanged?(brush)
+    }
+
+    func addCustomColor(_ color: UIColor) {
+        // Legacy entry redirected to palette reload without shifting/truncating slots (V9 §13.3).
+        _ = color
+        reloadPalette()
+        onEditPaletteSlot?(nil)
     }
 
     func resetPalette() {
-        palette = Array(SFDesignTokens.inkPalette.prefix(6))
-        UserDefaults.standard.removeObject(forKey: SFBrushControlPreferences.customPaletteKey)
-        rebuildColorAndEraserSlots()
-        refreshVisuals()
+        try? SFInkPaletteStore.commit(slots: SFInkPaletteStore.defaultSlots(), didResetDefaults: true)
+        reloadPalette()
     }
 
     /// Updates UI to reflect `newBrush` WITHOUT quantizing continuous `brush.width`.
@@ -673,11 +666,9 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
     private func makeSettingsMenu() -> UIMenu {
         UIMenu(title: "画笔与色板", children: [
-            UIAction(title: "自定义画笔颜色…", image: UIImage(systemName: "eyedropper")) { [weak self] _ in
-                self?.onOpenColorPicker?()
-            },
-            UIAction(title: "重置默认 6 色", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in
-                self?.resetPalette()
+            UIAction(title: "编辑六色", image: UIImage(systemName: "eyedropper")) { [weak self] _ in
+                if let cb = self?.onEditPaletteSlot { cb(nil) }
+                else { self?.onOpenColorPicker?() }
             },
             UIAction(title: "纸张与底纸设置", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in
                 self?.onOpenPaperSettings?()
@@ -691,6 +682,18 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         ])
     }
 
+    @objc private func handleColorDotLongPress(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began, let btn = gr.view as? UIButton else { return }
+        let idx = btn.accessibilityIdentifier.flatMap { Int($0.replacingOccurrences(of: "brush.color.", with: "")) }
+        colorLongPressTriggered = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let cb = onEditPaletteSlot {
+            cb(idx)
+        } else {
+            onOpenColorPicker?()
+        }
+    }
+
     private func rebuildColorAndEraserSlots() {
         colorButtons.forEach { $0.removeFromSuperview() }
         colorButtons.removeAll()
@@ -699,7 +702,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
         let h = bounds.height > 0 ? bounds.height : Self.wheelSize
         let isEraser = (brush.tool == .eraser)
-        let activeColors = Array(palette.prefix(6))
+        let activeSlots = Array(paletteSlots.prefix(6))
         let names = ["墨黑", "蓝色", "红色", "绿色", "紫色", "橙色"]
 
         if isEraser {
@@ -727,11 +730,12 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                 eraserModeButtons.append(b)
             }
         } else {
-            for i in 0..<activeColors.count {
-                let argb = activeColors[i]
+            for i in 0..<activeSlots.count {
+                let argb = activeSlots[i].colorARGB
                 let b = UIButton(type: .system)
                 configureOuterRingButton(b)
                 b.center = SFBrushWheelGeometry.polarPoint(radius: SFBrushWheelGeometry.outerRadius, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[i + 1], height: h)
+                b.accessibilityIdentifier = "brush.color.\(i)"
                 let core = UIView()
                 core.isUserInteractionEnabled = false
                 core.backgroundColor = Self.color(argb: argb)
@@ -748,14 +752,33 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
 
                 let name = SFDesignTokens.inkPalette.firstIndex(of: argb).map { names[$0] }
                 b.accessibilityLabel = name ?? String(format: "自定义颜色 #%06X", argb & 0xFFFFFF)
+                b.accessibilityHint = "轻点选色，长按编辑此色位"
+                b.accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: "编辑此色") { [weak self] _ in
+                        self?.onEditPaletteSlot?(i)
+                        return true
+                    }
+                ]
                 b.tag = Int(bitPattern: UInt(argb))
                 b.addAction(UIAction { [weak self] _ in
                     guard let self else { return }
+                    if self.colorLongPressTriggered {
+                        self.colorLongPressTriggered = false
+                        return
+                    }
                     self.brush.colorARGB = argb
                     self.refreshVisuals()
                     self.onBrushChanged?(self.brush)
                     if !self.isPinned { self.setExpanded(false) }
                 }, for: .touchUpInside)
+                let editLP = UILongPressGestureRecognizer(target: self, action: #selector(handleColorDotLongPress(_:)))
+                editLP.minimumPressDuration = 0.4
+                editLP.cancelsTouchesInView = true
+                editLP.allowedTouchTypes = [
+                    NSNumber(value: UITouch.TouchType.direct.rawValue),
+                    NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+                ]
+                b.addGestureRecognizer(editLP)
                 discContainer.addSubview(b)
                 colorButtons.append(b)
             }
@@ -1096,67 +1119,165 @@ private final class SineStrokePreviewView: UIView {
     }
 }
 
-/// True right-edge half-disc dual-arc Quick Action Wheel matching Android `QuickActionWheel.kt` + `WheelLayout.quickPoint`:
-/// - Outer ring (0.78r): 图片 / 公式 / 绘图 / 几何 / 视频
-/// - Inner ring (0.43r): 转式 / 转字 / AI / 计算
-/// - Rim slots (±78°): 📌 固定 / ⚙ 显示或隐藏文字标签 + right-edge ear button
-final class QuickActionWheelView: UIView {
+/// True right-edge half-disc Quick Action Wheel supporting:
+/// - Dual-ring mode (196×392 pt): outer 5 + inner 4 configurable slots, Pin/Settings rim controls, optional single open separator arc.
+/// - Single-ring mode (128×256 pt): 1–6 configurable outer arc tools + fixed 3-button mid-ring brush controls
+///   with 0.25s hold-to-slide temporary outer arc override (V9 §4 & §12) + double-tap palette edit (V9 §13).
+@MainActor
+final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     enum Action {
-        case image, formula, graph, geogebra, video, ocrFormula, ocrText, ai, calculator
+        case image, formula, graph, geogebra, video, ocrFormula, ocrText, ai, calculator, scratchpad
+
+        var toolID: SFQuickToolID {
+            switch self {
+            case .image: return .image
+            case .formula: return .formula
+            case .graph: return .graph
+            case .geogebra: return .geogebra
+            case .video: return .video
+            case .ocrFormula: return .ocrFormula
+            case .ocrText: return .ocrText
+            case .ai: return .ai
+            case .calculator: return .calculator
+            case .scratchpad: return .scratchpad
+            }
+        }
+
+        static func from(_ id: SFQuickToolID) -> Action {
+            switch id {
+            case .image: return .image
+            case .formula: return .formula
+            case .graph: return .graph
+            case .geogebra: return .geogebra
+            case .video: return .video
+            case .ocrFormula: return .ocrFormula
+            case .ocrText: return .ocrText
+            case .ai: return .ai
+            case .calculator: return .calculator
+            case .scratchpad: return .scratchpad
+            }
+        }
     }
 
-    private static let wheelRadius: CGFloat = 196
-    var onAction: ((Action) -> Void)?
+    enum BrushIntent: Equatable {
+        case toggleWritingAndEraser
+        case selectTool(SFToolType, nibStyle: SFPenNibStyle?)
+        case cycleColor
+        case selectColor(UInt32)
+        case toggleEraserMode
+        case selectEraserMode(UInt8)
+        case cycleWidthStep
+        case selectWidth(Float)
+        case openPaletteEditor
+    }
 
-    private let earBtn = UIButton(type: .system)
+    private enum TempArcKind {
+        case tools
+        case colors
+        case eraserModes
+        case widths
+    }
+
+    private struct TempCandidate {
+        let center: CGPoint
+        let view: UIView
+        let intent: BrushIntent
+        let accessibilityLabel: String
+    }
+
+    var onAction: ((Action) -> Void)?
+    var onToolAction: ((SFQuickToolID) -> Void)?
+    var onBrushIntent: ((BrushIntent) -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onOpenPalette: (() -> Void)?
+    var onCollapseRequested: (() -> Void)?
+
+    private var widthConstraint: NSLayoutConstraint!
+    private var heightConstraint: NSLayoutConstraint!
+    private var wheelGlass: UIVisualEffectView!
     private let discContainer = UIView()
     private let discBg = QuickHalfDiscCanvasView()
     private let pinBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)
+    private let earBtn = UIButton(type: .system)
+    private let earCapsule = UIView()
+    private let earChevron = UIImageView()
+    private var earTrailingConstraint: NSLayoutConstraint!
+    private var earWidthConstraint: NSLayoutConstraint!
+    private var earHeightConstraint: NSLayoutConstraint!
+    private var earCenterYConstraint: NSLayoutConstraint!
+    private var earCapsuleTrailingConstraint: NSLayoutConstraint!
+
     private var slotButtons: [UIButton] = []
+    private var outerSlotCenters: [CGPoint] = []
+    private var outerSlotTools: [SFQuickToolID] = []
+
+    // Single-ring mid-ring 3 fixed brush buttons (V9 §12)
+    private var midButtons: [UIButton] = []
+    private var midCenters: [CGPoint] = []
+    private var tempOverlay = UIView()
+    private var tempCandidates: [TempCandidate] = []
+    private var activeTempSourceIndex: Int?
+    private var activeTempKind: TempArcKind?
+    private var hoveredTempIndex: Int?
+    private var lastHoverCenter: CGPoint?
+    private var pendingMidTapWork: DispatchWorkItem?
+    private var midTapWaitingDouble = false
+    private let selectionHaptic = UISelectionFeedbackGenerator()
+    private let impactHaptic = UIImpactFeedbackGenerator(style: .light)
 
     private(set) var isExpanded = false
-    private(set) var showLabels = true
-    private(set) var isPinned = false
+    private(set) var showLabels = SFQuickToolsPreferences.showLabels()
+    private(set) var isPinned = SFQuickToolsPreferences.isPinned()
+    private(set) var showOuterTools = SFQuickToolsPreferences.showOuterTools()
+    private(set) var showSeparatorArc = SFQuickToolsPreferences.showSeparatorArc()
+    private var currentBrush = SFBrushState()
+    private var lastWritingTool: SFToolType = .pen
+    private var lastWritingNib: SFPenNibStyle = .fountain
+    private var expandedKinds = Set<SFFloatingWindowKind>()
+    private var collapsedKinds = Set<SFFloatingWindowKind>()
+    private var activeOCRMode: String?
+
+    private var activeRadius: CGFloat {
+        showOuterTools ? SFQuickWheelGeometry.dualRadius : SFQuickWheelGeometry.singleRadius
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-
-        if UserDefaults.standard.object(forKey: "sf.quickWheel.pinned") == nil {
-            isPinned = false
-        } else {
-            isPinned = UserDefaults.standard.bool(forKey: "sf.quickWheel.pinned")
-        }
-        if UserDefaults.standard.object(forKey: "sf.quickWheel.labels") != nil {
-            showLabels = UserDefaults.standard.bool(forKey: "sf.quickWheel.labels")
-        }
         isExpanded = isPinned
 
         discContainer.translatesAutoresizingMaskIntoConstraints = false
         discContainer.backgroundColor = .clear
-        installWheelGlass(in: discContainer, radius: Self.wheelRadius, quarter: false)
+        wheelGlass = installWheelGlass(in: discContainer, radius: activeRadius, quarter: false)
 
         discBg.translatesAutoresizingMaskIntoConstraints = false
         discBg.isUserInteractionEnabled = false
         discContainer.addSubview(discBg)
 
-        // Pin & Settings rim controls (slots 9 and 10)
+        tempOverlay.translatesAutoresizingMaskIntoConstraints = false
+        tempOverlay.backgroundColor = .clear
+        tempOverlay.isHidden = true
+        tempOverlay.alpha = 0
+        discContainer.addSubview(tempOverlay)
+
+        // Pin & Settings rim controls (30pt subtle label 0.06 circles, no white sticker, no second glass)
         pinBtn.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
         pinBtn.layer.cornerRadius = 15
         pinBtn.accessibilityLabel = "固定快捷转盘"
         pinBtn.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
+            guard let self else { return }
             self.isPinned.toggle()
-            UserDefaults.standard.set(self.isPinned, forKey: "sf.quickWheel.pinned")
+            SFQuickToolsPreferences.setPinned(self.isPinned)
             self.refreshPin()
-            if !self.isPinned { self.setExpanded(false) }
+            if !self.isPinned && self.isExpanded {
+                self.setExpanded(false)
+            }
         }, for: .touchUpInside)
         discContainer.addSubview(pinBtn)
 
         settingsBtn.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
         settingsBtn.layer.cornerRadius = 15
-        settingsBtn.backgroundColor = UIColor.tertiarySystemBackground
         settingsBtn.setImage(UIImage(systemName: "gearshape.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)), for: .normal)
         settingsBtn.tintColor = .secondaryLabel
         settingsBtn.accessibilityLabel = "快捷转盘设置"
@@ -1164,33 +1285,66 @@ final class QuickActionWheelView: UIView {
         settingsBtn.menu = makeSettingsMenu()
         discContainer.addSubview(settingsBtn)
 
-        // Right-edge half-disc toggle ear with native glass
+        // Expanded earBtn: visual 20×40pt capsule, label 0.06, NO own glass (V9 §4)
         earBtn.translatesAutoresizingMaskIntoConstraints = false
         earBtn.backgroundColor = .clear
-        earBtn.tintColor = SFDesignTokens.accent
-        let earGlass = SFDesignTokens.addGlass(to: earBtn, shape: .rounded(24), interactive: true)
-        earGlass.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-        earBtn.layer.cornerRadius = 24
-        earBtn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-        earBtn.accessibilityLabel = "展开或收起快捷转盘"
+        earBtn.accessibilityLabel = "收起快捷转盘"
+        earCapsule.translatesAutoresizingMaskIntoConstraints = false
+        earCapsule.isUserInteractionEnabled = false
+        earCapsule.layer.cornerRadius = 10
+        earCapsule.layer.cornerCurve = .continuous
+        earChevron.translatesAutoresizingMaskIntoConstraints = false
+        earChevron.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        earChevron.tintColor = .secondaryLabel
+        earChevron.contentMode = .scaleAspectFit
+        earCapsule.addSubview(earChevron)
+        earBtn.addSubview(earCapsule)
         earBtn.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            if self.isExpanded {
-                self.isPinned = false
-                UserDefaults.standard.set(false, forKey: "sf.quickWheel.pinned")
-                self.refreshPin()
-                self.setExpanded(false)
-            } else {
-                self.setExpanded(true)
-            }
+            guard let self else { return }
+            // Manual collapse MUST NOT clear `isPinned` (V9 §1.3 & §4)!
+            self.cancelMidRingSlide()
+            self.setExpanded(false)
+            self.onCollapseRequested?()
         }, for: .touchUpInside)
+
+        // Build 3 fixed single-ring mid-ring brush buttons (hidden in dual mode)
+        for i in 0..<3 {
+            let b = UIButton(type: .system)
+            b.bounds = CGRect(x: 0, y: 0, width: SFQuickWheelGeometry.midRingDiameter, height: SFQuickWheelGeometry.midRingDiameter)
+            b.layer.cornerRadius = SFQuickWheelGeometry.midRingDiameter * 0.5
+            b.layer.borderWidth = 1.0
+            b.backgroundColor = .clear
+            b.tag = 900 + i
+            b.addAction(UIAction { [weak self] _ in
+                self?.handleMidButtonTap(index: i)
+            }, for: .touchUpInside)
+            discContainer.addSubview(b)
+            midButtons.append(b)
+        }
+
+        // Stable host long-press gesture for 0.25s hold-slide (finger only, cancels if >10pt moved early)
+        let midHold = UILongPressGestureRecognizer(target: self, action: #selector(handleMidRingLongPress(_:)))
+        midHold.minimumPressDuration = 0.25
+        midHold.allowableMovement = 10
+        midHold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        midHold.cancelsTouchesInView = true
+        midHold.delegate = self
+        discContainer.addGestureRecognizer(midHold)
 
         addSubview(discContainer)
         addSubview(earBtn)
 
+        widthConstraint = widthAnchor.constraint(equalToConstant: activeRadius)
+        heightConstraint = heightAnchor.constraint(equalToConstant: activeRadius * 2)
+        earTrailingConstraint = earBtn.trailingAnchor.constraint(equalTo: trailingAnchor)
+        earWidthConstraint = earBtn.widthAnchor.constraint(equalToConstant: 44)
+        earHeightConstraint = earBtn.heightAnchor.constraint(equalToConstant: 48)
+        earCenterYConstraint = earBtn.centerYAnchor.constraint(equalTo: centerYAnchor)
+        earCapsuleTrailingConstraint = earCapsule.trailingAnchor.constraint(equalTo: earBtn.trailingAnchor, constant: -4)
+
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: Self.wheelRadius),
-            heightAnchor.constraint(equalToConstant: Self.wheelRadius * 2),
+            widthConstraint,
+            heightConstraint,
 
             discContainer.topAnchor.constraint(equalTo: topAnchor),
             discContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -1202,157 +1356,754 @@ final class QuickActionWheelView: UIView {
             discBg.leadingAnchor.constraint(equalTo: discContainer.leadingAnchor),
             discBg.trailingAnchor.constraint(equalTo: discContainer.trailingAnchor),
 
-            earBtn.trailingAnchor.constraint(equalTo: trailingAnchor),
-            earBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            earBtn.widthAnchor.constraint(equalToConstant: 44),
-            earBtn.heightAnchor.constraint(equalToConstant: 56)
+            tempOverlay.topAnchor.constraint(equalTo: discContainer.topAnchor),
+            tempOverlay.bottomAnchor.constraint(equalTo: discContainer.bottomAnchor),
+            tempOverlay.leadingAnchor.constraint(equalTo: discContainer.leadingAnchor),
+            tempOverlay.trailingAnchor.constraint(equalTo: discContainer.trailingAnchor),
+
+            earTrailingConstraint,
+            earCenterYConstraint,
+            earWidthConstraint,
+            earHeightConstraint,
+
+            earCapsuleTrailingConstraint,
+            earCapsule.centerYAnchor.constraint(equalTo: earBtn.centerYAnchor),
+            earCapsule.widthAnchor.constraint(equalToConstant: 20),
+            earCapsule.heightAnchor.constraint(equalToConstant: 40),
+
+            earChevron.centerXAnchor.constraint(equalTo: earCapsule.centerXAnchor),
+            earChevron.centerYAnchor.constraint(equalTo: earCapsule.centerYAnchor)
         ])
 
+        refreshControlSurfaces()
         refreshPin()
         rebuildSlots()
+        updateBrushVisuals()
         setExpanded(isExpanded)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    // Pass empty transparent corners outside the half-disc straight to Metal canvas!
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = activeRadius
+        wheelGlass.frame = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
+        SFDesignTokens.configureGlassShape(wheelGlass, shape: .rounded(r))
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        refreshControlSurfaces()
+        refreshPin()
+        updateBrushVisuals()
+        discBg.setNeedsDisplay()
+    }
+
+    // Strict half-disc & deterministic hit-testing (V9 §4 & §12.1).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
         if !isExpanded {
-            let local = convert(point, to: earBtn)
-            return earBtn.bounds.contains(local) ? earBtn : nil
+            return nil // Collapsed state uses shared SFQuickToolsCollapsedTabView in workspace!
         }
-        let dist = hypot(bounds.width - point.x, point.y - bounds.midY)
-        guard dist <= Self.wheelRadius + 4 else { return nil }
-        // Expand small rim controls (`pinBtn`/`settingsBtn`) to 44pt touch target.
-        let targets = [pinBtn, settingsBtn]
-        func distance(_ button: UIButton) -> CGFloat {
-            hypot(point.x - button.center.x, point.y - button.center.y)
+        let r = activeRadius
+        guard SFQuickWheelGeometry.isInsideHalfDisc(point, radius: r) else { return nil }
+
+        if !showOuterTools {
+            let midEnabled = midButtonEnabledStates()
+            guard let target = SFQuickWheelGeometry.singleRingHitTarget(
+                at: point,
+                outerCenters: outerSlotCenters,
+                showingTempCandidates: activeTempKind != nil,
+                tempCenters: tempCandidates.map(\.center),
+                midEnabled: midEnabled
+            ) else {
+                return nil
+            }
+            switch target {
+            case .outerTool(let i):
+                return slotButtons.indices.contains(i) ? slotButtons[i] : nil
+            case .tempCandidate:
+                return discContainer
+            case .midBrush(let i):
+                return midButtons.indices.contains(i) ? midButtons[i] : nil
+            case .pin:
+                return pinBtn
+            case .ear:
+                return earBtn
+            case .settings:
+                return settingsBtn
+            }
         }
-        if let closest = targets.min(by: { distance($0) < distance($1) }), distance(closest) <= 22 {
-            return closest
+
+        // Dual-ring mode
+        let earLocal = convert(point, to: earBtn)
+        if earBtn.bounds.contains(earLocal) { return earBtn }
+        func dist(_ view: UIView) -> CGFloat { hypot(point.x - view.center.x, point.y - view.center.y) }
+        if let closestRim = [pinBtn, settingsBtn].min(by: { dist($0) < dist($1) }), dist(closestRim) <= 22 {
+            return closestRim
         }
         return super.hitTest(point, with: event)
     }
 
+    func reloadPreferences(animated: Bool = true) {
+        let prevOuter = showOuterTools
+        isPinned = SFQuickToolsPreferences.isPinned()
+        showLabels = SFQuickToolsPreferences.showLabels()
+        showOuterTools = SFQuickToolsPreferences.showOuterTools()
+        showSeparatorArc = SFQuickToolsPreferences.showSeparatorArc()
+        settingsBtn.menu = makeSettingsMenu()
+
+        if prevOuter != showOuterTools {
+            cancelMidRingSlide()
+            let nextR = activeRadius
+            let applyResize = {
+                self.widthConstraint.constant = nextR
+                self.heightConstraint.constant = nextR * 2
+                self.wheelGlass.frame = CGRect(x: 0, y: 0, width: nextR * 2, height: nextR * 2)
+                SFDesignTokens.configureGlassShape(self.wheelGlass, shape: .rounded(nextR))
+                self.superview?.layoutIfNeeded()
+                self.rebuildSlots()
+                self.updateBrushVisuals()
+            }
+            if animated && !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState], animations: applyResize)
+            } else {
+                applyResize()
+            }
+        } else {
+            rebuildSlots()
+            updateBrushVisuals()
+        }
+        refreshPin()
+        discBg.showsSeparatorArc = showOuterTools && showSeparatorArc
+        discBg.setNeedsDisplay()
+        superview?.setNeedsLayout()
+    }
+
     func setExpanded(_ expanded: Bool) {
+        if !expanded { cancelMidRingSlide() }
         isExpanded = expanded
         discContainer.isHidden = !expanded
+        earBtn.isHidden = !expanded
         earBtn.accessibilityLabel = expanded ? "收起快捷转盘" : "展开快捷转盘"
         superview?.setNeedsLayout()
-        earBtn.setImage(UIImage(systemName: expanded ? "chevron.right" : "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
     }
 
     func setPinned(_ pinned: Bool) {
         isPinned = pinned
-        UserDefaults.standard.set(pinned, forKey: "sf.quickWheel.pinned")
+        SFQuickToolsPreferences.setPinned(pinned)
         refreshPin()
         setExpanded(pinned)
     }
 
     func setShowLabels(_ show: Bool) {
         showLabels = show
-        UserDefaults.standard.set(show, forKey: "sf.quickWheel.labels")
+        SFQuickToolsPreferences.setShowLabels(show)
         settingsBtn.menu = makeSettingsMenu()
         rebuildSlots()
+    }
+
+    func updateWindowStates(expanded: Set<SFFloatingWindowKind>, collapsed: Set<SFFloatingWindowKind>, activeOCRMode: String?) {
+        self.expandedKinds = expanded
+        self.collapsedKinds = collapsed
+        self.activeOCRMode = activeOCRMode
+        refreshSlotHighlights()
+    }
+
+    /// Updates mid-ring appearance ONLY — never fires callbacks or commits brush changes (V9 §12.4).
+    func syncBrush(_ newBrush: SFBrushState) {
+        let prevTool = currentBrush.tool
+        currentBrush = newBrush
+        if [.pen, .pencil, .highlighter].contains(newBrush.tool) {
+            lastWritingTool = newBrush.tool
+            if newBrush.tool == .pen {
+                lastWritingNib = newBrush.nibStyle
+            }
+        }
+        if activeTempKind != nil && prevTool != newBrush.tool {
+            cancelMidRingSlide()
+        }
+        updateBrushVisuals()
+    }
+
+    func cancelMidRingSlide() {
+        pendingMidTapWork?.cancel()
+        pendingMidTapWork = nil
+        midTapWaitingDouble = false
+        guard activeTempKind != nil else { return }
+        activeTempKind = nil
+        activeTempSourceIndex = nil
+        hoveredTempIndex = nil
+        lastHoverCenter = nil
+        tempCandidates.removeAll()
+        tempOverlay.subviews.forEach { $0.removeFromSuperview() }
+
+        let restore = {
+            self.tempOverlay.alpha = 0
+            self.tempOverlay.isHidden = true
+            self.slotButtons.forEach {
+                $0.alpha = 1
+                $0.isUserInteractionEnabled = true
+                $0.accessibilityElementsHidden = false
+            }
+            self.pinBtn.isUserInteractionEnabled = true
+            self.earBtn.isUserInteractionEnabled = true
+            self.settingsBtn.isUserInteractionEnabled = true
+            self.updateBrushVisuals()
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            restore()
+        } else {
+            UIView.animate(withDuration: 0.12, delay: 0, options: [.beginFromCurrentState], animations: restore)
+        }
+    }
+
+    private func refreshControlSurfaces() {
+        let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+        earCapsule.backgroundColor = fill
+        earChevron.tintColor = .secondaryLabel
+        settingsBtn.backgroundColor = fill
+        settingsBtn.tintColor = .secondaryLabel
     }
 
     private func refreshPin() {
         pinBtn.setImage(UIImage(systemName: isPinned ? "pin.fill" : "pin", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
         pinBtn.accessibilityValue = isPinned ? "已固定" : "未固定"
-        pinBtn.backgroundColor = isPinned ? SFDesignTokens.accent.withAlphaComponent(0.18) : UIColor.tertiarySystemBackground
-        pinBtn.tintColor = isPinned ? SFDesignTokens.accent : .secondaryLabel
+        if isPinned {
+            pinBtn.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.14)
+            pinBtn.tintColor = SFDesignTokens.brandAccent
+        } else {
+            pinBtn.backgroundColor = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+            pinBtn.tintColor = .secondaryLabel
+        }
     }
 
     private func makeSettingsMenu() -> UIMenu {
         UIMenu(title: "快捷转盘", children: [
             UIAction(title: showLabels ? "隐藏文字标签" : "显示文字标签", image: UIImage(systemName: "tag")) { [weak self] _ in
-                guard let self = self else { return }
-                self.showLabels.toggle()
-                UserDefaults.standard.set(self.showLabels, forKey: "sf.quickWheel.labels")
-                self.settingsBtn.menu = self.makeSettingsMenu()
-                self.rebuildSlots()
+                guard let self else { return }
+                SFQuickToolsPreferences.setShowLabels(!self.showLabels)
+            },
+            UIAction(title: showOuterTools ? "切换为单圈模式" : "显示外圈工具", image: UIImage(systemName: "circle")) { [weak self] _ in
+                guard let self else { return }
+                SFQuickToolsPreferences.setShowOuterTools(!self.showOuterTools)
+            },
+            UIAction(title: "切换为双列条形", image: UIImage(systemName: "square.grid.2x2")) { _ in
+                SFQuickToolsPreferences.setLayout(.bar)
+            },
+            UIAction(title: "画笔色板…", image: UIImage(systemName: "eyedropper")) { [weak self] _ in
+                self?.onOpenPalette?()
+            },
+            UIAction(title: "快捷工具设置…", image: UIImage(systemName: "gearshape.fill")) { [weak self] _ in
+                self?.onOpenSettings?()
             }
         ])
-    }
-
-    private func quickPoint(index: Int, radius: CGFloat) -> CGPoint {
-        let degrees: CGFloat
-        let track: CGFloat
-        switch index {
-        case 0...4:
-            degrees = CGFloat((index - 2) * 27)
-            track = radius * 0.78
-        case 5...8:
-            degrees = CGFloat(index * 48 - 312)
-            track = radius * 0.425
-        case 9:
-            degrees = -78
-            track = radius * 0.82
-        default:
-            degrees = 78
-            track = radius * 0.82
-        }
-        let rad = degrees * .pi / 180.0
-        return CGPoint(x: radius - track * cos(rad), y: radius + track * sin(rad))
     }
 
     private func rebuildSlots() {
         slotButtons.forEach { $0.removeFromSuperview() }
         slotButtons.removeAll()
-        let r = Self.wheelRadius
+        outerSlotCenters.removeAll()
+        outerSlotTools.removeAll()
 
-        let items: [(String, String, UIColor, Action)] = [
-            // Outer arc (0..4)
-            ("photo", "图片", .label.withAlphaComponent(0.82), .image),
-            ("sum", "公式", .label.withAlphaComponent(0.82), .formula),
-            ("chart.xyaxis.line", "绘图", .label.withAlphaComponent(0.82), .graph),
-            ("point.3.connected.trianglepath.dotted", "几何", .label.withAlphaComponent(0.82), .geogebra),
-            ("play.circle", "视频", .label.withAlphaComponent(0.82), .video),
-            // Inner arc (5..8): subtle accent only on AI
-            ("function", "转式", .label.withAlphaComponent(0.82), .ocrFormula),
-            ("text.viewfinder", "转字", .label.withAlphaComponent(0.82), .ocrText),
-            ("sparkles", "AI", SFDesignTokens.accent, .ai),
-            ("plus.slash.minus", "计算", .label.withAlphaComponent(0.82), .calculator)
-        ]
+        let r = activeRadius
+        widthConstraint.constant = r
+        heightConstraint.constant = r * 2
+        discBg.showsSeparatorArc = showOuterTools && showSeparatorArc
+        discBg.setNeedsDisplay()
 
-        for (i, item) in items.enumerated() {
-            let (symbol, title, tint, action) = item
-            let b = UIButton(type: .system)
-            var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
-            if showLabels {
-                config.title = title
-                config.imagePlacement = .top
-                config.imagePadding = 4
-                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                    var out = incoming
-                    out.font = .systemFont(ofSize: 11, weight: .medium)
-                    return out
-                }
+        if showOuterTools {
+            earCapsuleTrailingConstraint.constant = -4
+            midButtons.forEach { $0.isHidden = true }
+            let slots = SFQuickToolsPreferences.dualSlots()
+            for (i, optTool) in slots.enumerated() {
+                guard let tool = optTool else { continue }
+                let pt = SFQuickWheelGeometry.dualPoint(index: i, radius: r)
+                let btn = makeToolButton(tool: tool, center: pt)
+                discContainer.addSubview(btn)
+                slotButtons.append(btn)
+                outerSlotCenters.append(pt)
+                outerSlotTools.append(tool)
             }
-            config.baseForegroundColor = tint
-            config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
-            b.configuration = config
-            b.accessibilityLabel = title
-            b.bounds = CGRect(x: 0, y: 0, width: 48, height: 48)
-            b.center = quickPoint(index: i, radius: r)
-            b.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
-                self.onAction?(action)
-                if !self.isPinned { self.setExpanded(false) }
-            }, for: .touchUpInside)
-            discContainer.addSubview(b)
-            slotButtons.append(b)
+            pinBtn.center = SFQuickWheelGeometry.dualPoint(index: 9, radius: r)
+            settingsBtn.center = SFQuickWheelGeometry.dualPoint(index: 10, radius: r)
+            earCenterYConstraint.constant = 0
+        } else {
+            earCapsuleTrailingConstraint.constant = -9
+            let activeTools = SFQuickToolsPreferences.singleSlots().compactMap { $0 }
+            let angles = SFQuickWheelGeometry.singleOuterAngles(count: activeTools.count)
+            for (i, tool) in activeTools.enumerated() {
+                let pt = SFQuickWheelGeometry.singlePoint(radius: r, track: SFQuickWheelGeometry.singleOuterTrack, angleDeg: angles[i])
+                let btn = makeToolButton(tool: tool, center: pt)
+                discContainer.addSubview(btn)
+                slotButtons.append(btn)
+                outerSlotCenters.append(pt)
+                outerSlotTools.append(tool)
+            }
+            pinBtn.center = CGPoint(x: SFQuickWheelGeometry.singleControlVisualCenterX, y: SFQuickWheelGeometry.singlePinCenterY)
+            settingsBtn.center = CGPoint(x: SFQuickWheelGeometry.singleControlVisualCenterX, y: SFQuickWheelGeometry.singleSettingsCenterY)
+            earCenterYConstraint.constant = 0
+
+            midCenters = SFQuickWheelGeometry.midRingAnglesDeg.map {
+                SFQuickWheelGeometry.singlePoint(radius: r, track: SFQuickWheelGeometry.midRingTrack, angleDeg: $0)
+            }
+            for (i, b) in midButtons.enumerated() {
+                b.isHidden = false
+                b.center = midCenters[i]
+            }
+        }
+        refreshSlotHighlights()
+    }
+
+    private func makeToolButton(tool: SFQuickToolID, center: CGPoint) -> UIButton {
+        let b = UIButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: tool.sfSymbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+        if showLabels {
+            config.title = tool.displayName
+            config.imagePlacement = .top
+            config.imagePadding = 4
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 11, weight: .medium)
+                return out
+            }
+        }
+        config.baseForegroundColor = tool.defaultTint
+        config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
+        b.configuration = config
+        b.accessibilityLabel = tool.displayName
+        b.bounds = CGRect(x: 0, y: 0, width: 48, height: 48)
+        b.center = center
+        b.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onToolAction?(tool)
+            self.onAction?(Action.from(tool))
+            if !self.isPinned {
+                self.setExpanded(false)
+                self.onCollapseRequested?()
+            }
+        }, for: .touchUpInside)
+        return b
+    }
+
+    private func refreshSlotHighlights() {
+        for (i, b) in slotButtons.enumerated() where outerSlotTools.indices.contains(i) {
+            let tool = outerSlotTools[i]
+            let isExpandedWin: Bool
+            let isCollapsedWin: Bool
+            if tool == .ocrFormula {
+                isExpandedWin = expandedKinds.contains(.ocrResult) && activeOCRMode == "formula"
+                isCollapsedWin = collapsedKinds.contains(.ocrResult) && activeOCRMode == "formula"
+            } else if tool == .ocrText {
+                isExpandedWin = expandedKinds.contains(.ocrResult) && activeOCRMode == "text"
+                isCollapsedWin = collapsedKinds.contains(.ocrResult) && activeOCRMode == "text"
+            } else if let kind = tool.windowKind {
+                isExpandedWin = expandedKinds.contains(kind)
+                isCollapsedWin = collapsedKinds.contains(kind)
+            } else {
+                isExpandedWin = false
+                isCollapsedWin = false
+            }
+            if var cfg = b.configuration {
+                cfg.baseForegroundColor = (isExpandedWin || isCollapsedWin) ? SFDesignTokens.brandAccent : tool.defaultTint
+                b.configuration = cfg
+            }
+            b.accessibilityValue = isExpandedWin ? "已展开" : (isCollapsedWin ? "已收起" : "未打开")
+        }
+    }
+
+    // MARK: - Mid-Ring 3 Fixed Brush Controls (V9 §12)
+
+    private func midButtonEnabledStates() -> [Bool] {
+        let isWriting = [.pen, .pencil, .highlighter].contains(currentBrush.tool)
+        let isEraser = currentBrush.tool == .eraser
+        let isPrecision = isEraser && currentBrush.eraserMode == SFEraserMode.precision.rawValue
+        let topEnabled = true
+        let midEnabled = isWriting || isEraser
+        let bottomEnabled = isWriting || isPrecision
+        return [topEnabled, midEnabled, bottomEnabled]
+    }
+
+    private func updateBrushVisuals() {
+        guard !showOuterTools, midButtons.count == 3 else { return }
+        let enabled = midButtonEnabledStates()
+        let isWriting = [.pen, .pencil, .highlighter].contains(currentBrush.tool)
+        let isEraser = currentBrush.tool == .eraser
+        let isStrokeEraser = isEraser && currentBrush.eraserMode == SFEraserMode.stroke.rawValue
+        let sepColor = UIColor.separator.resolvedColor(with: traitCollection)
+
+        // Button 0: Pen nib / eraser icon
+        let topBtn = midButtons[0]
+        topBtn.subviews.filter { $0.tag == 777 }.forEach { $0.removeFromSuperview() }
+        let topActive = activeTempSourceIndex == 0
+        topBtn.setImage(UIImage(systemName: symbolForCurrentTool(), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        topBtn.setTitle(nil, for: .normal)
+        topBtn.tintColor = (topActive || isEraser) ? SFDesignTokens.brandAccent : .label
+        topBtn.layer.borderColor = (topActive ? SFDesignTokens.brandAccent : sepColor).cgColor
+        topBtn.alpha = 1.0
+        topBtn.accessibilityLabel = "笔尖与橡皮"
+        topBtn.accessibilityValue = nameForCurrentTool()
+        topBtn.accessibilityCustomActions = [
+            ("钢笔", .pen, SFPenNibStyle.fountain),
+            ("圆珠笔", .pen, SFPenNibStyle.ballpoint),
+            ("平头书法", .pen, SFPenNibStyle.calligraphy),
+            ("铅笔", .pencil, nil),
+            ("荧光笔", .highlighter, nil),
+            ("橡皮", .eraser, nil)
+        ].map { item in
+            UIAccessibilityCustomAction(name: item.0) { [weak self] _ in
+                self?.onBrushIntent?(.selectTool(item.1, nibStyle: item.2))
+                return true
+            }
         }
 
-        pinBtn.center = quickPoint(index: 9, radius: r)
-        settingsBtn.center = quickPoint(index: 10, radius: r)
+        // Button 1: Color core (writing) OR 局部/整笔 (eraser)
+        let midBtn = midButtons[1]
+        midBtn.subviews.filter { $0.tag == 777 }.forEach { $0.removeFromSuperview() }
+        midBtn.setImage(nil, for: .normal)
+        midBtn.isEnabled = enabled[1]
+        midBtn.alpha = enabled[1] ? 1.0 : 0.28
+        if isEraser {
+            midBtn.setTitle(isStrokeEraser ? "整" : "局", for: .normal)
+            midBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+            midBtn.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
+            midBtn.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
+            midBtn.accessibilityLabel = "橡皮擦除方式"
+            midBtn.accessibilityValue = isStrokeEraser ? "整笔擦除" : "局部擦除"
+            midBtn.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "局部擦除") { [weak self] _ in
+                    self?.onBrushIntent?(.selectEraserMode(SFEraserMode.precision.rawValue))
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "整笔擦除") { [weak self] _ in
+                    self?.onBrushIntent?(.selectEraserMode(SFEraserMode.stroke.rawValue))
+                    return true
+                }
+            ]
+        } else {
+            midBtn.setTitle(nil, for: .normal)
+            let inkColor = SFInkPaletteStore.color(from: currentBrush.colorARGB)
+            let dot = UIView(frame: CGRect(x: 6, y: 6, width: 18, height: 18))
+            dot.tag = 777
+            dot.isUserInteractionEnabled = false
+            dot.backgroundColor = inkColor
+            dot.layer.cornerRadius = 9
+            dot.layer.borderWidth = 0.5
+            dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+            midBtn.addSubview(dot)
+            midBtn.layer.borderColor = (isWriting ? inkColor : sepColor).cgColor
+            midBtn.accessibilityLabel = "画笔颜色"
+            midBtn.accessibilityValue = isWriting ? SFInkPaletteStore.formatHex(currentBrush.colorARGB) : "当前工具不支持选色"
+            let colors = SFInkPaletteStore.loadColors()
+            var actions = colors.enumerated().map { idx, argb in
+                UIAccessibilityCustomAction(name: "颜色 \(idx + 1) \(SFInkPaletteStore.formatHex(argb))") { [weak self] _ in
+                    self?.onBrushIntent?(.selectColor(argb))
+                    return true
+                }
+            }
+            if isWriting {
+                actions.append(UIAccessibilityCustomAction(name: "编辑画笔色板") { [weak self] _ in
+                    self?.onBrushIntent?(.openPaletteEditor)
+                    return true
+                })
+            }
+            midBtn.accessibilityCustomActions = actions
+        }
+
+        // Button 2: Width / size dot (5 / 8 / 11 / 15 / 19 pt), disabled at 0.28 in stroke eraser
+        let botBtn = midButtons[2]
+        botBtn.subviews.filter { $0.tag == 777 }.forEach { $0.removeFromSuperview() }
+        botBtn.setImage(nil, for: .normal)
+        botBtn.setTitle(nil, for: .normal)
+        botBtn.isEnabled = enabled[2]
+        botBtn.alpha = enabled[2] ? 1.0 : 0.28
+        let dotSizes: [CGFloat] = [5, 8, 11, 15, 19]
+        let steps = SFBrushWidthScale.steps(for: isEraser ? .eraser : currentBrush.tool)
+        let nearest = SFBrushWidthScale.nearestStepIndex(for: currentBrush.width, tool: isEraser ? .eraser : currentBrush.tool)
+        let d = dotSizes[max(0, min(4, nearest))]
+        let dot = UIView(frame: CGRect(x: (30 - d) * 0.5, y: (30 - d) * 0.5, width: d, height: d))
+        dot.tag = 777
+        dot.isUserInteractionEnabled = false
+        dot.layer.cornerRadius = d * 0.5
+        dot.backgroundColor = isEraser
+            ? SFDesignTokens.brandAccent
+            : (isWriting ? SFInkPaletteStore.color(from: currentBrush.colorARGB) : .secondaryLabel)
+        dot.layer.borderWidth = 0.5
+        dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+        botBtn.addSubview(dot)
+        botBtn.layer.borderColor = (activeTempSourceIndex == 2 ? SFDesignTokens.brandAccent : sepColor).cgColor
+        botBtn.accessibilityLabel = isEraser ? "局部橡皮大小" : "画笔粗细"
+        botBtn.accessibilityValue = isStrokeEraser ? "整笔模式不可调大小" : String(format: "%.1f px", currentBrush.width)
+        botBtn.accessibilityCustomActions = enabled[2]
+            ? steps.enumerated().map { idx, val in
+                UIAccessibilityCustomAction(name: "第 \(idx + 1) 档（\(Int(val)) px）") { [weak self] _ in
+                    self?.onBrushIntent?(.selectWidth(val))
+                    return true
+                }
+            }
+            : nil
+    }
+
+    private func handleMidButtonTap(index: Int) {
+        let enabled = midButtonEnabledStates()
+        guard enabled.indices.contains(index), enabled[index] else { return }
+        switch index {
+        case 0:
+            onBrushIntent?(.toggleWritingAndEraser)
+        case 1:
+            if currentBrush.tool == .eraser {
+                onBrushIntent?(.toggleEraserMode)
+            } else {
+                // Writing mode: wait briefly for double-tap failure before cycling color (V9 §12.2 & §13.1).
+                if midTapWaitingDouble {
+                    pendingMidTapWork?.cancel()
+                    pendingMidTapWork = nil
+                    midTapWaitingDouble = false
+                    onBrushIntent?(.openPaletteEditor)
+                } else {
+                    midTapWaitingDouble = true
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, self.midTapWaitingDouble else { return }
+                        self.midTapWaitingDouble = false
+                        self.pendingMidTapWork = nil
+                        self.onBrushIntent?(.cycleColor)
+                    }
+                    pendingMidTapWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: work)
+                }
+            }
+        case 2:
+            onBrushIntent?(.cycleWidthStep)
+        default:
+            break
+        }
+    }
+
+    @objc private func handleMidRingLongPress(_ gr: UILongPressGestureRecognizer) {
+        guard !showOuterTools, isExpanded else { return }
+        let pt = gr.location(in: discContainer)
+        switch gr.state {
+        case .began:
+            let enabled = midButtonEnabledStates()
+            guard let srcIdx = midCenters.indices.first(where: { enabled[$0] && hypot(pt.x - midCenters[$0].x, pt.y - midCenters[$0].y) <= SFQuickWheelGeometry.midRingHitRadius }) else {
+                return
+            }
+            pendingMidTapWork?.cancel()
+            pendingMidTapWork = nil
+            midTapWaitingDouble = false
+            impactHaptic.impactOccurred()
+            selectionHaptic.prepare()
+            presentTempCandidates(for: srcIdx)
+            updateHoveredCandidate(at: pt)
+        case .changed:
+            guard activeTempKind != nil else { return }
+            updateHoveredCandidate(at: pt)
+        case .ended:
+            guard activeTempKind != nil else { return }
+            let target = candidateIndex(at: pt, hysteresis: 0)
+            let chosenIntent = target.flatMap { tempCandidates.indices.contains($0) ? tempCandidates[$0].intent : nil }
+            cancelMidRingSlide()
+            if let chosenIntent {
+                onBrushIntent?(chosenIntent)
+            }
+        default:
+            cancelMidRingSlide()
+        }
+    }
+
+    private func presentTempCandidates(for sourceIndex: Int) {
+        activeTempSourceIndex = sourceIndex
+        hoveredTempIndex = nil
+        lastHoverCenter = nil
+        tempCandidates.removeAll()
+        tempOverlay.subviews.forEach { $0.removeFromSuperview() }
+
+        let kind: TempArcKind
+        switch sourceIndex {
+        case 0: kind = .tools
+        case 1: kind = currentBrush.tool == .eraser ? .eraserModes : .colors
+        default: kind = .widths
+        }
+        activeTempKind = kind
+
+        let r = SFQuickWheelGeometry.singleRadius
+        let track = SFQuickWheelGeometry.singleOuterTrack
+        let sep = UIColor.separator.resolvedColor(with: traitCollection)
+
+        switch kind {
+        case .tools:
+            let defs: [(String, String, BrushIntent)] = [
+                ("钢笔", "pencil.tip", .selectTool(.pen, nibStyle: .fountain)),
+                ("圆珠笔", "pencil.and.outline", .selectTool(.pen, nibStyle: .ballpoint)),
+                ("平头书法", "scribble", .selectTool(.pen, nibStyle: .calligraphy)),
+                ("铅笔", "pencil", .selectTool(.pencil, nibStyle: nil)),
+                ("荧光笔", "highlighter", .selectTool(.highlighter, nibStyle: nil)),
+                ("橡皮", "eraser", .selectTool(.eraser, nibStyle: nil))
+            ]
+            let angles = SFQuickWheelGeometry.singleTempAngles(count: defs.count)
+            for (i, d) in defs.enumerated() {
+                let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
+                let v = makeCandidateCircle(center: c, border: sep)
+                let icon = UIImageView(image: UIImage(systemName: d.1, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+                icon.tintColor = .label
+                icon.frame = CGRect(x: 6, y: 6, width: 18, height: 18)
+                icon.contentMode = .scaleAspectFit
+                v.addSubview(icon)
+                tempOverlay.addSubview(v)
+                tempCandidates.append(TempCandidate(center: c, view: v, intent: d.2, accessibilityLabel: d.0))
+            }
+        case .colors:
+            let colors = SFInkPaletteStore.loadColors()
+            let angles = SFQuickWheelGeometry.singleTempAngles(count: colors.count)
+            for (i, argb) in colors.enumerated() {
+                let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
+                let ink = SFInkPaletteStore.color(from: argb)
+                let isCurrent = argb == currentBrush.colorARGB
+                let v = makeCandidateCircle(center: c, border: isCurrent ? ink : sep)
+                let dot = UIView(frame: CGRect(x: 5, y: 5, width: 20, height: 20))
+                dot.layer.cornerRadius = 10
+                dot.backgroundColor = ink
+                dot.layer.borderWidth = 0.5
+                dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+                v.addSubview(dot)
+                tempOverlay.addSubview(v)
+                tempCandidates.append(TempCandidate(center: c, view: v, intent: .selectColor(argb), accessibilityLabel: SFInkPaletteStore.formatHex(argb)))
+            }
+        case .eraserModes:
+            let defs: [(String, UInt8)] = [("局部", SFEraserMode.precision.rawValue), ("整笔", SFEraserMode.stroke.rawValue)]
+            let angles = SFQuickWheelGeometry.singleTempAngles(count: defs.count)
+            for (i, d) in defs.enumerated() {
+                let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
+                let selected = currentBrush.eraserMode == d.1
+                let v = makeCandidateCircle(center: c, border: selected ? SFDesignTokens.brandAccent : sep)
+                let lbl = UILabel(frame: v.bounds)
+                lbl.text = String(d.0.prefix(1))
+                lbl.font = .systemFont(ofSize: 12, weight: .bold)
+                lbl.textAlignment = .center
+                lbl.textColor = selected ? SFDesignTokens.brandAccent : .label
+                v.addSubview(lbl)
+                tempOverlay.addSubview(v)
+                tempCandidates.append(TempCandidate(center: c, view: v, intent: .selectEraserMode(d.1), accessibilityLabel: d.0))
+            }
+        case .widths:
+            let isEraser = currentBrush.tool == .eraser
+            let steps = SFBrushWidthScale.steps(for: isEraser ? .eraser : currentBrush.tool)
+            let angles = SFQuickWheelGeometry.singleTempAngles(count: steps.count)
+            let dotSizes: [CGFloat] = [5, 8, 11, 15, 19]
+            for (i, val) in steps.enumerated() {
+                let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
+                let v = makeCandidateCircle(center: c, border: sep)
+                let d = dotSizes[max(0, min(4, i))]
+                let dot = UIView(frame: CGRect(x: (30 - d) * 0.5, y: (30 - d) * 0.5, width: d, height: d))
+                dot.layer.cornerRadius = d * 0.5
+                dot.backgroundColor = isEraser ? SFDesignTokens.brandAccent : SFInkPaletteStore.color(from: currentBrush.colorARGB)
+                v.addSubview(dot)
+                tempOverlay.addSubview(v)
+                tempCandidates.append(TempCandidate(center: c, view: v, intent: .selectWidth(val), accessibilityLabel: "粗细 \(Int(val)) px"))
+            }
+        }
+
+        // Disable real outer tools and rim controls immediately before animating in.
+        slotButtons.forEach {
+            $0.isUserInteractionEnabled = false
+            $0.accessibilityElementsHidden = true
+        }
+        pinBtn.isUserInteractionEnabled = false
+        earBtn.isUserInteractionEnabled = false
+        settingsBtn.isUserInteractionEnabled = false
+        tempOverlay.isHidden = false
+        updateBrushVisuals()
+
+        let show = {
+            self.slotButtons.forEach { $0.alpha = 0 }
+            self.tempOverlay.alpha = 1
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            show()
+        } else {
+            UIView.animate(withDuration: 0.12, delay: 0, options: [.beginFromCurrentState], animations: show)
+        }
+    }
+
+    private func makeCandidateCircle(center: CGPoint, border: UIColor) -> UIView {
+        let v = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
+        v.center = center
+        v.layer.cornerRadius = 15
+        v.layer.borderWidth = 1.2
+        v.layer.borderColor = border.cgColor
+        v.backgroundColor = UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).withAlphaComponent(0.75)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    private func candidateIndex(at point: CGPoint, hysteresis: CGFloat) -> Int? {
+        if let cur = hoveredTempIndex, let curCenter = lastHoverCenter,
+           hypot(point.x - curCenter.x, point.y - curCenter.y) <= SFQuickWheelGeometry.singleToolHitRadius + hysteresis {
+            return cur
+        }
+        var best: (Int, CGFloat)?
+        for (i, c) in tempCandidates.enumerated() {
+            let d = hypot(point.x - c.center.x, point.y - c.center.y)
+            if d <= SFQuickWheelGeometry.singleToolHitRadius, (best == nil || d < best!.1) {
+                best = (i, d)
+            }
+        }
+        return best?.0
+    }
+
+    private func updateHoveredCandidate(at point: CGPoint) {
+        let next = candidateIndex(at: point, hysteresis: 3)
+        guard next != hoveredTempIndex else { return }
+        hoveredTempIndex = next
+        lastHoverCenter = next.map { tempCandidates[$0].center }
+        if next != nil {
+            selectionHaptic.selectionChanged()
+        }
+        for (i, c) in tempCandidates.enumerated() {
+            let active = (i == next)
+            c.view.layer.borderWidth = active ? 2.2 : 1.2
+            c.view.layer.borderColor = (active ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+        }
+    }
+
+    private func symbolForCurrentTool() -> String {
+        switch currentBrush.tool {
+        case .eraser: return "eraser"
+        case .pencil: return "pencil"
+        case .highlighter: return "highlighter"
+        case .pen:
+            switch currentBrush.nibStyle {
+            case .ballpoint: return "pencil.and.outline"
+            case .calligraphy: return "scribble"
+            default: return "pencil.tip"
+            }
+        default:
+            return lastWritingTool.sfSymbolName
+        }
+    }
+
+    private func nameForCurrentTool() -> String {
+        switch currentBrush.tool {
+        case .pen: return currentBrush.nibStyle.displayName
+        default: return currentBrush.tool.displayName
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard !showOuterTools, isExpanded, touch.type == .direct else { return false }
+        let pt = touch.location(in: discContainer)
+        let enabled = midButtonEnabledStates()
+        return midCenters.indices.contains(where: { enabled[$0] && hypot(pt.x - midCenters[$0].x, pt.y - midCenters[$0].y) <= SFQuickWheelGeometry.midRingHitRadius })
     }
 }
 
+/// Renders ONLY a single optional open semicircular separator arc at 0.60R (V9 §1.2 & §4).
+/// No tinted outer fill, no grey box border, no inner solid disk, and never calls `close()`.
 private final class QuickHalfDiscCanvasView: UIView {
+    var showsSeparatorArc: Bool = true
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -1362,37 +2113,13 @@ private final class QuickHalfDiscCanvasView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        guard showsSeparatorArc, let ctx = UIGraphicsGetCurrentContext() else { return }
         let r = rect.width
         let mid = CGPoint(x: rect.width, y: rect.midY)
-
-        // Outer half-disc: soft frosted ring
-        let outer = UIBezierPath()
-        outer.move(to: mid)
-        outer.addArc(withCenter: mid, radius: r, startAngle: .pi / 2, endAngle: .pi * 1.5, clockwise: true)
-        outer.close()
-        ctx.setFillColor(SFDesignTokens.accent.withAlphaComponent(0.045).cgColor)
-        ctx.addPath(outer.cgPath)
-        ctx.fillPath()
-        ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.22).cgColor)
-        ctx.setLineWidth(0.75)
-        ctx.addPath(outer.cgPath)
-        ctx.strokePath()
-
-        // Separate the action tracks with a translucent tonal step.
         let innerR = r * 0.60
-        let inner = UIBezierPath()
-        inner.move(to: mid)
-        inner.addArc(withCenter: mid, radius: innerR, startAngle: .pi / 2, endAngle: .pi * 1.5, clockwise: true)
-        inner.close()
-        ctx.saveGState()
-        ctx.setFillColor(SFDesignTokens.surfaceElevated.withAlphaComponent(0.36).cgColor)
-        ctx.addPath(inner.cgPath)
-        ctx.fillPath()
-        ctx.restoreGState()
-        ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.25).cgColor)
-        ctx.setLineWidth(0.6)
-        ctx.addPath(inner.cgPath)
+        ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.32).cgColor)
+        ctx.setLineWidth(0.5)
+        ctx.addArc(center: mid, radius: innerR, startAngle: .pi * 0.5, endAngle: .pi * 1.5, clockwise: false)
         ctx.strokePath()
     }
 }

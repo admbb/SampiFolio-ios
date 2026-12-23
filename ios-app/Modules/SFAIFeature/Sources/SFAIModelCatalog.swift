@@ -1,0 +1,421 @@
+import UIKit
+import SFNetwork
+import SFUIKitDesign
+
+/// Per-model vision capability metadata (V9 §14.7).
+/// Unknown defaults to blocking image attachment until the user confirms support.
+public enum SFAIVisionCapability: String, CaseIterable, Codable {
+    case supported
+    case textOnly
+    case unknown
+
+    public var displayName: String {
+        switch self {
+        case .supported: return "可识图"
+        case .textOnly: return "纯文本"
+        case .unknown: return "未确认"
+        }
+    }
+}
+
+public struct SFAIModelEntry: Identifiable, Codable, Equatable {
+    public let id: String
+    public var modelID: String
+    public var displayName: String
+    public var vision: SFAIVisionCapability
+
+    public init(
+        id: String = UUID().uuidString,
+        modelID: String,
+        displayName: String? = nil,
+        vision: SFAIVisionCapability = .unknown
+    ) {
+        self.id = id
+        self.modelID = modelID
+        self.displayName = displayName?.isEmpty == false ? displayName! : modelID
+        self.vision = vision
+    }
+}
+
+public struct SFAIServiceProfile: Identifiable, Codable, Equatable {
+    public let id: String
+    public var alias: String
+    public var endpoint: String
+    public var models: [SFAIModelEntry]
+
+    public init(
+        id: String = UUID().uuidString,
+        alias: String,
+        endpoint: String,
+        models: [SFAIModelEntry] = []
+    ) {
+        self.id = id
+        self.alias = alias
+        self.endpoint = endpoint
+        self.models = models
+    }
+
+    public var hasValidEndpoint: Bool {
+        guard let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https",
+              url.host != nil,
+              url.user == nil,
+              url.password == nil,
+              url.query == nil,
+              url.fragment == nil else {
+            return false
+        }
+        return true
+    }
+}
+
+public struct SFAISelection: Codable, Equatable {
+    public var profileID: String
+    public var modelEntryID: String
+
+    public init(profileID: String, modelEntryID: String) {
+        self.profileID = profileID
+        self.modelEntryID = modelEntryID
+    }
+}
+
+/// Persistent catalog of AI service profiles and per-model vision capabilities (V9 §14.6–§14.7).
+/// Migrates legacy `sf.ai.endpoint` / `sf.ai.model` keys without copying Keychain secrets across endpoints.
+public enum SFAIModelCatalogStore {
+    public static let profilesKey = "sf.ai.profiles.v1"
+    public static let selectionKey = "sf.ai.selection.v1"
+
+    public static func loadProfiles(defaults: UserDefaults = .standard) -> [SFAIServiceProfile] {
+        if let data = defaults.data(forKey: profilesKey),
+           let decoded = try? JSONDecoder().decode([SFAIServiceProfile].self, from: data),
+           !decoded.isEmpty {
+            return decoded
+        }
+        return migrateLegacyProfiles(defaults: defaults)
+    }
+
+    public static func saveProfiles(_ profiles: [SFAIServiceProfile], defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(profiles) {
+            defaults.set(data, forKey: profilesKey)
+        }
+    }
+
+    public static func loadSelection(defaults: UserDefaults = .standard) -> SFAISelection? {
+        if let data = defaults.data(forKey: selectionKey),
+           let decoded = try? JSONDecoder().decode(SFAISelection.self, from: data) {
+            return decoded
+        }
+        return nil
+    }
+
+    public static func saveSelection(_ selection: SFAISelection?, defaults: UserDefaults = .standard) {
+        if let selection, let data = try? JSONEncoder().encode(selection) {
+            defaults.set(data, forKey: selectionKey)
+        } else {
+            defaults.removeObject(forKey: selectionKey)
+        }
+    }
+
+    public static func resolveCurrent(defaults: UserDefaults = .standard) -> (profile: SFAIServiceProfile, model: SFAIModelEntry)? {
+        let profiles = loadProfiles(defaults: defaults)
+        if let sel = loadSelection(defaults: defaults),
+           let p = profiles.first(where: { $0.id == sel.profileID }),
+           let m = p.models.first(where: { $0.id == sel.modelEntryID }) {
+            return (p, m)
+        }
+        for p in profiles where !p.models.isEmpty {
+            return (p, p.models[0])
+        }
+        return nil
+    }
+
+    public static func apiKey(for endpoint: String, defaults: UserDefaults = .standard) -> String {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let scoped = KeychainStore.read(key: "ai-api-key." + trimmed) {
+            return scoped
+        }
+        if defaults.string(forKey: "sf.ai.endpoint") == trimmed && !defaults.bool(forKey: "sf.ai.endpoint.scoped") {
+            return KeychainStore.read(key: "ai-api-key") ?? ""
+        }
+        return ""
+    }
+
+    public static func saveAPIKey(_ key: String, for endpoint: String, defaults: UserDefaults = .standard) {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        defaults.set(true, forKey: "sf.ai.endpoint.scoped")
+        if key.isEmpty {
+            KeychainStore.delete(key: "ai-api-key." + trimmed)
+        } else {
+            KeychainStore.save(key: "ai-api-key." + trimmed, value: key)
+        }
+    }
+
+    private static func migrateLegacyProfiles(defaults: UserDefaults) -> [SFAIServiceProfile] {
+        var profiles: [SFAIServiceProfile] = [
+            SFAIServiceProfile(
+                id: "preset-openai",
+                alias: "OpenAI",
+                endpoint: "https://api.openai.com/v1/chat/completions",
+                models: [
+                    SFAIModelEntry(id: "openai-gpt4o-mini", modelID: "gpt-4o-mini", displayName: "gpt-4o-mini", vision: .supported)
+                ]
+            ),
+            SFAIServiceProfile(
+                id: "preset-gemini",
+                alias: "Gemini",
+                endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                models: [
+                    SFAIModelEntry(id: "gemini-25-flash", modelID: "gemini-2.5-flash", displayName: "gemini-2.5-flash", vision: .supported)
+                ]
+            ),
+            SFAIServiceProfile(
+                id: "preset-orca",
+                alias: "Orca 局域网",
+                endpoint: "https://localhost:8000/v1/chat/completions",
+                models: []
+            )
+        ]
+
+        if let savedEndpoint = defaults.string(forKey: "sf.ai.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !savedEndpoint.isEmpty {
+            let savedModel = defaults.string(forKey: "sf.ai.model." + savedEndpoint)
+                ?? defaults.string(forKey: "sf.ai.model")
+                ?? ""
+            let cleanModel = savedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let idx = profiles.firstIndex(where: { $0.endpoint == savedEndpoint }) {
+                if !cleanModel.isEmpty && !profiles[idx].models.contains(where: { $0.modelID == cleanModel }) {
+                    profiles[idx].models.insert(
+                        SFAIModelEntry(modelID: cleanModel, displayName: cleanModel, vision: .unknown),
+                        at: 0
+                    )
+                }
+            } else if !cleanModel.isEmpty {
+                profiles.append(SFAIServiceProfile(
+                    alias: "自定义服务",
+                    endpoint: savedEndpoint,
+                    models: [SFAIModelEntry(modelID: cleanModel, displayName: cleanModel, vision: .unknown)]
+                ))
+            }
+        }
+        return profiles
+    }
+
+    /// Builds chat completion JSON payload enforcing per-model vision capability strictly (V9 §14.7).
+    public static func buildChatRequestBody(
+        modelID: String,
+        systemPrompt: String,
+        history: [[String: String]],
+        userText: String,
+        attachImage: Bool,
+        vision: SFAIVisionCapability,
+        jpegBase64: String?
+    ) throws -> Data {
+        let userContent: Any
+        if attachImage, vision == .supported, let jpegBase64, !jpegBase64.isEmpty {
+            userContent = [
+                ["type": "text", "text": userText],
+                ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpegBase64)"]]
+            ] as [[String: Any]]
+        } else {
+            userContent = userText
+        }
+        var messages: [[String: Any]] = [["role": "system", "content": systemPrompt]]
+        for item in history {
+            messages.append(item)
+        }
+        messages.append(["role": "user", "content": userContent])
+        let payload: [String: Any] = [
+            "model": modelID,
+            "stream": true,
+            "messages": messages
+        ]
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+}
+
+/// Pure-UIKit AI service profile & per-model vision capability manager (V9 §14.6).
+public final class AIServiceSettingsViewController: UIViewController {
+    public var onChanged: (() -> Void)?
+
+    private var profiles: [SFAIServiceProfile] = SFAIModelCatalogStore.loadProfiles()
+    private var selection: SFAISelection? = SFAIModelCatalogStore.loadSelection()
+    private let listStack = UIStackView()
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "AI 服务与模型"
+        SFDesignTokens.styleForm(view)
+
+        let addBtn = SFGlassComponents.action("新增服务档案", icon: "plus") { [weak self] in
+            self?.promptEditProfile(nil)
+        }
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+
+        listStack.axis = .vertical
+        listStack.spacing = 12
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let hint = SFGlassComponents.label("密钥按端点隔离存储在 Keychain 中；未知识图能力的模型默认不发送图片。", .caption1, color: .secondaryLabel)
+        let root = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("AI 服务与模型"), hint, listStack, addBtn])
+        root.axis = .vertical
+        root.spacing = 12
+        root.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(root)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            root.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            root.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            root.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            root.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            root.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+
+        reload()
+    }
+
+    private func reload() {
+        listStack.arrangedSubviews.forEach {
+            listStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        for profile in profiles {
+            var rows: [UIView] = []
+            let keyStatus = SFAIModelCatalogStore.apiKey(for: profile.endpoint).isEmpty ? "未填密钥" : "已存密钥"
+            let subtitle = "\(profile.endpoint) · \(keyStatus)"
+            let editBtn = SFGlassComponents.action("编辑") { [weak self] in
+                self?.promptEditProfile(profile)
+            }
+            let headerRow = SFGlassComponents.row(profile.alias, icon: "sparkles", subtitle: subtitle, accessory: editBtn)
+            rows.append(headerRow)
+
+            for model in profile.models {
+                let isSelected = selection?.profileID == profile.id && selection?.modelEntryID == model.id
+                let badge = UIButton(type: .system)
+                var bcfg = UIButton.Configuration.tinted()
+                bcfg.title = model.vision.displayName
+                bcfg.cornerStyle = .capsule
+                bcfg.baseForegroundColor = model.vision == .supported ? SFDesignTokens.brandText : .secondaryLabel
+                bcfg.baseBackgroundColor = model.vision == .supported ? SFDesignTokens.selectionFill : SFDesignTokens.subtleFill
+                badge.configuration = bcfg
+                badge.showsMenuAsPrimaryAction = true
+                badge.menu = UIMenu(title: "识图能力", children: SFAIVisionCapability.allCases.map { cap in
+                    UIAction(title: cap.displayName, state: model.vision == cap ? .on : .off) { [weak self] _ in
+                        self?.updateModelVision(profileID: profile.id, modelID: model.id, vision: cap)
+                    }
+                })
+                let selectBtn = UIButton(type: .system)
+                selectBtn.setImage(UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"), for: .normal)
+                selectBtn.tintColor = isSelected ? SFDesignTokens.brandAccent : .tertiaryLabel
+                selectBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+                selectBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+                selectBtn.accessibilityLabel = "选择模型 \(model.displayName)"
+                selectBtn.addAction(UIAction { [weak self] _ in
+                    self?.selection = SFAISelection(profileID: profile.id, modelEntryID: model.id)
+                    SFAIModelCatalogStore.saveSelection(self?.selection)
+                    self?.reload()
+                    self?.onChanged?()
+                }, for: .touchUpInside)
+
+                let tail = UIStackView(arrangedSubviews: [badge, selectBtn])
+                tail.alignment = .center
+                tail.spacing = 6
+                rows.append(SFGlassComponents.row(model.displayName, icon: "cpu", subtitle: model.modelID, accessory: tail))
+            }
+
+            let addModelBtn = SFGlassComponents.action("添加模型", icon: "plus") { [weak self] in
+                self?.promptAddModel(to: profile)
+            }
+            rows.append(SFGlassComponents.padded(addModelBtn, top: 8, bottom: 10))
+            listStack.addArrangedSubview(SFGlassComponents.card(rows, separatorLeading: 16))
+        }
+    }
+
+    private func updateModelVision(profileID: String, modelID: String, vision: SFAIVisionCapability) {
+        guard let pIdx = profiles.firstIndex(where: { $0.id == profileID }),
+              let mIdx = profiles[pIdx].models.firstIndex(where: { $0.id == modelID }) else { return }
+        profiles[pIdx].models[mIdx].vision = vision
+        SFAIModelCatalogStore.saveProfiles(profiles)
+        reload()
+        onChanged?()
+    }
+
+    private func promptEditProfile(_ existing: SFAIServiceProfile?) {
+        let alert = SFGlassDialog(title: existing == nil ? "新增服务档案" : "编辑服务档案", message: "仅支持 HTTPS 端点", preferredStyle: .alert)
+        alert.addTextField {
+            $0.placeholder = "服务别名（如：OpenAI / 校内模型）"
+            $0.text = existing?.alias
+        }
+        alert.addTextField {
+            $0.placeholder = "HTTPS Chat Completions 地址"
+            $0.text = existing?.endpoint
+            $0.autocapitalizationType = .none
+        }
+        alert.addTextField {
+            $0.placeholder = "API Key（留空保持或清除）"
+            $0.isSecureTextEntry = true
+            $0.text = existing.map { SFAIModelCatalogStore.apiKey(for: $0.endpoint) }
+        }
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        if let existing, !existing.id.hasPrefix("preset-") {
+            alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
+                guard let self else { return }
+                self.profiles.removeAll { $0.id == existing.id }
+                SFAIModelCatalogStore.saveProfiles(self.profiles)
+                self.reload()
+                self.onChanged?()
+            })
+        }
+        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self, let alert else { return }
+            let alias = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let endpoint = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let key = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !alias.isEmpty, let url = URL(string: endpoint), url.scheme?.lowercased() == "https", url.host != nil else {
+                return
+            }
+            if let existing, let idx = self.profiles.firstIndex(where: { $0.id == existing.id }) {
+                self.profiles[idx].alias = alias
+                self.profiles[idx].endpoint = endpoint
+            } else {
+                self.profiles.append(SFAIServiceProfile(alias: alias, endpoint: endpoint))
+            }
+            SFAIModelCatalogStore.saveAPIKey(key, for: endpoint)
+            SFAIModelCatalogStore.saveProfiles(self.profiles)
+            self.reload()
+            self.onChanged?()
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptAddModel(to profile: SFAIServiceProfile) {
+        let alert = SFGlassDialog(title: "添加模型 · \(profile.alias)", message: "新模型默认标记为「未确认」，可随时调整识图能力", preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "模型标识（如 gpt-4o-mini）"; $0.autocapitalizationType = .none }
+        alert.addTextField { $0.placeholder = "显示名称（可选）" }
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "添加", style: .default) { [weak self, weak alert] _ in
+            guard let self, let alert,
+                  let idx = self.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+            let modelID = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let display = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !modelID.isEmpty else { return }
+            let entry = SFAIModelEntry(modelID: modelID, displayName: display.isEmpty ? modelID : display, vision: .unknown)
+            self.profiles[idx].models.append(entry)
+            self.selection = SFAISelection(profileID: profile.id, modelEntryID: entry.id)
+            SFAIModelCatalogStore.saveProfiles(self.profiles)
+            SFAIModelCatalogStore.saveSelection(self.selection)
+            self.reload()
+            self.onChanged?()
+        })
+        present(alert, animated: true)
+    }
+}

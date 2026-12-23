@@ -1,5 +1,80 @@
 import UIKit
 
+/// Single ultra-thin bottom-right corner arc resize indicator (V9 §9).
+/// Pure visual hint (`isUserInteractionEnabled = false`) using one `CAShapeLayer` without recreation.
+@MainActor
+public final class SFResizeArcBadgeView: UIView {
+    private let arcLayer = CAShapeLayer()
+
+    public var cornerRadiusValue: CGFloat {
+        didSet { if oldValue != cornerRadiusValue { updatePath() } }
+    }
+    public var bandInset: CGFloat {
+        didSet { if oldValue != bandInset { updatePath() } }
+    }
+    public var isHighlighted: Bool = false {
+        didSet { if oldValue != isHighlighted { updateStroke() } }
+    }
+
+    public init(cornerRadius: CGFloat = 24, bandInset: CGFloat = 8) {
+        self.cornerRadiusValue = cornerRadius
+        self.bandInset = bandInset
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        arcLayer.fillColor = UIColor.clear.cgColor
+        arcLayer.lineCap = .round
+        layer.addSublayer(arcLayer)
+        updateStroke()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        arcLayer.frame = bounds
+        updatePath()
+        updateStroke()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+            || previousTraitCollection?.accessibilityContrast != traitCollection.accessibilityContrast
+            || previousTraitCollection?.displayScale != traitCollection.displayScale {
+            updateStroke()
+        }
+    }
+
+    private func updatePath() {
+        guard bounds.width > 0, bounds.height > 0 else {
+            arcLayer.path = nil
+            return
+        }
+        let r = max(8, cornerRadiusValue)
+        let arcRadius = max(4, r - bandInset * 0.5)
+        let center = CGPoint(x: bounds.width - r, y: bounds.height - r)
+        let start = CGFloat(12.0 * .pi / 180.0)
+        let end = CGFloat(78.0 * .pi / 180.0)
+        let path = UIBezierPath(arcCenter: center, radius: arcRadius, startAngle: start, endAngle: end, clockwise: true)
+        arcLayer.path = path.cgPath
+    }
+
+    private func updateStroke() {
+        let highContrast = traitCollection.accessibilityContrast == .high
+        arcLayer.lineWidth = highContrast ? 1.5 : 1.0
+        arcLayer.contentsScale = max(1, traitCollection.displayScale)
+        if isHighlighted {
+            let color = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+            arcLayer.strokeColor = color.withAlphaComponent(highContrast ? 1.0 : 0.90).cgColor
+        } else {
+            let base = UIColor.secondaryLabel.resolvedColor(with: traitCollection)
+            arcLayer.strokeColor = base.withAlphaComponent(highContrast ? 0.85 : 0.45).cgColor
+        }
+    }
+}
+
 /// Reusable pure-UIKit L2 three-state floating tool window shell.
 /// Hosts any `UIView` or child `UIViewController.view` without depending on App/AI/OCR modules.
 @MainActor
@@ -11,11 +86,26 @@ public final class SFFloatingToolWindow: UIView {
     private let grabber = UIView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
+    private let sep: UIView
+    private let controls = UIStackView()
     private let minBtn = UIButton(type: .system)
     private let maxBtn = UIButton(type: .system)
     private let closeBtn = UIButton(type: .system)
+    private let customHeaderHost = UIView()
+    private var contentTopToSepConstraint: NSLayoutConstraint!
+    private var contentTopToTitleBarConstraint: NSLayoutConstraint!
+    private var grabberTopConstraint: NSLayoutConstraint!
+    private var grabberWidthConstraint: NSLayoutConstraint!
+    private var grabberHeightConstraint: NSLayoutConstraint!
+    private var controlsTrailingConstraint: NSLayoutConstraint!
+    private var controlsCenterYConstraint: NSLayoutConstraint!
+    private var customHeaderInstalled = false
+    private var allowsDoubleTapMaximize = false
+    private var doubleTapMaximizeRecognizer: UITapGestureRecognizer?
     private let resizeHandle = UIView()
-    private let resizeBadge = UIView()
+    private let resizeBadge = SFResizeArcBadgeView(cornerRadius: 24, bandInset: 8)
+    private var isResizing = false
+    private var isHoveringResize = false
 
     public private(set) var record: SFFloatingWindowRecord
     public var minSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
@@ -26,10 +116,13 @@ public final class SFFloatingToolWindow: UIView {
     public var onRecordChanged: ((SFFloatingWindowID, SFFloatingWindowRecord, Bool) -> Void)?
     public var onRequestClose: ((SFFloatingWindowID) -> Void)?
     public var onTransition: ((SFFloatingWindowID, SFFloatingStateMachine.Outcome) -> Void)?
+    public var onMaximizeStateChanged: ((Bool) -> Void)?
 
     private var dragStartFrame = CGRect.zero
     private var resizeStartFrame = CGRect.zero
     private var isInteracting = false
+
+    public var isWindowMaximized: Bool { record.isMaximized }
 
     public var titleText: String {
         get { titleLabel.text ?? "" }
@@ -42,6 +135,7 @@ public final class SFFloatingToolWindow: UIView {
     public init(id: SFFloatingWindowID, title: String, symbol: String? = nil, record: SFFloatingWindowRecord) {
         self.windowID = id
         self.record = record
+        self.sep = SFGlassComponents.separator(leading: 0, trailing: 0, displayScale: 2)
         super.init(frame: record.lastExpandedFrame)
         backgroundColor = .clear
         layer.cornerRadius = 24
@@ -55,7 +149,7 @@ public final class SFFloatingToolWindow: UIView {
         addSubview(glass)
 
         grabber.backgroundColor = UIColor.tertiaryLabel.withAlphaComponent(0.65)
-        grabber.layer.cornerRadius = 2.5
+        grabber.layer.cornerRadius = 2.0
         grabber.translatesAutoresizingMaskIntoConstraints = false
         grabber.isUserInteractionEnabled = false
 
@@ -94,18 +188,25 @@ public final class SFFloatingToolWindow: UIView {
             self.onRequestClose?(self.windowID)
         }
 
-        let controls = UIStackView(arrangedSubviews: [minBtn, maxBtn, closeBtn])
+        controls.addArrangedSubview(minBtn)
+        controls.addArrangedSubview(maxBtn)
+        controls.addArrangedSubview(closeBtn)
         controls.alignment = .center
         controls.spacing = 0
         controls.translatesAutoresizingMaskIntoConstraints = false
         controls.setContentCompressionResistancePriority(.required, for: .horizontal)
         controls.setContentHuggingPriority(.required, for: .horizontal)
 
+        customHeaderHost.translatesAutoresizingMaskIntoConstraints = false
+        customHeaderHost.backgroundColor = .clear
+        customHeaderHost.isHidden = true
+
         titleBar.backgroundColor = .clear
         titleBar.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(grabber)
         titleBar.addSubview(iconView)
         titleBar.addSubview(titleLabel)
+        titleBar.addSubview(customHeaderHost)
         titleBar.addSubview(controls)
 
         let drag = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
@@ -117,48 +218,70 @@ public final class SFFloatingToolWindow: UIView {
         drag.delegate = self
         titleBar.addGestureRecognizer(drag)
 
-        let sep = SFGlassComponents.separator(leading: 0, trailing: 0, displayScale: traitCollection.displayScale)
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleTitleBarDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        doubleTap.delegate = self
+        doubleTap.isEnabled = false
+        titleBar.addGestureRecognizer(doubleTap)
+        doubleTapMaximizeRecognizer = doubleTap
+
         sep.translatesAutoresizingMaskIntoConstraints = false
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.backgroundColor = .clear
         contentContainer.clipsToBounds = true
         contentContainer.layer.cornerRadius = 22
+        contentContainer.layer.cornerCurve = .continuous
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
 
         glass.contentView.addSubview(titleBar)
         glass.contentView.addSubview(sep)
         glass.contentView.addSubview(contentContainer)
 
-        // 44x44pt bottom-right resize hit area with subtle diagonal corner badge.
+        // 44x44pt bottom-right resize hit area + single ultra-thin arc indicator centered in the 8pt glass rim.
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
         resizeHandle.backgroundColor = .clear
         resizeHandle.accessibilityLabel = "拖动调整窗口大小"
         resizeHandle.isAccessibilityElement = true
+        resizeHandle.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "增大窗口") { [weak self] _ in
+                self?.accessibilityResize(delta: CGSize(width: 48, height: 48)) ?? false
+            },
+            UIAccessibilityCustomAction(name: "减小窗口") { [weak self] _ in
+                self?.accessibilityResize(delta: CGSize(width: -48, height: -48)) ?? false
+            }
+        ]
         let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:)))
         resizePan.allowedTouchTypes = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
         ]
+        resizePan.delegate = self
         resizeHandle.addGestureRecognizer(resizePan)
+        if #available(iOS 13.4, *) {
+            resizeHandle.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleResizeHover(_:))))
+            resizeHandle.addInteraction(UIPointerInteraction(delegate: self))
+        }
 
-        resizeBadge.isUserInteractionEnabled = false
         resizeBadge.translatesAutoresizingMaskIntoConstraints = false
-        let maskLayer = CAShapeLayer()
-        let path = UIBezierPath()
-        path.move(to: CGPoint(x: 16, y: 2))
-        path.addLine(to: CGPoint(x: 16, y: 16))
-        path.addLine(to: CGPoint(x: 2, y: 16))
-        maskLayer.path = path.cgPath
-        maskLayer.strokeColor = UIColor.black.cgColor
-        maskLayer.fillColor = UIColor.clear.cgColor
-        maskLayer.lineWidth = 3
-        maskLayer.lineCap = .round
-        resizeBadge.layer.mask = maskLayer
-        resizeBadge.backgroundColor = UIColor.tertiaryLabel.withAlphaComponent(0.75)
-
-        resizeHandle.addSubview(resizeBadge)
         glass.contentView.addSubview(resizeHandle)
+        glass.contentView.addSubview(resizeBadge)
+
+        let topToSep = contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor)
+        let topToTitleBar = contentContainer.topAnchor.constraint(equalTo: titleBar.bottomAnchor)
+        topToTitleBar.isActive = false
+        contentTopToSepConstraint = topToSep
+        contentTopToTitleBarConstraint = topToTitleBar
+
+        grabberTopConstraint = grabber.topAnchor.constraint(equalTo: titleBar.topAnchor, constant: 6)
+        grabberWidthConstraint = grabber.widthAnchor.constraint(equalToConstant: 36)
+        grabberHeightConstraint = grabber.heightAnchor.constraint(equalToConstant: 4)
+        controlsTrailingConstraint = controls.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -4)
+        controlsCenterYConstraint = controls.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5)
 
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
@@ -171,10 +294,10 @@ public final class SFFloatingToolWindow: UIView {
             titleBar.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
             titleBar.heightAnchor.constraint(equalToConstant: 52),
 
-            grabber.topAnchor.constraint(equalTo: titleBar.topAnchor, constant: 6),
+            grabberTopConstraint,
             grabber.centerXAnchor.constraint(equalTo: titleBar.centerXAnchor),
-            grabber.widthAnchor.constraint(equalToConstant: 36),
-            grabber.heightAnchor.constraint(equalToConstant: 5),
+            grabberWidthConstraint,
+            grabberHeightConstraint,
 
             iconView.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 14),
             iconView.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5),
@@ -185,14 +308,19 @@ public final class SFFloatingToolWindow: UIView {
             titleLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -6),
 
-            controls.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -4),
-            controls.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor, constant: 5),
+            customHeaderHost.topAnchor.constraint(equalTo: titleBar.topAnchor),
+            customHeaderHost.bottomAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            customHeaderHost.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor),
+            customHeaderHost.trailingAnchor.constraint(equalTo: controls.leadingAnchor),
+
+            controlsTrailingConstraint,
+            controlsCenterYConstraint,
 
             sep.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
             sep.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
             sep.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
 
-            contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor),
+            topToSep,
             contentContainer.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
             contentContainer.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
@@ -202,10 +330,10 @@ public final class SFFloatingToolWindow: UIView {
             resizeHandle.widthAnchor.constraint(equalToConstant: 44),
             resizeHandle.heightAnchor.constraint(equalToConstant: 44),
 
-            resizeBadge.trailingAnchor.constraint(equalTo: resizeHandle.trailingAnchor, constant: -6),
-            resizeBadge.bottomAnchor.constraint(equalTo: resizeHandle.bottomAnchor, constant: -6),
-            resizeBadge.widthAnchor.constraint(equalToConstant: 18),
-            resizeBadge.heightAnchor.constraint(equalToConstant: 18)
+            resizeBadge.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
+            resizeBadge.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            resizeBadge.widthAnchor.constraint(equalToConstant: 44),
+            resizeBadge.heightAnchor.constraint(equalToConstant: 44)
         ])
 
         syncChromeForState()
@@ -214,8 +342,80 @@ public final class SFFloatingToolWindow: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    /// Installs a single-row custom header inside the 52pt shell titleBar (V9 §8.1, §14.2).
+    /// Removes default icon, default title, separator hairline, and the 22pt bottom mask on `contentContainer`.
+    public func installCustomHeader(
+        _ customView: UIView,
+        showsMaximizeButton: Bool = true,
+        allowsDoubleTapMaximize: Bool = false,
+        cornerMaskDisabled: Bool = true
+    ) {
+        customHeaderHost.subviews.forEach { $0.removeFromSuperview() }
+        customView.translatesAutoresizingMaskIntoConstraints = false
+        customHeaderHost.addSubview(customView)
+        NSLayoutConstraint.activate([
+            customView.topAnchor.constraint(equalTo: customHeaderHost.topAnchor),
+            customView.bottomAnchor.constraint(equalTo: customHeaderHost.bottomAnchor),
+            customView.leadingAnchor.constraint(equalTo: customHeaderHost.leadingAnchor),
+            customView.trailingAnchor.constraint(equalTo: customHeaderHost.trailingAnchor)
+        ])
+
+        customHeaderInstalled = true
+        self.allowsDoubleTapMaximize = allowsDoubleTapMaximize
+        doubleTapMaximizeRecognizer?.isEnabled = allowsDoubleTapMaximize
+        iconView.isHidden = true
+        titleLabel.isHidden = true
+        sep.isHidden = true
+        customHeaderHost.isHidden = false
+        maxBtn.isHidden = !showsMaximizeButton
+
+        grabberTopConstraint.constant = 5
+        grabberWidthConstraint.constant = 32
+        grabberHeightConstraint.constant = 3
+        grabber.layer.cornerRadius = 1.5
+        controlsTrailingConstraint.constant = -2
+        controlsCenterYConstraint.constant = 4
+
+        contentTopToSepConstraint.isActive = false
+        contentTopToTitleBarConstraint.isActive = true
+
+        if cornerMaskDisabled {
+            contentContainer.clipsToBounds = false
+            contentContainer.layer.cornerRadius = 0
+        }
+
+        if allowsDoubleTapMaximize {
+            titleBar.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "最大化或还原窗口") { [weak self] _ in
+                    self?.triggerMaximizeToggle()
+                    return true
+                }
+            ]
+        }
+        syncChromeForState()
+    }
+
+    public func triggerMinimize() {
+        applyEvent(.minimize(available: usableBounds()))
+    }
+
+    public func triggerMaximizeToggle() {
+        applyEvent(.toggleMaximize(available: usableBounds()))
+    }
+
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
+        // Never let the transparent bottom-right resize handle swallow taps on underlying controls (e.g., AI send button).
+        if !resizeHandle.isHidden {
+            let handlePt = convert(point, to: resizeHandle)
+            if resizeHandle.bounds.contains(handlePt) {
+                let contentPt = convert(point, to: contentContainer)
+                if let candidate = contentContainer.hitTest(contentPt, with: event), candidate is UIControl {
+                    onActivate?(windowID)
+                    return candidate
+                }
+            }
+        }
         let hit = super.hitTest(point, with: event)
         if hit != nil {
             onActivate?(windowID)
@@ -258,7 +458,9 @@ public final class SFFloatingToolWindow: UIView {
         )
         maxBtn.accessibilityLabel = maxed ? "还原窗口" : "最大化"
         resizeHandle.isHidden = maxed
+        resizeBadge.isHidden = maxed
         grabber.alpha = maxed ? 0.25 : 0.65
+        onMaximizeStateChanged?(maxed)
     }
 
     private func applyEvent(_ event: SFFloatingStateMachine.Event) {
@@ -273,6 +475,36 @@ public final class SFFloatingToolWindow: UIView {
             updateRecord(outcome.record, animated: true)
             onRecordChanged?(windowID, outcome.record, true)
         }
+    }
+
+    private func accessibilityResize(delta: CGSize) -> Bool {
+        guard !record.isMaximized else { return false }
+        let safe = usableBounds()
+        var next = record
+        let proposed = CGRect(
+            origin: frame.origin,
+            size: CGSize(width: frame.width + delta.width, height: frame.height + delta.height)
+        )
+        next.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(proposed, within: safe, minSize: minSize)
+        record = next
+        frame = next.lastExpandedFrame
+        onRecordChanged?(windowID, next, true)
+        return true
+    }
+
+    @objc private func handleTitleBarDoubleTap(_ gr: UITapGestureRecognizer) {
+        guard allowsDoubleTapMaximize, gr.state == .ended else { return }
+        applyEvent(.toggleMaximize(available: usableBounds()))
+    }
+
+    @objc private func handleResizeHover(_ gr: UIHoverGestureRecognizer) {
+        switch gr.state {
+        case .began, .changed:
+            isHoveringResize = true
+        default:
+            isHoveringResize = false
+        }
+        resizeBadge.isHighlighted = isResizing || isHoveringResize
     }
 
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {
@@ -319,6 +551,8 @@ public final class SFFloatingToolWindow: UIView {
         switch gr.state {
         case .began:
             isInteracting = true
+            isResizing = true
+            resizeBadge.isHighlighted = true
             resizeStartFrame = frame
             onActivate?(windowID)
         case .changed:
@@ -328,6 +562,8 @@ public final class SFFloatingToolWindow: UIView {
             frame = CGRect(origin: resizeStartFrame.origin, size: CGSize(width: w, height: h))
         case .ended:
             isInteracting = false
+            isResizing = false
+            resizeBadge.isHighlighted = isHoveringResize
             var next = record
             next.isMaximized = false
             next.preMaximizeFrame = nil
@@ -338,6 +574,8 @@ public final class SFFloatingToolWindow: UIView {
             onRecordChanged?(windowID, next, true)
         default:
             isInteracting = false
+            isResizing = false
+            resizeBadge.isHighlighted = isHoveringResize
             updateRecord(record, animated: true)
         }
     }
@@ -354,8 +592,21 @@ public final class SFFloatingToolWindow: UIView {
 
 extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if let hit = touch.view, hit is UIControl { return false }
+        if touch.type == .pencil { return false }
+        var current: UIView? = touch.view
+        while let v = current, v !== titleBar && v !== self {
+            if v is UIControl || v is UISegmentedControl { return false }
+            current = v.superview
+        }
         return true
+    }
+}
+
+@available(iOS 13.4, *)
+extension SFFloatingToolWindow: UIPointerInteractionDelegate {
+    public func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        guard let v = interaction.view else { return nil }
+        return UIPointerStyle(effect: .highlight(UITargetedPreview(view: v)))
     }
 }
 

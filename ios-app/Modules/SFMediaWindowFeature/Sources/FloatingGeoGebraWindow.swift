@@ -25,7 +25,10 @@ public final class FloatingWindowContainerView: UIView {
     private var resizeStartSize: CGSize = .zero
     private var restoredFrame: CGRect?
     private let expandBtn = UIButton(type: .system)
-    private let resizeBadge = UIImageView()
+    private let resizeHandle = UIView()
+    private let resizeBadge = SFResizeArcBadgeView(cornerRadius: SFDesignTokens.cornerPanel, bandInset: 6)
+    private var isResizingWindow = false
+    private var isHoveringResize = false
 
     public init(title: String, frame: CGRect) {
         super.init(frame: frame)
@@ -72,23 +75,20 @@ public final class FloatingWindowContainerView: UIView {
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         contentContainer.clipsToBounds = true
 
-        let resizeHandle = UIView()
         resizeHandle.isUserInteractionEnabled = true
         resizeHandle.isAccessibilityElement = true
         resizeHandle.accessibilityLabel = "调整窗口大小"
-        resizeHandle.accessibilityTraits = .adjustable
+        resizeHandle.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "增大窗口") { [weak self] _ in
+                self?.accessibilityResize(delta: CGSize(width: 48, height: 48)) ?? false
+            },
+            UIAccessibilityCustomAction(name: "减小窗口") { [weak self] _ in
+                self?.accessibilityResize(delta: CGSize(width: -48, height: -48)) ?? false
+            }
+        ]
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
 
-        resizeBadge.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))
-        resizeBadge.tintColor = SFDesignTokens.accent
-        resizeBadge.backgroundColor = SFDesignTokens.surfaceLight
-        resizeBadge.contentMode = .center
-        resizeBadge.layer.cornerRadius = 11
-        resizeBadge.layer.borderWidth = 0.5
-        resizeBadge.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        resizeBadge.isUserInteractionEnabled = false
         resizeBadge.translatesAutoresizingMaskIntoConstraints = false
-        resizeHandle.addSubview(resizeBadge)
 
         headerBar.addSubview(titleLabel)
         headerBar.addSubview(expandBtn)
@@ -96,6 +96,7 @@ public final class FloatingWindowContainerView: UIView {
         glass.contentView.addSubview(headerBar)
         glass.contentView.addSubview(contentContainer)
         addSubview(resizeHandle)
+        addSubview(resizeBadge)
 
         NSLayoutConstraint.activate([
             headerBar.topAnchor.constraint(equalTo: topAnchor),
@@ -122,14 +123,27 @@ public final class FloatingWindowContainerView: UIView {
             resizeHandle.heightAnchor.constraint(equalToConstant: 44),
             resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor),
             resizeHandle.bottomAnchor.constraint(equalTo: bottomAnchor),
-            resizeBadge.widthAnchor.constraint(equalToConstant: 22),
-            resizeBadge.heightAnchor.constraint(equalToConstant: 22),
-            resizeBadge.trailingAnchor.constraint(equalTo: resizeHandle.trailingAnchor, constant: -4),
-            resizeBadge.bottomAnchor.constraint(equalTo: resizeHandle.bottomAnchor, constant: -4)
+            resizeBadge.widthAnchor.constraint(equalToConstant: 44),
+            resizeBadge.heightAnchor.constraint(equalToConstant: 44),
+            resizeBadge.trailingAnchor.constraint(equalTo: trailingAnchor),
+            resizeBadge.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
-        headerBar.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
-        resizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:))))
+        let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
+        dragPan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        headerBar.addGestureRecognizer(dragPan)
+        let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:)))
+        resizePan.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+        resizeHandle.addGestureRecognizer(resizePan)
+        if #available(iOS 13.4, *) {
+            resizeHandle.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleResizeHover(_:))))
+        }
     }
 
     @available(*, unavailable)
@@ -150,7 +164,24 @@ public final class FloatingWindowContainerView: UIView {
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        resizeBadge.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    }
+
+    private func accessibilityResize(delta: CGSize) -> Bool {
+        guard restoredFrame == nil, let area = superview?.safeAreaLayoutGuide.layoutFrame else { return false }
+        let w = max(280, min(1100, frame.width + delta.width))
+        let h = max(220, min(860, frame.height + delta.height))
+        frame = CGRect(origin: frame.origin, size: CGSize(width: min(w, max(1, area.maxX - frame.minX)),
+                                                         height: min(h, max(1, area.maxY - frame.minY))))
+        onFrameCommitted?(frame)
+        return true
+    }
+
+    @objc private func handleResizeHover(_ gr: UIHoverGestureRecognizer) {
+        switch gr.state {
+        case .began, .changed: isHoveringResize = true
+        default: isHoveringResize = false
+        }
+        resizeBadge.isHighlighted = isResizingWindow || isHoveringResize
     }
 
     private func toggleMaximize() {
@@ -158,6 +189,8 @@ public final class FloatingWindowContainerView: UIView {
         superview?.bringSubviewToFront(self)
         if let saved = restoredFrame {
             restoredFrame = nil
+            resizeHandle.isHidden = false
+            resizeBadge.isHidden = false
             expandBtn.accessibilityLabel = "最大化窗口"
             expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
             UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22, animations: {
@@ -169,6 +202,8 @@ public final class FloatingWindowContainerView: UIView {
             })
         } else {
             restoredFrame = frame
+            resizeHandle.isHidden = true
+            resizeBadge.isHidden = true
             expandBtn.accessibilityLabel = "还原窗口"
             expandBtn.setImage(UIImage(systemName: "arrow.down.right.and.arrow.up.left"), for: .normal)
             UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22, animations: {
@@ -197,6 +232,8 @@ public final class FloatingWindowContainerView: UIView {
     @objc private func handleResize(_ gr: UIPanGestureRecognizer) {
         guard restoredFrame == nil else { return }
         if gr.state == .began {
+            isResizingWindow = true
+            resizeBadge.isHighlighted = true
             resizeStartSize = bounds.size
         } else if gr.state == .changed {
             let t = gr.translation(in: superview)
@@ -206,39 +243,67 @@ public final class FloatingWindowContainerView: UIView {
             frame = CGRect(origin: frame.origin, size: CGSize(width: min(w, max(1, area.maxX - frame.minX)),
                                                              height: min(h, max(1, area.maxY - frame.minY))))
         } else if gr.state == .ended || gr.state == .cancelled {
+            isResizingWindow = false
+            resizeBadge.isHighlighted = isHoveringResize
             onFrameCommitted?(frame)
         }
     }
 }
 
 /// Offline GeoGebra host view supporting Graphing / Geometry / 3D / Classic, built-in templates,
-/// LaTeX command injection, and PNG snapshot insertion back onto the SampiFolio canvas.
-public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigationDelegate {
+/// LaTeX command injection, .ggb import/export, and PNG snapshot insertion back onto the SampiFolio canvas.
+/// Designed to mount a single 52pt glass header into `SFFloatingToolWindow.installCustomHeader(...)` (V9 §8).
+public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
     private let webView: WKWebView
-    private let statusLabel = UILabel()
+
+    // Single-row custom header view mounted into SFFloatingToolWindow.titleBar
+    public let headerView = UIView()
+    private let headerTitle = UILabel()
+    private let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
+    private let modeMenuBtn = UIButton(type: .system)
     private let tplBtn = UIButton(type: .system)
-    public var onSnapshotExported: ((UIImage) -> Void)?
+    private let saveTplBtn = UIButton(type: .system)
+    private let ggbBtn = UIButton(type: .system)
+    private let resetBtn = UIButton(type: .system)
+    private let overflowBtn = UIButton(type: .system)
+    private let actionDivider = UIView()
+    private let insertBtn = UIButton(type: .system)
+
+    // Transient non-blocking banner (only visible while loading slowly or on error — zero footer height!)
+    private let bannerView = UIView()
+    private let bannerLabel = UILabel()
+    private let retryBtn = UIButton(type: .system)
+
+    public var onSnapshotExported: ((UIImage, Data) -> Void)?
     public var onRequestPresenter: (() -> UIViewController?)?
-    private var pendingTemplateName: String?
+    public var onRequestImportGgb: (() -> Void)?
+    public var shellWidthProvider: (() -> CGFloat)?
+
     private let modes = ["graphing", "geometry", "3d", "classic"]
     private let names = ["函数", "几何", "3D", "经典"]
-    private let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
-    private let modeMenu = UIButton(type: .system)
-    private let insertButton = UIButton(type: .system)
-    private let resetButton = UIButton(type: .system)
-    private let statusIcon = UIImageView()
+    private var currentMode = "graphing"
+    private var pendingTemplateNames: [String: String] = [:]
+    private var pendingExportRequests: Set<String> = []
+    private var pendingExportTempURL: URL?
     private var pendingFile: String?
+    private var pendingCommands: [String] = []
+    private var lastAppliedBreakpoint: Int?
+    private var lastWebSize: CGSize = .zero
+    private var slowLoadWorkItem: DispatchWorkItem?
+    private var transientHideWorkItem: DispatchWorkItem?
+
     private var isGeoReady = false {
         didSet {
-            [modeBar, modeMenu, tplBtn, insertButton, resetButton].forEach { $0.isEnabled = isGeoReady }
+            [modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, insertBtn].forEach {
+                $0.isEnabled = isGeoReady
+            }
+            refreshOverflowMenu()
         }
     }
-    private var pendingCommands: [String] = []
 
     public override init(frame: CGRect) {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(OfflineGeoGebraSchemeHandler(), forURLScheme: OfflineGeoGebraSchemeHandler.scheme)
-        // Shim Android's `SampiFolioGeoBridge.onEvent` to WKScriptMessageHandler transparently.
         let bridgeJS = """
         window.SampiFolioGeoBridge = {
           onEvent: function(type, payload) {
@@ -254,126 +319,337 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         super.init(frame: frame)
         config.userContentController.add(WeakGeoScriptHandler(target: self), name: "sfGeoBridge")
         webView.navigationDelegate = self
-
+        backgroundColor = .clear
         tintColor = SFDesignTokens.brandAccent
-        modeBar.selectedSegmentIndex = 0
-        modeBar.selectedSegmentTintColor = SFDesignTokens.primaryFill
-        modeBar.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
-        modeBar.addAction(UIAction { [weak self] _ in
-            guard let self, self.modes.indices.contains(self.modeBar.selectedSegmentIndex) else { return }
-            self.setMode(self.modes[self.modeBar.selectedSegmentIndex])
-        }, for: .valueChanged)
-        modeMenu.showsMenuAsPrimaryAction = true
+
+        buildHeader()
+        buildContentAndBanner()
         selectMode("graphing")
-        tplBtn.showsMenuAsPrimaryAction = true
         refreshTemplateMenu()
-        resetButton.showsMenuAsPrimaryAction = true
-        resetButton.menu = UIMenu(title: "重置将清除当前构造", children: [
-            UIAction(title: "确认重置", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                self?.webView.evaluateJavaScript("window.SampiFolioGeo.resetBoard();", completionHandler: nil)
-            }
-        ])
-        insertButton.addAction(UIAction { [weak self] _ in self?.exportSnapshotToCanvas() }, for: .touchUpInside)
-        insertButton.accessibilityIdentifier = "geo.insert"
-        statusLabel.font = .preferredFont(forTextStyle: .caption1)
-        statusLabel.adjustsFontForContentSizeCategory = true
-        statusLabel.textColor = .secondaryLabel
-        statusIcon.contentMode = .scaleAspectFit
-        statusIcon.isAccessibilityElement = false
-        webView.layer.cornerCurve = .continuous
-        webView.layer.cornerRadius = 15
-        webView.clipsToBounds = true
-        webView.layer.borderWidth = 0.5
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.scrollView.isScrollEnabled = false
-        [modeBar, modeMenu, tplBtn, resetButton, insertButton, webView, statusIcon, statusLabel].forEach { addSubview($0) }
+        refreshGgbMenu()
+        refreshOverflowMenu()
+
         isGeoReady = false
-        showStatus("正在启动离线引擎", symbol: "ellipsis.circle")
+        scheduleSlowLoadNotice()
         webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
-    }
-
-    private func configure(_ button: UIButton, _ title: String, _ icon: String, hideTitle: Bool = false) {
-        button.accessibilityLabel = title
-        var style = UIButton.Configuration.filled()
-        let primary = button === insertButton
-        style.baseBackgroundColor = primary ? SFDesignTokens.primaryFill : SFDesignTokens.selectionFill
-        style.baseForegroundColor = primary ? .white : SFDesignTokens.brandText
-        style.cornerStyle = .capsule
-        style.image = UIImage(systemName: icon)
-        style.preferredSymbolConfigurationForImage = .init(pointSize: 15, weight: .medium)
-        style.imagePadding = hideTitle ? 0 : 6
-        style.contentInsets = .zero
-        if !hideTitle {
-            style.title = title
-            style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var attributes = incoming
-                attributes.font = .systemFont(ofSize: 14, weight: .semibold)
-                return attributes
-            }
-        }
-        button.configuration = style
-    }
-
-    private var toolbarStyle: Int?
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        let w = bounds.width
-        let style = w >= 540 ? 2 : (w >= 404 ? 1 : 0)
-        if toolbarStyle != style {
-            toolbarStyle = style
-            configure(tplBtn, "模板", "square.grid.2x2", hideTitle: style == 0)
-            configure(resetButton, "重置构造", "arrow.counterclockwise", hideTitle: true)
-            configure(insertButton, "插入画布", "photo.on.rectangle", hideTitle: style == 0)
-        }
-        let gap: CGFloat = 8
-        let inset: CGFloat = 10
-        var x = w - inset
-        func place(_ button: UIButton, width: CGFloat) {
-            x -= width
-            button.frame = CGRect(x: x, y: 5, width: width, height: 44)
-            x -= gap
-        }
-        place(insertButton, width: style == 0 ? 44 : 112)
-        place(resetButton, width: 44)
-        place(tplBtn, width: style == 0 ? 44 : 80)
-        modeBar.isHidden = style < 2
-        modeMenu.isHidden = !modeBar.isHidden
-        modeBar.frame = CGRect(x: inset, y: 9, width: min(300, max(0, x - inset)), height: 36)
-        modeMenu.frame = CGRect(x: inset, y: 5, width: min(114, max(0, x - inset)), height: 44)
-        let footer = min(42, max(30, ceil(statusLabel.font.lineHeight) + 10))
-        let bottom = bounds.height - footer
-        webView.frame = CGRect(x: inset, y: 54, width: max(0, w - 2 * inset), height: max(0, bottom - 54))
-        webView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        statusIcon.frame = CGRect(x: 16, y: bottom, width: 14, height: footer)
-        statusLabel.frame = CGRect(x: 36, y: bottom, width: max(0, w - 84), height: footer)
-    }
-
-    private func selectMode(_ mode: String) {
-        guard let index = modes.firstIndex(of: mode) else { return }
-        modeBar.selectedSegmentIndex = index
-        configure(modeMenu, names[index], "chevron.down")
-        modeMenu.menu = UIMenu(children: modes.enumerated().map { i, key in
-            UIAction(title: names[i], state: i == index ? .on : .off) { [weak self] _ in
-                self?.setMode(key)
-            }
-        })
-    }
-
-    private func showStatus(_ message: String, symbol: String = "checkmark.circle.fill", error: Bool = false) {
-        statusLabel.text = message
-        statusIcon.image = UIImage(systemName: symbol)
-        statusIcon.tintColor = error ? .systemRed : SFDesignTokens.brandText
-    }
-
-    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showStatus("离线引擎加载失败", symbol: "exclamationmark.triangle", error: true)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     deinit {
+        slowLoadWorkItem?.cancel()
+        transientHideWorkItem?.cancel()
+        cleanupPendingExportFile()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfGeoBridge")
+    }
+
+    /// Attaches this GeoGebra view's single-row header into the shared B1 floating shell (V9 §8.1).
+    public func attachHeader(to shell: SFFloatingToolWindow) {
+        shellWidthProvider = { [weak shell] in shell?.bounds.width ?? 0 }
+        shell.installCustomHeader(
+            headerView,
+            showsMaximizeButton: false,
+            allowsDoubleTapMaximize: true,
+            cornerMaskDisabled: true
+        )
+        layoutHeader(shellWidth: shell.bounds.width)
+    }
+
+    private func buildHeader() {
+        headerView.backgroundColor = .clear
+
+        headerTitle.text = "GeoGebra"
+        headerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        headerTitle.textColor = .label
+        headerTitle.lineBreakMode = .byTruncatingTail
+        headerTitle.isUserInteractionEnabled = false
+        headerTitle.accessibilityTraits = .header
+
+        // Native segmented control: subtle white selected chip in light mode, dynamic in dark mode (NO solid blue!).
+        modeBar.selectedSegmentIndex = 0
+        modeBar.setTitleTextAttributes([
+            .font: UIFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: UIColor.secondaryLabel
+        ], for: .normal)
+        modeBar.setTitleTextAttributes([
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: UIColor.label
+        ], for: .selected)
+        modeBar.addAction(UIAction { [weak self] _ in
+            guard let self, self.modes.indices.contains(self.modeBar.selectedSegmentIndex) else { return }
+            self.setMode(self.modes[self.modeBar.selectedSegmentIndex])
+        }, for: .valueChanged)
+
+        styleCircleButton(modeMenuBtn, symbol: "chart.xyaxis.line", label: "切换模式")
+        modeMenuBtn.showsMenuAsPrimaryAction = true
+
+        styleCircleButton(tplBtn, symbol: "square.grid.2x2", label: "模板库")
+        tplBtn.showsMenuAsPrimaryAction = true
+
+        styleCircleButton(saveTplBtn, symbol: "bookmark", label: "存为模板")
+        saveTplBtn.addAction(UIAction { [weak self] _ in self?.promptSaveCustomTemplate() }, for: .touchUpInside)
+
+        styleCircleButton(ggbBtn, symbol: "arrow.up.arrow.down", label: "导入或导出 .ggb")
+        ggbBtn.showsMenuAsPrimaryAction = true
+
+        styleCircleButton(resetBtn, symbol: "arrow.counterclockwise", label: "重置画布")
+        resetBtn.addAction(UIAction { [weak self] _ in self?.confirmResetBoard() }, for: .touchUpInside)
+
+        styleCircleButton(overflowBtn, symbol: "ellipsis", label: "更多画布操作")
+        overflowBtn.showsMenuAsPrimaryAction = true
+
+        actionDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        actionDivider.isUserInteractionEnabled = false
+
+        configureInsertButton(iconOnly: false)
+        insertBtn.accessibilityIdentifier = "geo.insert"
+        insertBtn.addAction(UIAction { [weak self] _ in self?.exportSnapshotToCanvas() }, for: .touchUpInside)
+
+        [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, insertBtn].forEach {
+            headerView.addSubview($0)
+        }
+    }
+
+    private func buildContentAndBanner() {
+        webView.layer.cornerCurve = .continuous
+        webView.layer.cornerRadius = 16
+        webView.clipsToBounds = true
+        webView.layer.borderWidth = 0
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.isScrollEnabled = false
+        addSubview(webView)
+
+        bannerView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        bannerView.layer.cornerRadius = 12
+        bannerView.layer.cornerCurve = .continuous
+        bannerView.isHidden = true
+        addSubview(bannerView)
+
+        bannerLabel.font = .preferredFont(forTextStyle: .caption1)
+        bannerLabel.adjustsFontForContentSizeCategory = true
+        bannerLabel.textColor = .label
+        bannerLabel.numberOfLines = 2
+        bannerView.addSubview(bannerLabel)
+
+        retryBtn.setTitle("重试", for: .normal)
+        retryBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        retryBtn.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
+        retryBtn.isHidden = true
+        retryBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.hideBanner()
+            self.scheduleSlowLoadNotice()
+            self.webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
+        }, for: .touchUpInside)
+        bannerView.addSubview(retryBtn)
+    }
+
+    private func styleCircleButton(_ b: UIButton, symbol: String, label: String) {
+        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
+        b.tintColor = .label
+        b.backgroundColor = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+        b.layer.cornerRadius = 16
+        b.layer.cornerCurve = .continuous
+        b.accessibilityLabel = label
+    }
+
+    private func configureInsertButton(iconOnly: Bool) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.baseBackgroundColor = SFDesignTokens.brandAccent
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .capsule
+        if iconOnly {
+            cfg.image = UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+            cfg.title = nil
+            cfg.contentInsets = .init(top: 6, leading: 6, bottom: 6, trailing: 6)
+        } else {
+            cfg.image = nil
+            cfg.title = "插入画布"
+            cfg.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 13, weight: .semibold)
+                return out
+            }
+        }
+        insertBtn.configuration = cfg
+        insertBtn.accessibilityLabel = "插入画布"
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+        [modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn].forEach { $0.backgroundColor = fill }
+        actionDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        // Concentric geometry (V9 §8.4): shell R=24, titleBar=52, webView inset 8pt left/right/bottom & 8pt below titleBar -> R=16.
+        let inset: CGFloat = 8
+        let webFrame = CGRect(
+            x: inset,
+            y: inset,
+            width: max(0, bounds.width - inset * 2),
+            height: max(0, bounds.height - inset * 2)
+        )
+        webView.frame = webFrame
+        if isGeoReady && webFrame.size != lastWebSize && webFrame.width > 10 && webFrame.height > 10 {
+            lastWebSize = webFrame.size
+            webView.evaluateJavaScript("if (typeof resizeStage === 'function') resizeStage();", completionHandler: nil)
+        }
+
+        if !bannerView.isHidden {
+            let maxW = max(120, webFrame.width - 24)
+            let retryW: CGFloat = retryBtn.isHidden ? 0 : 48
+            let textSize = bannerLabel.sizeThatFits(CGSize(width: maxW - 24 - retryW, height: 60))
+            let bh = max(32, textSize.height + 12)
+            let bw = min(maxW, textSize.width + 24 + retryW + (retryW > 0 ? 8 : 0))
+            bannerView.frame = CGRect(x: webFrame.midX - bw * 0.5, y: webFrame.minY + 10, width: bw, height: bh)
+            bannerLabel.frame = CGRect(x: 12, y: 0, width: bw - 24 - retryW - (retryW > 0 ? 8 : 0), height: bh)
+            retryBtn.frame = CGRect(x: bw - retryW - 8, y: 0, width: retryW, height: bh)
+        }
+
+        // Actual shell width drives the 4 breakpoints (V9 §8.2).
+        let shellW = shellWidthProvider?() ?? (bounds.width > 0 ? bounds.width : 500)
+        layoutHeader(shellWidth: shellW > 0 ? shellW : bounds.width)
+    }
+
+    /// Lays out the single 52pt header row across all 4 V9 §8.2 breakpoints based on actual window shell width W.
+    private func layoutHeader(shellWidth w: CGFloat) {
+        let hw = headerView.bounds.width
+        guard hw > 10 else { return }
+        let rowY: CGFloat = 30 // aligned with shell control buttons (centerY = 30pt)
+        let bp: Int
+        if w >= 720 { bp = 3 }
+        else if w >= 520 { bp = 2 }
+        else if w >= 400 { bp = 1 }
+        else { bp = 0 }
+
+        let iconOnlyInsert = (bp == 0 && hw < 266)
+        if lastAppliedBreakpoint != (bp * 10 + (iconOnlyInsert ? 1 : 0)) {
+            lastAppliedBreakpoint = bp * 10 + (iconOnlyInsert ? 1 : 0)
+            configureInsertButton(iconOnly: iconOnlyInsert)
+        }
+
+        let leadingPad: CGFloat = bp == 0 ? 8 : 12
+        var rx = hw - 6
+        let insertW: CGFloat = iconOnlyInsert ? 36 : 82
+        rx -= insertW
+        insertBtn.frame = CGRect(x: rx, y: rowY - 16, width: insertW, height: 32)
+        rx -= 8
+
+        let showDivider = bp >= 1
+        actionDivider.isHidden = !showDivider
+        if showDivider {
+            rx -= 1
+            actionDivider.frame = CGRect(x: rx, y: rowY - 8, width: 0.5, height: 16)
+            rx -= 8
+        }
+
+        let showAllFour = bp >= 2
+        saveTplBtn.isHidden = !showAllFour
+        ggbBtn.isHidden = !showAllFour
+        resetBtn.isHidden = !showAllFour
+        overflowBtn.isHidden = showAllFour
+
+        if showAllFour {
+            for b in [resetBtn, ggbBtn, saveTplBtn, tplBtn] {
+                rx -= 32
+                b.frame = CGRect(x: rx, y: rowY - 16, width: 32, height: 32)
+                rx -= 6
+            }
+        } else {
+            for b in [overflowBtn, tplBtn] {
+                rx -= 32
+                b.frame = CGRect(x: rx, y: rowY - 16, width: 32, height: 32)
+                rx -= 6
+            }
+        }
+
+        let titleMaxW: CGFloat = bp == 0 ? 74 : 84
+        let titleMeasured = min(titleMaxW, ceil(headerTitle.sizeThatFits(CGSize(width: titleMaxW, height: 24)).width))
+        var lx = leadingPad
+        let showSeg = bp >= 3
+        modeBar.isHidden = !showSeg
+        modeMenuBtn.isHidden = showSeg
+
+        let rightLimit = rx - 2
+        let modeNeededW: CGFloat = showSeg ? 204 : 32
+        let availForTitle = max(44, min(titleMeasured, rightLimit - lx - modeNeededW - 8))
+        headerTitle.frame = CGRect(x: lx, y: rowY - 12, width: availForTitle, height: 24)
+        lx += availForTitle + 8
+
+        if showSeg {
+            let segW = min(204, max(120, rightLimit - lx))
+            modeBar.frame = CGRect(x: lx, y: rowY - 16, width: segW, height: 32)
+        } else {
+            modeMenuBtn.frame = CGRect(x: lx, y: rowY - 16, width: 32, height: 32)
+        }
+    }
+
+    private func symbolForMode(_ mode: String) -> String {
+        switch mode {
+        case "geometry": return "triangle"
+        case "3d": return "cube"
+        case "classic": return "square.grid.2x2"
+        default: return "chart.xyaxis.line"
+        }
+    }
+
+    private func selectMode(_ mode: String) {
+        guard let index = modes.firstIndex(of: mode) else { return }
+        currentMode = mode
+        modeBar.selectedSegmentIndex = index
+        modeMenuBtn.setImage(UIImage(systemName: symbolForMode(mode), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
+        modeMenuBtn.accessibilityValue = names[index]
+        modeMenuBtn.menu = UIMenu(title: "GeoGebra 模式", children: modes.enumerated().map { i, key in
+            UIAction(title: names[i], image: UIImage(systemName: symbolForMode(key)), state: i == index ? .on : .off) { [weak self] _ in
+                self?.setMode(key)
+            }
+        })
+    }
+
+    // MARK: - Transient Banner (no permanent footer!)
+
+    private func scheduleSlowLoadNotice() {
+        slowLoadWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isGeoReady else { return }
+            self.showBanner("正在准备离线绘图引擎…", isError: false, autoHide: false)
+        }
+        slowLoadWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func showBanner(_ message: String, isError: Bool, autoHide: Bool = true) {
+        transientHideWorkItem?.cancel()
+        bannerLabel.text = message
+        bannerLabel.textColor = isError ? .systemRed : .label
+        retryBtn.isHidden = !isError
+        bannerView.isHidden = false
+        setNeedsLayout()
+        if isError {
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+        if autoHide {
+            let hide = DispatchWorkItem { [weak self] in self?.hideBanner() }
+            transientHideWorkItem = hide
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: hide)
+        }
+    }
+
+    private func hideBanner() {
+        slowLoadWorkItem?.cancel()
+        transientHideWorkItem?.cancel()
+        bannerView.isHidden = true
+    }
+
+    // MARK: - Navigation & Bridge
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showBanner("离线引擎加载失败", isError: true, autoHide: false)
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -389,7 +665,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         guard modes.contains(mode) else { return }
         selectMode(mode)
         isGeoReady = false
-        showStatus("正在切换视图", symbol: "ellipsis.circle")
+        scheduleSlowLoadNotice()
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.setMode('\(mode)');", completionHandler: nil)
     }
 
@@ -410,6 +686,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadTemplate(_ key: String, mode: String) {
+        selectMode(mode)
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.loadBuiltinTemplate('\(key)', '\(mode)');", completionHandler: nil)
     }
 
@@ -428,6 +705,61 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     public func exportSnapshotToCanvas() {
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportPngToCanvas();", completionHandler: nil)
+    }
+
+    public func requestExportGgbFile() {
+        guard isGeoReady else {
+            showBanner("引擎尚未就绪，请稍候", isError: true)
+            return
+        }
+        let tag = "export_ggb_\(UUID().uuidString)"
+        pendingExportRequests.insert(tag)
+        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('\(tag)');", completionHandler: nil)
+    }
+
+    private func confirmResetBoard() {
+        guard let presenter = onRequestPresenter?() ?? findViewController() else {
+            webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
+            return
+        }
+        let alert = SFGlassDialog(
+            title: "重置画布？",
+            message: "将清除当前 GeoGebra 构造，取消可保留原图。",
+            preferredStyle: .alert
+        )
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "确认重置", style: .destructive) { [weak self] _ in
+            self?.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    private func refreshGgbMenu() {
+        ggbBtn.menu = UIMenu(title: ".ggb 文件", children: [
+            UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                self?.onRequestImportGgb?()
+            },
+            UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                self?.requestExportGgbFile()
+            }
+        ])
+    }
+
+    private func refreshOverflowMenu() {
+        overflowBtn.menu = UIMenu(title: "画布操作", children: [
+            UIAction(title: "存为模板", image: UIImage(systemName: "bookmark")) { [weak self] _ in
+                self?.promptSaveCustomTemplate()
+            },
+            UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                self?.onRequestImportGgb?()
+            },
+            UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                self?.requestExportGgbFile()
+            },
+            UIAction(title: "重置画布", image: UIImage(systemName: "arrow.counterclockwise"), attributes: .destructive) { [weak self] _ in
+                self?.confirmResetBoard()
+            }
+        ])
     }
 
     // MARK: - Custom Template Persistence (Application Support)
@@ -480,11 +812,6 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             UIAction(title: "3D 圆锥") { [weak self] _ in self?.loadTemplate("cone", mode: "3d") }
         ]
         var children: [UIMenuElement] = [
-            UIMenu(title: "保存", options: .displayInline, children: [
-                UIAction(title: "保存当前构造为模板…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                    self?.promptSaveCustomTemplate()
-                }
-            ]),
             UIMenu(title: "内置数学模板", children: builtins)
         ]
         let customs = loadCustomTemplates()
@@ -494,20 +821,20 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                     let url = Self.templatesDirURL.appendingPathComponent(tpl.fileName)
                     if let b64 = try? String(contentsOf: url, encoding: .utf8), !b64.isEmpty {
                         self?.loadGgbBase64(b64)
-                        self?.statusLabel.text = "已加载模板：\(tpl.name)"
+                        self?.showBanner("已加载模板：\(tpl.name)", isError: false)
                     } else {
-                        self?.statusLabel.text = "模板文件丢失：\(tpl.name)"
+                        self?.showBanner("模板文件丢失：\(tpl.name)", isError: true)
                     }
                 }
             }
             let deleteActions = customs.map { tpl in
                 UIAction(title: "删除「\(tpl.name)」", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                    guard let self = self else { return }
+                    guard let self else { return }
                     let url = Self.templatesDirURL.appendingPathComponent(tpl.fileName)
                     try? FileManager.default.removeItem(at: url)
                     self.saveCustomTemplates(self.loadCustomTemplates().filter { $0.id != tpl.id })
                     self.refreshTemplateMenu()
-                    self.statusLabel.text = "已删除模板：\(tpl.name)"
+                    self.showBanner("已删除模板：\(tpl.name)", isError: false)
                 }
             }
             children.append(UIMenu(title: "我的模板（\(customs.count)）", children: loadActions))
@@ -518,19 +845,19 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     private func promptSaveCustomTemplate() {
         guard let presenter = onRequestPresenter?() ?? findViewController() else {
-            statusLabel.text = "无法弹出命名对话框"
+            showBanner("无法弹出命名对话框", isError: true)
             return
         }
         let alert = SFGlassDialog(title: "保存为自定义模板", message: "将当前 GeoGebra 构造保存在本机离线模板库", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "模板名称（如：极值与切线）" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
+            guard let self else { return }
             let rawName = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let name = rawName.isEmpty ? "未命名构造" : rawName
-            self.pendingTemplateName = name
-            self.statusLabel.text = "正在导出模板…"
-            self.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('save_template');", completionHandler: nil)
+            let tag = "save_template_\(UUID().uuidString)"
+            self.pendingTemplateNames[tag] = name
+            self.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('\(tag)');", completionHandler: nil)
         })
         presenter.present(alert, animated: true)
     }
@@ -544,15 +871,30 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         return nil
     }
 
+    private func cleanupPendingExportFile() {
+        if let url = pendingExportTempURL {
+            try? FileManager.default.removeItem(at: url)
+            pendingExportTempURL = nil
+        }
+    }
+
+    public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        cleanupPendingExportFile()
+    }
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        cleanupPendingExportFile()
+        showBanner("已导出 .ggb 构造文件", isError: false)
+    }
+
     public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let dict = message.body as? [String: Any],
               let type = dict["type"] as? String else { return }
         let payload = dict["payload"] as? String ?? ""
-        switch type {
-        case "ready":
+        if type == "ready" {
             isGeoReady = true
             selectMode(payload)
-            showStatus("离线就绪")
+            hideBanner()
             if let file = pendingFile {
                 pendingFile = nil
                 loadGgbBase64(file)
@@ -564,15 +906,20 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                     runCommands(cmds)
                 }
             }
-        case "toast":
-            showStatus(payload)
-        case "error":
-            showStatus(payload, symbol: "exclamationmark.triangle", error: true)
-        case "save_template":
-            let name = pendingTemplateName ?? "未命名构造"
-            pendingTemplateName = nil
+            return
+        }
+        if type == "toast" {
+            showBanner(payload, isError: false)
+            return
+        }
+        if type == "error" {
+            showBanner(payload, isError: true, autoHide: false)
+            return
+        }
+        if type.hasPrefix("save_template_") || type == "save_template" {
+            let name = pendingTemplateNames.removeValue(forKey: type) ?? "未命名构造"
             guard !payload.isEmpty else {
-                statusLabel.text = "未获取到构造数据，请先在画布中创建图形"
+                showBanner("未获取到构造数据，请先创建图形", isError: true)
                 return
             }
             let id = UUID().uuidString
@@ -584,18 +931,51 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                 list.insert(CustomTemplate(id: id, name: name, createdAt: Date(), fileName: fileName), at: 0)
                 saveCustomTemplates(list)
                 refreshTemplateMenu()
-                statusLabel.text = "已保存自定义模板：\(name)"
+                showBanner("已保存模板：\(name)", isError: false)
             } catch {
-                statusLabel.text = "保存模板失败：\(error.localizedDescription)"
+                showBanner("保存模板失败：\(error.localizedDescription)", isError: true)
             }
-        case "png":
-            if let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
-               let img = UIImage(data: data) {
-                onSnapshotExported?(img)
-                statusLabel.text = "已插入图像到画布"
+            return
+        }
+        if type.hasPrefix("export_ggb_") {
+            guard pendingExportRequests.remove(type) != nil else { return }
+            guard let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters), !data.isEmpty else {
+                showBanner("未获取到可导出的 .ggb 数据", isError: true)
+                return
             }
-        default:
-            break
+            cleanupPendingExportFile()
+            let stamp = Int(Date().timeIntervalSince1970)
+            let tempURL = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("GeoGebra-\(stamp).ggb")
+            do {
+                try data.write(to: tempURL, options: .atomic)
+                pendingExportTempURL = tempURL
+                guard let presenter = onRequestPresenter?() ?? findViewController() else {
+                    cleanupPendingExportFile()
+                    showBanner("无法打开导出界面", isError: true)
+                    return
+                }
+                let picker = UIDocumentPickerViewController(forExporting: [tempURL], asCopy: true)
+                picker.delegate = self
+                if let pop = picker.popoverPresentationController {
+                    pop.sourceView = ggbBtn.isHidden ? overflowBtn : ggbBtn
+                    pop.sourceRect = (ggbBtn.isHidden ? overflowBtn : ggbBtn).bounds
+                }
+                presenter.present(picker, animated: true)
+            } catch {
+                cleanupPendingExportFile()
+                showBanner("写入临时文件失败：\(error.localizedDescription)", isError: true)
+            }
+            return
+        }
+        if type == "png" {
+            guard let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
+                  let img = UIImage(data: data) else {
+                showBanner("未获取到有效图像", isError: true)
+                return
+            }
+            onSnapshotExported?(img, data)
+            showBanner("已插入图像到画布", isError: false)
         }
     }
 }

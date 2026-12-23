@@ -2,6 +2,10 @@ import UIKit
 import SFUIKitDesign
 import SFOCRFeature
 
+extension Notification.Name {
+    static let sfStatusBarPreferenceDidChange = Notification.Name("sf.ui.statusBarPreferenceDidChange")
+}
+
 /// Unified pure-UIKit App Settings center consolidating workspace wheels, Pencil input,
 /// paper settings, formula OCR model management, AI tutor, WebDAV sync, collaboration,
 /// and real-device performance/memory diagnostics.
@@ -13,8 +17,16 @@ final class AppSettingsViewController: UIViewController {
         var barShowPinAndSettings: Bool = SFBrushControlPreferences.barShowsPinAndSettings()
         var quickWheelPinned: Bool
         var quickWheelLabels: Bool
+        var quickToolsLayout: SFQuickToolsLayout = SFQuickToolsPreferences.layout()
+        var hideStatusBar: Bool = AppSettingsViewController.isStatusBarHiddenPreferred()
         var pencilOnlyMode: Bool
         var showPerfHUD: Bool
+    }
+
+    static let hideStatusBarKey = "sf.ui.hideStatusBar"
+    static func isStatusBarHiddenPreferred(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: hideStatusBarKey) == nil { return true }
+        return defaults.bool(forKey: hideStatusBarKey)
     }
 
     var state: State
@@ -27,6 +39,9 @@ final class AppSettingsViewController: UIViewController {
     var onQuickSlotsChanged: (() -> Void)?
     var onQuickWheelPinnedChanged: ((Bool) -> Void)?
     var onQuickWheelLabelsChanged: ((Bool) -> Void)?
+    var onQuickToolsChanged: (() -> Void)?
+    var onOpenPaletteEditor: (() -> Void)?
+    var onHideStatusBarChanged: ((Bool) -> Void)?
     var onPencilOnlyChanged: ((Bool) -> Void)?
     var onPerfHUDChanged: ((Bool) -> Void)?
 
@@ -37,11 +52,16 @@ final class AppSettingsViewController: UIViewController {
     var onOpenWebDav: (() -> Void)?
     var onOpenCollab: (() -> Void)?
     var onReleaseModelMemory: (() -> Void)?
+    var workspaceId: String = "default"
 
     private let memoryLabel = UILabel()
     private let columns = UIStackView()
     private let barOptionsStack = UIStackView()
     private let barPreviewView = BrushBarSettingsThumbnailView()
+    private let quickToolsValueLabel = UILabel()
+    private let paletteDotsStack = UIStackView()
+    private var paletteObserver: NSObjectProtocol?
+    private var quickToolsObserver: NSObjectProtocol?
 
     init(state: State) {
         self.state = state
@@ -191,16 +211,50 @@ final class AppSettingsViewController: UIViewController {
         left.addArrangedSubview(brushCard)
         left.setCustomSpacing(16, after: brushCard)
 
+        let quickToolsRow = makeValueNavigationRow(
+            title: "右侧快捷工具",
+            icon: "square.grid.2x2",
+            trailingView: quickToolsValueLabel,
+            hint: "配置圆盘、条形、隐藏及三套独立工具清单"
+        ) { [weak self] in
+            guard let self else { return }
+            let editor = QuickToolsSettingsViewController(workspaceId: self.workspaceId)
+            editor.onChanged = { [weak self] in
+                self?.refreshQuickToolsSummary()
+                self?.onQuickToolsChanged?()
+            }
+            self.present(editor, animated: true)
+        }
+
+        paletteDotsStack.axis = .horizontal
+        paletteDotsStack.spacing = 4
+        paletteDotsStack.alignment = .center
+        refreshPaletteDots()
+        let paletteRow = makeValueNavigationRow(
+            title: "画笔色板",
+            icon: "eyedropper",
+            trailingView: paletteDotsStack,
+            hint: "原地编辑六个全局画笔色位"
+        ) { [weak self] in
+            guard let self else { return }
+            if let custom = self.onOpenPaletteEditor {
+                self.dismiss(animated: true, completion: custom)
+            } else {
+                let editor = InkPaletteEditorViewController()
+                editor.onSaved = { [weak self] _, _, _ in self?.refreshPaletteDots() }
+                self.present(editor, animated: true)
+            }
+        }
+
         let inputs = card([
-            toggle("固定快捷转盘", icon: "square.grid.2x2", value: state.quickWheelPinned,
-                   hint: "在右侧保持展开") { [weak self] on in
-                self?.state.quickWheelPinned = on
-                self?.onQuickWheelPinnedChanged?(on)
-            },
-            toggle("显示转盘文字", icon: "textformat", value: state.quickWheelLabels,
-                   hint: "为快捷转盘图标显示文字标签") { [weak self] on in
-                self?.state.quickWheelLabels = on
-                self?.onQuickWheelLabelsChanged?(on)
+            quickToolsRow,
+            paletteRow,
+            toggle("隐藏系统状态栏", icon: "rectangle.fill", value: state.hideStatusBar,
+                   hint: "在笔记工作区隐藏顶部状态栏并收紧边距") { [weak self] on in
+                self?.state.hideStatusBar = on
+                UserDefaults.standard.set(on, forKey: Self.hideStatusBarKey)
+                NotificationCenter.default.post(name: .sfStatusBarPreferenceDidChange, object: nil)
+                self?.onHideStatusBarChanged?(on)
             },
             toggle("仅 Apple Pencil 书写", icon: "pencil", value: state.pencilOnlyMode,
                    hint: "手指仅用于平移和缩放") { [weak self] on in
@@ -213,6 +267,13 @@ final class AppSettingsViewController: UIViewController {
                 self?.onPerfHUDChanged?(on)
             }
         ])
+        refreshQuickToolsSummary()
+        paletteObserver = NotificationCenter.default.addObserver(forName: .sfInkPaletteDidChange, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshPaletteDots()
+        }
+        quickToolsObserver = NotificationCenter.default.addObserver(forName: .sfQuickToolsConfigDidChange, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshQuickToolsSummary()
+        }
         left.addArrangedSubview(inputs)
         left.setCustomSpacing(20, after: inputs)
         style(memoryLabel, .subheadline, weight: .semibold)
@@ -345,6 +406,70 @@ final class AppSettingsViewController: UIViewController {
         super.viewDidDisappear(animated)
         memoryTimer?.invalidate()
         memoryTimer = nil
+    }
+
+    deinit {
+        if let paletteObserver { NotificationCenter.default.removeObserver(paletteObserver) }
+        if let quickToolsObserver { NotificationCenter.default.removeObserver(quickToolsObserver) }
+    }
+
+    private func refreshQuickToolsSummary() {
+        let layout = SFQuickToolsPreferences.layout()
+        state.quickToolsLayout = layout
+        quickToolsValueLabel.font = .preferredFont(forTextStyle: .subheadline)
+        quickToolsValueLabel.adjustsFontForContentSizeCategory = true
+        quickToolsValueLabel.textColor = .secondaryLabel
+        quickToolsValueLabel.text = layout.displayName
+    }
+
+    private func refreshPaletteDots() {
+        paletteDotsStack.arrangedSubviews.forEach {
+            paletteDotsStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        for argb in SFInkPaletteStore.loadColors() {
+            let dot = UIView()
+            dot.backgroundColor = SFInkPaletteStore.color(from: argb)
+            dot.layer.cornerRadius = 6
+            dot.layer.borderWidth = 0.5
+            dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: 12),
+                dot.heightAnchor.constraint(equalToConstant: 12)
+            ])
+            paletteDotsStack.addArrangedSubview(dot)
+        }
+    }
+
+    private func makeValueNavigationRow(
+        title: String,
+        icon: String,
+        trailingView: UIView,
+        hint: String,
+        onTap: @escaping () -> Void
+    ) -> UIButton {
+        let button = UIButton(type: .system)
+        button.accessibilityLabel = title
+        button.accessibilityHint = hint
+        let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        arrow.tintColor = .tertiaryLabel
+        let tail = UIStackView(arrangedSubviews: [trailingView, arrow])
+        tail.alignment = .center
+        tail.spacing = 6
+        let content = row(title, icon: icon, accessory: tail)
+        content.isUserInteractionEnabled = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: button.topAnchor),
+            content.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: button.trailingAnchor)
+        ])
+        button.configurationUpdateHandler = { btn in content.alpha = btn.isHighlighted ? 0.5 : 1 }
+        button.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
+        return button
     }
 
     private func refreshMemory() {

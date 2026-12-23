@@ -63,6 +63,29 @@ final class FloatingWindowCoordinator {
         entries[id] != nil
     }
 
+    func expandedKinds() -> Set<SFFloatingWindowKind> {
+        var out = Set<SFFloatingWindowKind>()
+        for (_, e) in entries where e.record.mode == .expanded {
+            out.insert(e.id.kind)
+        }
+        return out
+    }
+
+    func collapsedKinds() -> Set<SFFloatingWindowKind> {
+        var out = Set<SFFloatingWindowKind>()
+        for (_, e) in entries where e.record.mode != .expanded {
+            out.insert(e.id.kind)
+        }
+        return out
+    }
+
+    func activeOCRMode() -> String? {
+        guard let e = entries.values.first(where: { $0.id.kind == .ocrResult }) else { return nil }
+        if e.title.contains("公式") { return "formula" }
+        if e.title.contains("文字") { return "text" }
+        return nil
+    }
+
     func saveAllRecords() {
         for (id, entry) in entries {
             saveRecord(entry.record, for: id)
@@ -81,6 +104,7 @@ final class FloatingWindowCoordinator {
         onBeforeClose: ((@escaping (Bool) -> Void) -> Void)? = nil,
         onVisibilityChanged: ((Bool) -> Void)? = nil,
         onCloseCleanup: (() -> Void)? = nil,
+        onShellCreated: ((SFFloatingToolWindow, UIViewController) -> Void)? = nil,
         makeController: () -> UIViewController
     ) -> SFFloatingWindowID {
         let id = SFFloatingWindowID(workspaceId: workspaceId, kind: kind, instanceKey: instanceKey)
@@ -129,6 +153,7 @@ final class FloatingWindowCoordinator {
             vc.view.trailingAnchor.constraint(equalTo: windowView.contentContainer.trailingAnchor)
         ])
         vc.didMove(toParent: host)
+        onShellCreated?(windowView, vc)
         containerView.addSubview(windowView)
 
         let entry = Entry(
