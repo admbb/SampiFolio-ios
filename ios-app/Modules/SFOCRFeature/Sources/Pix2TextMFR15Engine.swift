@@ -299,7 +299,7 @@ public final class Pix2TextMFR15Engine {
 
                 guard count >= 0 else {
                     let msg = String(cString: errBuf)
-                    throw FormulaModelError.inferenceFailed(msg.isEmpty ? "Pix2Text 推理失败" : msg)
+                    throw FormulaFallbackReason.inferenceFailed(msg.isEmpty ? "Pix2Text 推理失败" : msg)
                 }
 
                 let slice = Array(outTokens.prefix(Int(count)))
@@ -309,6 +309,9 @@ public final class Pix2TextMFR15Engine {
                 DispatchQueue.main.async {
                     completion(.success((latex: latex, elapsedMs: elapsedMs)))
                 }
+            } catch let reason as FormulaFallbackReason {
+                self.clearLoadedStateLocked()
+                DispatchQueue.main.async { completion(.failure(reason)) }
             } catch let err as FormulaModelError {
                 self.clearLoadedStateLocked()
                 let reason: FormulaFallbackReason
