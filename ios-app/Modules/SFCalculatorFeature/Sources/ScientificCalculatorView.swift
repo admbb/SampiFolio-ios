@@ -439,7 +439,7 @@ public final class ScientificCalculatorView: UIView {
         workbenchBtn.tintColor = SFDesignTokens.accent
         workbenchBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.12)
         workbenchBtn.layer.cornerRadius = 16
-        workbenchBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        SFDesignTokens.padButton(workbenchBtn, vertical: 6, horizontal: 10)
         workbenchBtn.addAction(UIAction { [weak self] _ in
             let expr = self?.expressionField.text ?? ""
             self?.onOpenWorkbench?(expr)
@@ -739,7 +739,7 @@ public final class ScientificCalculatorView: UIView {
             chip.setTitleColor(.secondaryLabel, for: .normal)
             chip.backgroundColor = UIColor.tertiarySystemFill
             chip.layer.cornerRadius = 8
-            chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+            SFDesignTokens.padButton(chip, vertical: 4, horizontal: 8)
             chip.addAction(UIAction { [weak self] _ in
                 self?.expressionField.text = item.expr
                 self?.committed = false

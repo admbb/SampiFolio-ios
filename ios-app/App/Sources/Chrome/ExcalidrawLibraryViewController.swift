@@ -58,6 +58,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
         searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         searchField.addAction(UIAction { [weak self] _ in self?.reloadTab() }, for: .editingChanged)
 
+        mirrorSwitch.onTintColor = SFDesignTokens.switchTint
+        mirrorSwitch.accessibilityLabel = "使用镜像"
         mirrorSwitch.isOn = UserDefaults.standard.bool(forKey: "sf.excalidraw.useMirror")
         mirrorSwitch.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }

@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import SFUIKitDesign
 
 /// Full-screen or sheet host for Offline GeoGebra / Slidev courseware / Reference URLs.
 public final class MediaWindowViewController: UIViewController {
@@ -20,7 +21,7 @@ public final class MediaWindowViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        SFDesignTokens.styleForm(view)
         if let url = initialURL {
             title = "课件 / 网页窗口"
             let wv = WKWebView(frame: .zero)

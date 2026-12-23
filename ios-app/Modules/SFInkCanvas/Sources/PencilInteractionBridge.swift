@@ -21,7 +21,12 @@ public final class PencilInteractionBridge: NSObject, UIPencilInteractionDelegat
     }
 
     @available(iOS 17.5, *)
-    public func pencilInteraction(_ interaction: UIPencilInteraction, didReceive squeeze: UIPencilInteraction.Squeeze) {
+    public func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        onDoubleTap?(UIPencilInteraction.preferredTapAction)
+    }
+
+    @available(iOS 17.5, *)
+    public func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
         if squeeze.phase == .ended { onSqueeze?() }
     }
 

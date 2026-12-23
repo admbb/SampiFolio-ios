@@ -56,6 +56,8 @@ public final class CollabRoomViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "局域网协作"
+        allowEdits.onTintColor = SFDesignTokens.switchTint
+        allowEdits.accessibilityLabel = "允许成员编辑"
         SFDesignTokens.styleForm(view)
 
         modeSeg.selectedSegmentIndex = 0
@@ -265,6 +267,8 @@ public final class CollabRoomViewController: UIViewController {
         pLabel.font = .preferredFont(forTextStyle: .body)
         pLabel.adjustsFontForContentSizeCategory = true
         pLabel.numberOfLines = 0
+        hostAllowEdits.onTintColor = SFDesignTokens.switchTint
+        hostAllowEdits.accessibilityLabel = "允许成员编辑"
         hostAllowEdits.isOn = false
         hostAllowEdits.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
@@ -348,7 +352,7 @@ public final class CollabRoomViewController: UIViewController {
                     b.setTitle("• \(s.name) (\(s.domain))", for: .normal)
                     b.contentHorizontalAlignment = .leading
                     SFDesignTokens.styleContentSurface(b)
-                    b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+                    SFDesignTokens.padButton(b, vertical: 10, horizontal: 12)
                     b.addAction(UIAction { [weak self] _ in
                         self?.tokenField.text = nil
                         if s.name.hasPrefix("SampiFolio-"), s.name.count == 17 {

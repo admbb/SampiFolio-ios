@@ -264,6 +264,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         q8Label.text = "启用 Q8 高精度量化档"
         q8Label.font = .systemFont(ofSize: 13.5, weight: .medium)
         let q8Switch = UISwitch()
+        q8Switch.onTintColor = SFDesignTokens.switchTint
+        q8Switch.accessibilityLabel = "使用 Q8 模型"
         q8Switch.isOn = PaddleVlModelSpec.useQ8
         q8Switch.addAction(UIAction { [weak vlDesc] _ in
             PaddleVlModelSpec.useQ8 = q8Switch.isOn

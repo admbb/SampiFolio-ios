@@ -74,6 +74,7 @@ public final class MovableToolDockView: UIView {
 
     private let grip = UIImageView()
     private var dragging = false
+    private var verticalDividers = false
 
     func fit(
         in area: CGRect,
@@ -81,11 +82,19 @@ public final class MovableToolDockView: UIView {
         avoidTopRight: CGFloat = 0,
         avoidBottomLeft: CGFloat = 0,
         avoidBottomRight: CGFloat = 0,
-        topOffset: CGFloat = 0
+        topOffset: CGFloat = 0,
+        rightClearance: CGFloat = 0,
+        rightPanelOpen: Bool = false
     ) {
         guard !dragging else { return }
         let zone = area.insetBy(dx: 10, dy: 10)
-        let vertical = edge == .left || edge == .right
+        // A temporary fallback must not overwrite the user's preferred edge.
+        let fallback = (edge == .right && rightPanelOpen) ||
+            ((edge == .right || edge == .left) &&
+             zone.height - topOffset - (edge == .right ? avoidBottomRight : avoidBottomLeft) < 142) ||
+            (edge == .bottom && zone.height < avoidBottomLeft + topOffset + 60)
+        let placement: SFDockEdge = fallback ? .top : edge
+        let vertical = placement == .left || placement == .right
         let newAxis: NSLayoutConstraint.Axis = vertical ? .vertical : .horizontal
         if stack.axis != newAxis {
             scroll.contentOffset = .zero
@@ -97,13 +106,13 @@ public final class MovableToolDockView: UIView {
         let extent = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let desiredW = extent.width + 52
         if vertical {
-            let availH = max(120, zone.height - topOffset - (edge == .right ? avoidBottomRight : avoidBottomLeft))
+            let availH = zone.height - topOffset - (placement == .right ? avoidBottomRight : avoidBottomLeft)
             let h = min(availH, extent.height + 52)
             let centerY = zone.minY + topOffset + availH * 0.5
-            frame = CGRect(x: edge == .left ? zone.minX : zone.maxX - 56, y: centerY - h * 0.5, width: 56, height: h)
+            frame = CGRect(x: placement == .left ? zone.minX : zone.maxX - 56 - rightClearance, y: centerY - h * 0.5, width: 56, height: h)
         } else {
             // Prefer the canvas center, shifting only as far as the corner controls require.
-            let top = edge == .top
+            let top = placement == .top
             let start = zone.minX + (top ? avoidTopLeft : avoidBottomLeft)
             let end = zone.maxX - (top ? avoidTopRight : avoidBottomRight)
             let secondRow = end - start < 236
@@ -381,6 +390,8 @@ public final class MovableToolDockView: UIView {
     }
 
     private func updateDividerOrientation(vertical: Bool) {
+        guard vertical != verticalDividers else { return }
+        verticalDividers = vertical
         for v in dividers {
             v.constraints.forEach { $0.isActive = false }
             if vertical {

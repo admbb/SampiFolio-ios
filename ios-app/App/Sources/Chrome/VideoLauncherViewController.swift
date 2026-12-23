@@ -264,7 +264,6 @@ final class VideoLauncherViewController: UIViewController {
             let row = UIButton(type: .system)
             SFDesignTokens.styleContentSurface(row)
             row.contentHorizontalAlignment = .leading
-            row.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
             row.setImage(UIImage(systemName: iconName), for: .normal)
             row.tintColor = SFDesignTokens.accent
             let host = URL(string: item.urlString)?.host ?? item.urlString
@@ -273,6 +272,7 @@ final class VideoLauncherViewController: UIViewController {
             row.setTitleColor(.label, for: .normal)
             row.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
             row.titleLabel?.numberOfLines = 2
+            SFDesignTokens.padButton(row, vertical: 10, horizontal: 12)
             row.titleLabel?.lineBreakMode = .byTruncatingMiddle
             row.addAction(UIAction { [weak self] _ in
                 guard let url = Self.validatedHTTPSURL(from: item.urlString) else { return }

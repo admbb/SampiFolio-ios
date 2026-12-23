@@ -59,6 +59,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var overlayLeadingConstraint: NSLayoutConstraint?
     private var chromeLeadingConstraint: NSLayoutConstraint?
     private var hudLeadingConstraint: NSLayoutConstraint?
+    private var brushBottomConstraint: NSLayoutConstraint?
     private var brushLeadingConstraint: NSLayoutConstraint?
     private var sidebarWidth: CGFloat = 0
 
@@ -156,6 +157,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let showBrush = !brushWheel.isHidden && !focusMode
         let topLeftReserve: CGFloat = !focusMode ? topLeftPill.bounds.width + 12 : 0
         let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
+        let availableWidth = safe.width - sidebarWidth
+        let liftBrush = showBrush && brushWheel.isExpanded && availableWidth < 224 + pagePill.bounds.width
+        let lift = liftBrush ? view.safeAreaInsets.bottom + 70 : 0
+        if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
         let bottomLeftReserve: CGFloat = showBrush ? (brushWheel.isExpanded ? 210 : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? max(168, pagePill.bounds.width + 16) : 0
         let topClearance: CGFloat = 68
@@ -163,10 +168,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
             avoidTopLeft: topLeftReserve,
             avoidTopRight: topRightReserve,
-            avoidBottomLeft: bottomLeftReserve,
+            avoidBottomLeft: bottomLeftReserve + lift,
             avoidBottomRight: bottomRightReserve,
-            topOffset: topClearance
+            topOffset: topClearance,
+            rightClearance: quickWheel.isHidden ? 0 : 42,
+            rightPanelOpen: sidePanel.isShowing || (!quickWheel.isHidden && quickWheel.isExpanded)
         )
+        if !perfHUD.isHidden {
+            let anchor = CGPoint(x: safe.minX + sidebarWidth + 12, y: topLeftPill.frame.maxY + 8)
+            perfHUD.position(from: anchor, within: safe, avoiding: dock.isHidden ? .null : dock.frame)
+        }
 
         for case let window as FloatingWindowContainerView in view.subviews { window.fitInsideParent() }
         layoutSplitPanes()
@@ -562,7 +573,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         exitBtn.setTitle(" 退出专注", for: .normal)
         exitBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         exitBtn.tintColor = .label
-        exitBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        SFDesignTokens.padButton(exitBtn, vertical: 4, horizontal: 6)
         exitBtn.addAction(UIAction { [weak self] _ in self?.toggleFocusMode() }, for: .touchUpInside)
         focusExitPill.contentStack.addArrangedSubview(exitBtn)
         focusExitPill.isHidden = true
@@ -625,6 +636,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         // Wide-screen non-modal right-edge side panel (Insert / More hubs)
         sidePanel.onVisibilityChanged = { [weak self] _ in
+            self?.view.setNeedsLayout()
             self?.syncTopChrome()
         }
         view.addSubview(sidePanel)
@@ -735,17 +747,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         let chromeLeading = topLeftPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)
         let hudLeading = perfHUD.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)
+        let brushBottom = brushWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        brushBottomConstraint = brushBottom
         let brushLeading = brushWheel.leadingAnchor.constraint(equalTo: view.leadingAnchor)
         chromeLeadingConstraint = chromeLeading
         hudLeadingConstraint = hudLeading
         brushLeadingConstraint = brushLeading
 
+        let preferredPanelWidth = sidePanel.widthAnchor.constraint(equalToConstant: 360)
+        preferredPanelWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             topLeftPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             chromeLeading,
 
             perfHUD.topAnchor.constraint(equalTo: topLeftPill.bottomAnchor, constant: 8),
             hudLeading,
+            perfHUD.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24),
 
             topRightPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             topRightPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
@@ -758,7 +775,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             pagePill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
 
             brushLeading,
-            brushWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            brushBottom,
 
             quickWheel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             quickWheel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -766,7 +783,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             sidePanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             sidePanel.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
             sidePanel.bottomAnchor.constraint(equalTo: pagePill.topAnchor, constant: -10),
-            sidePanel.widthAnchor.constraint(equalToConstant: 360),
+            preferredPanelWidth,
+            sidePanel.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24),
 
             timerPill.topAnchor.constraint(equalTo: topRightPill.bottomAnchor, constant: 10),
             timerPill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),

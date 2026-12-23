@@ -89,7 +89,7 @@ public final class OCRResultViewController: UIViewController {
         getModelBtn.backgroundColor = SFDesignTokens.accentAmber
         getModelBtn.layer.cornerRadius = SFDesignTokens.cornerControl
         getModelBtn.layer.cornerCurve = .continuous
-        getModelBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        SFDesignTokens.padButton(getModelBtn, vertical: 6, horizontal: 10)
         getModelBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         getModelBtn.setContentHuggingPriority(.required, for: .horizontal)
         getModelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)

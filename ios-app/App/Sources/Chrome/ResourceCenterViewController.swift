@@ -83,7 +83,7 @@ final class ResourceCenterViewController: UIViewController {
             b.setTitle(cat.title, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
             b.layer.cornerRadius = 10
-            b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+            SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
             b.addAction(UIAction { [weak self] _ in
                 self?.selectedCategory = cat
                 self?.updateCategoryChips()
@@ -246,7 +246,7 @@ final class ResourceCenterViewController: UIViewController {
         card.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         card.titleLabel?.numberOfLines = 2
         card.contentHorizontalAlignment = .leading
-        card.contentEdgeInsets = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        SFDesignTokens.padButton(card, vertical: 14, horizontal: 14)
         card.addAction(UIAction { _ in action() }, for: .touchUpInside)
         listStack.addArrangedSubview(card)
     }

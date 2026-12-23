@@ -100,7 +100,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             b.backgroundColor = .tertiarySystemGroupedBackground
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
-            b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+            SFDesignTokens.padButton(b, vertical: 6, horizontal: 10)
             b.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             b.addAction(UIAction { [weak self] _ in
@@ -129,7 +129,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             btn.backgroundColor = SFDesignTokens.surfaceElevated
             btn.layer.cornerRadius = SFDesignTokens.cornerControl
             btn.layer.cornerCurve = .continuous
-            btn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+            SFDesignTokens.padButton(btn, vertical: 10, horizontal: 12)
             btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             btn.addAction(UIAction { [weak self] _ in
                 self?.latexView.text = p.latex

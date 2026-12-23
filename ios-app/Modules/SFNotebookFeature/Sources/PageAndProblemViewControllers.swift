@@ -29,7 +29,10 @@ public final class PageManagerSheetViewController: UIViewController {
         let addBtn = UIButton(type: .system)
         addBtn.setTitle("新建空白页", for: .normal)
         addBtn.setImage(UIImage(systemName: "plus"), for: .normal)
-        addBtn.imageEdgeInsets = UIEdgeInsets(top: 0, left: -6, bottom: 0, right: 6)
+        var addStyle = UIButton.Configuration.plain()
+        addStyle.imagePadding = 8
+        addStyle.baseForegroundColor = .white
+        addBtn.configuration = addStyle
         SFDesignTokens.styleActionButton(addBtn)
         addBtn.backgroundColor = SFDesignTokens.primaryFill
         addBtn.setTitleColor(.white, for: .normal)
@@ -142,7 +145,7 @@ public final class PageManagerSheetViewController: UIViewController {
             selectBtn.contentHorizontalAlignment = .leading
             selectBtn.setTitleColor(.label, for: .normal)
             selectBtn.backgroundColor = .clear
-            selectBtn.contentEdgeInsets = UIEdgeInsets(top: 14, left: 2, bottom: 14, right: 2)
+            SFDesignTokens.padButton(selectBtn, vertical: 14, horizontal: 2)
             selectBtn.addAction(UIAction { [weak self] _ in
                 self?.onSelectPage?(idx)
                 self?.dismiss(animated: true)
@@ -311,7 +314,7 @@ public final class ProblemBankViewController: UIViewController {
         b.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         b.titleLabel?.adjustsFontForContentSizeCategory = true
         b.layer.cornerRadius = 15
-        b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        SFDesignTokens.padButton(b, vertical: 6, horizontal: 12)
         b.backgroundColor = active ? SFDesignTokens.primaryFill : .secondarySystemGroupedBackground
         b.setTitleColor(active ? .white : .label, for: .normal)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -351,7 +354,7 @@ public final class ProblemBankViewController: UIViewController {
             card.titleLabel?.adjustsFontForContentSizeCategory = true
             card.contentHorizontalAlignment = .leading
             SFDesignTokens.styleContentSurface(card)
-            card.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+            SFDesignTokens.padButton(card, vertical: 12, horizontal: 14)
             card.addAction(UIAction { [weak self] _ in
                 self?.onJumpToPage?(item.pageIndex)
                 self?.dismiss(animated: true)
@@ -488,6 +491,8 @@ public final class WebDavSettingsViewController: UIViewController {
         statusLabel.textColor = .secondaryLabel
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
 
+        autoSwitch.onTintColor = SFDesignTokens.switchTint
+        autoSwitch.accessibilityLabel = "自动备份"
         autoSwitch.isOn = UserDefaults.standard.bool(forKey: "sf.webdav.autoBackup")
         autoSwitch.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }

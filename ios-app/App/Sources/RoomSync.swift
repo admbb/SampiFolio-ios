@@ -127,7 +127,9 @@ final class RoomSync {
             room = code
             isHost = (frame.host == true)
             if isHost && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.publish() }
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.publish() }
+            }
             return
         }
         guard let room else { return }

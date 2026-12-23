@@ -122,6 +122,22 @@ public enum SFDesignTokens {
             : UIColor(red: 0.947, green: 0.951, blue: 0.945, alpha: 1)
     }
 
+    /// Keep existing titles, images and state-specific colors when applying directional padding.
+    public static func padButton(_ button: UIButton, vertical: CGFloat, horizontal: CGFloat) {
+        let font = button.titleLabel?.font
+        var config = button.configuration ?? .plain()
+        config.contentInsets = .init(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal)
+        config.titleLineBreakMode = (button.titleLabel?.numberOfLines ?? 1) == 1 ? .byTruncatingTail : .byWordWrapping
+        if let font {
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var result = incoming
+                result.font = font
+                return result
+            }
+        }
+        button.configuration = config
+    }
+
     public static func styleInput(_ field: UITextField) {
         field.borderStyle = .none
         field.backgroundColor = .tertiarySystemFill

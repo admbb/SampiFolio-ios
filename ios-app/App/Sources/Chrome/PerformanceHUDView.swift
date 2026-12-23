@@ -34,7 +34,7 @@ final class PerformanceHUDView: UIView {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
         label.textColor = .label
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         label.text = "-- FPS   瓦片 --/--\n内存 -- MB   ONNX --   WAL --"
         addSubview(label)
 
@@ -118,13 +118,31 @@ final class PerformanceHUDView: UIView {
         accessibilityValue = label.text
     }
 
+    private var dragOffset: CGPoint?
+
+    // The constraints define the default anchor. A transform keeps a dragged HUD in
+    // place when the next sample changes its intrinsic content size.
+    func position(from anchor: CGPoint, within safe: CGRect, avoiding dock: CGRect) {
+        let offset = dragOffset ?? .zero
+        var frame = CGRect(origin: CGPoint(x: anchor.x + offset.x, y: anchor.y + offset.y), size: bounds.size)
+        if dragOffset == nil && frame.intersects(dock) {
+            if dock.width > dock.height {
+                frame.origin.y = dock.maxY + 8
+            } else {
+                frame.origin.x = dock.maxX + 8
+            }
+        }
+        let x = max(safe.minX + 8, min(frame.minX, safe.maxX - bounds.width - 8))
+        let y = max(safe.minY + 8, min(frame.minY, safe.maxY - bounds.height - 8))
+        let next = CGAffineTransform(translationX: x - anchor.x, y: y - anchor.y)
+        if transform != next { transform = next }
+    }
+
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {
         guard let host = superview else { return }
         let t = gr.translation(in: host)
         gr.setTranslation(.zero, in: host)
-        center = CGPoint(
-            x: max(bounds.width * 0.5 + 8, min(host.bounds.width - bounds.width * 0.5 - 8, center.x + t.x)),
-            y: max(host.safeAreaInsets.top + bounds.height * 0.5 + 8, min(host.bounds.height - host.safeAreaInsets.bottom - bounds.height * 0.5 - 8, center.y + t.y))
-        )
+        dragOffset = CGPoint(x: transform.tx + t.x, y: transform.ty + t.y)
+        host.setNeedsLayout()
     }
 }

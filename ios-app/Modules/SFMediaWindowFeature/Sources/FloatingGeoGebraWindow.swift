@@ -56,14 +56,18 @@ public final class FloatingWindowContainerView: UIView {
         ])
 
         titleLabel.text = title
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.textColor = .label
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .vertical)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
         expandBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         expandBtn.tintColor = .secondaryLabel
-        expandBtn.accessibilityLabel = "切换全屏窗口"
+        expandBtn.accessibilityLabel = "最大化窗口"
         expandBtn.translatesAutoresizingMaskIntoConstraints = false
         expandBtn.addAction(UIAction { [weak self] _ in self?.toggleMaximize() }, for: .touchUpInside)
 
@@ -104,18 +108,19 @@ public final class FloatingWindowContainerView: UIView {
             headerBar.topAnchor.constraint(equalTo: topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 36),
+            headerBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            headerBar.heightAnchor.constraint(equalTo: titleLabel.heightAnchor, constant: 14),
             titleLabel.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: expandBtn.leadingAnchor, constant: -8),
             titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             expandBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -4),
             expandBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            expandBtn.widthAnchor.constraint(equalToConstant: 28),
-            expandBtn.heightAnchor.constraint(equalToConstant: 28),
+            expandBtn.widthAnchor.constraint(equalToConstant: 44),
+            expandBtn.heightAnchor.constraint(equalToConstant: 44),
             closeBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             closeBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            closeBtn.widthAnchor.constraint(equalToConstant: 28),
-            closeBtn.heightAnchor.constraint(equalToConstant: 28),
+            closeBtn.widthAnchor.constraint(equalToConstant: 44),
+            closeBtn.heightAnchor.constraint(equalToConstant: 44),
             contentContainer.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -151,15 +156,17 @@ public final class FloatingWindowContainerView: UIView {
         superview?.bringSubviewToFront(self)
         if let saved = restoredFrame {
             restoredFrame = nil
+            expandBtn.accessibilityLabel = "最大化窗口"
             expandBtn.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
-            UIView.animate(withDuration: 0.22) {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22) {
                 self.frame = saved
                 self.fitInsideParent()
             }
         } else {
             restoredFrame = frame
+            expandBtn.accessibilityLabel = "还原窗口"
             expandBtn.setImage(UIImage(systemName: "arrow.down.right.and.arrow.up.left"), for: .normal)
-            UIView.animate(withDuration: 0.22) {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.22) {
                 self.frame = area.insetBy(dx: 8, dy: 8)
             }
         }

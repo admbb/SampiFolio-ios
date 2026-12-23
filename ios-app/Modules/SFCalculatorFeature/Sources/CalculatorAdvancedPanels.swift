@@ -615,7 +615,7 @@ final class CalcSpecialPanelView: UIView {
             b.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
-            b.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+            SFDesignTokens.padButton(b, vertical: 4, horizontal: 10)
             b.addAction(UIAction { [weak self] _ in self?.selectOp(at: i) }, for: .touchUpInside)
             opStack.addArrangedSubview(b)
         }

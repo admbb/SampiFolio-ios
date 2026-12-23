@@ -47,7 +47,7 @@ final class WorkspaceTopLeftPill: UIView {
         titleBtn.titleLabel?.adjustsFontForContentSizeCategory = true
         titleBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         titleBtn.titleLabel?.lineBreakMode = .byTruncatingTail
-        titleBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        SFDesignTokens.padButton(titleBtn, vertical: 6, horizontal: 6)
         titleBtn.widthAnchor.constraint(lessThanOrEqualToConstant: 168).isActive = true
         titleBtn.accessibilityLabel = "重命名笔记"
         titleBtn.addAction(UIAction { [weak self] _ in self?.onRenameNotebook?() }, for: .touchUpInside)
@@ -58,7 +58,7 @@ final class WorkspaceTopLeftPill: UIView {
         modeBtn.layer.cornerRadius = 17
         modeBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
         modeBtn.layer.cornerCurve = .continuous
-        modeBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        SFDesignTokens.padButton(modeBtn, vertical: 5, horizontal: 10)
         modeBtn.showsMenuAsPrimaryAction = true
         modeBtn.accessibilityLabel = "切换画布模式"
 
@@ -252,7 +252,7 @@ final class WorkspacePagePill: UIView {
         pageBtn.setTitle("1 / 1", for: .normal)
         pageBtn.setTitleColor(.label, for: .normal)
         pageBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-        pageBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        SFDesignTokens.padButton(pageBtn, vertical: 6, horizontal: 6)
         pageBtn.accessibilityLabel = "页面管理"
         pageBtn.addAction(UIAction { [weak self] _ in self?.onOpenPageManager?() }, for: .touchUpInside)
 
@@ -277,7 +277,7 @@ final class WorkspacePagePill: UIView {
         zoomBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
         zoomBtn.layer.cornerCurve = .continuous
         zoomBtn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        zoomBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        SFDesignTokens.padButton(zoomBtn, vertical: 5, horizontal: 10)
         zoomBtn.accessibilityLabel = "重置缩放"
         zoomBtn.addAction(UIAction { [weak self] _ in self?.onResetZoom?() }, for: .touchUpInside)
 
@@ -477,6 +477,14 @@ final class BrushQuickWheelView: UIView {
         }
         let dist = hypot(point.x, bounds.height - point.y)
         guard dist <= Self.outerRadius + 4 else { return nil }
+        // Nearest center wins where adjacent 44-point touch areas overlap.
+        let targets = slotButtons + [pinBtn, settingsBtn]
+        func distance(_ button: UIButton) -> CGFloat {
+            hypot(point.x - button.center.x, point.y - button.center.y)
+        }
+        if let closest = targets.min(by: { distance($0) < distance($1) }), distance(closest) <= 22 {
+            return closest
+        }
         return super.hitTest(point, with: event)
     }
 
@@ -596,6 +604,7 @@ final class BrushQuickWheelView: UIView {
                 btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
                 btn.backgroundColor = UIColor.tertiarySystemBackground
                 btn.setTitleColor(.label, for: .normal)
+                btn.accessibilityLabel = i == 0 ? "整笔擦除" : "局部擦除"
                 btn.tag = i
                 btn.addAction(UIAction { [weak self] _ in
                     guard let self = self else { return }
@@ -607,6 +616,9 @@ final class BrushQuickWheelView: UIView {
             } else {
                 let argb = activeColors[i]
                 btn.backgroundColor = Self.color(argb: argb)
+                let names = ["墨黑", "蓝色", "红色", "绿色", "紫色", "橙色"]
+                let name = SFDesignTokens.inkPalette.firstIndex(of: argb).map { names[$0] }
+                btn.accessibilityLabel = name ?? String(format: "自定义颜色 #%06X", argb & 0xFFFFFF)
                 btn.tag = Int(bitPattern: UInt(argb))
                 btn.addAction(UIAction { [weak self] _ in
                     guard let self = self else { return }
@@ -652,7 +664,8 @@ final class BrushQuickWheelView: UIView {
         let isEraser = (brush.tool == .eraser)
         for btn in slotButtons {
             let selected = isEraser ? (btn.tag == Int(brush.eraserMode)) : (UInt32(truncatingIfNeeded: btn.tag) == brush.colorARGB)
-            let size: CGFloat = selected ? 30 : 22
+            btn.accessibilityTraits = selected ? [.button, .selected] : .button
+            let size: CGFloat = selected ? 30 : 24
             btn.bounds = CGRect(x: 0, y: 0, width: size, height: size)
             btn.layer.cornerRadius = size * 0.5
             if selected && !isEraser {
@@ -909,7 +922,7 @@ final class QuickActionWheelView: UIView {
 
             earBtn.trailingAnchor.constraint(equalTo: trailingAnchor),
             earBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            earBtn.widthAnchor.constraint(equalToConstant: 26),
+            earBtn.widthAnchor.constraint(equalToConstant: 44),
             earBtn.heightAnchor.constraint(equalToConstant: 56)
         ])
 
@@ -936,6 +949,8 @@ final class QuickActionWheelView: UIView {
     func setExpanded(_ expanded: Bool) {
         isExpanded = expanded
         discContainer.isHidden = !expanded
+        earBtn.accessibilityLabel = expanded ? "收起快捷转盘" : "展开快捷转盘"
+        superview?.setNeedsLayout()
         earBtn.setImage(UIImage(systemName: expanded ? "chevron.right" : "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
     }
 

@@ -113,6 +113,7 @@ public final class AITutorViewController: UIViewController {
         snapshotLabel.text = attachedSnapshot == nil ? "未提供画布截图" : "发送画布截图（需多模态模型）"
         snapshotLabel.font = .preferredFont(forTextStyle: .footnote)
         snapshotLabel.adjustsFontForContentSizeCategory = true
+        snapshotSwitch.onTintColor = SFDesignTokens.switchTint
         snapshotSwitch.accessibilityLabel = "发送画布截图"
         snapshotLabel.numberOfLines = 0
         snapshotSwitch.isEnabled = attachedSnapshot != nil
@@ -389,7 +390,7 @@ public final class AITutorViewController: UIViewController {
             b.setTitleColor(SFDesignTokens.accent, for: .normal)
             b.layer.cornerRadius = SFDesignTokens.cornerControl
             b.layer.cornerCurve = .continuous
-            b.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+            SFDesignTokens.padButton(b, vertical: 5, horizontal: 10)
             b.addAction(UIAction { [weak self] _ in
                 self?.promptField.text = prompt
             }, for: .touchUpInside)

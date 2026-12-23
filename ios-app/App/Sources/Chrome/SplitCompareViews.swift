@@ -70,7 +70,7 @@ final class CompareHeaderBar: UIView {
         copyBtn.setTitleColor(SFDesignTokens.accent, for: .normal)
         copyBtn.backgroundColor = SFDesignTokens.accentSoft
         copyBtn.layer.cornerRadius = 11
-        copyBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+        SFDesignTokens.padButton(copyBtn, vertical: 4, horizontal: 8)
         copyBtn.addAction(UIAction { [weak self] _ in self?.onCopyCardsToMain?() }, for: .touchUpInside)
 
         let closeBtn = makeIconBtn("xmark.circle.fill", label: "退出对照", tint: .secondaryLabel) { [weak self] in self?.onClose?() }
