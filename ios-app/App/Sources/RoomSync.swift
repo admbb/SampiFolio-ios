@@ -13,12 +13,15 @@ final class RoomSync {
         var id: String?
         var create: Bool?
         var name: String?
+        var client: String?
         var encrypted: Bool?
         var host: Bool?
+        var hostSecret: String?
         var edit: Bool?
         var from: String?
         var to: String?
         var body: String?
+        var webViewers: Int?
         var list: [Member]?
     }
     private struct Member: Codable {
@@ -57,8 +60,14 @@ final class RoomSync {
     var isFollowingViewport = true
     var onReceiveViewport: ((ViewportSync) -> Void)?
     var onReceiveAsset: ((String, String, Data) -> Void)?
+    var onRoomJoined: ((String, Bool) -> Void)?
+    var onWebViewerCountChanged: ((Int) -> Void)?
 
     private var isHost = false
+    private(set) var webViewerCount = 0
+    private var hostSecret: String?
+    private var latestUploadedRevByPage: [Int: UInt64] = [:]
+    var hosting: Bool { isHost }
     private var lastViewportSentAt: CFTimeInterval = 0
     private var sentAssetHashes = Set<String>()
     private var receivedAssetHashes = Set<String>()
@@ -78,6 +87,11 @@ final class RoomSync {
         timer = nil
         room = nil
         isHost = false
+        hostSecret = nil
+        webViewerCount = 0
+        latestUploadedRevByPage.removeAll()
+        panel.setExternalRelayHostActive(false, roomCode: "")
+        onWebViewerCountChanged?(0)
         lastViewportSentAt = 0
         sent = nil
         sendingVersion = nil
@@ -94,7 +108,7 @@ final class RoomSync {
         clientID = UUID().uuidString
         panel.showStatus("正在申请加入房间…")
         send(Frame(type: "join", room: code, id: clientID, create: code.isEmpty,
-                   name: "SampiFolio iPad", encrypted: false))
+                   name: "SampiFolio iPad", client: "ipad", encrypted: false))
     }
 
     private func send(_ frame: Frame, packet: Packet? = nil, completion: ((Bool) -> Void)? = nil) {
@@ -172,6 +186,9 @@ final class RoomSync {
            panel.roomCode.isEmpty || code == panel.roomCode {
             room = code
             isHost = (frame.host == true)
+            hostSecret = frame.hostSecret
+            panel.setExternalRelayHostActive(isHost, roomCode: code)
+            onRoomJoined?(code, isHost)
             if isHost && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
             timer?.invalidate()
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -183,7 +200,13 @@ final class RoomSync {
         if frame.type == "members", let members = frame.list {
             writers = Set(members.filter { $0.role == "HOST" || $0.role == "EDITOR" }.map { $0.id })
             peers.formIntersection(members.map { $0.id })
-            panel.showStatus("房间 \(room) · \(members.count) 人 · \(writers.contains(clientID) ? "可编辑" : "只读")")
+            let nextWebCount = frame.webViewers ?? 0
+            if nextWebCount != webViewerCount {
+                webViewerCount = nextWebCount
+                onWebViewerCountChanged?(nextWebCount)
+            }
+            let viewerSuffix = nextWebCount > 0 ? " · 观看 \(nextWebCount)" : ""
+            panel.showStatus("房间 \(room) · \(members.count) 人\(viewerSuffix) · \(writers.contains(clientID) ? "可编辑" : "只读")")
             send(Frame(type: "sync_vector"), packet: Packet(sfWalV1: book))
             return
         }
@@ -206,9 +229,51 @@ final class RoomSync {
         }
     }
 
+    /// Sends a real-time browser viewer event (`web_stroke_live` / `web_stroke_end` / `web_laser`).
+    /// Zero network traffic when `webViewerCount == 0` or not hosting.
+    func sendWebEvent(_ payload: [String: Any]) {
+        guard isHost, webViewerCount > 0, room != nil else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              data.count <= 2 * 1024 * 1024 else { return }
+        panel.send(data)
+    }
+
+    /// Publishes a compressed JPEG page snapshot to browser viewers:
+    /// - Embedded host mode: direct zero-copy memory write to `EmbeddedCollabHostServer`.
+    /// - External relay mode: async `PUT /api/rooms/{room}/pages/{page}?rev={rev}&w={w}&h={h}` with `X-Host-Secret`.
+    func publishWebPageSnapshot(pageIndex: Int, revision: UInt64, worldSize: CGSize, jpegData: Data) {
+        guard isHost, let room else { return }
+        let w = max(1, Int(worldSize.width.rounded()))
+        let h = max(1, Int(worldSize.height.rounded()))
+        if panel.isEmbeddedHostRunning {
+            panel.updateEmbeddedPageSnapshot(pageIndex: pageIndex, revision: revision, worldWidth: w, worldHeight: h, jpegData: jpegData)
+            return
+        }
+        guard let base = panel.activeRelayHTTPBaseURL,
+              let secret = hostSecret, !secret.isEmpty,
+              let url = URL(string: "\(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/rooms/\(room)/pages/\(pageIndex)?rev=\(revision)&w=\(w)&h=\(h)") else {
+            return
+        }
+        if let latest = latestUploadedRevByPage[pageIndex], revision < latest {
+            return
+        }
+        latestUploadedRevByPage[pageIndex] = revision
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        req.setValue(secret, forHTTPHeaderField: "X-Host-Secret")
+        req.httpBody = jpegData
+        let expectedSession = session
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.session == expectedSession else { return }
+            }
+        }.resume()
+    }
+
     /// 60 ms throttled host camera relay aligned with Android `ViewportRelay.kt`.
     func broadcastViewport(_ vp: ViewportSync) {
-        guard isHost, room != nil, !peers.isEmpty else { return }
+        guard isHost, room != nil, (!peers.isEmpty || webViewerCount > 0) else { return }
         let now = CACurrentMediaTime()
         guard now - lastViewportSentAt >= 0.06 else { return }
         lastViewportSentAt = now

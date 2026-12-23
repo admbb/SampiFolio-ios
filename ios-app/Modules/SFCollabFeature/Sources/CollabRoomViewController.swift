@@ -24,6 +24,12 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private let tokenField = UITextField()
     private let statusLabel = UILabel()
     private let listStack = UIStackView()
+    private let relayQRCard = UIView()
+    private let relayQRImageView = UIImageView()
+    private let relayQRURLLabel = UILabel()
+    private var relayViewerURL: String?
+    private var lastConnectedEndpoint: URL?
+    private var isExternalRelayHost = false
 
     // Host controls
     private let hostStatusLabel = UILabel()
@@ -39,6 +45,46 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public var onConnected: ((String) -> Void)?
     public var onDisconnected: (() -> Void)?
     public private(set) var roomCode: String = ""
+    public var isEmbeddedHostRunning: Bool { hostServer.isRunning }
+    public var activeRelayHTTPBaseURL: URL? {
+        guard let ws = lastConnectedEndpoint,
+              var comps = URLComponents(url: ws, resolvingAgainstBaseURL: false) else { return nil }
+        comps.scheme = (comps.scheme?.lowercased() == "wss") ? "https" : "http"
+        comps.path = ""
+        comps.query = nil
+        comps.fragment = nil
+        return comps.url
+    }
+
+    public func updateEmbeddedPageSnapshot(pageIndex: Int, revision: UInt64, worldWidth: Int, worldHeight: Int, jpegData: Data) {
+        hostServer.updatePageSnapshot(
+            pageIndex: pageIndex,
+            revision: revision,
+            worldWidth: worldWidth,
+            worldHeight: worldHeight,
+            jpegData: jpegData
+        )
+    }
+
+    public func setExternalRelayHostActive(_ active: Bool, roomCode: String) {
+        isExternalRelayHost = active && !hostServer.isRunning
+        if isExternalRelayHost, let base = activeRelayHTTPBaseURL, roomCode.count == 6 {
+            let viewerURL = "\(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/r/\(roomCode)"
+            relayViewerURL = viewerURL
+            relayQRURLLabel.text = viewerURL
+            relayQRImageView.image = CollabQRCodeGenerator.makeImage(from: viewerURL, size: 176)
+            relayQRCard.isHidden = false
+        } else {
+            relayViewerURL = nil
+            relayQRImageView.image = nil
+            relayQRCard.isHidden = true
+        }
+        updateIdleTimer()
+    }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = hostServer.isRunning || isExternalRelayHost
+    }
 
     public func send(_ data: Data) {
         guard let text = String(data: data, encoding: .utf8) else { return }
@@ -48,6 +94,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public func disconnect() {
         client.disconnect()
         hostServer.stop()
+        lastConnectedEndpoint = nil
+        setExternalRelayHostActive(false, roomCode: "")
+        updateIdleTimer()
     }
 
     public func showStatus(_ text: String) {
@@ -216,7 +265,58 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         let editRow = UIStackView(arrangedSubviews: [editLabel, allowEdits])
         editRow.alignment = .center
 
-        [endpointField, roomCodeField, tokenField, pairRow, editRow, btnRow, statusLabel, listStack].forEach {
+        // Collapsible relay room QR card (shown only when connected as host on an external relay).
+        SFDesignTokens.styleContentSurface(relayQRCard)
+        relayQRCard.isHidden = true
+        let rqrBg = UIView()
+        rqrBg.backgroundColor = .white
+        rqrBg.layer.cornerRadius = 14
+        rqrBg.layer.cornerCurve = .continuous
+        rqrBg.layer.borderWidth = 0.5
+        rqrBg.layer.borderColor = UIColor.black.withAlphaComponent(0.08).cgColor
+        rqrBg.translatesAutoresizingMaskIntoConstraints = false
+        relayQRImageView.contentMode = .scaleAspectFit
+        relayQRImageView.layer.magnificationFilter = .nearest
+        relayQRImageView.translatesAutoresizingMaskIntoConstraints = false
+        rqrBg.addSubview(relayQRImageView)
+        relayQRURLLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .medium))
+        relayQRURLLabel.textColor = .secondaryLabel
+        relayQRURLLabel.numberOfLines = 0
+        relayQRURLLabel.textAlignment = .center
+        let copyRelayBtn = UIButton(type: .system)
+        copyRelayBtn.setTitle("复制观看链接", for: .normal)
+        SFDesignTokens.styleActionButton(copyRelayBtn)
+        copyRelayBtn.backgroundColor = SFDesignTokens.subtleFill
+        copyRelayBtn.setTitleColor(.label, for: .normal)
+        copyRelayBtn.layer.cornerRadius = SFDesignTokens.cornerControl
+        copyRelayBtn.layer.cornerCurve = .continuous
+        copyRelayBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        copyRelayBtn.addAction(UIAction { [weak self] _ in
+            guard let url = self?.relayViewerURL else { return }
+            UIPasteboard.general.string = url
+            self?.statusLabel.text = "✅ 已复制浏览器观看链接：\(url)"
+        }, for: .touchUpInside)
+        let rqrStack = UIStackView(arrangedSubviews: [rqrBg, relayQRURLLabel, copyRelayBtn])
+        rqrStack.axis = .vertical
+        rqrStack.alignment = .center
+        rqrStack.spacing = 8
+        rqrStack.translatesAutoresizingMaskIntoConstraints = false
+        relayQRCard.addSubview(rqrStack)
+        NSLayoutConstraint.activate([
+            rqrBg.widthAnchor.constraint(equalToConstant: 196),
+            rqrBg.heightAnchor.constraint(equalToConstant: 196),
+            relayQRImageView.topAnchor.constraint(equalTo: rqrBg.topAnchor, constant: 10),
+            relayQRImageView.bottomAnchor.constraint(equalTo: rqrBg.bottomAnchor, constant: -10),
+            relayQRImageView.leadingAnchor.constraint(equalTo: rqrBg.leadingAnchor, constant: 10),
+            relayQRImageView.trailingAnchor.constraint(equalTo: rqrBg.trailingAnchor, constant: -10),
+            copyRelayBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
+            rqrStack.topAnchor.constraint(equalTo: relayQRCard.topAnchor, constant: 14),
+            rqrStack.bottomAnchor.constraint(equalTo: relayQRCard.bottomAnchor, constant: -14),
+            rqrStack.leadingAnchor.constraint(equalTo: relayQRCard.leadingAnchor, constant: 14),
+            rqrStack.trailingAnchor.constraint(equalTo: relayQRCard.trailingAnchor, constant: -14)
+        ])
+
+        [endpointField, roomCodeField, tokenField, pairRow, editRow, btnRow, relayQRCard, statusLabel, listStack].forEach {
             joinContainer.addArrangedSubview($0)
         }
     }
@@ -331,8 +431,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostCopyBtn.isEnabled = false
         hostCopyBtn.addAction(UIAction { [weak self] _ in
             guard let info = self?.hostServer.info else { return }
-            UIPasteboard.general.string = info.qrPayloadJSON
-            self?.hostStatusLabel.text = "✅ 已复制房间配对信息（可直接粘贴到另一台 iPad 加入）"
+            UIPasteboard.general.string = info.webViewerURLString
+            self?.hostStatusLabel.text = "✅ 已复制观看链接：\(info.webViewerURLString)"
         }, for: .touchUpInside)
 
         hostStatusLabel.numberOfLines = 0
@@ -464,29 +564,32 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     private func wireHostCallbacks() {
         hostServer.onStarted = { [weak self] info in
-            guard let self = self else { return }
+            guard let self else { return }
             self.hostRoomCodeLabel.text = info.roomCode
-            self.hostAddressLabel.text = "\(info.urlString)\n同一 Wi-Fi 设备可扫码或搜索加入"
-            self.qrImageView.image = CollabQRCodeGenerator.makeImage(from: info.qrPayloadJSON, size: 188)
+            self.hostAddressLabel.text = "浏览器扫码：\(info.webViewerURLString)\niPad 协作：\(info.urlString)"
+            self.qrImageView.image = CollabQRCodeGenerator.makeImage(from: info.webViewerURLString, size: 188)
             self.hostToggleBtn.setTitle("停止本机协作主机", for: .normal)
             self.hostToggleBtn.backgroundColor = SFDesignTokens.accentRose
             self.hostCopyBtn.isEnabled = true
+            self.updateIdleTimer()
 
             // Automatically join local host over loopback (token-free LAN ws://).
             self.roomCode = info.roomCode
             self.permitRoomEdits = self.hostAllowEdits.isOn
             if let localURL = URL(string: "ws://127.0.0.1:\(info.port)/") {
+                self.lastConnectedEndpoint = localURL
                 _ = self.client.connect(to: localURL, authToken: nil)
             }
         }
         hostServer.onStopped = { [weak self] in
-            guard let self = self else { return }
+            guard let self else { return }
             self.hostRoomCodeLabel.text = "------"
             self.hostAddressLabel.text = "点击下方启动本机 TCP 8787 协作主机"
             self.qrImageView.image = nil
             self.hostToggleBtn.setTitle("启动本机协作主机 (8787)", for: .normal)
             self.hostToggleBtn.backgroundColor = SFDesignTokens.primaryFill
             self.hostCopyBtn.isEnabled = false
+            self.updateIdleTimer()
         }
         hostServer.onMemberCountChanged = { [weak self] count in
             self?.hostMemberLabel.text = "在线成员：\(count) 人"
@@ -519,17 +622,60 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         applyJoinPayload(raw, autoConnect: false)
     }
 
+    /// Parses all three pairing formats:
+    /// 1. External relay URL: `http(s)://<host>[:port]/r/<6-digit>`
+    /// 2. Embedded iPad direct URL: `http://<host>:8788/r/<6-digit>?ws=8787`
+    /// 3. Legacy JSON: `{"url":"ws://...","room":"123456"}`
+    public static func parseJoinPayload(_ raw: String) -> (wsURL: String, room: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Format 3: legacy JSON
+        if trimmed.first == "{",
+           let data = trimmed.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let urlStr = dict["url"] as? String,
+           let url = URL(string: urlStr),
+           CollabSecurityPolicy.isAllowedEndpoint(url) {
+            let room = (dict["room"] as? String) ?? ""
+            guard room.isEmpty || (room.count == 6 && room.allSatisfy({ $0.isASCII && $0.isNumber })) else { return nil }
+            return (url.absoluteString, room)
+        }
+
+        // Format 1 & 2: HTTP(S) viewer URL
+        guard let parsed = URLComponents(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = parsed.host, !host.isEmpty else {
+            return nil
+        }
+        let pathParts = parsed.path.split(separator: "/").map(String.init)
+        guard pathParts.count == 2, pathParts[0] == "r",
+              pathParts[1].count == 6,
+              pathParts[1].allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        let wsScheme = scheme == "https" ? "wss" : "ws"
+        let wsPortQuery = parsed.queryItems?.first(where: { $0.name == "ws" })?.value.flatMap { Int($0) }
+        let wsPort = wsPortQuery ?? parsed.port
+        var wsComps = URLComponents()
+        wsComps.scheme = wsScheme
+        wsComps.host = host
+        wsComps.port = wsPort
+        wsComps.path = "/"
+        guard let wsURL = wsComps.url, CollabSecurityPolicy.isAllowedEndpoint(wsURL) else {
+            return nil
+        }
+        return (wsURL.absoluteString, pathParts[1])
+    }
+
     private func applyJoinPayload(_ raw: String, autoConnect: Bool) {
-        guard let data = raw.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let url = dict["url"] as? String else {
-            statusLabel.text = "未检测到有效的房间配对二维码信息"
+        guard let parsed = Self.parseJoinPayload(raw) else {
+            statusLabel.text = "未检测到有效的房间配对链接或二维码信息"
             return
         }
-        endpointField.text = url
-        if let code = dict["room"] as? String, code.count == 6 {
-            roomCodeField.text = code
-        }
+        endpointField.text = parsed.wsURL
+        roomCodeField.text = parsed.room
         tokenField.text = nil
         if autoConnect {
             statusLabel.text = "已扫码识别，正在连接…"
@@ -565,6 +711,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             KeychainStore.delete(key: "collab-token." + raw)
         }
         if client.connect(to: url, authToken: token) {
+            lastConnectedEndpoint = url
             statusLabel.text = "已发起 WebSocket 连接：\(raw)"
         } else {
             statusLabel.text = "❌ 连接被拒绝，请检查 URL 或 TLS 策略"
@@ -576,5 +723,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         discovery.stop()
         client.disconnect()
         hostServer.stop()
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
     }
 }

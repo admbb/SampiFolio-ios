@@ -137,6 +137,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
     private let collaboration = CollabRoomViewController()
     private lazy var roomSync = RoomSync(collaboration)
+    private var webPageRevision: UInt64 = 0
+    private var webSnapshotWork: DispatchWorkItem?
+    private var webLiveFlushWork: DispatchWorkItem?
+    private var pendingWebStrokeSeq: UInt64?
+    private var pendingWebStrokeTool: SFToolType = .pen
+    private var pendingWebStrokePoints: [[Double]] = []
+    private var pendingWebLaserPoints: [[Double]] = []
     private let deviceID = UIDevice.current.identifierForVendor ?? UUID()
 
     private var focusMode = false
@@ -403,6 +410,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     self.brushWheel.setExpanded(false, animated: true)
                 }
             }
+            self.scheduleWebPageSnapshot()
         }
         let blankTap = UITapGestureRecognizer(target: self, action: #selector(handleWorkspaceBlankTap(_:)))
         blankTap.numberOfTapsRequired = 1
@@ -415,6 +423,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvas.addGestureRecognizer(blankTap)
         canvas.onUndoRedoTriggered = { [weak self] _ in
             self?.syncUndoRedoState()
+            self?.scheduleWebPageSnapshot()
         }
         canvas.onTextTapRequested = { [weak self] worldPt in
             self?.promptTextCard(at: worldPt)
@@ -2538,7 +2547,171 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.syncOverlayCards()
             canvas.wakeDisplayLink()
         }
+        roomSync.onWebViewerCountChanged = { [weak self] count in
+            self?.updateWebStreamingState(viewerCount: count)
+        }
         presentSheet(collaboration)
+    }
+
+    private func updateWebStreamingState(viewerCount: Int) {
+        if viewerCount <= 0 || !roomSync.hosting {
+            canvasView?.onLiveStrokeEvent = nil
+            webSnapshotWork?.cancel()
+            webSnapshotWork = nil
+            webLiveFlushWork?.cancel()
+            webLiveFlushWork = nil
+            pendingWebStrokeSeq = nil
+            pendingWebStrokePoints.removeAll()
+            pendingWebLaserPoints.removeAll()
+            return
+        }
+        canvasView?.onLiveStrokeEvent = { [weak self] phase, tool, worldPt, seq in
+            self?.handleLiveStrokeEventForWeb(phase: phase, tool: tool, worldPoint: worldPt, strokeSeq: seq)
+        }
+        scheduleWebPageSnapshot(delay: 0.05)
+    }
+
+    private func handleLiveStrokeEventForWeb(phase: UInt8, tool: SFToolType, worldPoint: CGPoint, strokeSeq: UInt64) {
+        guard roomSync.hosting, roomSync.webViewerCount > 0 else { return }
+        let pt: [Double] = [
+            (Double(worldPoint.x) * 10).rounded() / 10,
+            (Double(worldPoint.y) * 10).rounded() / 10
+        ]
+        if tool == .laser {
+            if phase == UInt8(SF_SAMPLE_PHASE_ENDED) || phase == UInt8(SF_SAMPLE_PHASE_CANCELLED) {
+                flushWebLiveBatch()
+                roomSync.sendWebEvent([
+                    "type": "web_laser",
+                    "page": Int(canvasView?.currentPageIndex ?? 0),
+                    "color": "#EF4444",
+                    "points": [],
+                    "ended": true
+                ])
+                return
+            }
+            pendingWebLaserPoints.append(pt)
+            scheduleWebLiveFlush()
+            return
+        }
+        pendingWebStrokeSeq = strokeSeq
+        pendingWebStrokeTool = tool
+        pendingWebStrokePoints.append(pt)
+        if phase == UInt8(SF_SAMPLE_PHASE_ENDED) || phase == UInt8(SF_SAMPLE_PHASE_CANCELLED) {
+            flushWebLiveBatch()
+            roomSync.sendWebEvent([
+                "type": "web_stroke_end",
+                "page": Int(canvasView?.currentPageIndex ?? 0),
+                "seq": strokeSeq,
+                "rev": webPageRevision
+            ])
+        } else {
+            scheduleWebLiveFlush()
+        }
+    }
+
+    private func scheduleWebLiveFlush() {
+        guard webLiveFlushWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.webLiveFlushWork = nil
+            self?.flushWebLiveBatch()
+        }
+        webLiveFlushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
+    }
+
+    private func flushWebLiveBatch() {
+        webLiveFlushWork?.cancel()
+        webLiveFlushWork = nil
+        let page = Int(canvasView?.currentPageIndex ?? 0)
+        if !pendingWebLaserPoints.isEmpty {
+            let pts = pendingWebLaserPoints
+            pendingWebLaserPoints.removeAll(keepingCapacity: true)
+            roomSync.sendWebEvent([
+                "type": "web_laser",
+                "page": page,
+                "color": "#EF4444",
+                "points": pts,
+                "ended": false
+            ])
+        }
+        if !pendingWebStrokePoints.isEmpty, let seq = pendingWebStrokeSeq {
+            let pts = pendingWebStrokePoints
+            pendingWebStrokePoints.removeAll(keepingCapacity: true)
+            let toolName: String
+            switch pendingWebStrokeTool {
+            case .highlighter: toolName = "highlighter"
+            case .pencil: toolName = "pencil"
+            case .eraser: toolName = "eraser"
+            default: toolName = "pen"
+            }
+            let hex = String(format: "#%06X", brush.colorARGB & 0xFFFFFF)
+            roomSync.sendWebEvent([
+                "type": "web_stroke_live",
+                "page": page,
+                "seq": seq,
+                "rev": webPageRevision,
+                "tool": toolName,
+                "color": hex,
+                "alpha": pendingWebStrokeTool == .highlighter ? 0.35 : 1.0,
+                "width": Double(brush.width),
+                "points": pts
+            ])
+        }
+    }
+
+    private func scheduleWebPageSnapshot(delay: TimeInterval = 0.35) {
+        guard roomSync.hosting, roomSync.webViewerCount > 0 else { return }
+        webSnapshotWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.webSnapshotWork = nil
+            guard self.roomSync.hosting, self.roomSync.webViewerCount > 0,
+                  let eng = self.engine, let canvas = self.canvasView else { return }
+            // Defer offscreen snapshot while user is actively writing a stroke.
+            if canvas.isStrokeActive {
+                self.scheduleWebPageSnapshot(delay: 0.35)
+                return
+            }
+            self.webPageRevision &+= 1
+            let rev = self.webPageRevision
+            let pageIdx = Int(canvas.currentPageIndex)
+            let pageSize = canvas.physics.pageSize
+            let pageFormulas = self.pageOverlay.cards.compactMap { card -> SFFormulaItem? in
+                if case .formula(let f) = card { return f }
+                return nil
+            }
+            canvas.compositor.renderOffscreenPageImageAsync(
+                engine: eng,
+                pageIndex: UInt32(pageIdx),
+                pageSize: pageSize,
+                renderScale: 1.25,
+                style: self.paperStyle,
+                opacity: Float(self.paperOpacity) / 100.0,
+                densityScale: self.density,
+                theme: self.paperTheme,
+                pageFormulas: pageFormulas
+            ) { [weak self] cgImage in
+                guard let self, let cgImage else { return }
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    let uiImg = UIImage(cgImage: cgImage)
+                    var jpeg = uiImg.jpegData(compressionQuality: 0.82)
+                    if let d = jpeg, d.count > 600 * 1024 {
+                        jpeg = uiImg.jpegData(compressionQuality: 0.72)
+                    }
+                    guard let finalJPEG = jpeg else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.roomSync.publishWebPageSnapshot(
+                            pageIndex: pageIdx,
+                            revision: rev,
+                            worldSize: pageSize,
+                            jpegData: finalJPEG
+                        )
+                    }
+                }
+            }
+        }
+        webSnapshotWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func merge(_ data: Data) -> UInt32 {
@@ -3028,6 +3201,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvasView?.physics.isPagedA4 = (canvasMode == .a4Paged)
         canvasView?.currentPageIndex = page
         canvasView?.recenterPagedViewport()
+        scheduleWebPageSnapshot()
         showOverlay(PageOverlay())
         readOverlay(at: UInt32(safe)) { [weak self] page in
             self?.overlayStore.markReadable(page)

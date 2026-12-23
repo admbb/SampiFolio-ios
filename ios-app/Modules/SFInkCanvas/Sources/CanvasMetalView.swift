@@ -50,6 +50,9 @@ public final class CanvasMetalView: UIView {
     /// Fired once in `touchesBegan` after touch filtering, tool routing, and pushing `SF_SAMPLE_PHASE_BEGAN` (V13 §18.6).
     public var onStrokeBegan: ((UITouch.TouchType, SFToolType) -> Void)?
     public var onStrokeCommitted: (() -> Void)?
+    /// Optional low-overhead live stroke callback for browser classroom viewing (skips predicted touches).
+    public var onLiveStrokeEvent: ((_ phase: UInt8, _ tool: SFToolType, _ worldPoint: CGPoint, _ strokeSeq: UInt64) -> Void)?
+    public var isStrokeActive: Bool { activePencilTouch != nil }
     /// Lightweight callback fired once per presented frame for the optional Performance HUD.
     public var onFrameRendered: (() -> Void)?
 
@@ -789,5 +792,10 @@ public final class CanvasMetalView: UIView {
             _pad: 0
         )
         _ = sf_input_push_sample(engine, sample)
+        if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
+           let liveCB = onLiveStrokeEvent,
+           activeTool == .pen || activeTool == .pencil || activeTool == .highlighter || activeTool == .eraser || activeTool == .laser {
+            liveCB(phase, activeTool, w, strokeSeq)
+        }
     }
 }

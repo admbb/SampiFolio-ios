@@ -347,6 +347,8 @@ targets:
         embed: false
       - target: SFAIFeature
         embed: false
+      - target: SFCollabFeature
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad.tests

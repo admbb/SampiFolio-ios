@@ -1,0 +1,11 @@
+services:
+  sampifolio-relay:
+    build: .
+    container_name: sampifolio-relay
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787
+      - BIND_ADDR=0.0.0.0
+    mem_limit: 256m

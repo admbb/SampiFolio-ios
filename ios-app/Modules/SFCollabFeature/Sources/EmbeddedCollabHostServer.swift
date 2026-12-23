@@ -6,16 +6,31 @@ import CoreImage
 import Security
 import SFNetwork
 
-/// Native zero-dependency embedded WebSocket relay server listening on TCP port 8787,
-/// advertising `_sampifolio._tcp` via Bonjour and speaking the exact `RoomSync` JSON protocol.
-/// Runs strictly on LAN (never exposes tokens in plaintext or logs).
+/// Native zero-dependency embedded collaboration server:
+/// - WebSocket relay on TCP `8787` (`_sampifolio._tcp` Bonjour)
+/// - Pure TCP HTTP read-only live viewer server on TCP `8788`
+/// Speaks the exact same protocol as `sampifolio-relay` so `viewer.html` and `RoomSync` never fork.
 public final class EmbeddedCollabHostServer {
     public struct HostInfo: Equatable {
         public let port: UInt16
+        public let httpPort: UInt16
         public let roomCode: String
         public let lanIP: String
         public let urlString: String
+        public let webViewerURLString: String
         public let qrPayloadJSON: String
+    }
+
+    public struct PageSnapshotMeta: Equatable {
+        public let page: Int
+        public let rev: UInt64
+        public let width: Int
+        public let height: Int
+    }
+
+    private struct CachedPage {
+        let meta: PageSnapshotMeta
+        let jpeg: Data
     }
 
     private final class ClientConn {
@@ -24,6 +39,7 @@ public final class EmbeddedCollabHostServer {
         var memberID: String?
         var name: String = "Guest"
         var isHost: Bool = false
+        var isBrowserViewer: Bool = false
 
         init(connection: NWConnection) {
             self.connection = connection
@@ -31,6 +47,9 @@ public final class EmbeddedCollabHostServer {
     }
 
     public static let defaultPort: UInt16 = 8787
+    public static let defaultHttpPort: UInt16 = 8788
+    private static let maxCachedPages = 15
+    private static let maxHTTPHeaderBytes = 8 * 1024
 
     public private(set) var isRunning = false
     public private(set) var info: HostInfo?
@@ -39,7 +58,7 @@ public final class EmbeddedCollabHostServer {
         get { queue.sync { allowEditsState } }
         set {
             queue.async { [weak self] in
-                guard let self = self else { return }
+                guard let self else { return }
                 self.allowEditsState = newValue
                 self.broadcastMembers()
             }
@@ -49,57 +68,84 @@ public final class EmbeddedCollabHostServer {
 
     public var onStatusChanged: ((String) -> Void)?
     public var onMemberCountChanged: ((Int) -> Void)?
+    public var onBrowserViewerCountChanged: ((Int) -> Void)?
     public var onStarted: ((HostInfo) -> Void)?
     public var onStopped: (() -> Void)?
 
     private let queue = DispatchQueue(label: "com.sampifolio.collab.host", qos: .userInitiated)
     private var listener: NWListener?
+    private var httpListener: NWListener?
     private var clients: [UUID: ClientConn] = [:]
     private var roomCode: String = ""
     private var hostMemberAssigned = false
+    private var pages: [Int: CachedPage] = [:]
+    private var pageLRU: [Int] = []
+    private var activePageIndex: Int?
+    private var liveStrokes: [UInt64: [String: Any]] = [:]
+    private var lastViewportFrame: [String: Any]?
 
     public init() {}
 
-    public func start(port: UInt16 = defaultPort) {
+    public func start(port: UInt16 = defaultPort, httpPort: UInt16 = defaultHttpPort) {
         queue.async { [weak self] in
-            guard let self = self, !self.isRunning else { return }
+            guard let self, !self.isRunning else { return }
             let code = Self.generateSixDigitCode()
             self.roomCode = code
             self.hostSecret = Self.generateHostSecret()
             self.hostMemberAssigned = false
+            self.pages.removeAll()
+            self.pageLRU.removeAll()
+            self.activePageIndex = nil
+            self.liveStrokes.removeAll()
+            self.lastViewportFrame = nil
 
             let wsOptions = NWProtocolWebSocket.Options()
             wsOptions.autoReplyPing = true
             wsOptions.maximumMessageSize = CollabSecurityPolicy.maxMessageBytes
 
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+            let wsParams = NWParameters.tcp
+            wsParams.allowLocalEndpointReuse = true
+            wsParams.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
-            guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-                self.notifyStatus("端口无效：\(port)")
+            guard let nwPort = NWEndpoint.Port(rawValue: port),
+                  let nwHttpPort = NWEndpoint.Port(rawValue: httpPort) else {
+                self.notifyStatus("端口无效：\(port)/\(httpPort)")
                 return
             }
 
             do {
-                let listener = try NWListener(using: params, on: nwPort)
-                listener.service = NWListener.Service(name: "SampiFolio-\(code)", type: "_sampifolio._tcp")
+                let wsListener = try NWListener(using: wsParams, on: nwPort)
+                wsListener.service = NWListener.Service(name: "SampiFolio-\(code)", type: "_sampifolio._tcp")
+
+                let httpParams = NWParameters.tcp
+                httpParams.allowLocalEndpointReuse = true
+                let httpListener = try NWListener(using: httpParams, on: nwHttpPort)
 
                 let ip = Self.localIPv4Address() ?? "127.0.0.1"
                 let urlString = "ws://\(ip):\(port)/"
+                let webViewerURL = "http://\(ip):\(httpPort)/r/\(code)?ws=\(port)"
                 let qrPayload = Self.makeQRPayload(url: urlString, room: code)
-                let hostInfo = HostInfo(port: port, roomCode: code, lanIP: ip, urlString: urlString, qrPayloadJSON: qrPayload)
+                let hostInfo = HostInfo(
+                    port: port,
+                    httpPort: httpPort,
+                    roomCode: code,
+                    lanIP: ip,
+                    urlString: urlString,
+                    webViewerURLString: webViewerURL,
+                    qrPayloadJSON: qrPayload
+                )
 
-                listener.stateUpdateHandler = { [weak self] state in
-                    guard let self = self else { return }
+                wsListener.stateUpdateHandler = { [weak self] state in
+                    guard let self else { return }
                     switch state {
                     case .ready:
                         self.isRunning = true
                         self.info = hostInfo
                         DispatchQueue.main.async {
                             self.onStarted?(hostInfo)
-                            self.onStatusChanged?("主机运行中 · \(urlString) · 房间 \(code)")
+                            self.onStatusChanged?("主机运行中 · \(webViewerURL)")
                             self.onMemberCountChanged?(0)
+                            self.onBrowserViewerCountChanged?(0)
                         }
                     case .failed(let error):
                         self.stopLocked()
@@ -111,14 +157,25 @@ public final class EmbeddedCollabHostServer {
                     }
                 }
 
-                listener.newConnectionHandler = { [weak self] connection in
-                    self?.accept(connection)
+                httpListener.stateUpdateHandler = { [weak self] state in
+                    if case .failed(let error) = state {
+                        self?.notifyStatus("HTTP 观看端启动失败：\(error.localizedDescription)")
+                    }
                 }
 
-                self.listener = listener
-                listener.start(queue: self.queue)
+                wsListener.newConnectionHandler = { [weak self] connection in
+                    self?.acceptWS(connection)
+                }
+                httpListener.newConnectionHandler = { [weak self] connection in
+                    self?.acceptHTTP(connection)
+                }
+
+                self.listener = wsListener
+                self.httpListener = httpListener
+                wsListener.start(queue: self.queue)
+                httpListener.start(queue: self.queue)
             } catch {
-                self.notifyStatus("无法监听 TCP \(port)：\(error.localizedDescription)")
+                self.notifyStatus("无法监听 TCP \(port)/\(httpPort)：\(error.localizedDescription)")
             }
         }
     }
@@ -129,15 +186,74 @@ public final class EmbeddedCollabHostServer {
         }
     }
 
+    /// Thread-safe snapshot cache update (LRU max 15 pages). Automatically broadcasts `web_page_meta` to browser viewers.
+    public func updatePageSnapshot(
+        pageIndex: Int,
+        revision: UInt64,
+        worldWidth: Int,
+        worldHeight: Int,
+        jpegData: Data
+    ) {
+        queue.async { [weak self] in
+            guard let self, self.isRunning, !self.roomCode.isEmpty else { return }
+            if let existing = self.pages[pageIndex], revision < existing.meta.rev {
+                return
+            }
+            let meta = PageSnapshotMeta(
+                page: pageIndex,
+                rev: revision,
+                width: max(1, worldWidth),
+                height: max(1, worldHeight)
+            )
+            self.pages[pageIndex] = CachedPage(meta: meta, jpeg: jpegData)
+            self.pageLRU.removeAll { $0 == pageIndex }
+            self.pageLRU.append(pageIndex)
+            while self.pageLRU.count > Self.maxCachedPages {
+                let evicted = self.pageLRU.removeFirst()
+                self.pages.removeValue(forKey: evicted)
+            }
+            self.activePageIndex = pageIndex
+
+            // Prune ended live strokes baked into this revision.
+            self.liveStrokes = self.liveStrokes.filter { _, entry in
+                let stPage = (entry["page"] as? Int) ?? -1
+                let stRev = (entry["rev"] as? UInt64) ?? UInt64((entry["rev"] as? Int) ?? 0)
+                let ended = (entry["_ended"] as? Bool) ?? false
+                return !(stPage == pageIndex && ended && stRev <= revision)
+            }
+
+            let metaPayload = self.makePageMetaPayload(meta)
+            self.broadcastToBrowserViewers(metaPayload)
+        }
+    }
+
+    private func makePageMetaPayload(_ meta: PageSnapshotMeta) -> [String: Any] {
+        [
+            "type": "web_page_meta",
+            "page": meta.page,
+            "rev": meta.rev,
+            "width": meta.width,
+            "height": meta.height,
+            "url": "/api/rooms/\(roomCode)/pages/\(meta.page)?rev=\(meta.rev)"
+        ]
+    }
+
     private func stopLocked() {
-        let wasRunning = isRunning || listener != nil
+        let wasRunning = isRunning || listener != nil || httpListener != nil
         isRunning = false
         info = nil
         roomCode = ""
         hostSecret = ""
         hostMemberAssigned = false
+        pages.removeAll()
+        pageLRU.removeAll()
+        activePageIndex = nil
+        liveStrokes.removeAll()
+        lastViewportFrame = nil
         listener?.cancel()
         listener = nil
+        httpListener?.cancel()
+        httpListener = nil
         for (_, client) in clients {
             client.connection.cancel()
         }
@@ -145,17 +261,134 @@ public final class EmbeddedCollabHostServer {
         if wasRunning {
             DispatchQueue.main.async { [weak self] in
                 self?.onMemberCountChanged?(0)
+                self?.onBrowserViewerCountChanged?(0)
                 self?.onStopped?()
                 self?.onStatusChanged?("协作主机已停止")
             }
         }
     }
 
-    private func accept(_ connection: NWConnection) {
+    // MARK: - HTTP 8788 Read-Only Viewer Server
+
+    private func acceptHTTP(_ connection: NWConnection) {
+        let timeoutItem = DispatchWorkItem { [weak connection] in
+            connection?.cancel()
+        }
+        queue.asyncAfter(deadline: .now() + 5.0, execute: timeoutItem)
+
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
+            switch state {
+            case .ready:
+                self.readHTTPRequest(connection: connection, buffer: Data(), timeout: timeoutItem)
+            case .failed, .cancelled:
+                timeoutItem.cancel()
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    private func readHTTPRequest(connection: NWConnection, buffer: Data, timeout: DispatchWorkItem) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak connection] content, _, isComplete, error in
+            guard let self, let connection else { return }
+            if error != nil {
+                timeout.cancel()
+                connection.cancel()
+                return
+            }
+            var acc = buffer
+            if let content { acc.append(content) }
+            if acc.count > Self.maxHTTPHeaderBytes {
+                self.sendHTTPResponse(connection: connection, status: "431 Request Header Fields Too Large", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
+                return
+            }
+            if acc.range(of: Data("\r\n\r\n".utf8)) != nil || isComplete {
+                self.routeHTTPRequest(data: acc, connection: connection, timeout: timeout)
+                return
+            }
+            self.readHTTPRequest(connection: connection, buffer: acc, timeout: timeout)
+        }
+    }
+
+    private func routeHTTPRequest(data: Data, connection: NWConnection, timeout: DispatchWorkItem) {
+        guard let text = String(data: data, encoding: .utf8),
+              let firstLine = text.components(separatedBy: "\r\n").first else {
+            sendHTTPResponse(connection: connection, status: "400 Bad Request", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
+            return
+        }
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2, parts[0] == "GET" else {
+            sendHTTPResponse(connection: connection, status: "405 Method Not Allowed", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
+            return
+        }
+        let rawTarget = String(parts[1])
+        let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawTarget
+        let comps = pathOnly.split(separator: "/").map(String.init)
+
+        // GET /r/{room}
+        if comps.count == 2, comps[0] == "r", comps[1].count == 6, comps[1].allSatisfy({ $0.isASCII && $0.isNumber }) {
+            let body = Data(CollabWebViewerHTML.content.utf8)
+            sendHTTPResponse(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", cacheControl: "no-store", body: body, timeout: timeout)
+            return
+        }
+
+        // GET /api/rooms/{room}/pages
+        if comps.count == 4, comps[0] == "api", comps[1] == "rooms", comps[3] == "pages" {
+            guard !roomCode.isEmpty, comps[2] == roomCode else {
+                sendHTTPResponse(connection: connection, status: "403 Forbidden", contentType: "text/plain", cacheControl: "no-store", body: Data("room mismatch".utf8), timeout: timeout)
+                return
+            }
+            let list = pages.values
+                .sorted { $0.meta.page < $1.meta.page }
+                .map { ["page": $0.meta.page, "rev": $0.meta.rev, "width": $0.meta.width, "height": $0.meta.height] as [String: Any] }
+            let body = (try? JSONSerialization.data(withJSONObject: ["pages": list])) ?? Data("{\"pages\":[]}".utf8)
+            sendHTTPResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", cacheControl: "no-store", body: body, timeout: timeout)
+            return
+        }
+
+        // GET /api/rooms/{room}/pages/{page}?rev={rev}
+        if comps.count == 5, comps[0] == "api", comps[1] == "rooms", comps[3] == "pages", let pageIdx = Int(comps[4]) {
+            guard !roomCode.isEmpty, comps[2] == roomCode else {
+                sendHTTPResponse(connection: connection, status: "403 Forbidden", contentType: "text/plain", cacheControl: "no-store", body: Data("room mismatch".utf8), timeout: timeout)
+                return
+            }
+            if let cached = pages[pageIdx] {
+                sendHTTPResponse(connection: connection, status: "200 OK", contentType: "image/jpeg", cacheControl: "public, max-age=300", body: cached.jpeg, timeout: timeout)
+            } else {
+                sendHTTPResponse(connection: connection, status: "204 No Content", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
+            }
+            return
+        }
+
+        sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
+    }
+
+    private func sendHTTPResponse(
+        connection: NWConnection,
+        status: String,
+        contentType: String,
+        cacheControl: String,
+        body: Data,
+        timeout: DispatchWorkItem
+    ) {
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nCache-Control: \(cacheControl)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var packet = Data(header.utf8)
+        packet.append(body)
+        connection.send(content: packet, isComplete: true, completion: .contentProcessed { _ in
+            timeout.cancel()
+            connection.cancel()
+        })
+    }
+
+    // MARK: - WebSocket 8787 Relay
+
+    private func acceptWS(_ connection: NWConnection) {
         let client = ClientConn(connection: connection)
         clients[client.key] = client
         connection.stateUpdateHandler = { [weak self, weak client] state in
-            guard let self = self, let client = client else { return }
+            guard let self, let client else { return }
             switch state {
             case .ready:
                 self.receiveNext(from: client)
@@ -177,7 +410,7 @@ public final class EmbeddedCollabHostServer {
 
     private func receiveNext(from client: ClientConn) {
         client.connection.receiveMessage { [weak self, weak client] content, context, isComplete, error in
-            guard let self = self, let client = client else { return }
+            guard let self, let client else { return }
             if error != nil {
                 self.remove(client)
                 return
@@ -207,12 +440,14 @@ public final class EmbeddedCollabHostServer {
             return
         }
 
-        switch type {
-        case "join":
+        if type == "join" {
             let requestedRoom = (obj["room"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let isLoopback = Self.isLoopbackEndpoint(sender.connection.endpoint)
             let providedSecret = (obj["hostSecret"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isLoopback {
+            let clientKind = (obj["client"] as? String)?.lowercased() ?? "ipad"
+            let isWeb = (clientKind == "web")
+
+            if isLoopback && !isWeb {
                 guard requestedRoom.isEmpty || requestedRoom == roomCode || (!hostSecret.isEmpty && providedSecret == hostSecret) else {
                     sendJSON(["type": "error", "message": "房间码不匹配"], to: sender)
                     return
@@ -228,17 +463,45 @@ public final class EmbeddedCollabHostServer {
             let safeName = String(((obj["name"] as? String) ?? "Guest").prefix(48))
             sender.memberID = safeID
             sender.name = safeName
-            if isLoopback && !hostMemberAssigned && (providedSecret == nil || (!hostSecret.isEmpty && providedSecret == hostSecret)) {
+            sender.isBrowserViewer = isWeb
+            if !isWeb && isLoopback && !hostMemberAssigned && (providedSecret == nil || (!hostSecret.isEmpty && providedSecret == hostSecret)) {
                 sender.isHost = true
                 hostMemberAssigned = true
             }
-            sendJSON([
+            var joined: [String: Any] = [
                 "type": "joined",
                 "room": roomCode,
                 "host": sender.isHost
-            ], to: sender)
+            ]
+            if sender.isHost {
+                joined["hostSecret"] = hostSecret
+            }
+            sendJSON(joined, to: sender)
             broadcastMembers()
 
+            // Immediately catch up newly joined browser viewer.
+            if isWeb {
+                if let activePage = activePageIndex, let cached = pages[activePage] {
+                    sendJSON(makePageMetaPayload(cached.meta), to: sender)
+                }
+                for entry in liveStrokes.values {
+                    var copy = entry
+                    copy.removeValue(forKey: "_ended")
+                    sendJSON(copy, to: sender)
+                }
+                if let vp = lastViewportFrame {
+                    sendJSON(vp, to: sender)
+                }
+            }
+            return
+        }
+
+        // Strict WEB_VIEWER read-only isolation.
+        if sender.isBrowserViewer {
+            return
+        }
+
+        switch type {
         case "policy":
             guard sender.isHost else { return }
             if let edit = obj["edit"] as? Bool {
@@ -251,16 +514,55 @@ public final class EmbeddedCollabHostServer {
             obj["from"] = senderID
             relay(obj, excluding: sender.key)
 
-        case "delta_batch":
+        case "delta_batch", "room_asset":
             guard let senderID = sender.memberID, sender.isHost || allowEditsState else { return }
             obj["from"] = senderID
             if let targetID = obj["to"] as? String, !targetID.isEmpty {
-                if let target = clients.values.first(where: { $0.memberID == targetID }) {
+                if let target = clients.values.first(where: { $0.memberID == targetID && !$0.isBrowserViewer }) {
                     sendJSON(obj, to: target)
                 }
             } else {
                 relay(obj, excluding: sender.key)
             }
+
+        case "viewport_sync":
+            guard let senderID = sender.memberID else { return }
+            obj["from"] = senderID
+            if sender.isHost {
+                lastViewportFrame = obj
+            }
+            relay(obj, excluding: sender.key)
+
+        case "web_stroke_live":
+            guard sender.isHost else { return }
+            if let seqVal = (obj["seq"] as? UInt64) ?? (obj["seq"] as? Int).map({ UInt64($0) }) {
+                var stored = liveStrokes[seqVal] ?? obj
+                if let incoming = obj["points"] as? [[Any]] {
+                    var existing = (stored["points"] as? [[Any]]) ?? []
+                    if existing.count < 4096 {
+                        existing.append(contentsOf: incoming)
+                    }
+                    stored["points"] = existing
+                }
+                if let rev = obj["rev"] { stored["rev"] = rev }
+                liveStrokes[seqVal] = stored
+            }
+            broadcastToBrowserViewers(obj)
+
+        case "web_stroke_end":
+            guard sender.isHost else { return }
+            if let seqVal = (obj["seq"] as? UInt64) ?? (obj["seq"] as? Int).map({ UInt64($0) }) {
+                if var stored = liveStrokes[seqVal] {
+                    stored["_ended"] = true
+                    if let rev = obj["rev"] { stored["rev"] = rev }
+                    liveStrokes[seqVal] = stored
+                }
+            }
+            broadcastToBrowserViewers(obj)
+
+        case "web_laser":
+            guard sender.isHost else { return }
+            broadcastToBrowserViewers(obj)
 
         default:
             break
@@ -273,17 +575,30 @@ public final class EmbeddedCollabHostServer {
         }
     }
 
+    private func broadcastToBrowserViewers(_ obj: [String: Any]) {
+        for client in clients.values where client.memberID != nil && client.isBrowserViewer {
+            sendJSON(obj, to: client)
+        }
+    }
+
     private func broadcastMembers() {
-        let joined = clients.values.compactMap { client -> [String: String]? in
-            guard let id = client.memberID else { return nil }
+        var joined: [[String: String]] = []
+        var webCount = 0
+        for client in clients.values {
+            guard let id = client.memberID else { continue }
+            if client.isBrowserViewer {
+                webCount += 1
+                continue
+            }
             let role = client.isHost ? "HOST" : (allowEditsState ? "EDITOR" : "VIEWER")
-            return ["id": id, "name": client.name, "role": role]
+            joined.append(["id": id, "name": client.name, "role": role])
         }
         let payload: [String: Any] = [
             "type": "members",
             "list": joined,
             "edit": allowEditsState,
-            "follow": true
+            "follow": true,
+            "webViewers": webCount
         ]
         for client in clients.values where client.memberID != nil {
             sendJSON(payload, to: client)
@@ -291,6 +606,7 @@ public final class EmbeddedCollabHostServer {
         let count = joined.count
         DispatchQueue.main.async { [weak self] in
             self?.onMemberCountChanged?(count)
+            self?.onBrowserViewerCountChanged?(webCount)
         }
     }
 
@@ -300,7 +616,7 @@ public final class EmbeddedCollabHostServer {
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "ws-text", metadata: [meta])
         client.connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self, weak client] error in
-            if error != nil, let client = client {
+            if error != nil, let client {
                 self?.remove(client)
             }
         })
@@ -314,6 +630,7 @@ public final class EmbeddedCollabHostServer {
 
     deinit {
         listener?.cancel()
+        httpListener?.cancel()
         clients.values.forEach { $0.connection.cancel() }
     }
 
