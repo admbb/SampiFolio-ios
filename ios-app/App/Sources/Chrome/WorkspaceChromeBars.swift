@@ -548,8 +548,10 @@ final class WorkspacePagePill: UIView {
 
     private let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
     private let contentStack = UIStackView()
-    private let pageBtn = PagePillHitButton(type: .custom)
+    private let pageLabel = UILabel()
     private let dotLabel = UILabel()
+    private let zoomLabel = UILabel()
+    private let pageBtn = PagePillHitButton(type: .custom)
     private let zoomBtn = PagePillHitButton(type: .custom)
     private var minWidthConstraint: NSLayoutConstraint!
     private var heightConstraint: NSLayoutConstraint!
@@ -567,7 +569,7 @@ final class WorkspacePagePill: UIView {
     private var transitionID = UUID()
 
     var pageDisplayText: String { "\(currentPageIndex + 1)/\(currentPageCount)" }
-    var isZoomControlVisible: Bool { !isAtActualSize && zoomBtn.superview != nil && !zoomBtn.isHidden }
+    var isZoomControlVisible: Bool { !isAtActualSize && zoomLabel.superview != nil && !zoomBtn.isHidden }
     var pageMenuForTesting: UIMenu? { pageBtn.menu }
     var pageButtonForTesting: UIButton { pageBtn }
     var zoomButtonForTesting: UIButton { zoomBtn }
@@ -622,16 +624,16 @@ final class WorkspacePagePill: UIView {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentStack)
 
-        pageBtn.setTitle("1/1", for: .normal)
-        pageBtn.setTitleColor(.label, for: .normal)
-        pageBtn.setTitleColor(.tertiaryLabel, for: .disabled)
-        pageBtn.titleLabel?.font = scaledFont
-        pageBtn.titleLabel?.adjustsFontForContentSizeCategory = true
-        pageBtn.titleLabel?.lineBreakMode = .byClipping
-        pageBtn.titleLabel?.adjustsFontSizeToFitWidth = false
-        pageBtn.contentEdgeInsets = .zero
-        pageBtn.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        pageBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pageLabel.text = "1/1"
+        pageLabel.textColor = .label
+        pageLabel.font = scaledFont
+        pageLabel.adjustsFontForContentSizeCategory = true
+        pageLabel.lineBreakMode = .byClipping
+        pageLabel.isAccessibilityElement = false
+        pageLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        pageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        pageBtn.backgroundColor = .clear
         pageBtn.showsMenuAsPrimaryAction = true
         pageBtn.accessibilityIdentifier = "pagePill.pageButton"
         pageBtn.accessibilityTraits = [.button]
@@ -653,17 +655,16 @@ final class WorkspacePagePill: UIView {
         dotLabel.setContentHuggingPriority(.required, for: .horizontal)
         dotLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        zoomBtn.setTitle("100%", for: .normal)
-        zoomBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
-        zoomBtn.setTitleColor(.tertiaryLabel, for: .disabled)
+        zoomLabel.text = "100%"
+        zoomLabel.textColor = SFDesignTokens.brandText
+        zoomLabel.font = scaledFont
+        zoomLabel.adjustsFontForContentSizeCategory = true
+        zoomLabel.lineBreakMode = .byClipping
+        zoomLabel.isAccessibilityElement = false
+        zoomLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        zoomLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         zoomBtn.backgroundColor = .clear
-        zoomBtn.titleLabel?.font = scaledFont
-        zoomBtn.titleLabel?.adjustsFontForContentSizeCategory = true
-        zoomBtn.titleLabel?.lineBreakMode = .byClipping
-        zoomBtn.titleLabel?.adjustsFontSizeToFitWidth = false
-        zoomBtn.contentEdgeInsets = .zero
-        zoomBtn.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        zoomBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         zoomBtn.accessibilityIdentifier = "pagePill.zoomButton"
         zoomBtn.accessibilityTraits = [.button]
         zoomBtn.addAction(UIAction { [weak self] _ in
@@ -676,7 +677,10 @@ final class WorkspacePagePill: UIView {
             }
         }
 
-        contentStack.addArrangedSubview(pageBtn)
+        contentStack.isUserInteractionEnabled = false
+        contentStack.addArrangedSubview(pageLabel)
+        addSubview(pageBtn)
+        addSubview(zoomBtn)
 
         let minW = widthAnchor.constraint(greaterThanOrEqualToConstant: Self.collapsedMinWidth)
         minW.priority = .required
@@ -713,6 +717,11 @@ final class WorkspacePagePill: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         SFDesignTokens.configureGlassShape(glass, shape: .capsule)
+        let regions = hitRegions()
+        pageBtn.frame = regions.page
+        if let zoomRect = regions.zoom {
+            zoomBtn.frame = zoomRect
+        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -759,12 +768,12 @@ final class WorkspacePagePill: UIView {
     /// Computes expanded hit rects in `self` coordinate space, shared by `hitTest` and tests.
     func hitRegions() -> (expanded: CGRect, page: CGRect, zoom: CGRect?) {
         let expanded = bounds.insetBy(dx: -Self.hitExpandX, dy: -Self.hitExpandY)
-        guard !isAtActualSize, !dotLabel.isHidden, !zoomBtn.isHidden, zoomBtn.superview != nil else {
+        guard !isAtActualSize, !dotLabel.isHidden, !zoomLabel.isHidden, zoomLabel.superview != nil else {
             return (expanded, expanded, nil)
         }
         let dotFrame = dotLabel.convert(dotLabel.bounds, to: self)
-        let pageFrame = pageBtn.convert(pageBtn.bounds, to: self)
-        let zoomFrame = zoomBtn.convert(zoomBtn.bounds, to: self)
+        let pageFrame = pageLabel.convert(pageLabel.bounds, to: self)
+        let zoomFrame = zoomLabel.convert(zoomLabel.bounds, to: self)
         var splitX = dotFrame.midX
         let minSplit = min(pageFrame.maxX, zoomFrame.minX)
         let maxSplit = max(pageFrame.maxX, zoomFrame.minX)
@@ -787,7 +796,8 @@ final class WorkspacePagePill: UIView {
         self.hasDocument = hasDocument
         self.canNavigate = canNavigate
         self.canAddPage = canAddPage
-        pageBtn.setTitle("\(safeIndex + 1)/\(safeCount)", for: .normal)
+        pageLabel.text = "\(safeIndex + 1)/\(safeCount)"
+        pageLabel.textColor = hasDocument ? .label : .tertiaryLabel
         pageBtn.isEnabled = hasDocument
         updatePageAccessibility()
         rebuildPageMenu()
@@ -816,7 +826,7 @@ final class WorkspacePagePill: UIView {
             self.isAtActualSize = formatted.isActualSize
             self.zoomDisplayText = formatted.displayText
             self.zoomSpokenPercent = formatted.spokenPercent
-            self.zoomBtn.setTitle(formatted.displayText, for: .normal)
+            self.zoomLabel.text = formatted.displayText
             self.applyZoomVisibility(actualSize: formatted.isActualSize)
             self.updateZoomAccessibility()
             self.invalidateIntrinsicContentSize()
@@ -858,11 +868,12 @@ final class WorkspacePagePill: UIView {
                 contentStack.removeArrangedSubview(dotLabel)
                 dotLabel.removeFromSuperview()
             }
-            if zoomBtn.superview != nil {
-                contentStack.removeArrangedSubview(zoomBtn)
-                zoomBtn.removeFromSuperview()
+            if zoomLabel.superview != nil {
+                contentStack.removeArrangedSubview(zoomLabel)
+                zoomLabel.removeFromSuperview()
             }
             dotLabel.isHidden = true
+            zoomLabel.isHidden = true
             zoomBtn.isHidden = true
             zoomBtn.isAccessibilityElement = false
             zoomBtn.isEnabled = false
@@ -872,10 +883,11 @@ final class WorkspacePagePill: UIView {
             if dotLabel.superview == nil {
                 contentStack.addArrangedSubview(dotLabel)
             }
-            if zoomBtn.superview == nil {
-                contentStack.addArrangedSubview(zoomBtn)
+            if zoomLabel.superview == nil {
+                contentStack.addArrangedSubview(zoomLabel)
             }
             dotLabel.isHidden = false
+            zoomLabel.isHidden = false
             zoomBtn.isHidden = false
             zoomBtn.isAccessibilityElement = true
             zoomBtn.isEnabled = true
@@ -919,7 +931,8 @@ final class WorkspacePagePill: UIView {
             hasDocument = state.hasDocument
             canNavigate = state.canNavigate
             canAddPage = state.canAddPage
-            pageBtn.setTitle("\(safeIndex + 1)/\(safeCount)", for: .normal)
+            pageLabel.text = "\(safeIndex + 1)/\(safeCount)"
+            pageLabel.textColor = state.hasDocument ? .label : .tertiaryLabel
             pageBtn.isEnabled = state.hasDocument
             updatePageAccessibility()
         }

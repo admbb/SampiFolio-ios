@@ -252,10 +252,9 @@ final class AppSettingsViewController: UIViewController {
             }
         }
 
-        let resetInsertBtn = makeValueNavigationRow(
-            title: "插入面板 · 恢复默认排序",
+        let resetInsertBtn = navigation(
+            "插入面板 · 恢复默认排序",
             icon: "arrow.counterclockwise",
-            trailingView: UIView(),
             hint: "将高频四项与数学、多媒体分组恢复为默认顺序"
         ) { [weak self] in
             SFInsertHubLayoutStore.reset()
@@ -350,8 +349,8 @@ final class AppSettingsViewController: UIViewController {
         let safe = view.safeAreaLayoutGuide
         let width = panel.widthAnchor.constraint(equalToConstant: 808)
         let height = panel.heightAnchor.constraint(equalToConstant: 598)
-        width.priority = .defaultHigh
-        height.priority = .defaultHigh
+        width.priority = UILayoutPriority(999)
+        height.priority = UILayoutPriority(999)
         let body = panel.contentView
         NSLayoutConstraint.activate([
             width, height,
@@ -513,6 +512,8 @@ final class AppSettingsViewController: UIViewController {
         slider.value = Float(getPercent())
         slider.tintColor = SFDesignTokens.brandAccent
         slider.accessibilityLabel = "\(title)大小百分比"
+        slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        slider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let plusBtn = UIButton(type: .system)
         plusBtn.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
