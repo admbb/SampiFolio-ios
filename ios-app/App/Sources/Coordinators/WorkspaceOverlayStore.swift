@@ -72,7 +72,10 @@ final class WorkspaceOverlayStore {
         onError: @escaping (String) -> Void,
         onDeferredRemote: @escaping (Data) -> Void
     ) {
-        guard isReadable else { return }
+        guard isReadable else {
+            onError("页面仍在加载中，请稍后再试。")
+            return
+        }
         let expectedRevision = revision
         lockView.isUserInteractionEnabled = false
         DispatchQueue.global(qos: .userInitiated).async {

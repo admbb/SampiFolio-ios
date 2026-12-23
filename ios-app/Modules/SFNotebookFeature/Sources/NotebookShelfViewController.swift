@@ -54,7 +54,8 @@ public final class NotebookShelfViewController: UIViewController {
             let ruleRGB = SFColorUtil.rgbaTuple(argb: theme.ruleARGB)
             let tb = UIButton(type: .system)
             tb.setTitle(theme.displayName, for: .normal)
-            tb.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+            tb.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+            tb.titleLabel?.adjustsFontForContentSizeCategory = true
             tb.backgroundColor = UIColor(red: CGFloat(pageRGB.0), green: CGFloat(pageRGB.1), blue: CGFloat(pageRGB.2), alpha: 1)
             tb.setTitleColor(theme.isDark ? .white : .label, for: .normal)
             tb.layer.cornerRadius = 10
@@ -62,7 +63,7 @@ public final class NotebookShelfViewController: UIViewController {
             tb.layer.borderColor = (theme == currentTheme
                 ? SFDesignTokens.accentBlue
                 : UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: 1)).cgColor
-            tb.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            tb.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             tb.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 self.currentTheme = theme
@@ -105,13 +106,15 @@ public final class NotebookShelfViewController: UIViewController {
         for style in SFPaperStyle.allCases {
             let btn = UIButton(type: .system)
             btn.setTitle(style.displayName + (style == currentStyle ? "  ✓" : ""), for: .normal)
+            btn.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            btn.titleLabel?.adjustsFontForContentSizeCategory = true
             btn.contentHorizontalAlignment = .leading
             btn.backgroundColor = style == currentStyle ? SFDesignTokens.accentSoft : SFDesignTokens.surfaceElevated
             btn.layer.cornerRadius = SFDesignTokens.cornerCard
             btn.layer.cornerCurve = .continuous
-            btn.layer.borderWidth = style == currentStyle ? 1.2 : 0.6
-            btn.layer.borderColor = (style == currentStyle ? SFDesignTokens.accentBlue.withAlphaComponent(0.5) : SFDesignTokens.hairlineBorder).cgColor
+            btn.layer.borderWidth = 0
             btn.contentEdgeInsets = UIEdgeInsets(top: 11, left: 16, bottom: 11, right: 16)
+            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             btn.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 self.currentStyle = style

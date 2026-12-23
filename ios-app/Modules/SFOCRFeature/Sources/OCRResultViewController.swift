@@ -62,11 +62,7 @@ public final class OCRResultViewController: UIViewController {
         preview.isAccessibilityElement = true
         preview.accessibilityLabel = "待识别的图片"
         preview.contentMode = .scaleAspectFit
-        preview.backgroundColor = SFDesignTokens.surfaceElevated
-        preview.layer.cornerRadius = SFDesignTokens.cornerCard
-        preview.layer.cornerCurve = .continuous
-        preview.layer.borderWidth = 0.6
-        preview.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(preview)
         preview.clipsToBounds = true
         preview.heightAnchor.constraint(equalToConstant: 142).isActive = true
 
@@ -119,12 +115,8 @@ public final class OCRResultViewController: UIViewController {
         textView.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
         textView.adjustsFontForContentSizeCategory = true
         textView.accessibilityLabel = "识别结果，可编辑"
-        textView.layer.cornerRadius = SFDesignTokens.cornerCard
-        textView.layer.cornerCurve = .continuous
-        textView.layer.borderWidth = 0.6
-        textView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        textView.backgroundColor = SFDesignTokens.surfaceElevated
-        textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        SFDesignTokens.styleContentSurface(textView)
+        textView.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
         let keyboardBar = UIToolbar()
         keyboardBar.sizeToFit()
         keyboardBar.items = [
@@ -137,14 +129,20 @@ public final class OCRResultViewController: UIViewController {
             makeBtn("插入公式", color: SFDesignTokens.accentBlue) { [weak self] in
                 guard let self = self else { return }
                 let t = SFLatexSanitizer.sanitize(self.textView.text ?? "")
-                guard !t.isEmpty else { return }
+                guard !t.isEmpty else {
+                    self.statusLabel.text = "⚠️ 当前内容为空，无法插入公式"
+                    return
+                }
                 self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 200, width: 420, height: 84), latex: t))
                 self.dismiss(animated: true)
             },
-            makeBtn("插入文本卡", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+            makeBtn("插入文本卡", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
                 guard let self = self else { return }
                 let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else { return }
+                guard !t.isEmpty else {
+                    self.statusLabel.text = "⚠️ 当前内容为空，无法插入文本卡"
+                    return
+                }
                 self.onInsertText?(SFTextCard(worldRect: CGRect(x: 120, y: 240, width: 380, height: 120), text: t))
                 self.dismiss(animated: true)
             },
@@ -160,14 +158,14 @@ public final class OCRResultViewController: UIViewController {
         btnRow1.distribution = .fillEqually
 
         let btnRow2 = SFAdaptiveActionStack(arrangedSubviews: [
-            makeBtn("发 GeoGebra", color: SFDesignTokens.accentViolet.withAlphaComponent(0.14), textColor: SFDesignTokens.accentViolet) { [weak self] in
+            makeBtn("发 GeoGebra", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
                 guard let self = self else { return }
                 let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { return }
                 let callback = self.onSendToGeoGebra
                 self.dismiss(animated: true) { callback?(t) }
             },
-            makeBtn("送入计算器", color: SFDesignTokens.accentTeal.withAlphaComponent(0.14), textColor: SFDesignTokens.accentTeal) { [weak self] in
+            makeBtn("送入计算器", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
                 guard let self = self else { return }
                 let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { return }
@@ -181,7 +179,7 @@ public final class OCRResultViewController: UIViewController {
         btnRow2.spacing = 8
         btnRow2.distribution = .fillEqually
 
-        let stack = UIStackView(arrangedSubviews: [modeControl, preview, fallbackBanner, statusLabel, textView, btnRow1, btnRow2])
+        let stack = UIStackView(arrangedSubviews: [modeControl, SFDesignTokens.sectionLabel("原图"), preview, fallbackBanner, SFDesignTokens.sectionLabel("识别结果"), statusLabel, textView, btnRow1, btnRow2])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false

@@ -64,24 +64,16 @@ public final class AITutorViewController: UIViewController {
         promptField.adjustsFontForContentSizeCategory = true
         promptField.accessibilityLabel = "提问内容"
         promptField.text = "请分步讲解这道题的思路与易错点。"
-        promptField.layer.cornerRadius = SFDesignTokens.cornerCard
-        promptField.layer.cornerCurve = .continuous
-        promptField.layer.borderWidth = 0.6
-        promptField.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        promptField.backgroundColor = SFDesignTokens.surfaceElevated
-        promptField.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        SFDesignTokens.styleContentSurface(promptField)
+        promptField.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
         promptField.heightAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
 
         responseView.isEditable = false
         responseView.font = .preferredFont(forTextStyle: .body)
         responseView.adjustsFontForContentSizeCategory = true
         responseView.accessibilityLabel = "助教回答"
-        responseView.layer.cornerRadius = SFDesignTokens.cornerCard
-        responseView.layer.cornerCurve = .continuous
-        responseView.layer.borderWidth = 0.6
-        responseView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
-        responseView.backgroundColor = SFDesignTokens.surfaceElevated
-        responseView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        SFDesignTokens.styleContentSurface(responseView)
+        responseView.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
         responseStatusLabel.text = "输入问题后开始解答。"
         responseStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         responseStatusLabel.adjustsFontForContentSizeCategory = true
@@ -108,7 +100,7 @@ public final class AITutorViewController: UIViewController {
         let sendBtn = makeBtn("开始解答", color: SFDesignTokens.accentBlue) { [weak self] in
             self?.sendPrompt()
         }
-        let stopBtn = makeBtn("停止", color: SFDesignTokens.accentRose.withAlphaComponent(0.14)) { [weak self] in
+        let stopBtn = makeBtn("停止", color: SFDesignTokens.subtleFill) { [weak self] in
             guard let self = self else { return }
             self.streamTask?.cancel()
             self.requestID = UUID()
@@ -116,7 +108,7 @@ public final class AITutorViewController: UIViewController {
             self.responseStatusLabel.text = self.answerText.isEmpty ? "已停止解答。" : "已停止解答，可使用已生成的内容。"
             self.updateAnswerActions()
         }
-        stopBtn.setTitleColor(SFDesignTokens.accentRose, for: .normal)
+        stopBtn.setTitleColor(.label, for: .normal)
         let copyBtn = makeBtn("复制", color: SFDesignTokens.subtleFill) { [weak self] in
             guard let self = self else { return }
             let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -125,14 +117,14 @@ public final class AITutorViewController: UIViewController {
             self.responseStatusLabel.text = self.isStreaming ? "正在生成回答；已复制当前内容。" : "已复制回答。"
         }
         copyBtn.setTitleColor(.label, for: .normal)
-        let insertBtn = makeBtn("插入卡片", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15)) { [weak self] in
+        let insertBtn = makeBtn("插入卡片", color: SFDesignTokens.subtleFill) { [weak self] in
             guard let self = self else { return }
             let txt = self.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
             self.onInsertAnswerCard?(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt))
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
-        insertBtn.setTitleColor(SFDesignTokens.accentTeal, for: .normal)
+        insertBtn.setTitleColor(.label, for: .normal)
         stopButton = stopBtn
         copyButton = copyBtn
         insertButton = insertBtn
@@ -156,7 +148,7 @@ public final class AITutorViewController: UIViewController {
             settings.isHidden.toggle()
             settingsButton?.accessibilityValue = settings.isHidden ? "已收起" : "已展开"
         }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [stageSeg, promptField, snapshotRow, btnRow, responseStatusLabel, responseView, settingsButton, settings])
+        let stack = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("提问"), stageSeg, promptField, snapshotRow, btnRow, SFDesignTokens.sectionLabel("回答"), responseStatusLabel, responseView, settingsButton, settings])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false

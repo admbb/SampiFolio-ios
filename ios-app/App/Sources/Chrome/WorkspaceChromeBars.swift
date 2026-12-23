@@ -325,6 +325,7 @@ final class BrushQuickWheelView: UIView {
     var onExpansionChanged: ((Bool) -> Void)?
     var onOpenColorPicker: (() -> Void)?
     var onOpenPaperSettings: (() -> Void)?
+    var onOpenAppSettings: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -333,8 +334,10 @@ final class BrushQuickWheelView: UIView {
            !savedColors.isEmpty {
             palette = savedColors.map { $0.uint32Value }
         }
+        // Default the bottom-left quarter-disc Brush Wheel to expanded & pinned on first launch
+        // so ink colors, arc thickness slider, and live stroke preview are immediately accessible.
         if UserDefaults.standard.object(forKey: "sf.brushWheel.pinned") == nil {
-            isPinned = false
+            isPinned = true
         } else {
             isPinned = UserDefaults.standard.bool(forKey: "sf.brushWheel.pinned")
         }
@@ -464,6 +467,13 @@ final class BrushQuickWheelView: UIView {
         onExpansionChanged?(expanded)
     }
 
+    func setPinned(_ pinned: Bool) {
+        isPinned = pinned
+        UserDefaults.standard.set(pinned, forKey: "sf.brushWheel.pinned")
+        refreshPinButton()
+        setExpanded(pinned)
+    }
+
     func addCustomColor(_ color: UIColor) {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
@@ -530,6 +540,9 @@ final class BrushQuickWheelView: UIView {
             },
             UIAction(title: "纸张与底纸设置", image: UIImage(systemName: "doc.richtext")) { [weak self] _ in
                 self?.onOpenPaperSettings?()
+            },
+            UIAction(title: "应用设置…", image: UIImage(systemName: "gearshape.fill")) { [weak self] _ in
+                self?.onOpenAppSettings?()
             },
             UIAction(title: "收起画笔圆盘", image: UIImage(systemName: "chevron.down")) { [weak self] _ in
                 self?.isPinned = false
@@ -791,7 +804,7 @@ final class QuickActionWheelView: UIView {
     private var slotButtons: [UIButton] = []
 
     private(set) var isExpanded = false
-    private var showLabels = true
+    private(set) var showLabels = true
     private(set) var isPinned = false
 
     override init(frame: CGRect) {
@@ -908,6 +921,20 @@ final class QuickActionWheelView: UIView {
         isExpanded = expanded
         discContainer.isHidden = !expanded
         earBtn.setImage(UIImage(systemName: expanded ? "chevron.right" : "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
+    }
+
+    func setPinned(_ pinned: Bool) {
+        isPinned = pinned
+        UserDefaults.standard.set(pinned, forKey: "sf.quickWheel.pinned")
+        refreshPin()
+        setExpanded(pinned)
+    }
+
+    func setShowLabels(_ show: Bool) {
+        showLabels = show
+        UserDefaults.standard.set(show, forKey: "sf.quickWheel.labels")
+        settingsBtn.menu = makeSettingsMenu()
+        rebuildSlots()
     }
 
     private func refreshPin() {

@@ -221,6 +221,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         self.metalContext = ctx
         self.canvasView = canvas
         canvas.translatesAutoresizingMaskIntoConstraints = false
+        canvas.pencilOnlyMode = UserDefaults.standard.bool(forKey: "sf.input.pencilOnly")
         canvas.applyBrush(brush)
 
         // Zero-thrash zoom label update (only updates when integer percentage changes)
@@ -409,6 +410,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func insert(_ item: OverlayCard, at point: CGPoint? = nil) {
         guard let canvas = canvasView else { return }
         var card = item
+        // Auto-adapt default dark ink formulas on dark/blackboard themes so they stay readable.
+        if case .formula(var f) = card, paperTheme.isDark, f.tintARGB == 0xFF0F172A {
+            f.tintARGB = 0xFFF8FAFC
+            card = .formula(f)
+        }
         let center = canvas.physics.screenToWorld(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
         let delta = CGFloat(pageOverlay.cards.count % 11) * 22 / canvas.physics.scale
         var rect = card.rect
@@ -562,6 +568,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         brushWheel.onOpenPaperSettings = { [weak self] in
             self?.presentNotebookShelf()
         }
+        brushWheel.onOpenAppSettings = { [weak self] in
+            self?.presentAppSettings()
+        }
         view.addSubview(brushWheel)
 
         // Right-edge quick action wheel (9 Android shortcuts + pin toggle)
@@ -666,6 +675,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         bookshelfDrawer.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
         bookshelfDrawer.onOpenWebDav = { [weak self] in self?.presentWebDav() }
         bookshelfDrawer.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
+        bookshelfDrawer.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         bookshelfDrawer.onRequestAlert = { [weak self] alert in self?.present(alert, animated: true) }
         view.addSubview(bookshelfDrawer)
 
@@ -996,6 +1006,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.presentProblemBank()
             case .openPaperSettings:
                 self.presentNotebookShelf()
+            case .openAppSettings:
+                self.presentAppSettings()
             case .renameNotebook:
                 if let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) {
                     self.promptRenameNotebook(meta)
@@ -1017,6 +1029,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .tapeClearAll:
                 self.applyTapeBulkAction(revealed: nil)
             case .togglePencilOnly(let enabled):
+                UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
                 self.canvasView?.pencilOnlyMode = enabled
                 self.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
             case .togglePerfHUD(let enabled):
@@ -1086,9 +1099,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let vc = OCRResultViewController(sourceImage: img, mode: mode)
             vc.onInsertFormula = { [weak self] item in
                 self?.insert(.formula(item))
+                self?.showToast("已插入公式")
             }
             vc.onInsertText = { [weak self] card in
                 self?.insert(.text(card))
+                self?.showToast("已插入文本卡片")
             }
             vc.onSendToGeoGebra = { [weak self] latex in
                 self?.openOfflineGeoGebraWindow(initialCommands: latex)
@@ -1586,6 +1601,60 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 gv.evalCommands(cmds)
             }
         }
+    }
+
+    private func presentAppSettings() {
+        let vc = AppSettingsViewController(
+            state: AppSettingsViewController.State(
+                brushWheelPinned: brushWheel.isPinned,
+                quickWheelPinned: quickWheel.isPinned,
+                quickWheelLabels: quickWheel.showLabels,
+                pencilOnlyMode: canvasView?.pencilOnlyMode ?? UserDefaults.standard.bool(forKey: "sf.input.pencilOnly"),
+                showPerfHUD: showPerfHUD
+            )
+        )
+        let useSideDock = router.usesSideDock
+        vc.isEmbedded = useSideDock
+        vc.onBrushWheelPinnedChanged = { [weak self] pinned in
+            guard let self = self else { return }
+            self.brushWheel.setPinned(pinned)
+            self.view.setNeedsLayout()
+        }
+        vc.onQuickWheelPinnedChanged = { [weak self] pinned in
+            self?.quickWheel.setPinned(pinned)
+        }
+        vc.onQuickWheelLabelsChanged = { [weak self] show in
+            self?.quickWheel.setShowLabels(show)
+        }
+        vc.onPencilOnlyChanged = { [weak self] enabled in
+            UserDefaults.standard.set(enabled, forKey: "sf.input.pencilOnly")
+            self?.canvasView?.pencilOnlyMode = enabled
+            self?.showToast(enabled ? "已开启仅 Apple Pencil 书写" : "已允许手指书写")
+        }
+        vc.onPerfHUDChanged = { [weak self] enabled in
+            guard let self = self else { return }
+            self.showPerfHUD = enabled
+            self.perfHUD.setVisible(enabled)
+            self.view.bringSubviewToFront(self.perfHUD)
+        }
+        vc.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
+        vc.onRenameNotebook = { [weak self] in
+            guard let self = self,
+                  let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) else { return }
+            self.promptRenameNotebook(meta)
+        }
+        vc.onOpenFormulaModels = { [weak self] in
+            let mgr = FormulaModelManagerViewController()
+            self?.presentSheet(mgr)
+        }
+        vc.onOpenAITutor = { [weak self] in self?.presentAITutor(attachCanvas: false) }
+        vc.onOpenWebDav = { [weak self] in self?.presentWebDav() }
+        vc.onOpenCollab = { [weak self] in self?.presentCollaboration() }
+        vc.onReleaseModelMemory = { [weak self] in
+            FormulaRecognitionService.shared.releaseMemory()
+            self?.showToast("已释放 ONNX 推理会话内存")
+        }
+        router.presentDockedOrSheet(vc, title: "应用设置")
     }
 
     private func presentNotebookShelf() {

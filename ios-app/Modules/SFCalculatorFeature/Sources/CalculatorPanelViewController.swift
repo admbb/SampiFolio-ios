@@ -16,7 +16,8 @@ public final class GraphViewportView: UIView {
     public override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .secondarySystemGroupedBackground
-        layer.cornerRadius = 12
+        layer.cornerRadius = SFDesignTokens.cornerCard
+        layer.cornerCurve = .continuous
         layer.masksToBounds = true
     }
 
@@ -119,6 +120,7 @@ public final class CalculatorPanelViewController: UIViewController {
         inputField.autocapitalizationType = .none
         inputField.autocorrectionType = .no
         inputField.font = .monospacedSystemFont(ofSize: 16, weight: .medium)
+        inputField.accessibilityLabel = "数学表达式"
 
         paramAField.placeholder = "a (如 0)"
         paramAField.text = "0"
@@ -155,9 +157,9 @@ public final class CalculatorPanelViewController: UIViewController {
             for (label, op) in row {
                 let btn = UIButton(type: .system)
                 btn.setTitle(label, for: .normal)
-                btn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-                btn.backgroundColor = op == -1 ? SFDesignTokens.accentIndigo : SFDesignTokens.accentBlue.withAlphaComponent(0.12)
-                btn.setTitleColor(op == -1 ? .white : SFDesignTokens.accentBlue, for: .normal)
+                SFDesignTokens.styleActionButton(btn)
+                btn.backgroundColor = SFDesignTokens.surfaceElevated
+                btn.setTitleColor(op == -1 ? SFDesignTokens.accentBlue : .label, for: .normal)
                 btn.layer.cornerRadius = SFDesignTokens.cornerControl
                 btn.layer.cornerCurve = .continuous
                 btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -190,14 +192,14 @@ public final class CalculatorPanelViewController: UIViewController {
             self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 220, width: 380, height: 68), latex: expr, fontSize: 32))
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
-        let insertGraphBtn = makeActionButton("插图像", color: SFDesignTokens.accentTeal.withAlphaComponent(0.15), textColor: SFDesignTokens.accentTeal) { [weak self] in
+        let insertGraphBtn = makeActionButton("插图像", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
             guard let self = self else { return }
             let exprs = self.plotExpressions()
             guard !exprs.isEmpty else { return }
             self.onInsertGraphCard?(SFGraphCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240), title: exprs.joined(separator: "; "), expressions: exprs))
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
-        let ggbBtn = makeActionButton("发 GGB", color: SFDesignTokens.accentViolet.withAlphaComponent(0.15), textColor: SFDesignTokens.accentViolet) { [weak self] in
+        let ggbBtn = makeActionButton("发 GGB", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
             guard let self = self else { return }
             let expr = self.inputField.text ?? ""
             let cmd: String
@@ -217,7 +219,7 @@ public final class CalculatorPanelViewController: UIViewController {
         exportRow.distribution = .fillEqually
 
         let scroll = UIScrollView()
-        let stack = UIStackView(arrangedSubviews: [inputField, paramRow, opsStack, outputLabel, graphView, exportRow])
+        let stack = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("表达式"), inputField, paramRow, SFDesignTokens.sectionLabel("计算"), opsStack, SFDesignTokens.sectionLabel("结果"), outputLabel, graphView, exportRow])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false

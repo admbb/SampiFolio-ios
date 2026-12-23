@@ -3,6 +3,22 @@ import UIKit
 /// Refined pure-UIKit design tokens with frosted glass surfaces, calm harmonious accents,
 /// continuous Apple curves, and soft ambient elevation (zero SwiftUI).
 public enum SFDesignTokens {
+    /// Native glass on recent SDKs and systems, with a material fallback for older builds.
+    public static func floatingControlEffect() -> UIVisualEffect {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return UIGlassEffect(style: .regular)
+        }
+        #endif
+        return UIBlurEffect(style: .systemMaterial)
+    }
+
+    public static var usesNativeGlass: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) { return true }
+        #endif
+        return false
+    }
     /// Shared symbol weight and scale for action controls, using the user's text size.
     public static var actionSymbolConfiguration: UIImage.SymbolConfiguration {
         UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)
@@ -10,12 +26,30 @@ public enum SFDesignTokens {
 
     /// Shared appearance for text actions; callers choose semantic colors and constraints.
     public static func styleActionButton(_ button: UIButton) {
-        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.titleLabel?.numberOfLines = 0
         button.titleLabel?.textAlignment = .center
-        button.layer.cornerRadius = cornerCard
+        button.layer.cornerRadius = cornerControl
         button.layer.cornerCurve = .continuous
+    }
+
+    /// A quiet content surface for forms, results, and previews.
+    public static func styleContentSurface(_ view: UIView) {
+        view.backgroundColor = surfaceElevated
+        view.layer.cornerRadius = cornerCard
+        view.layer.cornerCurve = .continuous
+        view.layer.borderWidth = 0
+    }
+
+    public static func sectionLabel(_ text: String) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label
+        label.numberOfLines = 0
+        return label
     }
     public static let cornerPill: CGFloat = 24
     public static let cornerPanel: CGFloat = 22
@@ -101,7 +135,7 @@ public final class SFAdaptiveActionStack: UIStackView {
 /// delicate hairline border, and soft ambient drop shadow.
 public final class SFFloatingPillView: UIView {
     public let contentStack = UIStackView()
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let blurView = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
 
     public init(axis: NSLayoutConstraint.Axis = .horizontal) {
         super.init(frame: .zero)
@@ -109,19 +143,19 @@ public final class SFFloatingPillView: UIView {
         backgroundColor = .clear
         layer.cornerRadius = SFDesignTokens.cornerPill
         layer.cornerCurve = .continuous
-        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.08, radius: 14, offsetY: 4)
+        SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.06, radius: 14, offsetY: 4)
 
         blurView.translatesAutoresizingMaskIntoConstraints = false
         blurView.clipsToBounds = true
         blurView.layer.cornerRadius = SFDesignTokens.cornerPill
         blurView.layer.cornerCurve = .continuous
-        blurView.layer.borderWidth = 1 / UIScreen.main.scale
+        blurView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
         blurView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         addSubview(blurView)
 
         let tintOverlay = UIView()
         tintOverlay.translatesAutoresizingMaskIntoConstraints = false
-        tintOverlay.backgroundColor = SFDesignTokens.surfaceLight.withAlphaComponent(0.45)
+        tintOverlay.backgroundColor = SFDesignTokens.usesNativeGlass ? .clear : SFDesignTokens.surfaceLight.withAlphaComponent(0.12)
         tintOverlay.isUserInteractionEnabled = false
         blurView.contentView.addSubview(tintOverlay)
 

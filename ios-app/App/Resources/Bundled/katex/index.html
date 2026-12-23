@@ -89,10 +89,23 @@
       }
 
       if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready;
+        await Promise.race([
+          document.fonts.ready,
+          new Promise(resolve => setTimeout(resolve, 600))
+        ]);
       }
-      // Wait two animation frames so newly loaded KaTeX fonts and SVG radicals paint completely.
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // Wait up to two animation frames so KaTeX fonts and SVG radicals paint completely,
+      // with a bounded timer fallback so background/offscreen WebKit never stalls.
+      await new Promise(resolve => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        setTimeout(finish, 150);
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => requestAnimationFrame(finish));
+        } else {
+          setTimeout(finish, 32);
+        }
+      });
 
       const rect = el.getBoundingClientRect();
       const width = Math.ceil(Math.max(el.scrollWidth, rect.width));

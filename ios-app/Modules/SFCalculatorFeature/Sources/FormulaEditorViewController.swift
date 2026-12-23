@@ -41,11 +41,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         latexView.adjustsFontForContentSizeCategory = true
         latexView.accessibilityLabel = "LaTeX 公式"
         latexView.text = "\\int_a^b f(x)\\,dx = F(b) - F(a)"
-        latexView.layer.cornerRadius = SFDesignTokens.cornerCard
-        latexView.layer.cornerCurve = .continuous
-        latexView.layer.borderWidth = 0.6
-        latexView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        latexView.backgroundColor = SFDesignTokens.surfaceElevated
+        SFDesignTokens.styleContentSurface(latexView)
         latexView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         latexView.autocapitalizationType = .none
         latexView.autocorrectionType = .no
@@ -59,11 +55,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         latexView.heightAnchor.constraint(greaterThanOrEqualToConstant: 88).isActive = true
 
         // Live offline KaTeX preview container
-        previewContainer.backgroundColor = SFDesignTokens.surfaceElevated
-        previewContainer.layer.cornerRadius = SFDesignTokens.cornerCard
-        previewContainer.layer.cornerCurve = .continuous
-        previewContainer.layer.borderWidth = 0.6
-        previewContainer.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.styleContentSurface(previewContainer)
         previewContainer.clipsToBounds = true
         previewContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
 

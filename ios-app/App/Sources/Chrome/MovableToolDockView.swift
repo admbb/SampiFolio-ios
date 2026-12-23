@@ -27,7 +27,7 @@ public final class MovableToolDockView: UIView {
     private var dividers: [UIView] = []
     private var geoButton: UIButton?
     private let scroll = UIScrollView()
-    private let glassView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let glassView = UIVisualEffectView(effect: SFDesignTokens.floatingControlEffect())
     private weak var optionsBubble: ToolOptionsBubbleView?
     private var optionsAnchorTool: SFToolType?
 
@@ -48,9 +48,9 @@ public final class MovableToolDockView: UIView {
         glassView.clipsToBounds = true
         glassView.layer.cornerRadius = SFDesignTokens.cornerPill
         glassView.layer.cornerCurve = .continuous
-        glassView.layer.borderWidth = 1 / UIScreen.main.scale
+        glassView.layer.borderWidth = SFDesignTokens.usesNativeGlass ? 0 : 1 / UIScreen.main.scale
         glassView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        glassView.contentView.backgroundColor = SFDesignTokens.surfaceLight.withAlphaComponent(0.45)
+        glassView.contentView.backgroundColor = SFDesignTokens.usesNativeGlass ? .clear : SFDesignTokens.surfaceLight.withAlphaComponent(0.12)
         addSubview(glassView)
 
         scroll.showsHorizontalScrollIndicator = false
@@ -250,8 +250,8 @@ public final class MovableToolDockView: UIView {
 
         let insertBtn = UIButton(type: .system)
         insertBtn.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
-        insertBtn.backgroundColor = SFDesignTokens.accentBlue
-        insertBtn.tintColor = .white
+        insertBtn.backgroundColor = SFDesignTokens.accentBlue.withAlphaComponent(0.14)
+        insertBtn.tintColor = SFDesignTokens.accentBlue
         insertBtn.accessibilityLabel = "插入到画布"
         insertBtn.layer.cornerRadius = 22
         insertBtn.translatesAutoresizingMaskIntoConstraints = false

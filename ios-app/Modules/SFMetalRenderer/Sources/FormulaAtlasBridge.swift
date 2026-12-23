@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import CoreText
 import Metal
+import QuartzCore
 import SFModel
 
 /// Renders KaTeX Computer Modern `FormulaItem` cards into high-DPI Metal textures
@@ -32,7 +33,8 @@ public final class FormulaAtlasBridge {
     private var totalBytes: Int = 0
     private var tick: UInt64 = 0
     private var generation: UInt64 = 0
-    private var failed: Set<String> = []
+    private var retryAfter: [String: CFTimeInterval] = [:]
+    private var attemptCounts: [String: Int] = [:]
     private let lock = NSLock()
 
     public init(
@@ -71,7 +73,10 @@ public final class FormulaAtlasBridge {
         }
 
         if let onReady = onReady {
-            let shouldStart = !failed.contains(flightKey) && inFlightKeys.count < 2 && inFlightKeys.insert(flightKey).inserted
+            let now = CACurrentMediaTime()
+            let cooledDown = (retryAfter[flightKey] ?? 0) <= now
+            let attempts = attemptCounts[flightKey] ?? 0
+            let shouldStart = cooledDown && attempts < 3 && inFlightKeys.count < 2 && inFlightKeys.insert(flightKey).inserted
             let requestGeneration = generation
             let taskKey = "\(flightKey)#\(requestGeneration)"
             lock.unlock()
@@ -88,9 +93,20 @@ public final class FormulaAtlasBridge {
                         guard self.generation == requestGeneration else { self.lock.unlock(); return }
                         self.inFlightKeys.remove(flightKey)
                         if let (tex, bytes, naturalSize) = rendered {
+                            self.attemptCounts.removeValue(forKey: flightKey)
+                            self.retryAfter.removeValue(forKey: flightKey)
                             self.storeLocked(id: cacheKey, texture: tex, naturalSize: naturalSize, bucket: bucket, byteSize: bytes)
                         } else {
-                            self.failed.insert(flightKey)
+                            let nextAttempt = (self.attemptCounts[flightKey] ?? 0) + 1
+                            self.attemptCounts[flightKey] = nextAttempt
+                            self.retryAfter[flightKey] = CACurrentMediaTime() + (nextAttempt == 1 ? 1.5 : 4.0)
+                            // Fall back to a crisp CoreText glyph texture so an inserted formula
+                            // is ALWAYS visible on the canvas even if WebKit stalls or fails.
+                            if self.cache[cacheKey] == nil,
+                               let fb = self.makeCoreTextFallback(latex: normalizedLatex, fontSize: item.fontSize, tintARGB: item.tintARGB, scale: CGFloat(bucket)),
+                               let (tex, bytes) = self.makeTexture(from: fb.image) {
+                                self.storeLocked(id: cacheKey, texture: tex, naturalSize: fb.naturalSize, bucket: 0, byteSize: bytes)
+                            }
                         }
                         self.lock.unlock()
                         onReady()
@@ -121,7 +137,8 @@ public final class FormulaAtlasBridge {
         generation &+= 1
         cache.removeAll()
         inFlightKeys.removeAll()
-        failed.removeAll()
+        retryAfter.removeAll()
+        attemptCounts.removeAll()
         totalBytes = 0
         lock.unlock()
     }
@@ -183,5 +200,57 @@ public final class FormulaAtlasBridge {
             }
         }
         return (tex, byteSize)
+    }
+
+    /// Emergency CoreText raster fallback so a formula card is never invisible on the canvas
+    /// if `WKWebView` times out or is terminated under memory pressure.
+    private func makeCoreTextFallback(
+        latex: String,
+        fontSize: CGFloat,
+        tintARGB: UInt32,
+        scale: CGFloat
+    ) -> (image: CGImage, naturalSize: CGSize)? {
+        let text = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let safeSize = max(16.0, min(64.0, fontSize))
+        let font = CTFontCreateWithName("HelveticaNeue" as CFString, safeSize, nil)
+        let rgba = SFColorUtil.rgbaTuple(argb: tintARGB)
+        guard let color = CGColor(
+            colorSpace: CGColorSpaceCreateDeviceRGB(),
+            components: [CGFloat(rgba.0), CGFloat(rgba.1), CGFloat(rgba.2), CGFloat(max(0.2, rgba.3))]
+        ) else { return nil }
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+        ]
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let padX: CGFloat = 14
+        let padY: CGFloat = 10
+        let naturalSize = CGSize(
+            width: max(64, min(1400, ceil(width + padX * 2))),
+            height: max(40, min(400, ceil(ascent + descent + padY * 2)))
+        )
+        let renderScale = max(1.0, min(2.0, scale))
+        let pxW = Int((naturalSize.width * renderScale).rounded())
+        let pxH = Int((naturalSize.height * renderScale).rounded())
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: pxW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.scaleBy(x: renderScale, y: renderScale)
+        ctx.textPosition = CGPoint(x: padX, y: padY + descent)
+        CTLineDraw(line, ctx)
+        guard let image = ctx.makeImage() else { return nil }
+        return (image, naturalSize)
     }
 }

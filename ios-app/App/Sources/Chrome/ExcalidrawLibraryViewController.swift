@@ -57,6 +57,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
             let hint = UILabel()
             hint.text = "轻点数学图形元件，即可插入画布并调整位置和大小。"
             hint.font = .preferredFont(forTextStyle: .footnote)
+            hint.adjustsFontForContentSizeCategory = true
             hint.textColor = .secondaryLabel
             hint.numberOfLines = 0
             stack.addArrangedSubview(hint)
@@ -108,12 +109,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
         let card = UIButton(type: .system)
         card.accessibilityLabel = item.name
         card.accessibilityHint = "插入图形到画布"
-        card.backgroundColor = .secondarySystemGroupedBackground
-        card.layer.cornerRadius = 14
-        card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = 0.5
-        card.layer.borderColor = UIColor.separator.withAlphaComponent(0.4).cgColor
-        card.heightAnchor.constraint(equalToConstant: 148).isActive = true
+        SFDesignTokens.styleContentSurface(card)
+        card.heightAnchor.constraint(greaterThanOrEqualToConstant: 148).isActive = true
 
         let preview = UIImageView(image: render(item: item, targetMax: 160, scale: 2.0))
         preview.contentMode = .scaleAspectFit
@@ -122,7 +119,9 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
         let nameLabel = UILabel()
         nameLabel.text = item.name
-        nameLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        nameLabel.font = .preferredFont(forTextStyle: .subheadline)
+        nameLabel.adjustsFontForContentSizeCategory = true
+        nameLabel.numberOfLines = 0
         nameLabel.textColor = .label
         nameLabel.textAlignment = .center
         nameLabel.isUserInteractionEnabled = false

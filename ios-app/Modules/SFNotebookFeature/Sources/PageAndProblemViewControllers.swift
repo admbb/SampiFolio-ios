@@ -27,12 +27,14 @@ public final class PageManagerSheetViewController: UIViewController {
         view.backgroundColor = .systemGroupedBackground
 
         let addBtn = UIButton(type: .system)
-        addBtn.setTitle("+ 新建空白页", for: .normal)
-        addBtn.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        addBtn.setTitle("新建空白页", for: .normal)
+        addBtn.setImage(UIImage(systemName: "plus"), for: .normal)
+        addBtn.imageEdgeInsets = UIEdgeInsets(top: 0, left: -6, bottom: 0, right: 6)
+        SFDesignTokens.styleActionButton(addBtn)
         addBtn.backgroundColor = SFDesignTokens.accentBlue
         addBtn.setTitleColor(.white, for: .normal)
         addBtn.layer.cornerRadius = 12
-        addBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         addBtn.addAction(UIAction { [weak self] _ in
             self?.onAddPage?()
             self?.dismiss(animated: true)
@@ -40,11 +42,11 @@ public final class PageManagerSheetViewController: UIViewController {
 
         let jumpBtn = UIButton(type: .system)
         jumpBtn.setTitle("跳转", for: .normal)
-        jumpBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleActionButton(jumpBtn)
         jumpBtn.backgroundColor = .secondarySystemGroupedBackground
         jumpBtn.layer.cornerRadius = 12
         jumpBtn.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        jumpBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        jumpBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         jumpBtn.isHidden = pageCount <= 3
         jumpBtn.addAction(UIAction { [weak self] _ in self?.promptJumpToPage() }, for: .touchUpInside)
 
@@ -105,6 +107,11 @@ public final class PageManagerSheetViewController: UIViewController {
             let row = UIStackView()
             row.spacing = 8
             row.alignment = .center
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 8)
+            row.backgroundColor = idx == currentPageIndex ? SFDesignTokens.accentSoft : SFDesignTokens.surfaceElevated
+            row.layer.cornerRadius = SFDesignTokens.cornerCard
+            row.layer.cornerCurve = .continuous
 
             if let thumbProvider = thumbnailProvider {
                 let thumb = UIImageView()
@@ -133,9 +140,9 @@ public final class PageManagerSheetViewController: UIViewController {
             selectBtn.titleLabel?.adjustsFontForContentSizeCategory = true
             selectBtn.titleLabel?.numberOfLines = 0
             selectBtn.contentHorizontalAlignment = .leading
-            selectBtn.backgroundColor = idx == currentPageIndex ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .secondarySystemGroupedBackground
-            selectBtn.layer.cornerRadius = 10
-            selectBtn.contentEdgeInsets = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+            selectBtn.setTitleColor(.label, for: .normal)
+            selectBtn.backgroundColor = .clear
+            selectBtn.contentEdgeInsets = UIEdgeInsets(top: 14, left: 2, bottom: 14, right: 2)
             selectBtn.addAction(UIAction { [weak self] _ in
                 self?.onSelectPage?(idx)
                 self?.dismiss(animated: true)
@@ -259,11 +266,12 @@ public final class ProblemBankViewController: UIViewController {
         }
 
         let addBtn = UIButton(type: .system)
-        addBtn.setTitle("+ 录入当前页为题目", for: .normal)
+        addBtn.setTitle("录入当前页为题目", for: .normal)
+        SFDesignTokens.styleActionButton(addBtn)
         addBtn.backgroundColor = SFDesignTokens.accentBlue
         addBtn.setTitleColor(.white, for: .normal)
         addBtn.layer.cornerRadius = 10
-        addBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         addBtn.addAction(UIAction { [weak self] _ in self?.promptAddProblem() }, for: .touchUpInside)
 
         let scroll = UIScrollView()
@@ -342,11 +350,7 @@ public final class ProblemBankViewController: UIViewController {
             card.titleLabel?.font = .preferredFont(forTextStyle: .body)
             card.titleLabel?.adjustsFontForContentSizeCategory = true
             card.contentHorizontalAlignment = .leading
-            card.backgroundColor = SFDesignTokens.surfaceElevated
-            card.layer.cornerRadius = SFDesignTokens.cornerCard
-            card.layer.cornerCurve = .continuous
-            card.layer.borderWidth = 0.6
-            card.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+            SFDesignTokens.styleContentSurface(card)
             card.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
             card.addAction(UIAction { [weak self] _ in
                 self?.onJumpToPage?(item.pageIndex)

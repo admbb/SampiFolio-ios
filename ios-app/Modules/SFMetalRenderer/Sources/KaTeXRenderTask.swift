@@ -41,7 +41,18 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        // Keep alpha = 1.0 so WKWebView.takeSnapshot produces full-opacity glyphs;
+        // inserting at index 0 hides it behind the opaque root view controller.
+        view.alpha = 1.0
         view.navigationDelegate = self
+        // Attach behind the root view inside the active UIWindow so WebKit does NOT
+        // suspend requestAnimationFrame, font loading, or takeSnapshot compositing.
+        if let window = Self.activeWindow() {
+            window.insertSubview(view, at: 0)
+        }
         webView = view
 
         let timeout = DispatchWorkItem { [weak self] in
@@ -51,6 +62,19 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: timeout)
 
         view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
+
+    private static func activeWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes where scene.activationState == .foregroundActive {
+            if let key = scene.windows.first(where: { $0.isKeyWindow }) {
+                return key
+            }
+            if let first = scene.windows.first {
+                return first
+            }
+        }
+        return scenes.flatMap(\.windows).first
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -149,6 +173,7 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
         timeoutWork = nil
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
         webView = nil
         completion(output)
     }

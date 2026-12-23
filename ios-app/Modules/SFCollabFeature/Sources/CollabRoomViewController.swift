@@ -165,6 +165,7 @@ public final class CollabRoomViewController: UIViewController {
 
         statusLabel.numberOfLines = 0
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
         statusLabel.text = "支持 wss:// 中继或可信局域网内无 Token 的 ws://（TCP 8787）。仅限相同笔记本 ID 的兼容客户端。"
 
@@ -173,7 +174,8 @@ public final class CollabRoomViewController: UIViewController {
 
         let editLabel = UILabel()
         editLabel.text = "创建房间时允许成员修改笔记"
-        editLabel.font = .systemFont(ofSize: 14)
+        editLabel.font = .preferredFont(forTextStyle: .body)
+        editLabel.adjustsFontForContentSizeCategory = true
         editLabel.numberOfLines = 0
         let editRow = UIStackView(arrangedSubviews: [editLabel, allowEdits])
         editRow.alignment = .center
@@ -189,11 +191,7 @@ public final class CollabRoomViewController: UIViewController {
 
         // QR & Room Code Card
         let qrCard = UIView()
-        qrCard.backgroundColor = SFDesignTokens.surfaceElevated
-        qrCard.layer.cornerRadius = SFDesignTokens.cornerPanel
-        qrCard.layer.cornerCurve = .continuous
-        qrCard.layer.borderWidth = 0.6
-        qrCard.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(qrCard)
 
         let qrBg = UIView()
         qrBg.backgroundColor = .white
@@ -219,7 +217,8 @@ public final class CollabRoomViewController: UIViewController {
         hostAddressLabel.numberOfLines = 0
 
         hostMemberLabel.text = "在线成员：0 人"
-        hostMemberLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        hostMemberLabel.font = .preferredFont(forTextStyle: .subheadline)
+        hostMemberLabel.adjustsFontForContentSizeCategory = true
         hostMemberLabel.textAlignment = .center
         hostMemberLabel.textColor = SFDesignTokens.accentTeal
 
@@ -246,15 +245,13 @@ public final class CollabRoomViewController: UIViewController {
 
         // Edit policy switch card
         let policyCard = UIView()
-        policyCard.backgroundColor = SFDesignTokens.surfaceElevated
-        policyCard.layer.cornerRadius = SFDesignTokens.cornerCard
-        policyCard.layer.cornerCurve = .continuous
-        policyCard.layer.borderWidth = 0.6
-        policyCard.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.styleContentSurface(policyCard)
 
         let pLabel = UILabel()
         pLabel.text = "允许其他成员修改笔记"
-        pLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        pLabel.font = .preferredFont(forTextStyle: .body)
+        pLabel.adjustsFontForContentSizeCategory = true
+        pLabel.numberOfLines = 0
         hostAllowEdits.isOn = false
         hostAllowEdits.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }

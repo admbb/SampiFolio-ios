@@ -23,6 +23,7 @@ final class BookshelfDrawerView: UIView {
     var onOpenProblemBank: (() -> Void)?
     var onOpenWebDav: (() -> Void)?
     var onOpenPaperSettings: (() -> Void)?
+    var onOpenAppSettings: (() -> Void)?
     var onRequestAlert: ((UIAlertController) -> Void)?
 
     private(set) var isOpen = false
@@ -39,7 +40,7 @@ final class BookshelfDrawerView: UIView {
         addSubview(scrim)
 
         panel.translatesAutoresizingMaskIntoConstraints = false
-        panel.backgroundColor = .systemGroupedBackground
+        panel.backgroundColor = .secondarySystemBackground
         panel.layer.cornerRadius = 24
         panel.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         panel.layer.cornerCurve = .continuous
@@ -52,7 +53,7 @@ final class BookshelfDrawerView: UIView {
 
         let titleLabel = UILabel()
         titleLabel.text = "我的书架"
-        titleLabel.font = .preferredFont(forTextStyle: .title2)
+        titleLabel.font = .preferredFont(forTextStyle: .largeTitle)
         titleLabel.adjustsFontForContentSizeCategory = true
 
         let closeBtn = UIButton(type: .system)
@@ -78,6 +79,9 @@ final class BookshelfDrawerView: UIView {
             },
             UIAction(title: "WebDAV 同步", image: UIImage(systemName: "icloud")) { [weak self] _ in
                 self?.dismissDrawer(); self?.onOpenWebDav?()
+            },
+            UIAction(title: "应用设置", image: UIImage(systemName: "gearshape.fill")) { [weak self] _ in
+                self?.dismissDrawer(); self?.onOpenAppSettings?()
             }
         ])
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), libraryMenu, closeBtn])
@@ -200,35 +204,44 @@ final class BookshelfDrawerView: UIView {
         for meta in books {
             let isCurrent = meta.id == activeNotebookId
             let row = UIButton(type: .system)
-            row.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.14) : .secondarySystemGroupedBackground
-            row.layer.cornerRadius = 12
-            row.layer.borderWidth = isCurrent ? 1.2 : 0
-            row.layer.borderColor = SFDesignTokens.accentBlue.withAlphaComponent(0.45).cgColor
-            row.contentHorizontalAlignment = .leading
-            row.contentEdgeInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-
-            let badge = isCurrent ? " · 当前" : ""
-            row.setTitle("\(meta.title)\(badge)\n\(meta.subject) · \(meta.paperStyle.displayName)", for: .normal)
-            row.setTitleColor(.label, for: .normal)
-            row.titleLabel?.numberOfLines = 0
-            row.titleLabel?.font = .preferredFont(forTextStyle: .body)
-            row.titleLabel?.adjustsFontForContentSizeCategory = true
+            row.backgroundColor = .clear
             row.accessibilityLabel = "\(meta.title)，\(meta.subject)" + (isCurrent ? "，当前笔记本" : "")
             row.accessibilityHint = "轻点打开笔记本"
-            row.contentEdgeInsets = UIEdgeInsets(top: 12, left: 22, bottom: 12, right: 14)
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
 
-            // Colored cover spine indicator aligned with SFBookCover
-            let spine = UIView()
-            spine.backgroundColor = Self.coverColor(meta.cover)
-            spine.layer.cornerRadius = 2.5
-            spine.isUserInteractionEnabled = false
-            spine.translatesAutoresizingMaskIntoConstraints = false
-            row.addSubview(spine)
+            let cover = UIView()
+            cover.backgroundColor = Self.coverColor(meta.cover)
+            cover.layer.cornerRadius = 7
+            cover.layer.cornerCurve = .continuous
+            cover.widthAnchor.constraint(equalToConstant: 38).isActive = true
+            cover.heightAnchor.constraint(equalToConstant: 50).isActive = true
+
+            let title = UILabel()
+            title.text = meta.title
+            title.font = .preferredFont(forTextStyle: .headline)
+            title.adjustsFontForContentSizeCategory = true
+            title.numberOfLines = 0
+            let details = UILabel()
+            details.text = "\(meta.subject) · \(meta.paperStyle.displayName)" + (isCurrent ? " · 当前" : "")
+            details.font = .preferredFont(forTextStyle: .footnote)
+            details.adjustsFontForContentSizeCategory = true
+            details.textColor = .secondaryLabel
+            details.numberOfLines = 0
+            let labels = UIStackView(arrangedSubviews: [title, details])
+            labels.axis = .vertical
+            labels.spacing = 4
+            let content = UIStackView(arrangedSubviews: [cover, labels])
+            content.alignment = .center
+            content.spacing = 12
+            content.isUserInteractionEnabled = false
+            content.isAccessibilityElement = false
+            content.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(content)
             NSLayoutConstraint.activate([
-                spine.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
-                spine.topAnchor.constraint(equalTo: row.topAnchor, constant: 10),
-                spine.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -10),
-                spine.widthAnchor.constraint(equalToConstant: 5)
+                content.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 12),
+                content.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+                content.topAnchor.constraint(equalTo: row.topAnchor, constant: 10),
+                content.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -10)
             ])
             row.addAction(UIAction { [weak self] _ in
                 self?.dismissDrawer()
@@ -274,6 +287,9 @@ final class BookshelfDrawerView: UIView {
             let rowContainer = UIStackView(arrangedSubviews: [row, menuButton])
             rowContainer.alignment = .center
             rowContainer.spacing = 4
+            rowContainer.backgroundColor = isCurrent ? SFDesignTokens.accentBlue.withAlphaComponent(0.10) : .tertiarySystemGroupedBackground
+            rowContainer.layer.cornerRadius = 16
+            rowContainer.layer.cornerCurve = .continuous
             listStack.addArrangedSubview(rowContainer)
         }
     }
@@ -469,6 +485,7 @@ final class MoreHubViewController: UIViewController {
         case openWebDav
         case openProblemBank
         case openPaperSettings
+        case openAppSettings
         case renameNotebook
         case openScratchpad
         case openTimer
@@ -517,7 +534,8 @@ final class MoreHubViewController: UIViewController {
         stack.addArrangedSubview(makeCardRow([
             ("checklist", "题库与错题本", .systemOrange, .openProblemBank),
             ("square.and.pencil", "重命名笔记", .label, .renameNotebook),
-            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings)
+            ("slider.horizontal.3", "纸张与底纸", SFDesignTokens.accentBlue, .openPaperSettings),
+            ("gearshape.fill", "应用设置", SFDesignTokens.accentIndigo, .openAppSettings)
         ]))
 
         stack.addArrangedSubview(makeSectionHeader("工作区"))

@@ -100,8 +100,11 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         statusTitleRow.spacing = 10
         let icon = SFDesignTokens.makeIconBadge(symbol: "cpu", tint: SFDesignTokens.accentBlue, size: 36)
         statusTitleLabel.text = selectedModelID.displayName
-        statusTitleLabel.font = .systemFont(ofSize: 16, weight: .bold)
-        statusBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        statusTitleLabel.font = .preferredFont(forTextStyle: .headline)
+        statusTitleLabel.adjustsFontForContentSizeCategory = true
+        statusTitleLabel.numberOfLines = 0
+        statusBadge.font = .preferredFont(forTextStyle: .caption1)
+        statusBadge.adjustsFontForContentSizeCategory = true
         statusBadge.textAlignment = .center
         statusBadge.layer.cornerRadius = 10
         statusBadge.layer.masksToBounds = true
@@ -111,7 +114,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         statusTitleRow.addArrangedSubview(UIView())
         statusTitleRow.addArrangedSubview(statusBadge)
 
-        statusDetailLabel.font = .systemFont(ofSize: 13)
+        statusDetailLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusDetailLabel.adjustsFontForContentSizeCategory = true
         statusDetailLabel.textColor = .secondaryLabel
         statusDetailLabel.numberOfLines = 0
 
@@ -130,7 +134,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         // 2. Progress Card
         styleCard(progressCard)
         progressCard.isHidden = true
-        progressPhaseLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        progressPhaseLabel.font = .preferredFont(forTextStyle: .subheadline)
+        progressPhaseLabel.adjustsFontForContentSizeCategory = true
         progressDetailLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         progressDetailLabel.textColor = .secondaryLabel
         progressDetailLabel.numberOfLines = 0
