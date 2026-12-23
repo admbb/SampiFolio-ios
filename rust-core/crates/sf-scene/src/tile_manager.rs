@@ -45,8 +45,19 @@ pub fn select_lod(effective_scale: f32) -> i32 {
 pub struct TileSlot {
     pub slot_index: u32,
     pub generation: u64,
-    pub ready: bool,
+    pub has_baked_content: bool,
+    pub dirty: bool,
     pub last_used_frame: u64,
+}
+
+impl TileSlot {
+    pub fn is_renderable(self) -> bool {
+        self.has_baked_content
+    }
+
+    pub fn needs_bake(self) -> bool {
+        self.dirty || !self.has_baked_content
+    }
 }
 
 /// Tracks physical slots inside the Metal `SparseTilePool` (MTLHeap or texture array).
@@ -135,7 +146,8 @@ impl SparseTileManager {
         let slot = TileSlot {
             slot_index,
             generation: 1,
-            ready: false,
+            has_baked_content: false,
+            dirty: true,
             last_used_frame: self.frame_counter,
         };
         self.entries.insert(key, slot);
@@ -145,7 +157,8 @@ impl SparseTileManager {
 
     pub fn mark_ready(&mut self, key: TileKey) {
         if let Some(slot) = self.entries.get_mut(&key) {
-            slot.ready = true;
+            slot.has_baked_content = true;
+            slot.dirty = false;
             slot.last_used_frame = self.frame_counter;
         }
     }
@@ -154,9 +167,14 @@ impl SparseTileManager {
         self.entries.get(key)
     }
 
-    /// Looks up the exact tile or falls back to a ready coarser LOD tile (zero white flash).
+    /// Looks up the exact tile or falls back to a coarser LOD tile that has baked content (zero white flash).
     pub fn resolve_with_fallback(&self, key: TileKey) -> Option<(TileKey, TileSlot)> {
-        if let Some(slot) = self.entries.get(&key).copied().filter(|s| s.ready) {
+        if let Some(slot) = self
+            .entries
+            .get(&key)
+            .copied()
+            .filter(|s| s.has_baked_content)
+        {
             return Some((key, slot));
         }
         let mut lod = key.lod_level - 1;
@@ -169,7 +187,12 @@ impl SparseTileManager {
                 tile_x: key.tile_x.div_euclid(factor),
                 tile_y: key.tile_y.div_euclid(factor),
             };
-            if let Some(slot) = self.entries.get(&parent).copied().filter(|s| s.ready) {
+            if let Some(slot) = self
+                .entries
+                .get(&parent)
+                .copied()
+                .filter(|s| s.has_baked_content)
+            {
                 return Some((parent, slot));
             }
             lod -= 1;
@@ -243,9 +266,9 @@ impl SparseTileManager {
                         tile_y: ty,
                     };
                     if let Some(slot) = self.entries.get_mut(&key) {
-                        slot.ready = false;
+                        slot.dirty = true;
                         slot.generation = slot.generation.saturating_add(1);
-                        self.dirty_queue.push_back(key);
+                        self.enqueue_dirty(key);
                     }
                 }
             }
@@ -256,6 +279,10 @@ impl SparseTileManager {
         if !self.dirty_queue.contains(&key) {
             self.dirty_queue.push_back(key);
         }
+    }
+
+    pub fn has_dirty(&self) -> bool {
+        !self.dirty_queue.is_empty()
     }
 
     pub fn pop_dirty(&mut self) -> Option<TileKey> {
@@ -324,5 +351,39 @@ mod tests {
         assert!(mgr
             .visible_tiles(0, LAYER_STATIC_INK, [200.0, 0.0, 100.0, 100.0], 0)
             .is_empty());
+    }
+
+    #[test]
+    fn invalidate_preserves_baked_content_for_zero_flash() {
+        let mut mgr = SparseTileManager::new(16);
+        let key = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 0,
+            tile_x: 0,
+            tile_y: 0,
+        };
+        let slot0 = mgr.acquire_slot(key);
+        assert!(slot0.needs_bake());
+        assert!(!slot0.is_renderable());
+
+        mgr.mark_ready(key);
+        let ready = *mgr.get(&key).unwrap();
+        assert!(ready.is_renderable());
+        assert!(!ready.needs_bake());
+        assert!(!mgr.has_dirty());
+
+        // Invalidate: must stay renderable (zero white flash) while flagged dirty & queued.
+        mgr.invalidate_world_rect(0, [10.0, 10.0, 200.0, 200.0]);
+        let dirty = *mgr.get(&key).unwrap();
+        assert!(dirty.is_renderable());
+        assert!(dirty.needs_bake());
+        assert!(mgr.has_dirty());
+        assert!(mgr.resolve_with_fallback(key).is_some());
+
+        // Duplicate invalidate should not duplicate queue entries.
+        mgr.invalidate_world_rect(0, [10.0, 10.0, 200.0, 200.0]);
+        assert_eq!(mgr.pop_dirty(), Some(key));
+        assert!(!mgr.has_dirty());
     }
 }

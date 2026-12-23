@@ -141,6 +141,13 @@ pub struct SFStringResult {
     pub ok: bool,
 }
 
+struct PendingBakeStroke {
+    stroke_id: String,
+    page_index: u32,
+    aabb: [f32; 4],
+    created_ns: u64,
+}
+
 pub struct SFEngine {
     input_ring: LockFreeInputRing,
     drain_scratch: Vec<RawInputSample>,
@@ -167,8 +174,8 @@ pub struct SFEngine {
     current_page_index: usize,
     indexed_page_index: usize,
     pending_bake_key: Option<TileKey>,
-    // Zero-blink pen-up: committed stroke IDs kept in Layer A until tiles swap in.
-    pending_bake_stroke_ids: Vec<(String, u64)>,
+    // Zero-blink pen-up: committed strokes kept in Layer A until all overlapping tiles finish baking.
+    pending_bake_strokes: Vec<PendingBakeStroke>,
     // Geometry tool drag endpoints
     drag_start: Option<ActivePoint>,
     drag_current: Option<ActivePoint>,
@@ -222,7 +229,7 @@ impl SFEngine {
             current_page_index: 0,
             indexed_page_index: 0,
             pending_bake_key: None,
-            pending_bake_stroke_ids: Vec::new(),
+            pending_bake_strokes: Vec::new(),
             drag_start: None,
             drag_current: None,
             eraser_touched_ids: HashSet::new(),
@@ -471,10 +478,14 @@ impl SFEngine {
             self.stroke_index_map.insert(sid, pos);
             self.stroke_id_to_spatial.insert(stroke_id.clone(), sid);
             self.tile_manager.invalidate_world_rect(page_idx as u32, b);
+            // Keep stroke visible in Layer A until ALL overlapping baked tiles swap in (zero pen-up blink).
+            self.pending_bake_strokes.push(PendingBakeStroke {
+                stroke_id: stroke_id.clone(),
+                page_index: page_idx as u32,
+                aabb: b,
+                created_ns: timestamp_ns,
+            });
         }
-        // Keep stroke visible in Layer A until baked tiles swap in (zero pen-up blink).
-        self.pending_bake_stroke_ids
-            .push((stroke_id.clone(), timestamp_ns));
         if push_undo {
             self.undo_stack.push(UndoEntry::AddStroke {
                 page_id: page_id_str,
@@ -1213,15 +1224,16 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     eng.current_page_index = requested_page;
     if eng.indexed_page_index != requested_page {
         eng.rebuild_spatial_index();
-        eng.pending_bake_stroke_ids.clear();
+        eng.pending_bake_strokes.clear();
     }
 
-    // Prune laser points older than 1.2s and pending-bake safety expiry (0.4s).
+    // Prune laser points older than 1.2s and pending-bake safety TTL (1.5s).
     let laser_cutoff = req.timestamp_ns.saturating_sub(1_200_000_000);
     eng.laser_trail.retain(|(t, _, _)| *t >= laser_cutoff);
-    let bake_cutoff = req.timestamp_ns.saturating_sub(400_000_000);
-    eng.pending_bake_stroke_ids
-        .retain(|(_, t)| *t >= bake_cutoff);
+    eng.pending_bake_strokes.retain(|item| {
+        req.timestamp_ns <= item.created_ns
+            || req.timestamp_ns.saturating_sub(item.created_ns) <= 1_500_000_000
+    });
 
     // 1. Drain all samples from the lock-free SPSC ring buffer.
     eng.drain_scratch.clear();
@@ -1392,14 +1404,17 @@ pub unsafe extern "C" fn sf_engine_step_frame(
 
     // 2. Zero-copy write Layer A: pending-bake strokes + previews + active stroke + laser trail.
     let mut pending_refs: Vec<&InkStroke> = Vec::new();
-    if !eng.pending_bake_stroke_ids.is_empty() {
+    if !eng.pending_bake_strokes.is_empty() {
         if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
-            for (pid, _) in &eng.pending_bake_stroke_ids {
+            for item in &eng.pending_bake_strokes {
+                if item.page_index != eng.current_page_index as u32 {
+                    continue;
+                }
                 if let Some(st) = page
                     .strokes
                     .iter()
                     .rev()
-                    .find(|s| &s.id == pid && !s.is_deleted)
+                    .find(|s| s.id == item.stroke_id && !s.is_deleted)
                 {
                     pending_refs.push(st);
                 }
@@ -1512,14 +1527,14 @@ pub unsafe extern "C" fn sf_engine_step_frame(
             if !has_ink {
                 // Only re-bake an empty tile if it previously held stale ink.
                 if let Some(slot) = eng.tile_manager.get(&key) {
-                    if !slot.ready {
+                    if slot.needs_bake() {
                         eng.tile_manager.enqueue_dirty(key);
                     }
                 }
                 continue;
             }
             let slot = eng.tile_manager.acquire_slot(key);
-            if !slot.ready {
+            if slot.needs_bake() {
                 eng.tile_manager.enqueue_dirty(key);
             }
         }
@@ -1531,14 +1546,19 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     // P1 fix: O(1) cached live stroke count instead of scanning 100k strokes at 120Hz.
     let stroke_count = eng.live_stroke_count;
     let keep_laser = !eng.laser_trail.is_empty();
+    let keep_pending_strokes = !eng.pending_bake_strokes.is_empty();
+    let has_pending_bake = eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty();
 
     SFFrameOutput {
         live_vertex_count,
         active_stroke_in_flight: u8::from(
-            eng.active_in_flight || keep_laser || !eng.lasso_polygon.is_empty(),
+            eng.active_in_flight
+                || keep_laser
+                || !eng.lasso_polygon.is_empty()
+                || keep_pending_strokes,
         ),
         hover_visible: u8::from(eng.hover_visible),
-        has_pending_bake: u8::from(eng.pending_bake_key.is_some()),
+        has_pending_bake: u8::from(has_pending_bake),
         _pad: 0,
         hover_x: eng.hover_x,
         hover_y: eng.hover_y,
@@ -1621,6 +1641,14 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_has_pending_bake(engine: *const SFEngine) -> bool {
+    match engine.as_ref() {
+        Some(eng) => eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty(),
+        None => false,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_mark_tile_ready(
     engine: *mut SFEngine,
     page_index: u32,
@@ -1638,28 +1666,41 @@ pub unsafe extern "C" fn sf_engine_mark_tile_ready(
             tile_y,
         };
         eng.tile_manager.mark_ready(key);
-        // Clear any pending-bake Layer A strokes now covered by this freshly baked tile.
-        if !eng.pending_bake_stroke_ids.is_empty() {
-            let origin = key.world_origin();
-            let extent = TileKey::world_extent(key.lod_level);
-            let tb = [origin[0], origin[1], origin[0] + extent, origin[1] + extent];
-            if let Some(page) = eng.doc.pages.get(page_index as usize) {
-                eng.pending_bake_stroke_ids.retain(|(id, _)| {
-                    let Some(st) = page
-                        .strokes
-                        .iter()
-                        .rev()
-                        .find(|s| &s.id == id && !s.is_deleted)
-                    else {
-                        return false;
-                    };
-                    let Some(b) = st.aabb() else {
-                        return false;
-                    };
-                    let overlaps = b[0] <= tb[2] && b[2] >= tb[0] && b[1] <= tb[3] && b[3] >= tb[1];
-                    !overlaps
+        // Clear pending-bake Layer A strokes ONLY once EVERY overlapping tile at `lod_level`
+        // has baked content and is no longer dirty (zero multi-tile blink).
+        if !eng.pending_bake_strokes.is_empty() {
+            let page_opt = eng.doc.pages.get(page_index as usize);
+            eng.pending_bake_strokes.retain(|item| {
+                if item.page_index != page_index {
+                    return true;
+                }
+                let Some(page) = page_opt else {
+                    return false;
+                };
+                let alive = page
+                    .strokes
+                    .iter()
+                    .rev()
+                    .any(|s| s.id == item.stroke_id && !s.is_deleted);
+                if !alive {
+                    return false;
+                }
+                let covered_tiles = eng.tile_manager.visible_tiles(
+                    page_index,
+                    LAYER_STATIC_INK,
+                    item.aabb,
+                    lod_level,
+                );
+                if covered_tiles.is_empty() {
+                    return false;
+                }
+                let all_ready = covered_tiles.iter().all(|tk| {
+                    eng.tile_manager
+                        .get(tk)
+                        .is_some_and(|s| s.has_baked_content && !s.dirty)
                 });
-            }
+                !all_ready
+            });
         }
     }
 }
@@ -1956,7 +1997,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            assert_eq!(out2.active_stroke_in_flight, 0);
+            // Zero-blink handoff: committed stroke stays alive in Layer A until its tile finishes baking.
+            assert_eq!(out2.active_stroke_in_flight, 1);
+            assert!(out2.live_vertex_count > 0);
             assert_eq!(out2.total_strokes, 1);
             assert_eq!(out2.has_pending_bake, 1);
 
@@ -1971,6 +2014,7 @@ mod tests {
                 bake.tile_x,
                 bake.tile_y,
             );
+            assert!((&*eng).pending_bake_strokes.is_empty());
 
             let math_res = sf_math_calculate(c"x^3".as_ptr(), 3, 0.0, 0.0);
             assert!(math_res.ok);
@@ -2416,5 +2460,343 @@ mod tests {
 
             sf_engine_destroy(eng);
         }
+    }
+
+    #[test]
+    fn ffi_multitile_pending_handoff_and_zero_white_flash() {
+        let cfg = SFEngineConfig {
+            device_id: [0x55; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 2048,
+            max_compute_cubics: 2048,
+            max_compute_styles: 256,
+        };
+        let eng = sf_engine_create(cfg);
+        let mut live_verts = vec![LiveStrokeVertex::default(); 2048];
+        let mut cubics = vec![GpuCubicSegment::default(); 2048];
+        let mut styles = vec![GpuStyleRecord::default(); 256];
+        let mut visible_out = [GpuTileDescriptor::default(); 16];
+
+        unsafe {
+            sf_engine_bind_shared_buffers(
+                eng,
+                SFSharedBuffers {
+                    live_vertex_ptr: live_verts.as_mut_ptr(),
+                    live_vertex_cap: live_verts.len() as u32,
+                    _pad0: 0,
+                    cubic_ptr: cubics.as_mut_ptr(),
+                    cubic_cap: cubics.len() as u32,
+                    _pad1: 0,
+                    style_ptr: styles.as_mut_ptr(),
+                    style_cap: styles.len() as u32,
+                    _pad2: 0,
+                },
+            );
+
+            // Draw a stroke spanning two LOD 1 tiles (extent 256): x = 120 -> 380.
+            // Include MOVED samples because `SAMPLE_PHASE_ENDED` commits accumulated points.
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 120.0,
+                    y: 80.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 1_000_000,
+                    ..Default::default()
+                }
+            ));
+            for i in 1..=6 {
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x: 120.0 + i as f32 * 50.0,
+                        y: 80.0,
+                        force: 0.7,
+                        phase: SAMPLE_PHASE_MOVED,
+                        timestamp_ns: 1_000_000 + i as u64 * 1_000_000,
+                        ..Default::default()
+                    }
+                ));
+            }
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 420.0,
+                    y: 80.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 8_000_000,
+                    ..Default::default()
+                }
+            ));
+            let frame1 = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 600.0,
+                    viewport_h: 400.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0, // target_lod = 1 (extent = 256)
+                    timestamp_ns: 10_000_000,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(frame1.target_lod, 1);
+            assert_eq!(frame1.has_pending_bake, 1);
+            assert_eq!(frame1.active_stroke_in_flight, 1);
+            assert!(sf_engine_has_pending_bake(eng));
+            assert_eq!((&*eng).pending_bake_strokes.len(), 1);
+
+            // Bake first tile only: stroke MUST remain in pending_bake_strokes!
+            let b1 = sf_engine_prepare_next_bake(eng);
+            assert_eq!(b1.has_work, 1);
+            assert!(sf_engine_has_pending_bake(eng));
+            sf_engine_mark_tile_ready(
+                eng,
+                b1.page_index,
+                LAYER_STATIC_INK,
+                b1.lod_level,
+                b1.tile_x,
+                b1.tile_y,
+            );
+            assert_eq!((&*eng).pending_bake_strokes.len(), 1);
+
+            // Bake second tile: once BOTH overlapping tiles are ready, stroke hands off cleanly.
+            let b2 = sf_engine_prepare_next_bake(eng);
+            assert_eq!(b2.has_work, 1);
+            sf_engine_mark_tile_ready(
+                eng,
+                b2.page_index,
+                LAYER_STATIC_INK,
+                b2.lod_level,
+                b2.tile_x,
+                b2.tile_y,
+            );
+            assert_eq!((&*eng).pending_bake_strokes.len(), 0);
+            assert!(!sf_engine_has_pending_bake(eng));
+
+            // Confirm both tiles are visible.
+            let vis_before = sf_engine_collect_visible_tiles(
+                eng,
+                0,
+                LAYER_STATIC_INK,
+                0.0,
+                0.0,
+                600.0,
+                400.0,
+                1,
+                visible_out.as_mut_ptr(),
+                16,
+            );
+            assert_eq!(vis_before, 2);
+
+            // Draw another stroke overlapping tile (0,0) -> invalidates tile (0,0).
+            // Old baked content on tile (0,0) MUST still be returned by collect_visible_tiles (zero white flash)!
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 100.0,
+                    y: 120.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 20_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 180.0,
+                    y: 140.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 25_000_000,
+                    ..Default::default()
+                }
+            ));
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 600.0,
+                    viewport_h: 400.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 30_000_000,
+                    ..Default::default()
+                },
+            );
+            assert!(sf_engine_has_pending_bake(eng));
+            let vis_during_rebake = sf_engine_collect_visible_tiles(
+                eng,
+                0,
+                LAYER_STATIC_INK,
+                0.0,
+                0.0,
+                600.0,
+                400.0,
+                1,
+                visible_out.as_mut_ptr(),
+                16,
+            );
+            assert_eq!(vis_during_rebake, 2);
+
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn ffi_eraser_stroke_and_precision_wal_undo_redo() {
+        let dir = std::env::temp_dir().join(format!("sf_ffi_eraser_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_file = dir.join("eraser.sfwal");
+        let wal_c = CString::new(wal_file.to_str().unwrap()).unwrap();
+
+        let cfg = SFEngineConfig {
+            device_id: [0x66; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 1024,
+            max_compute_cubics: 1024,
+            max_compute_styles: 128,
+        };
+
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng, wal_c.as_ptr(), c"nb-eraser".as_ptr()));
+
+            // Draw a horizontal stroke with multiple points for precision splitting.
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 100.0,
+                    y: 100.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 1_000_000,
+                    ..Default::default()
+                }
+            ));
+            for i in 1..10 {
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x: 100.0 + i as f32 * 15.0,
+                        y: 100.0,
+                        force: 0.7,
+                        phase: SAMPLE_PHASE_MOVED,
+                        timestamp_ns: 1_000_000 + i as u64 * 1_000_000,
+                        ..Default::default()
+                    }
+                ));
+            }
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 250.0,
+                    y: 100.0,
+                    force: 0.7,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 12_000_000,
+                    ..Default::default()
+                }
+            ));
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 15_000_000,
+                    ..Default::default()
+                },
+            );
+            assert_eq!((&*eng).live_stroke_count, 1);
+
+            // EraserMode::Stroke (tool = 10, eraser_mode = 0): must erase stroke, never add eraser stroke.
+            sf_engine_set_brush_ex(eng, 10, 0, 1, 0, 0xFF000000, 6.0, 1.0, false, false, false);
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 175.0,
+                    y: 100.0,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 20_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 180.0,
+                    y: 100.0,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 25_000_000,
+                    ..Default::default()
+                }
+            ));
+            let erased_out = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 30_000_000,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(erased_out.total_strokes, 0);
+            assert_eq!((&*eng).doc.pages[0].strokes.len(), 1);
+            assert!((&*eng).doc.pages[0].strokes[0].is_deleted);
+
+            // Undo brings the stroke back; precision eraser splits it into 2 surviving fragments.
+            assert!(sf_engine_undo(eng));
+            assert_eq!((&*eng).live_stroke_count, 1);
+
+            sf_engine_set_brush_ex(eng, 10, 0, 1, 1, 0xFF000000, 4.0, 1.0, false, false, false);
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 175.0,
+                    y: 100.0,
+                    phase: SAMPLE_PHASE_BEGAN,
+                    timestamp_ns: 40_000_000,
+                    ..Default::default()
+                }
+            ));
+            assert!(sf_input_push_sample(
+                eng,
+                RawInputSample {
+                    x: 175.0,
+                    y: 100.0,
+                    phase: SAMPLE_PHASE_ENDED,
+                    timestamp_ns: 45_000_000,
+                    ..Default::default()
+                }
+            ));
+            let split_out = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    timestamp_ns: 50_000_000,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(split_out.total_strokes, 2);
+            assert!(sf_wal_flush(eng));
+            sf_engine_destroy(eng);
+
+            // Reopen from WAL and confirm 2 surviving split fragments persisted.
+            let eng2 = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng2, wal_c.as_ptr(), c"nb-eraser".as_ptr()));
+            assert_eq!((&*eng2).live_stroke_count, 2);
+            sf_engine_destroy(eng2);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

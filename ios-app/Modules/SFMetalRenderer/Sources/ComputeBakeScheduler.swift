@@ -158,6 +158,10 @@ public final class ComputeBakeScheduler {
                     sf_engine_mark_tile_ready(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty)
                 }
                 onTileReady()
+                // Immediately chain the next dirty batch without waiting for the next VSync.
+                if sf_engine_has_pending_bake(engine) {
+                    self.scheduleIfIdle(engine: engine, liveFrameIndex: liveFrameIndex, onTileReady: onTileReady)
+                }
             }
         }
         cmdBuffer.commit()

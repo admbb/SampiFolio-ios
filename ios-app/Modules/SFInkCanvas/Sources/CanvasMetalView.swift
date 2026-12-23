@@ -259,10 +259,10 @@ public final class CanvasMetalView: UIView {
 
         let inertiaActive = physics.step(dt: dt)
         guard needsRedraw || inertiaActive || activePencilTouch != nil else {
-            // Keep 60..120Hz while awake, then pause cleanly after 0.6s idle (zero ramp-up stutter).
+            // Keep 60..120Hz between rapid strokes, then pause cleanly after 1.8s idle (zero ramp-up stutter).
             if idleSinceTime == 0 {
                 idleSinceTime = now
-            } else if now - idleSinceTime >= 0.6 {
+            } else if now - idleSinceTime >= 1.8 {
                 link.isPaused = true
                 idleSinceTime = 0
             }

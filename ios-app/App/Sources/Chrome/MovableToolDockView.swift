@@ -22,6 +22,8 @@ public final class MovableToolDockView: UIView {
 
     private var brush = SFBrushState()
     private var toolButtons: [SFToolType: UIButton] = [:]
+    private var geoButton: UIButton?
+    private var colorButtons: [UInt32: UIButton] = [:]
     private let scroll = UIScrollView()
 
     public override init(frame: CGRect) {
@@ -98,6 +100,7 @@ public final class MovableToolDockView: UIView {
         }
         geoBtn.showsMenuAsPrimaryAction = true
         geoBtn.menu = makeGeometryMenu()
+        self.geoButton = geoBtn
         stack.addArrangedSubview(geoBtn)
 
         // Brush style menu (width / opacity / color)
@@ -128,8 +131,10 @@ public final class MovableToolDockView: UIView {
             swatch.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 self.brush.colorARGB = argb
+                self.updateActiveHighlight()
                 self.onBrushChanged?(self.brush)
             }, for: .touchUpInside)
+            colorButtons[argb] = swatch
             stack.addArrangedSubview(swatch)
         }
 
@@ -167,6 +172,27 @@ public final class MovableToolDockView: UIView {
             let active = (tool == brush.tool)
             btn.backgroundColor = active ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .clear
             btn.tintColor = active ? SFDesignTokens.accentBlue : .label
+            btn.layer.borderWidth = active ? 1.5 : 0
+            btn.layer.borderColor = active ? SFDesignTokens.accentBlue.withAlphaComponent(0.6).cgColor : nil
+        }
+
+        if let geoBtn = geoButton {
+            let geoActive = brush.tool.isGeometry
+            let symbol = geoActive ? brush.tool.sfSymbolName : "square.on.circle"
+            geoBtn.setImage(UIImage(systemName: symbol), for: .normal)
+            geoBtn.backgroundColor = geoActive ? SFDesignTokens.accentBlue.withAlphaComponent(0.16) : .clear
+            geoBtn.tintColor = geoActive ? SFDesignTokens.accentBlue : .label
+            geoBtn.layer.borderWidth = geoActive ? 1.5 : 0
+            geoBtn.layer.borderColor = geoActive ? SFDesignTokens.accentBlue.withAlphaComponent(0.6).cgColor : nil
+        }
+
+        for (argb, swatch) in colorButtons {
+            let selected = (argb == brush.colorARGB)
+            swatch.layer.borderWidth = selected ? 2.5 : 1.0
+            swatch.layer.borderColor = selected
+                ? SFDesignTokens.accentBlue.cgColor
+                : UIColor.black.withAlphaComponent(0.18).cgColor
+            swatch.transform = selected ? CGAffineTransform(scaleX: 1.22, y: 1.22) : .identity
         }
     }
 

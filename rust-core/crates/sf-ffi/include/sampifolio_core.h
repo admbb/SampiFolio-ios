@@ -211,6 +211,7 @@ uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);
 
 SFFrameOutput sf_engine_step_frame(SFEngine *engine, SFFrameRequest req);
 SFBakeBatchOutput sf_engine_prepare_next_bake(SFEngine *engine);
+bool sf_engine_has_pending_bake(const SFEngine *engine);
 void sf_engine_mark_tile_ready(SFEngine *engine, uint32_t page_index,
                                uint32_t layer_kind, int32_t lod_level,
                                int32_t tile_x, int32_t tile_y);

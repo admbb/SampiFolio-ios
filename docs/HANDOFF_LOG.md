@@ -52,6 +52,14 @@
   - `sf-ink` 新增 `geometry.rs`（6 几何图形 + 双箭头）、`eraser.rs`（整笔擦 + 像素分割擦）、`lasso.rs`（自由套索选区/平移/删除）、激光笔 1.2s 衰减轨迹；`sf-ffi` / `sampifolio_core.h` 同步新增 9 个导出函数，Rust 单元测试升至 **35/35 全通过**。
   - 纯 UIKit（零 SwiftUI）补齐全部业务模块：`MovableToolDockView`（15 工具 + 笔尖/硬度/橡皮/几何/笔宽菜单）、`CanvasOverlayLayerView`（文本/图像/函数图卡/遮挡胶带/套索操作条）、`ScratchpadDrawerView` / `ClassroomTimerPillView` / `SpotlightOverlayView`、`OfflineGeoGebraSchemeHandler` + `FloatingWindowContainerView` + `GeoGebraWindowView`（桥接 Android `SampiFolioGeoBridge`）、`FormulaEditorViewController`、`CalculatorPanelViewController` + `GraphViewportView`、`NotebookLibraryStore` + `NotebookShelfViewController` + `PageManagerSheetViewController` + `ProblemBankViewController` + `WebDavSettingsViewController`、`CollabRoomViewController`、`OCRResultViewController`、`AITutorViewController`。
 
+## 2026-12-23 — 零白闪瓦片解耦、多瓦片无缝交接与工具坞选中态加固
+- **瓦片白闪根治**：`TileSlot`（`tile_manager.rs`）拆分 `has_baked_content` 与 `dirty`，`invalidate_world_rect` 仅置 `dirty = true` 并去重入队，绝不清除旧纹理可见性。
+- **多瓦片抬笔零闪烁**：`sf-ffi` 将 `pending_bake_stroke_ids` 升级为 `PendingBakeStroke`（含 `page_index`、`aabb`、`created_ns`，安全 TTL 1.5s）；`sf_engine_mark_tile_ready` 仅当笔划 AABB 覆盖的**全部**同级瓦片均完成烘焙且非脏时才移除 Layer A 叠加。
+- **烘焙链式调度**：导出 `sf_engine_has_pending_bake`（同步更新 `sampifolio_core.h`），`ComputeBakeScheduler` 完成回调若仍有脏瓦片立即链式派发下一批，无需等待下一帧 VSync。
+- **工具坞高亮 & 空闲冷却**：`MovableToolDockView` 补齐几何按钮（动态图标+高亮边框）与颜色色点（2.5pt 蓝环 + 1.22× 放大）选中态，Apple Pencil 双击通过 `dock.syncBrush` 自动同步；`CanvasMetalView` 空闲暂停阈值由 `0.6s` 提升至 `1.8s`。
+- **橡皮擦复核**：确认 `ToolType::Eraser`（整笔擦 + 像素分割擦）与 `pinch.allowedTouchTypes = [.direct]` 在基线已就绪，并补充端到端 `ffi_eraser_stroke_and_precision_wal_undo_redo` 回归测试。
+
+
 
 
 
