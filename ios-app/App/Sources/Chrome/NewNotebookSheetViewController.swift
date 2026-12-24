@@ -7,7 +7,14 @@ import SFUIKitDesign
 
 /// Reusable physical-book-style cover thumbnail shared by the bookshelf drawer and cover picker sheet.
 final class NotebookCoverThumbnailView: UIView {
-    private static let imageCache = NSCache<NSString, UIImage>()
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+    private static let cacheLock = NSLock()
+    private static var pathToKeys: [String: Set<NSString>] = [:]
 
     private let baseView = UIView()
     private let coverImageView = UIImageView()
@@ -150,7 +157,8 @@ final class NotebookCoverThumbnailView: UIView {
         if let fileName = customImageFileName,
            let store = library,
            let url = store.coverImageURL(fileName: fileName) {
-            let key = url.path
+            let path = url.path
+            let key = Self.cacheKey(for: url)
             loadedFileKey = key
             if let cached = Self.imageCache.object(forKey: key as NSString) {
                 coverImageView.image = cached
@@ -165,8 +173,10 @@ final class NotebookCoverThumbnailView: UIView {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let data = try? Data(contentsOf: url),
                       let image = UIImage(data: data) else { return }
-                Self.imageCache.setObject(image, forKey: key as NSString)
+                let nsKey = key as NSString
+                let cost = Self.imageCost(image)
                 DispatchQueue.main.async { [weak self] in
+                    Self.storeInCache(image, forPath: path, key: nsKey, cost: cost)
                     guard let self, self.loadedFileKey == key else { return }
                     self.coverImageView.image = image
                     self.coverImageView.isHidden = false
@@ -182,6 +192,27 @@ final class NotebookCoverThumbnailView: UIView {
         showDefaultCover()
     }
 
+    private static func cacheKey(for url: URL) -> String {
+        let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let mtime = vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let size = vals?.fileSize ?? 0
+        return "\(url.path)#\(mtime)#\(size)"
+    }
+
+    private static func imageCost(_ image: UIImage) -> Int {
+        if let cg = image.cgImage {
+            return cg.bytesPerRow * cg.height
+        }
+        return Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+    }
+
+    private static func storeInCache(_ image: UIImage, forPath path: String, key: NSString, cost: Int) {
+        imageCache.setObject(image, forKey: key, cost: cost)
+        cacheLock.lock()
+        pathToKeys[path, default: []].insert(key)
+        cacheLock.unlock()
+    }
+
     private func showDefaultCover() {
         coverImageView.image = nil
         coverImageView.isHidden = true
@@ -192,7 +223,28 @@ final class NotebookCoverThumbnailView: UIView {
 
     static func invalidateCache(for url: URL?) {
         guard let url else { return }
-        imageCache.removeObject(forKey: url.path as NSString)
+        invalidateCache(forPath: url.path)
+    }
+
+    static func invalidateCache(forPath path: String) {
+        cacheLock.lock()
+        let keys = pathToKeys.removeValue(forKey: path) ?? []
+        cacheLock.unlock()
+        imageCache.removeObject(forKey: path as NSString)
+        for key in keys {
+            imageCache.removeObject(forKey: key)
+        }
+    }
+
+    static func clearCache() {
+        cacheLock.lock()
+        pathToKeys.removeAll()
+        cacheLock.unlock()
+        imageCache.removeAllObjects()
+    }
+
+    static func cachedImageForTesting(for url: URL) -> UIImage? {
+        imageCache.object(forKey: cacheKey(for: url) as NSString)
     }
 
     static func coverColor(_ cover: SFBookCover) -> UIColor {

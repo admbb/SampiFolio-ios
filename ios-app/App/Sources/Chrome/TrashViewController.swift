@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import SFModel
 import SFStorage
 import SFUIKitDesign
@@ -29,10 +30,18 @@ final class TrashViewController: UIViewController {
     private let batchRestoreBtn = UIButton(type: .system)
     private let batchPurgeBtn = UIButton(type: .system)
 
+    private static let thumbCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+
     private var isSelecting = false
     private var selectedIDs = Set<String>()
     private var visibleItems: [SFTrashItem] = []
     private var trashObserver: NSObjectProtocol?
+    private var searchDebounce: DispatchWorkItem?
     private var selectBarItem: UIBarButtonItem?
 
     init(trashStore: TrashStore, library: NotebookLibraryStore, walStore: WALNotebookStore) {
@@ -46,7 +55,13 @@ final class TrashViewController: UIViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     deinit {
+        searchDebounce?.cancel()
         if let trashObserver { NotificationCenter.default.removeObserver(trashObserver) }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        Self.thumbCache.removeAllObjects()
     }
 
     override func viewDidLoad() {
@@ -89,7 +104,25 @@ final class TrashViewController: UIViewController {
         searchField.accessibilityLabel = "搜索回收站"
         searchField.autocorrectionType = .no
         searchField.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        searchField.addAction(UIAction { [weak self] _ in self?.reloadItems() }, for: .editingChanged)
+        searchField.addAction(UIAction { [weak self] _ in
+            guard let self, self.searchField.markedTextRange == nil else { return }
+            self.searchDebounce?.cancel()
+            if (self.searchField.text ?? "").isEmpty {
+                self.reloadItems()
+                return
+            }
+            let work = DispatchWorkItem { [weak self] in
+                self?.reloadItems()
+            }
+            self.searchDebounce = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        }, for: .editingChanged)
+        searchField.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.searchDebounce?.cancel()
+            self.reloadItems()
+            self.searchField.resignFirstResponder()
+        }, for: .editingDidEndOnExit)
 
         clockBanner.backgroundColor = SFDesignTokens.accentAmber.withAlphaComponent(0.16)
         clockBanner.layer.cornerRadius = 12
@@ -279,6 +312,23 @@ final class TrashViewController: UIViewController {
         batchPurgeBtn.alpha = hasSelection ? 1.0 : 0.45
     }
 
+    private nonisolated static func downsampleThumbnail(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, srcOpts as CFDictionary) else {
+            return nil
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
+    }
+
     private func makeCard(for item: SFTrashItem, now: Date) -> UIView {
         let card = UIView()
         card.backgroundColor = SFDesignTokens.surfaceElevated
@@ -295,12 +345,27 @@ final class TrashViewController: UIViewController {
         thumbView.translatesAutoresizingMaskIntoConstraints = false
         thumbView.widthAnchor.constraint(equalToConstant: 42).isActive = true
         thumbView.heightAnchor.constraint(equalToConstant: 52).isActive = true
-        if let thumbData = trashStore.thumbnailData(for: item), let img = UIImage(data: thumbData) {
-            thumbView.image = img
-        } else {
-            let sym = item.kind == .notebook ? "doc.richtext" : "doc.text"
-            thumbView.image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
-            thumbView.tintColor = .secondaryLabel
+        thumbView.accessibilityIdentifier = item.deleteID
+        let sym = item.kind == .notebook ? "doc.richtext" : "doc.text"
+        thumbView.image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+        thumbView.tintColor = .secondaryLabel
+        if let thumbURL = trashStore.thumbnailURL(for: item) {
+            let cacheKey = thumbURL.path as NSString
+            if let cached = Self.thumbCache.object(forKey: cacheKey) {
+                thumbView.image = cached
+            } else {
+                let deleteID = item.deleteID
+                DispatchQueue.global(qos: .utility).async { [weak thumbView] in
+                    guard let img = Self.downsampleThumbnail(at: thumbURL, maxPixelSize: 156) else { return }
+                    let cost = img.cgImage.map { $0.bytesPerRow * $0.height }
+                        ?? Int(img.size.width * img.scale * img.size.height * img.scale * 4)
+                    DispatchQueue.main.async {
+                        Self.thumbCache.setObject(img, forKey: cacheKey, cost: cost)
+                        guard let thumbView, thumbView.accessibilityIdentifier == deleteID else { return }
+                        thumbView.image = img
+                    }
+                }
+            }
         }
 
         let nameLbl = UILabel()

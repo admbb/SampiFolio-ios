@@ -250,7 +250,9 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
     }
 
     public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "paper", for: indexPath) as! PaperPreviewCell
+        guard let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "paper", for: indexPath) as? PaperPreviewCell else {
+            return UICollectionViewCell()
+        }
         let style = SFPaperStyle.allCases[indexPath.item]
         cell.configure(style: style, theme: currentTheme, selected: style == currentStyle)
         return cell
@@ -320,6 +322,15 @@ private final class PaperPreviewCell: UICollectionViewCell {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        preview.layer.borderWidth = 0.5
+        preview.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        label.text = nil
+        accessibilityLabel = nil
+        accessibilityTraits = .button
+    }
 
     func configure(style: SFPaperStyle, theme: SFPaperTheme, selected: Bool) {
         preview.style = style

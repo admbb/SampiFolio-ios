@@ -12,7 +12,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         case favorite = 2
     }
 
-    private enum SortMode: Int {
+    enum SortMode: Int {
         case updatedDesc = 0
         case nameAsc = 1
         case subjectAsc = 2
@@ -24,6 +24,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     private let listStack = UIStackView()
     private let library = NotebookLibraryStore()
     private let searchField = UISearchTextField()
+    private var searchDebounce: DispatchWorkItem?
     private let sortBtn = UIButton(type: .system)
     private let trashRowBtn = UIButton(type: .system)
     private let webdavDot = UIView()
@@ -125,7 +126,25 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         searchField.clipsToBounds = true
         searchField.borderStyle = .none
         searchField.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        searchField.addAction(UIAction { [weak self] _ in self?.renderNotebooks() }, for: .editingChanged)
+        searchField.addAction(UIAction { [weak self] _ in
+            guard let self, self.searchField.markedTextRange == nil else { return }
+            self.searchDebounce?.cancel()
+            if (self.searchField.text ?? "").isEmpty {
+                self.renderNotebooks()
+                return
+            }
+            let work = DispatchWorkItem { [weak self] in
+                self?.renderNotebooks()
+            }
+            self.searchDebounce = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        }, for: .editingChanged)
+        searchField.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.searchDebounce?.cancel()
+            self.renderNotebooks()
+            self.searchField.resignFirstResponder()
+        }, for: .editingDidEndOnExit)
 
         // Single-line horizontal actions: New (~58%) + Import (~42%)
         let newBtn = makeTopActionButton("新建笔记", symbol: "plus", color: SFDesignTokens.brandAccent, fg: .white, topHighlight: true) { [weak self] in
@@ -298,6 +317,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    deinit {
+        searchDebounce?.cancel()
+    }
+
     func presentDrawer() {
         refreshWebDavStatus()
         reloadList()
@@ -385,23 +408,59 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         case .favorite:
             books = books.filter { $0.isFavorite }
         }
-        if !query.isEmpty {
+        return Self.filterAndSortNotebooks(books, query: query, sortMode: sortMode)
+    }
+
+    static func filterAndSortNotebooks(
+        _ input: [SFNotebookMeta],
+        query: String,
+        sortMode: SortMode
+    ) -> [SFNotebookMeta] {
+        var books = input
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
             books = books.filter {
-                $0.title.localizedCaseInsensitiveContains(query) || $0.subject.localizedCaseInsensitiveContains(query)
+                $0.title.localizedStandardContains(trimmed) || $0.subject.localizedStandardContains(trimmed)
             }
         }
         switch sortMode {
         case .updatedDesc:
-            books.sort { $0.updatedAt > $1.updatedAt }
+            books.sort {
+                if $0.updatedAt != $1.updatedAt {
+                    return $0.updatedAt > $1.updatedAt
+                }
+                return $0.id < $1.id
+            }
         case .nameAsc:
-            books.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            books.sort {
+                let cmp = $0.title.localizedStandardCompare($1.title)
+                if cmp != .orderedSame {
+                    return cmp == .orderedAscending
+                }
+                if $0.updatedAt != $1.updatedAt {
+                    return $0.updatedAt > $1.updatedAt
+                }
+                return $0.id < $1.id
+            }
         case .subjectAsc:
             books.sort {
-                let cmp = $0.subject.localizedStandardCompare($1.subject)
-                if cmp == .orderedSame {
-                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                let s0 = $0.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                let s1 = $1.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                if s0.isEmpty != s1.isEmpty {
+                    return !s0.isEmpty
                 }
-                return cmp == .orderedAscending
+                let cmp = s0.localizedStandardCompare(s1)
+                if cmp != .orderedSame {
+                    return cmp == .orderedAscending
+                }
+                let titleCmp = $0.title.localizedStandardCompare($1.title)
+                if titleCmp != .orderedSame {
+                    return titleCmp == .orderedAscending
+                }
+                if $0.updatedAt != $1.updatedAt {
+                    return $0.updatedAt > $1.updatedAt
+                }
+                return $0.id < $1.id
             }
         }
         return books

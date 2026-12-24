@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import SFModel
 import SFStorage
 import SFNetwork
@@ -381,9 +382,17 @@ public final class ProblemBankViewController: UIViewController {
         case all = 1 // AND
     }
 
+    private static let problemThumbCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
     private var scope: Scope = .currentNotebook
     private var problems: [SFProblemMeta] = []
     private var searchText: String = ""
+    private var searchDebounce: DispatchWorkItem?
     private var filterMistakeOnly = false
     private var filterFavoriteOnly = false
     private var filterStage: SFTeachingStage? = nil
@@ -400,6 +409,15 @@ public final class ProblemBankViewController: UIViewController {
     private let contentContainer = UIView()
     private var embeddedPageManager: PageManagerSheetViewController?
     private var topSwitcherSeg: UISegmentedControl?
+
+    deinit {
+        searchDebounce?.cancel()
+    }
+
+    public override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        Self.problemThumbCache.removeAllObjects()
+    }
 
     private enum BankMode: Int {
         case all = 0
@@ -571,11 +589,28 @@ public final class ProblemBankViewController: UIViewController {
         searchField.returnKeyType = .search
         searchField.heightAnchor.constraint(equalToConstant: 36).isActive = true
         searchField.addAction(UIAction { [weak self] _ in
-            self?.searchText = self?.searchField.text ?? ""
-            self?.reloadList()
+            guard let self, self.searchField.markedTextRange == nil else { return }
+            self.searchDebounce?.cancel()
+            let nextText = self.searchField.text ?? ""
+            if nextText.isEmpty {
+                self.searchText = ""
+                self.reloadList()
+                return
+            }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.searchText = self.searchField.text ?? ""
+                self.reloadList()
+            }
+            self.searchDebounce = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
         }, for: .editingChanged)
         searchField.addAction(UIAction { [weak self] _ in
-            self?.searchField.resignFirstResponder()
+            guard let self else { return }
+            self.searchDebounce?.cancel()
+            self.searchText = self.searchField.text ?? ""
+            self.reloadList()
+            self.searchField.resignFirstResponder()
         }, for: .editingDidEndOnExit)
 
         filterToggleBtn.setImage(UIImage(systemName: "line.3.horizontal.decrease.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
@@ -983,6 +1018,7 @@ public final class ProblemBankViewController: UIViewController {
         filterFavoriteOnly = false
         filterMistakeOnly = false
         selectedTags.removeAll()
+        searchDebounce?.cancel()
         searchText = ""
         searchField.text = ""
         masterySeg.selectedSegmentIndex = 0
@@ -1121,8 +1157,16 @@ public final class ProblemBankViewController: UIViewController {
         return b
     }
 
+    public static func matchesSearchQuery(_ item: SFProblemMeta, query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let haystack = ([item.title, item.subject, item.topic, item.knowledgeTag, item.latex, item.answerHint] + item.tags)
+            .joined(separator: " ")
+        return haystack.localizedStandardContains(trimmed)
+    }
+
     private func filteredProblems() -> [SFProblemMeta] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return problems.filter { item in
             if filterMistakeOnly && !item.isMistake { return false }
             if filterFavoriteOnly && !item.isFavorite { return false }
@@ -1138,11 +1182,8 @@ public final class ProblemBankViewController: UIViewController {
                     if !selectedTags.isSubset(of: itemTags) { return false }
                 }
             }
-            if !query.isEmpty {
-                let haystack = ([item.title, item.subject, item.topic, item.knowledgeTag, item.latex, item.answerHint] + item.tags)
-                    .joined(separator: " ")
-                    .lowercased()
-                if !haystack.contains(query) { return false }
+            if !query.isEmpty && !Self.matchesSearchQuery(item, query: query) {
+                return false
             }
             return true
         }
@@ -1192,6 +1233,23 @@ public final class ProblemBankViewController: UIViewController {
             }
         }
         updateBatchBar()
+    }
+
+    private nonisolated static func downsampleImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
+            return nil
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
     }
 
     private func makeProblemCard(_ item: SFProblemMeta) -> UIView {
@@ -1329,28 +1387,50 @@ public final class ProblemBankViewController: UIViewController {
             inner.addArrangedSubview(metaLbl)
         }
 
-        // Optional snippet + thumbnail
+        // Optional snippet + thumbnail (async downsampled off main thread)
         let snippetText = !item.latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? item.latex.trimmingCharacters(in: .whitespacesAndNewlines)
             : (item.answerHint.isEmpty ? "" : "提示：\(item.answerHint)")
-        let loadedThumb: UIImage? = item.imageFileName.flatMap { name in
-            library.loadProblemImage(fileName: name).flatMap { UIImage(data: $0) }
-        }
+        let thumbURL = item.imageFileName.flatMap { library.problemImageURL(fileName: $0) }
 
-        if !snippetText.isEmpty || loadedThumb != nil {
+        if !snippetText.isEmpty || thumbURL != nil {
             let bodyRow = UIStackView()
             bodyRow.spacing = 8
             bodyRow.alignment = .top
-            if let img = loadedThumb {
-                let iv = UIImageView(image: img)
+            if let thumbURL {
+                let iv = UIImageView()
                 iv.contentMode = .scaleAspectFill
                 iv.clipsToBounds = true
                 iv.layer.cornerRadius = 8
+                iv.backgroundColor = SFDesignTokens.surfaceSecondary
                 iv.translatesAutoresizingMaskIntoConstraints = false
+                let token = thumbURL.path
+                iv.accessibilityIdentifier = token
                 NSLayoutConstraint.activate([
                     iv.widthAnchor.constraint(equalToConstant: 56),
                     iv.heightAnchor.constraint(equalToConstant: 42)
                 ])
+                let cacheKey = token as NSString
+                if let cached = Self.problemThumbCache.object(forKey: cacheKey) {
+                    iv.image = cached
+                } else {
+                    DispatchQueue.global(qos: .utility).async { [weak iv] in
+                        let downsampled = Self.downsampleImage(at: thumbURL, maxPixelSize: 168)
+                        DispatchQueue.main.async {
+                            if let img = downsampled {
+                                let cost = img.cgImage.map { $0.bytesPerRow * $0.height }
+                                    ?? Int(img.size.width * img.scale * img.size.height * img.scale * 4)
+                                Self.problemThumbCache.setObject(img, forKey: cacheKey, cost: cost)
+                            }
+                            guard let iv, iv.accessibilityIdentifier == token else { return }
+                            if let img = downsampled {
+                                iv.image = img
+                            } else {
+                                iv.isHidden = true
+                            }
+                        }
+                    }
+                }
                 bodyRow.addArrangedSubview(iv)
             }
             if !snippetText.isEmpty {
