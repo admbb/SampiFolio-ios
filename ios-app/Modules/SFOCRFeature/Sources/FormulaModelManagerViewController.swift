@@ -431,13 +431,13 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             actionBtn
         ])
         let inner = UIStackView(arrangedSubviews: arranged)
-        ])
         inner.axis = .vertical
         inner.spacing = 9
         inner.isUserInteractionEnabled = true
         inner.translatesAutoresizingMaskIntoConstraints = false
-        // Allow tapping non-button areas of the card to focus it via the outer UIControl.
-        for v in inner.arrangedSubviews where v !== actionBtn {
+        // Allow tapping non-button areas of the card to focus it via the outer UIControl,
+        // while keeping primary action button and embedded Q4/Q8 segmented toggle interactive.
+        for v in inner.arrangedSubviews where v !== actionBtn && !(v is UISegmentedControl) {
             v.isUserInteractionEnabled = false
         }
         container.addSubview(inner)
