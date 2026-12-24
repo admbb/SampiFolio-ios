@@ -2,6 +2,45 @@ import UIKit
 import SFNetwork
 import SFUIKitDesign
 
+public extension Notification.Name {
+    static let sfCollabViewerQualityDidChange = Notification.Name("sf.collab.viewerQuality.didChange")
+}
+
+/// 4-tier live browser viewer quality preset (persisted in UserDefaults).
+public enum CollabViewerQuality: Int, CaseIterable, Sendable {
+    case standard = 0 // 1.25x JPEG 0.82 -> 0.72 (>600 KiB)
+    case hd = 1       // 1.50x JPEG 0.88 -> 0.80 (>1.2 MiB)
+    case ultra = 2    // 2.00x JPEG 0.92 (no downgrade)
+    case lossless = 3 // 2.00x PNG lossless
+
+    public static let defaultsKey = "sf.collab.viewerQuality"
+
+    public var displayName: String {
+        switch self {
+        case .standard: return "标准"
+        case .hd: return "高清"
+        case .ultra: return "超清"
+        case .lossless: return "无损"
+        }
+    }
+
+    public var renderScale: CGFloat {
+        switch self {
+        case .standard: return 1.25
+        case .hd: return 1.50
+        case .ultra, .lossless: return 2.00
+        }
+    }
+
+    public static var current: CollabViewerQuality {
+        get { CollabViewerQuality(rawValue: UserDefaults.standard.integer(forKey: defaultsKey)) ?? .standard }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+            NotificationCenter.default.post(name: .sfCollabViewerQualityDidChange, object: newValue)
+        }
+    }
+}
+
 /// Full LAN / WSS Collaboration controller supporting:
 /// - **Join tab**: Bonjour `_sampifolio._tcp` discovery, manual `wss://` or trusted-LAN token-free `ws://`, 6-digit room code, Bearer token, and QR payload paste.
 /// - **Host tab**: Embedded native TCP 8787 WebSocket relay (`EmbeddedCollabHostServer`) + crisp `CoreImage` QR code + live member count + edit permission toggle.
@@ -412,6 +451,32 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             pRow.trailingAnchor.constraint(equalTo: policyCard.trailingAnchor, constant: -14)
         ])
 
+        // 4-tier live browser viewer quality selector
+        let qualityCard = UIView()
+        SFDesignTokens.styleContentSurface(qualityCard)
+        let qTitle = UILabel()
+        qTitle.text = "观看画质"
+        qTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        qTitle.textColor = .secondaryLabel
+        let qSeg = UISegmentedControl(items: CollabViewerQuality.allCases.map(\.displayName))
+        qSeg.selectedSegmentIndex = CollabViewerQuality.current.rawValue
+        qSeg.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        qSeg.addAction(UIAction { _ in
+            let next = CollabViewerQuality(rawValue: qSeg.selectedSegmentIndex) ?? .standard
+            CollabViewerQuality.current = next
+        }, for: .valueChanged)
+        let qStack = UIStackView(arrangedSubviews: [qTitle, qSeg])
+        qStack.axis = .vertical
+        qStack.spacing = 8
+        qStack.translatesAutoresizingMaskIntoConstraints = false
+        qualityCard.addSubview(qStack)
+        NSLayoutConstraint.activate([
+            qStack.topAnchor.constraint(equalTo: qualityCard.topAnchor, constant: 12),
+            qStack.bottomAnchor.constraint(equalTo: qualityCard.bottomAnchor, constant: -12),
+            qStack.leadingAnchor.constraint(equalTo: qualityCard.leadingAnchor, constant: 14),
+            qStack.trailingAnchor.constraint(equalTo: qualityCard.trailingAnchor, constant: -14)
+        ])
+
         hostToggleBtn.setTitle("启动本机协作主机 (8787)", for: .normal)
         SFDesignTokens.styleActionButton(hostToggleBtn)
         hostToggleBtn.backgroundColor = SFDesignTokens.primaryFill
@@ -441,7 +506,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostStatusLabel.textColor = .secondaryLabel
         hostStatusLabel.text = "启动后将监听局域网 TCP 8787 并通过 Bonjour (_sampifolio._tcp) 广播；本机自动接入并同步当前笔记。"
 
-        [qrCard, policyCard, hostToggleBtn, hostCopyBtn, hostStatusLabel].forEach {
+        [qrCard, policyCard, qualityCard, hostToggleBtn, hostCopyBtn, hostStatusLabel].forEach {
             hostContainer.addArrangedSubview($0)
         }
     }

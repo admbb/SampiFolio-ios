@@ -431,6 +431,10 @@ pub unsafe fn write_live_stroke_ribbon(
         return written;
     }
 
+    let base_r = (brush.base_width * 0.5).max(0.4);
+    let max_rate = (base_r * 0.28).max(0.05);
+    let mut prev_hw: Option<f32> = None;
+
     for i in 0..total_pts {
         if written + 2 > cap {
             break;
@@ -453,13 +457,17 @@ pub unsafe fn write_live_stroke_ribbon(
             tx = 1.0;
             ty = 0.0;
         }
-        if i > 0 {
-            arc_len += (curr.x - prev.x).hypot(curr.y - prev.y);
-        }
+        let seg_dist = if i > 0 {
+            let d = (curr.x - prev.x).hypot(curr.y - prev.y);
+            arc_len += d;
+            d.max(0.5)
+        } else {
+            0.5
+        };
 
         let nx = -ty;
         let ny = tx;
-        let hw = compute_half_width(
+        let raw_hw = compute_half_width(
             brush,
             curr.force,
             curr.altitude,
@@ -468,6 +476,18 @@ pub unsafe fn write_live_stroke_ribbon(
             curr.azimuth_x,
             curr.azimuth_y,
         );
+        let hw = if let Some(phw) = prev_hw {
+            let max_delta = max_rate * seg_dist;
+            let delta = raw_hw - phw;
+            if delta.abs() > max_delta {
+                phw + delta.signum() * max_delta
+            } else {
+                raw_hw
+            }
+        } else {
+            raw_hw
+        };
+        prev_hw = Some(hw);
         // Expand by 1px world feather for analytical AA edge falloff in `LiveStroke.metal`.
         let outer = hw + 1.0;
 

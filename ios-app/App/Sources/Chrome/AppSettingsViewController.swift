@@ -665,8 +665,28 @@ final class AppSettingsViewController: UIViewController {
     }
 
     private func openModel(mirrors: Bool) {
-        let open = onOpenFormulaModels
-        dismiss(animated: true) { open?(mirrors) }
+        let mgr = FormulaModelManagerViewController()
+        mgr.opensDownloadSources = mirrors
+        mgr.onModelChanged = { [weak self] in
+            self?.modelName.text = FormulaRecognitionService.shared.selectedModel.displayName
+        }
+        mgr.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            style: .plain,
+            target: self,
+            action: #selector(closeSettingsModal)
+        )
+        if let nav = navigationController {
+            nav.pushViewController(mgr, animated: true)
+        } else {
+            let nav = UINavigationController(rootViewController: mgr)
+            nav.modalPresentationStyle = .formSheet
+            present(nav, animated: true)
+        }
+    }
+
+    @objc func closeSettingsModal() {
+        dismiss(animated: true)
     }
 
     private func style(_ label: UILabel, _ font: UIFont.TextStyle, weight: UIFont.Weight = .regular,

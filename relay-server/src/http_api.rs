@@ -61,15 +61,19 @@ pub async fn get_page(
     };
     let room = room_arc.read().await;
     match room.pages.get(&page) {
-        Some(cached) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "image/jpeg"),
-                (header::CACHE_CONTROL, "public, max-age=300"),
-            ],
-            cached.jpeg.clone(),
-        )
-            .into_response(),
+        Some(cached) => {
+            let is_png = cached.jpeg.starts_with(&[0x89, 0x50, 0x4E, 0x47]);
+            let mime = if is_png { "image/png" } else { "image/jpeg" };
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, "public, max-age=300"),
+                ],
+                cached.jpeg.clone(),
+            )
+                .into_response()
+        }
         None => StatusCode::NO_CONTENT.into_response(),
     }
 }
@@ -98,7 +102,7 @@ pub async fn put_page(
     body: Bytes,
 ) -> Response {
     if body.len() > MAX_PAGE_BYTES {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "page snapshot exceeds 1.5 MiB").into_response();
+        return (StatusCode::PAYLOAD_TOO_LARGE, "page snapshot exceeds 8 MiB").into_response();
     }
     let Some(room_arc) = state.get_room(&room_code) else {
         return (StatusCode::FORBIDDEN, "room not found").into_response();

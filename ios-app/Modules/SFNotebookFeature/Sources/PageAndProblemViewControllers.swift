@@ -397,11 +397,21 @@ public final class ProblemBankViewController: UIViewController {
     private var embeddedPageManager: PageManagerSheetViewController?
     private var topSwitcherSeg: UISegmentedControl?
 
-    private let scopeSeg = UISegmentedControl(items: ["当前本", "全部笔记"])
+    private enum BankMode: Int {
+        case all = 0
+        case mistakes = 1
+        case knowledge = 2
+    }
+
+    private var bankMode: BankMode = .all
+    private let modeSeg = UISegmentedControl(items: ["题库", "错题本", "知识点"])
+    private let scopeMenuBtn = UIButton(type: .system)
     private let searchField = UITextField()
     private let filterToggleBtn = UIButton(type: .system)
-    private let multiSelectBtn = UIButton(type: .system)
+    private let stageWrap = UIView()
+    private let stageScroll = UIScrollView()
     private let stageStack = UIStackView()
+    private let stageFadeMask = CAGradientLayer()
     private let advancedFilterPanel = UIView()
     private let masterySeg = UISegmentedControl(items: ["全部", "未学习", "学习中", "已掌握"])
     private let difficultySeg = UISegmentedControl(items: ["全部", "1★", "2★", "3★", "4★", "5★"])
@@ -409,7 +419,8 @@ public final class ProblemBankViewController: UIViewController {
     private let tagChipsStack = UIStackView()
     private let scrollView = UIScrollView()
     private let listStack = UIStackView()
-    private let batchBar = SFGlassMaterialView(interactive: true, shape: .rounded(18), fallbackColor: .secondarySystemGroupedBackground)
+    private let normalFooterBar = UIView()
+    private let batchBar = SFGlassMaterialView(interactive: false, shape: .rounded(18), fallbackColor: .secondarySystemGroupedBackground)
     private let batchCountLabel = UILabel()
     private var batchExportBtn: UIButton!
     private var resultCountLabel = UILabel()
@@ -457,6 +468,13 @@ public final class ProblemBankViewController: UIViewController {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let w = stageWrap.bounds.width
+        if w > 24 {
+            stageFadeMask.frame = stageWrap.bounds
+            let fadeStart = NSNumber(value: Float(max(0.5, (w - 18) / w)))
+            stageFadeMask.locations = [0, fadeStart, 1]
+            stageWrap.layer.mask = stageFadeMask
+        }
         let width = scrollView.bounds.width
         guard width > 40 else { return }
         let cols = width >= 600 ? 2 : 1
@@ -501,26 +519,53 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func setupContentUI() {
-        // Scope toggle: current notebook vs all notebooks
-        scopeSeg.selectedSegmentIndex = 0
-        scopeSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
-        scopeSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
-        scopeSeg.accessibilityLabel = "题库范围"
-        scopeSeg.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.scope = Scope(rawValue: self.scopeSeg.selectedSegmentIndex) ?? .currentNotebook
-            self.reloadDataFromStore()
-            self.rebuildTagChips()
+        let isDark = traitCollection.userInterfaceStyle == .dark
+
+        // Single 34 pt mode segmented control
+        modeSeg.selectedSegmentIndex = 0
+        modeSeg.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
+        modeSeg.selectedSegmentTintColor = isDark ? .secondarySystemGroupedBackground : .white
+        modeSeg.setTitleTextAttributes([
+            .foregroundColor: isDark ? UIColor.white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0),
+            .font: UIFont.systemFont(ofSize: 13, weight: .semibold)
+        ], for: .selected)
+        modeSeg.setTitleTextAttributes([
+            .foregroundColor: UIColor.secondaryLabel,
+            .font: UIFont.systemFont(ofSize: 13, weight: .medium)
+        ], for: .normal)
+        modeSeg.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        modeSeg.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.bankMode = BankMode(rawValue: self.modeSeg.selectedSegmentIndex) ?? .all
+            self.filterMistakeOnly = (self.bankMode == .mistakes)
+            if self.bankMode == .knowledge {
+                self.showAdvancedFilters = true
+                self.advancedFilterPanel.isHidden = false
+                self.updateFilterToggleAppearance()
+            }
+            self.rebuildStageChips()
             self.reloadList()
         }, for: .valueChanged)
 
-        // Search field
+        // 36 pt recessed search field + adjacent 36×36 filter toggle icon button
         searchField.placeholder = "搜索标题、知识点、标签、题干…"
         searchField.accessibilityLabel = "搜索题目"
+        searchField.font = .systemFont(ofSize: 14, weight: .regular)
+        searchField.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        searchField.layer.cornerRadius = 10
+        searchField.layer.cornerCurve = .continuous
+        searchField.layer.borderWidth = 1
+        searchField.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        let searchIconWrap = UIView(frame: CGRect(x: 0, y: 0, width: 34, height: 36))
+        let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)))
+        searchIcon.tintColor = .secondaryLabel
+        searchIcon.frame = CGRect(x: 10, y: 10, width: 16, height: 16)
+        searchIconWrap.addSubview(searchIcon)
+        searchField.leftView = searchIconWrap
+        searchField.leftViewMode = .always
         searchField.clearButtonMode = .whileEditing
         searchField.returnKeyType = .search
-        SFDesignTokens.styleInput(searchField)
-        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        searchField.heightAnchor.constraint(equalToConstant: 36).isActive = true
         searchField.addAction(UIAction { [weak self] _ in
             self?.searchText = self?.searchField.text ?? ""
             self?.reloadList()
@@ -529,76 +574,65 @@ public final class ProblemBankViewController: UIViewController {
             self?.searchField.resignFirstResponder()
         }, for: .editingDidEndOnExit)
 
-        let addBtn = UIButton(type: .system)
-        var addCfg = UIButton.Configuration.filled()
-        addCfg.title = "录入当前页"
-        addCfg.image = UIImage(systemName: "plus")
-        addCfg.imagePadding = 6
-        addCfg.baseBackgroundColor = SFDesignTokens.primaryFill
-        addCfg.baseForegroundColor = .white
-        addCfg.cornerStyle = .medium
-        addCfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
-        addBtn.configuration = addCfg
-        addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        addBtn.addAction(UIAction { [weak self] _ in self?.presentAddProblemEditor() }, for: .touchUpInside)
-
-        filterToggleBtn.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
-        filterToggleBtn.setTitle("筛选", for: .normal)
-        filterToggleBtn.accessibilityLabel = "展开或收起高级筛选"
-        SFDesignTokens.styleActionButton(filterToggleBtn)
-        filterToggleBtn.backgroundColor = SFDesignTokens.surfaceElevated
-        filterToggleBtn.setTitleColor(.label, for: .normal)
+        filterToggleBtn.setImage(UIImage(systemName: "line.3.horizontal.decrease.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
         filterToggleBtn.tintColor = SFDesignTokens.brandAccent
-        SFDesignTokens.padButton(filterToggleBtn, vertical: 8, horizontal: 12)
-        filterToggleBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        filterToggleBtn.backgroundColor = SFDesignTokens.surfaceElevated
+        filterToggleBtn.layer.cornerRadius = 10
+        filterToggleBtn.layer.cornerCurve = .continuous
+        filterToggleBtn.layer.borderWidth = 1
+        filterToggleBtn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.applyIconInteraction(to: filterToggleBtn, tooltip: "展开或收起筛选")
+        filterToggleBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        filterToggleBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         filterToggleBtn.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
+            guard let self else { return }
             self.showAdvancedFilters.toggle()
             self.advancedFilterPanel.isHidden = !self.showAdvancedFilters
             self.updateFilterToggleAppearance()
         }, for: .touchUpInside)
 
-        multiSelectBtn.setImage(UIImage(systemName: "checklist"), for: .normal)
-        multiSelectBtn.setTitle("批量选题", for: .normal)
-        multiSelectBtn.accessibilityLabel = "切换批量选题生成讲义模式"
-        SFDesignTokens.styleActionButton(multiSelectBtn)
-        multiSelectBtn.backgroundColor = SFDesignTokens.surfaceElevated
-        multiSelectBtn.setTitleColor(.label, for: .normal)
-        multiSelectBtn.tintColor = SFDesignTokens.brandAccent
-        SFDesignTokens.padButton(multiSelectBtn, vertical: 8, horizontal: 12)
-        multiSelectBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        multiSelectBtn.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
-            self.isMultiSelectMode.toggle()
-            self.updateMultiSelectAppearance()
-            self.reloadList()
-        }, for: .touchUpInside)
+        let searchRow = UIStackView(arrangedSubviews: [searchField, filterToggleBtn])
+        searchRow.axis = .horizontal
+        searchRow.spacing = 8
+        searchRow.alignment = .center
 
-        let actionsRow = UIStackView(arrangedSubviews: [addBtn, filterToggleBtn, multiSelectBtn])
-        actionsRow.spacing = 8
-        actionsRow.alignment = .fill
-
-        // Quick horizontal chips row (stages + favorite + mistake)
-        let stageScroll = UIScrollView()
+        // Horizontal 28 pt chips with 18 pt right-edge fade mask
+        stageWrap.translatesAutoresizingMaskIntoConstraints = false
+        stageWrap.heightAnchor.constraint(equalToConstant: 32).isActive = true
         stageScroll.showsHorizontalScrollIndicator = false
+        stageScroll.translatesAutoresizingMaskIntoConstraints = false
+        stageWrap.addSubview(stageScroll)
         stageStack.spacing = 6
         stageStack.alignment = .center
         stageStack.translatesAutoresizingMaskIntoConstraints = false
         stageScroll.addSubview(stageStack)
-        stageScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        stageFadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+        stageFadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        stageFadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
         NSLayoutConstraint.activate([
+            stageScroll.topAnchor.constraint(equalTo: stageWrap.topAnchor),
+            stageScroll.bottomAnchor.constraint(equalTo: stageWrap.bottomAnchor),
+            stageScroll.leadingAnchor.constraint(equalTo: stageWrap.leadingAnchor),
+            stageScroll.trailingAnchor.constraint(equalTo: stageWrap.trailingAnchor),
             stageStack.topAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.topAnchor),
             stageStack.bottomAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.bottomAnchor),
             stageStack.leadingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.leadingAnchor),
-            stageStack.trailingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.trailingAnchor),
+            stageStack.trailingAnchor.constraint(equalTo: stageScroll.contentLayoutGuide.trailingAnchor, constant: -16),
             stageStack.heightAnchor.constraint(equalTo: stageScroll.frameLayoutGuide.heightAnchor)
         ])
 
         buildAdvancedFilterPanel()
 
-        resultCountLabel.font = .preferredFont(forTextStyle: .footnote)
-        resultCountLabel.adjustsFontForContentSizeCategory = true
+        resultCountLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         resultCountLabel.textColor = .secondaryLabel
+
+        scopeMenuBtn.showsMenuAsPrimaryAction = true
+        scopeMenuBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        updateScopeMenu()
+
+        let countRow = UIStackView(arrangedSubviews: [resultCountLabel, UIView(), scopeMenuBtn])
+        countRow.axis = .horizontal
+        countRow.alignment = .center
 
         // Scrollable card grid
         scrollView.keyboardDismissMode = .interactive
@@ -608,16 +642,17 @@ public final class ProblemBankViewController: UIViewController {
         listStack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(listStack)
 
+        buildNormalFooterBar()
         buildBatchBar()
 
         let stack = UIStackView(arrangedSubviews: [
-            scopeSeg,
-            searchField,
-            actionsRow,
-            stageScroll,
+            modeSeg,
+            searchRow,
+            stageWrap,
             advancedFilterPanel,
-            resultCountLabel,
+            countRow,
             scrollView,
+            normalFooterBar,
             batchBar
         ])
         stack.axis = .vertical
@@ -739,15 +774,128 @@ public final class ProblemBankViewController: UIViewController {
         return row
     }
 
+    private func updateScopeMenu() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = (scope == .currentNotebook) ? "当前本 ▾" : "全部笔记 ▾"
+        cfg.cornerStyle = .capsule
+        cfg.baseBackgroundColor = isDark ? .tertiarySystemFill : SFDesignTokens.surfaceElevated
+        cfg.baseForegroundColor = .secondaryLabel
+        cfg.background.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        cfg.background.strokeWidth = 1
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 12, weight: .semibold)
+            return copy
+        }
+        scopeMenuBtn.configuration = cfg
+        scopeMenuBtn.menu = UIMenu(children: [
+            UIAction(title: "当前本", state: scope == .currentNotebook ? .on : .off) { [weak self] _ in
+                guard let self else { return }
+                self.scope = .currentNotebook
+                self.updateScopeMenu()
+                self.reloadDataFromStore()
+                self.rebuildTagChips()
+                self.reloadList()
+            },
+            UIAction(title: "全部笔记", state: scope == .allNotebooks ? .on : .off) { [weak self] _ in
+                guard let self else { return }
+                self.scope = .allNotebooks
+                self.updateScopeMenu()
+                self.reloadDataFromStore()
+                self.rebuildTagChips()
+                self.reloadList()
+            }
+        ])
+    }
+
+    private func buildNormalFooterBar() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let sep = UIView()
+        sep.backgroundColor = SFDesignTokens.hairlineBorder
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        normalFooterBar.addSubview(sep)
+
+        let batchBtn = UIButton(type: .system)
+        var bCfg = UIButton.Configuration.filled()
+        bCfg.title = "批量选题"
+        bCfg.image = UIImage(systemName: "checklist", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        bCfg.imagePadding = 6
+        bCfg.baseBackgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.925, green: 0.933, blue: 0.922, alpha: 1.0)
+        bCfg.baseForegroundColor = .label
+        bCfg.cornerStyle = .capsule
+        bCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 14, weight: .semibold)
+            return copy
+        }
+        batchBtn.configuration = bCfg
+        batchBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        batchBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.isMultiSelectMode = true
+            self.updateMultiSelectAppearance()
+            self.reloadList()
+        }, for: .touchUpInside)
+
+        let addBtn = UIButton(type: .system)
+        var aCfg = UIButton.Configuration.filled()
+        aCfg.title = "录入当前页"
+        aCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        aCfg.imagePadding = 6
+        aCfg.baseBackgroundColor = SFDesignTokens.brandAccent
+        aCfg.baseForegroundColor = .white
+        aCfg.cornerStyle = .capsule
+        aCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 14, weight: .semibold)
+            return copy
+        }
+        addBtn.configuration = aCfg
+        addBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        addBtn.addAction(UIAction { [weak self] _ in self?.presentAddProblemEditor() }, for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [batchBtn, addBtn])
+        row.axis = .horizontal
+        row.spacing = 10
+        row.distribution = .fillEqually
+        row.translatesAutoresizingMaskIntoConstraints = false
+        normalFooterBar.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            sep.topAnchor.constraint(equalTo: normalFooterBar.topAnchor),
+            sep.leadingAnchor.constraint(equalTo: normalFooterBar.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: normalFooterBar.trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            row.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 10),
+            row.leadingAnchor.constraint(equalTo: normalFooterBar.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: normalFooterBar.trailingAnchor),
+            row.bottomAnchor.constraint(equalTo: normalFooterBar.bottomAnchor)
+        ])
+    }
+
     private func buildBatchBar() {
         batchBar.isHidden = true
         batchCountLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
         batchCountLabel.textColor = .label
 
+        let doneBtn = UIButton(type: .system)
+        doneBtn.setTitle("完成", for: .normal)
+        doneBtn.setTitleColor(.label, for: .normal)
+        doneBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+        doneBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.isMultiSelectMode = false
+            self.updateMultiSelectAppearance()
+            self.reloadList()
+        }, for: .touchUpInside)
+
         let clearBtn = UIButton(type: .system)
         clearBtn.setTitle("清空", for: .normal)
         clearBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
-        clearBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        clearBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
         clearBtn.addAction(UIAction { [weak self] _ in
             self?.selectedProblemIds.removeAll()
             self?.updateBatchBar()
@@ -759,16 +907,16 @@ public final class ProblemBankViewController: UIViewController {
         cfg.title = "生成讲义 PDF"
         cfg.image = UIImage(systemName: "doc.richtext")
         cfg.imagePadding = 6
-        cfg.baseBackgroundColor = SFDesignTokens.primaryFill
+        cfg.baseBackgroundColor = SFDesignTokens.brandAccent
         cfg.baseForegroundColor = .white
-        cfg.cornerStyle = .medium
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
         exportBtn.configuration = cfg
-        exportBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        exportBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         exportBtn.addAction(UIAction { [weak self] _ in self?.presentHandoutPreview() }, for: .touchUpInside)
         batchExportBtn = exportBtn
 
-        let row = UIStackView(arrangedSubviews: [batchCountLabel, UIView(), clearBtn, exportBtn])
+        let row = UIStackView(arrangedSubviews: [batchCountLabel, UIView(), doneBtn, clearBtn, exportBtn])
         row.spacing = 10
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -804,22 +952,21 @@ public final class ProblemBankViewController: UIViewController {
 
     private func updateFilterToggleAppearance() {
         let count = activeAdvancedFilterCount()
-        let title = count > 0 ? "筛选(\(count))" : "筛选"
-        filterToggleBtn.setTitle(title, for: .normal)
         let active = showAdvancedFilters || count > 0
-        filterToggleBtn.backgroundColor = active ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
-        filterToggleBtn.setTitleColor(active ? SFDesignTokens.brandText : .label, for: .normal)
+        filterToggleBtn.backgroundColor = active
+            ? (traitCollection.userInterfaceStyle == .dark ? SFDesignTokens.brandAccent.withAlphaComponent(0.28) : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0))
+            : SFDesignTokens.surfaceElevated
+        filterToggleBtn.tintColor = active ? SFDesignTokens.brandAccent : .secondaryLabel
+        filterToggleBtn.accessibilityValue = count > 0 ? "已启用 \(count) 项筛选" : nil
     }
 
     private func updateMultiSelectAppearance() {
-        multiSelectBtn.setTitle(isMultiSelectMode ? "完成选题" : "批量选题", for: .normal)
-        multiSelectBtn.backgroundColor = isMultiSelectMode ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
-        multiSelectBtn.setTitleColor(isMultiSelectMode ? SFDesignTokens.brandText : .label, for: .normal)
         updateBatchBar()
     }
 
     private func updateBatchBar() {
         let visible = isMultiSelectMode
+        normalFooterBar.isHidden = visible
         batchBar.isHidden = !visible
         batchCountLabel.text = "已选 \(selectedProblemIds.count) 题"
         batchExportBtn.isEnabled = !selectedProblemIds.isEmpty
@@ -931,30 +1078,41 @@ public final class ProblemBankViewController: UIViewController {
         _ title: String,
         symbol: String? = nil,
         active: Bool,
-        activeFill: UIColor = SFDesignTokens.selectionFill,
-        activeTint: UIColor = SFDesignTokens.brandText,
+        activeFill: UIColor? = nil,
+        activeTint: UIColor? = nil,
         action: @escaping () -> Void
     ) -> UIButton {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let resolvedFill = activeFill ?? (isDark
+            ? SFDesignTokens.brandAccent.withAlphaComponent(0.28)
+            : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0))
+        let resolvedTint = activeTint ?? (isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0))
         let b = UIButton(type: .system)
-        var cfg = UIButton.Configuration.plain()
+        var cfg = UIButton.Configuration.filled()
         cfg.title = title
+        cfg.cornerStyle = .capsule
         if let symbol = symbol {
-            cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(scale: .small))
+            cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
             cfg.imagePadding = 4
         }
-        cfg.baseForegroundColor = active ? activeTint : .label
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
+        cfg.baseBackgroundColor = active ? resolvedFill : SFDesignTokens.surfaceElevated
+        cfg.baseForegroundColor = active ? resolvedTint : .secondaryLabel
+        cfg.background.strokeColor = active ? .clear : SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        cfg.background.strokeWidth = active ? 0 : 1
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 11, bottom: 4, trailing: 11)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
-            out.font = .preferredFont(forTextStyle: .subheadline).withWeight(active ? .semibold : .regular)
+            out.font = .systemFont(ofSize: 12, weight: active ? .semibold : .medium)
             return out
         }
         b.configuration = cfg
-        b.backgroundColor = active ? activeFill : SFDesignTokens.surfaceElevated
-        b.layer.cornerRadius = 15
+        b.titleLabel?.numberOfLines = 1
+        b.titleLabel?.lineBreakMode = .byTruncatingTail
+        b.layer.cornerRadius = 14
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 28).isActive = true
         b.setContentHuggingPriority(.required, for: .horizontal)
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }
@@ -993,26 +1151,13 @@ public final class ProblemBankViewController: UIViewController {
         resultCountLabel.text = "\(scopeName) · 共匹配 \(items.count) / \(problems.count) 题"
 
         if items.isEmpty {
-            let emptyCard = UIStackView()
-            emptyCard.axis = .vertical
-            emptyCard.spacing = 6
-            emptyCard.isLayoutMarginsRelativeArrangement = true
-            emptyCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 24, leading: 20, bottom: 24, trailing: 20)
-            SFDesignTokens.styleContentSurface(emptyCard)
-            let emptyTitle = UILabel()
-            emptyTitle.text = problems.isEmpty ? "暂无归档题目" : "暂无匹配题目"
-            emptyTitle.font = .preferredFont(forTextStyle: .headline)
-            emptyTitle.textAlignment = .center
-            let emptyHint = UILabel()
-            emptyHint.text = problems.isEmpty
-                ? "点击上方「录入当前页」将页面题目归档至题库。"
-                : "可尝试调整筛选条件或清空搜索关键词。"
-            emptyHint.font = .preferredFont(forTextStyle: .footnote)
-            emptyHint.textColor = .secondaryLabel
-            emptyHint.textAlignment = .center
-            emptyHint.numberOfLines = 0
-            emptyCard.addArrangedSubview(emptyTitle)
-            emptyCard.addArrangedSubview(emptyHint)
+            let emptyCard = DashedProblemEmptyCard(
+                title: problems.isEmpty ? "暂无归档题目" : "暂无匹配题目",
+                subtitle: problems.isEmpty
+                    ? "点击下方「录入当前页」将页面题目归档至题库。"
+                    : "可尝试调整筛选条件或清空搜索关键词。",
+                onTapAdd: { [weak self] in self?.presentAddProblemEditor() }
+            )
             listStack.addArrangedSubview(emptyCard)
             updateBatchBar()
             return
@@ -2336,5 +2481,79 @@ public final class WebDavSettingsViewController: UIViewController {
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
+    }
+}
+
+private final class DashedProblemEmptyCard: UIView {
+    private let borderLayer = CAShapeLayer()
+
+    init(title: String, subtitle: String, onTapAdd: @escaping () -> Void) {
+        super.init(frame: .zero)
+        backgroundColor = SFDesignTokens.surfaceSecondary.withAlphaComponent(0.45)
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineWidth = 1.0
+        borderLayer.lineDashPattern = [5, 4]
+        layer.addSublayer(borderLayer)
+
+        let icon = UIImageView(image: UIImage(systemName: "doc.text", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular)))
+        icon.tintColor = .tertiaryLabel
+        icon.contentMode = .scaleAspectFit
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center
+
+        let subLabel = UILabel()
+        subLabel.text = subtitle
+        subLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        subLabel.textColor = .secondaryLabel
+        subLabel.textAlignment = .center
+        subLabel.numberOfLines = 0
+
+        let addBtn = UIButton(type: .system)
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = "录入当前页"
+        cfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        cfg.imagePadding = 5
+        cfg.baseBackgroundColor = SFDesignTokens.brandAccent
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 13, weight: .semibold)
+            return copy
+        }
+        addBtn.configuration = cfg
+        addBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        addBtn.addAction(UIAction { _ in onTapAdd() }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, subLabel, addBtn])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 28),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -28),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        borderLayer.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        borderLayer.frame = bounds
+        borderLayer.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 14).cgPath
     }
 }

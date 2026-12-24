@@ -9,11 +9,13 @@ import CryptoKit
 public final class FormulaModelStore: NSObject {
     public static let shared = FormulaModelStore(modelID: .ppFormulaNetPlusM)
     public static let pix2textShared = FormulaModelStore(modelID: .pix2textMFR15)
+    public static let paddleVlShared = FormulaModelStore(modelID: .paddleOCRVL09B)
 
     public static func shared(for modelID: FormulaModelID) -> FormulaModelStore {
         switch modelID {
         case .ppFormulaNetPlusM: return .shared
         case .pix2textMFR15: return .pix2textShared
+        case .paddleOCRVL09B: return .paddleVlShared
         }
     }
 
@@ -236,14 +238,16 @@ public final class FormulaModelStore: NSObject {
                         ))
                     }
                 }
-                guard onnxRes.sha256Hex == meta.onnxSHA256 else {
-                    throw FormulaModelError.checksumMismatch(
-                        fileName: meta.onnxFileName,
-                        expected: meta.onnxSHA256,
-                        actual: onnxRes.sha256Hex
-                    )
+                if !meta.onnxSHA256.isEmpty {
+                    guard onnxRes.sha256Hex == meta.onnxSHA256 else {
+                        throw FormulaModelError.checksumMismatch(
+                            fileName: meta.onnxFileName,
+                            expected: meta.onnxSHA256,
+                            actual: onnxRes.sha256Hex
+                        )
+                    }
                 }
-                if let decName = meta.decoderFileName, let expectedDecSHA = meta.decoderSHA256 {
+                if let decName = meta.decoderFileName, let expectedDecSHA = meta.decoderSHA256, !expectedDecSHA.isEmpty {
                     guard let decURL = self.installedDecoderURL else {
                         throw FormulaModelError.missingFilesInFolder("缺少解码器文件 \(decName)")
                     }
@@ -267,16 +271,20 @@ public final class FormulaModelStore: NSObject {
                         )
                     }
                 }
-                let tokRes = try Self.computeStreamingSHA256(fileURL: tokURL)
-                guard tokRes.sha256Hex == meta.tokenizerSHA256 else {
-                    throw FormulaModelError.checksumMismatch(
-                        fileName: meta.tokenizerFileName,
-                        expected: meta.tokenizerSHA256,
-                        actual: tokRes.sha256Hex
-                    )
+                if !meta.tokenizerSHA256.isEmpty {
+                    let tokRes = try Self.computeStreamingSHA256(fileURL: tokURL)
+                    guard tokRes.sha256Hex == meta.tokenizerSHA256 else {
+                        throw FormulaModelError.checksumMismatch(
+                            fileName: meta.tokenizerFileName,
+                            expected: meta.tokenizerSHA256,
+                            actual: tokRes.sha256Hex
+                        )
+                    }
                 }
-                // Also verify tokenizer parses cleanly.
-                _ = try UniMERNetTokenizer.load(from: tokURL)
+                // Verify UniMERNet tokenizer only for ONNX formula models (GGUF uses mmproj).
+                if self.modelID != .paddleOCRVL09B {
+                    _ = try UniMERNetTokenizer.load(from: tokURL)
+                }
                 DispatchQueue.main.async {
                     completion(.success(meta))
                 }

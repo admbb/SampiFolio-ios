@@ -12,11 +12,13 @@ public enum SFOCRMode: Int, Sendable {
 public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
     case ppFormulaNetPlusM = "PP-FormulaNet_plus-M"
     case pix2textMFR15 = "Pix2Text-MFR-1.5-Cache"
+    case paddleOCRVL09B = "PaddleOCR-VL-0.9B"
 
     public var displayName: String {
         switch self {
         case .ppFormulaNetPlusM: return "PP-FormulaNet_plus-M"
-        case .pix2textMFR15: return "Pix2Text-MFR-1.5（KV Cache）"
+        case .pix2textMFR15: return "Pix2Text-MFR-1.5"
+        case .paddleOCRVL09B: return "PaddleOCR-VL-0.9B"
         }
     }
 
@@ -24,6 +26,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return "PP-FormulaNet (~566 MB)"
         case .pix2textMFR15: return "Pix2Text 1.5 (~114 MB)"
+        case .paddleOCRVL09B: return "PaddleOCR-VL (\(PaddleVlModelSpec.tierSizeLabel))"
         }
     }
 
@@ -31,15 +34,18 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return FormulaModelSpec.repositoryID
         case .pix2textMFR15: return Pix2TextModelSpec.repositoryID
+        case .paddleOCRVL09B: return PaddleVlModelSpec.repositoryID
         }
     }
 
     public var summary: String {
         switch self {
         case .ppFormulaNetPlusM:
-            return "单图端到端 UniMERNet 架构，复杂多行公式与长式精度高，约 566 MB（支持 ModelScope 主源）。"
+            return "单图端到端 UniMERNet 架构，复杂多行公式与长式精度高，约 566 MB。"
         case .pix2textMFR15:
-            return "DeiT 编码器 + KV-Cache 解码器（FP32），体积仅约 114 MB，CPU 推理快（约 2.9× 加速），来源 Hugging Face。"
+            return "DeiT + KV-Cache 解码器（FP32），约 114 MB，轻量快速常驻推荐。"
+        case .paddleOCRVL09B:
+            return "0.9B 多模态视觉语言模型（GGUF + mmproj），支持图文混合与复杂版面识别。"
         }
     }
 
@@ -47,6 +53,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return FormulaModelSpec.allFiles
         case .pix2textMFR15: return Pix2TextModelSpec.allFiles
+        case .paddleOCRVL09B: return PaddleVlModelSpec.allFiles
         }
     }
 
@@ -58,6 +65,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return FormulaModelSpec.onnxFile
         case .pix2textMFR15: return Pix2TextModelSpec.encoderFile
+        case .paddleOCRVL09B: return PaddleVlModelSpec.mainGGUFFile
         }
     }
 
@@ -65,6 +73,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return nil
         case .pix2textMFR15: return Pix2TextModelSpec.decoderFile
+        case .paddleOCRVL09B: return nil
         }
     }
 
@@ -72,6 +81,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return FormulaModelSpec.configFile
         case .pix2textMFR15: return Pix2TextModelSpec.tokenizerFile
+        case .paddleOCRVL09B: return PaddleVlModelSpec.mmprojFile
         }
     }
 
@@ -87,6 +97,7 @@ public enum FormulaModelID: String, CaseIterable, Codable, Sendable {
         switch self {
         case .ppFormulaNetPlusM: return FormulaModelSpec.eosTokenID
         case .pix2textMFR15: return Pix2TextModelSpec.eosTokenID
+        case .paddleOCRVL09B: return 2
         }
     }
 }

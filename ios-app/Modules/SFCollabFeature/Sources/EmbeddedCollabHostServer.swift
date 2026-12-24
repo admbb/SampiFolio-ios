@@ -355,7 +355,11 @@ public final class EmbeddedCollabHostServer {
                 return
             }
             if let cached = pages[pageIdx] {
-                sendHTTPResponse(connection: connection, status: "200 OK", contentType: "image/jpeg", cacheControl: "public, max-age=300", body: cached.jpeg, timeout: timeout)
+                let isPNG = cached.jpeg.count >= 4
+                    && cached.jpeg[0] == 0x89 && cached.jpeg[1] == 0x50
+                    && cached.jpeg[2] == 0x4E && cached.jpeg[3] == 0x47
+                let mime = isPNG ? "image/png" : "image/jpeg"
+                sendHTTPResponse(connection: connection, status: "200 OK", contentType: mime, cacheControl: "public, max-age=300", body: cached.jpeg, timeout: timeout)
             } else {
                 sendHTTPResponse(connection: connection, status: "204 No Content", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
             }

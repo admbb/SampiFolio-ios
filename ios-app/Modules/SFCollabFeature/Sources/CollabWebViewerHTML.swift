@@ -193,12 +193,22 @@ enum CollabWebViewerHTML {
   let targetCam = { cx: pageW / 2, cy: pageH / 2, scale: 0.5 };
 
   function resizeCanvases() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     if (baseCanvas.width !== pageW || baseCanvas.height !== pageH) {
       baseCanvas.width = pageW;
       baseCanvas.height = pageH;
-      liveCanvas.width = pageW;
-      liveCanvas.height = pageH;
+      baseCanvas.style.width = `${pageW}px`;
+      baseCanvas.style.height = `${pageH}px`;
     }
+    const targetLiveW = Math.max(1, Math.round(pageW * dpr));
+    const targetLiveH = Math.max(1, Math.round(pageH * dpr));
+    if (liveCanvas.width !== targetLiveW || liveCanvas.height !== targetLiveH) {
+      liveCanvas.width = targetLiveW;
+      liveCanvas.height = targetLiveH;
+      liveCanvas.style.width = `${pageW}px`;
+      liveCanvas.style.height = `${pageH}px`;
+    }
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (lastImg) {
       baseCtx.clearRect(0, 0, pageW, pageH);
       baseCtx.drawImage(lastImg, 0, 0, pageW, pageH);
@@ -481,6 +491,7 @@ enum CollabWebViewerHTML {
   });
 
   window.addEventListener('resize', () => {
+    resizeCanvases();
     if (followTeacher && !hostViewport) fitPageToStage();
     else applyTransform();
   });

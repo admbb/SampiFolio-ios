@@ -5,6 +5,7 @@ import OnnxRuntimeBindings
 public enum FormulaRecognitionOutcome: Sendable {
     case ppFormulaNet(latex: String, elapsedMs: Int)
     case pix2textMFR(latex: String, elapsedMs: Int)
+    case paddleOCRVL(latex: String, elapsedMs: Int)
     case visionFallback(text: String, reason: FormulaFallbackReason)
     case visionText(text: String)
 }
@@ -302,8 +303,10 @@ public final class FormulaRecognitionService {
 
     public let modelStore: FormulaModelStore
     public let pix2textStore: FormulaModelStore
+    public let paddleVlStore: FormulaModelStore
     public let formulaEngine: PPFormulaNetEngine
     public let pix2textEngine: Pix2TextMFR15Engine
+    public let paddleVlEngine: PaddleVlOcrEngine
     public let visionEngine: LocalVisionOCREngine
 
     public var selectedModel: FormulaModelID {
@@ -322,19 +325,25 @@ public final class FormulaRecognitionService {
     public init(
         modelStore: FormulaModelStore = .shared,
         pix2textStore: FormulaModelStore = .pix2textShared,
+        paddleVlStore: FormulaModelStore = .paddleVlShared,
         visionEngine: LocalVisionOCREngine = LocalVisionOCREngine()
     ) {
         self.modelStore = modelStore
         self.pix2textStore = pix2textStore
+        self.paddleVlStore = paddleVlStore
         self.formulaEngine = PPFormulaNetEngine(store: modelStore)
         self.pix2textEngine = Pix2TextMFR15Engine(store: pix2textStore)
+        self.paddleVlEngine = PaddleVlOcrEngine(store: paddleVlStore)
         self.visionEngine = visionEngine
-        // Always release ONNX sessions synchronously before deleting or atomically swapping model files.
+        // Always release inference sessions synchronously before deleting or atomically swapping model files.
         self.modelStore.onWillModifyInstalledModel = { [weak formulaEngine] in
             formulaEngine?.unloadSessionSync()
         }
         self.pix2textStore.onWillModifyInstalledModel = { [weak pix2textEngine] in
             pix2textEngine?.unloadSessionSync()
+        }
+        self.paddleVlStore.onWillModifyInstalledModel = { [weak paddleVlEngine] in
+            paddleVlEngine?.unloadSessionSync()
         }
     }
 
@@ -342,6 +351,7 @@ public final class FormulaRecognitionService {
         switch modelID {
         case .ppFormulaNetPlusM: return modelStore
         case .pix2textMFR15: return pix2textStore
+        case .paddleOCRVL09B: return paddleVlStore
         }
     }
 
@@ -356,12 +366,13 @@ public final class FormulaRecognitionService {
     }
 
     public var isModelResident: Bool {
-        PPFormulaNetEngine.isAnySessionLoaded || Pix2TextMFR15Engine.isAnySessionLoaded
+        PPFormulaNetEngine.isAnySessionLoaded || Pix2TextMFR15Engine.isAnySessionLoaded || PaddleVlOcrEngine.isAnySessionLoaded
     }
 
     public func releaseMemory() {
         formulaEngine.unloadSession()
         pix2textEngine.unloadSession()
+        paddleVlEngine.unloadSession()
     }
 
     public func recognize(
@@ -407,6 +418,19 @@ public final class FormulaRecognitionService {
                             self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("Pix2Text 返回空公式"), completion: completion)
                         } else {
                             completion(.pix2textMFR(latex: out.latex, elapsedMs: out.elapsedMs))
+                        }
+                    case .failure(let reason):
+                        self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
+                    }
+                }
+            case .paddleOCRVL09B:
+                paddleVlEngine.recognizeFormula(in: cgImage) { [weak self] result in
+                    switch result {
+                    case .success(let out):
+                        if out.latex.isEmpty {
+                            self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("PaddleOCR-VL 返回空公式"), completion: completion)
+                        } else {
+                            completion(.paddleOCRVL(latex: out.latex, elapsedMs: out.elapsedMs))
                         }
                     case .failure(let reason):
                         self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)

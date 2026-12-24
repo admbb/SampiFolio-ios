@@ -113,7 +113,7 @@ public enum KeychainStore {
 
 /// Transport and payload security policy for LAN/WAN collaboration (H3 fix).
 public enum CollabSecurityPolicy {
-    public static let maxMessageBytes = 4 * 1024 * 1024
+    public static let maxMessageBytes = 8 * 1024 * 1024
 
     public static func isAllowedEndpoint(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {

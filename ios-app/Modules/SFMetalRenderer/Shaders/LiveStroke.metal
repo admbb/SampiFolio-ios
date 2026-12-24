@@ -50,9 +50,9 @@ vertex LiveVaryings live_stroke_vs(
 
 fragment float4 live_stroke_fs(LiveVaryings in [[stage_in]]) {
     float dist = abs(in.edge_dist);
-    float fw = max(fwidth(dist), 0.03);
+    float fw = clamp(fwidth(dist), 0.015, 0.12);
     float inner = clamp(in.hardness, 0.3, 0.99);
-    float coverage = 1.0 - smoothstep(inner - fw, 1.0 + fw, dist);
+    float coverage = 1.0 - smoothstep(inner - fw, 1.0 + fw * 0.5, dist);
 
     if (coverage <= 0.002) {
         discard_fragment();

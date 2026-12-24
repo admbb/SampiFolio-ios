@@ -527,11 +527,11 @@ final class WorkspacePagePill: UIView {
     }
 
     static let actualSizeTolerance: CGFloat = 0.00001
-    static let standardHeight: CGFloat = 32
-    static let collapsedMinWidth: CGFloat = 48
-    static let expandedMinWidth: CGFloat = 86
-    static let horizontalPadding: CGFloat = 12
-    static let itemSpacing: CGFloat = 5
+    static let standardHeight: CGFloat = 50
+    static let collapsedMinWidth: CGFloat = 50
+    static let expandedMinWidth: CGFloat = 104
+    static let horizontalPadding: CGFloat = 16
+    static let itemSpacing: CGFloat = 7
     static let hitExpandX: CGFloat = 6
     static let hitExpandY: CGFloat = 6
 
@@ -603,8 +603,8 @@ final class WorkspacePagePill: UIView {
         glass.accessibilityIdentifier = "pagePill.material"
         addSubview(glass)
 
-        let baseFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        let scaledFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: baseFont)
+        let baseFont = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        let scaledFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: baseFont)
 
         contentStack.axis = .horizontal
         contentStack.alignment = .center
@@ -631,8 +631,8 @@ final class WorkspacePagePill: UIView {
         }
         if #available(iOS 15.0, *) {
             pageBtn.pointerStyleProvider = { button, proposedEffect, _ in
-                let rect = button.bounds.insetBy(dx: -6, dy: -6)
-                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(rect, radius: 14))
+                let hoverRect = button.bounds.insetBy(dx: 4, dy: 6)
+                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(hoverRect, radius: max(4, hoverRect.height * 0.5)))
             }
         }
 
@@ -661,8 +661,8 @@ final class WorkspacePagePill: UIView {
         }, for: .touchUpInside)
         if #available(iOS 15.0, *) {
             zoomBtn.pointerStyleProvider = { button, proposedEffect, _ in
-                let rect = button.bounds.insetBy(dx: -6, dy: -6)
-                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(rect, radius: 14))
+                let hoverRect = button.bounds.insetBy(dx: 4, dy: 6)
+                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(hoverRect, radius: max(4, hoverRect.height * 0.5)))
             }
         }
 

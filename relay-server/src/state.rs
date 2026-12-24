@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, RwLock};
 
 pub const MAX_PAGES_PER_ROOM: usize = 30;
-pub const MAX_PAGE_BYTES: usize = 1_572_864; // 1.5 MiB
-pub const MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+pub const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024; // 8 MiB (supports 2.0x PNG lossless)
+pub const MAX_WS_FRAME_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
 pub const VIEWER_CHANNEL_CAP: usize = 64;
 pub const EMPTY_ROOM_TTL: Duration = Duration::from_secs(600); // 10 min
 

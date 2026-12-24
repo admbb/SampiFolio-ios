@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use crate::gpu_types::{LAYER_STATIC_INK, TILE_SIZE_PX};
 
 pub const MIN_LOD: i32 = -1; // 0.5x
-pub const MAX_LOD: i32 = 3; // 8.0x
+pub const MAX_LOD: i32 = 4; // 16.0x
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TileKey {
@@ -354,7 +354,8 @@ mod tests {
         assert_eq!(select_lod(0.25), -1);
         assert_eq!(select_lod(1.0), 0);
         assert_eq!(select_lod(2.0), 1);
-        assert_eq!(select_lod(16.0), 3);
+        assert_eq!(select_lod(16.0), 4);
+        assert_eq!(select_lod(32.0), 4);
     }
 
     #[test]

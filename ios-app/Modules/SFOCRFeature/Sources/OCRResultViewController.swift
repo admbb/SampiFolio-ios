@@ -378,6 +378,11 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
                 self.textView.text = latex
                 let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
                 self.statusLabel.text = "Pix2Text-MFR-1.5（KV Cache）识别完成（\(secs) · 可编辑后再插入）"
+            case .paddleOCRVL(let latex, let elapsedMs):
+                self.fallbackBanner.isHidden = true
+                self.textView.text = latex
+                let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
+                self.statusLabel.text = "PaddleOCR-VL-0.9B 识别完成（\(secs) · 可编辑后再插入）"
             case .visionFallback(let text, let reason):
                 self.textView.text = text
                 self.fallbackLabel.text = reason.userHint

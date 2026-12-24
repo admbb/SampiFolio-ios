@@ -406,6 +406,10 @@
     {
       "name": "text.alignleft",
       "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "line.3.horizontal.decrease.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
     }
   ]
 }

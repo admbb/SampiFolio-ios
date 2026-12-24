@@ -2,11 +2,12 @@ import Foundation
 import SFModel
 import SFUIKitDesign
 
-/// Optional third on-device model descriptor (`PaddleOCR-VL-0.9B` GGUF spec, zero bundled weights).
-/// Mirrors Android `PaddleVlOcrEngine.kt` preference contract (`q8` quality toggle, download/mirror URL).
+/// On-device multimodal descriptor for `PaddleOCR-VL-0.9B` GGUF (`Q4_K_M` ~620 MB / `Q8_0` ~1.1 GB).
+/// Zero bundled weights; supports ModelScope / HF-Mirror / Hugging Face download sources.
 public enum PaddleVlModelSpec {
-    public static let modelID = "paddleocr-vl-0.9b"
-    public static let displayName = "PaddleOCR-VL-0.9B（实验）"
+    public static let modelID = "PaddleOCR-VL-0.9B"
+    public static let repositoryID = "PaddlePaddle/PaddleOCR-VL-0.9B-GGUF"
+    public static let displayName = "PaddleOCR-VL-0.9B"
     public static let q8Key = "sf.ocr.paddleVlQ8"
     public static let customURLKey = "sf.ocr.paddleVlMirrorURL"
 
@@ -15,24 +16,56 @@ public enum PaddleVlModelSpec {
         set { UserDefaults.standard.set(newValue, forKey: q8Key) }
     }
 
-    public static var defaultHuggingFaceURL: String {
-        useQ8
-            ? "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-0.9B-GGUF"
-            : "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-0.9B"
-    }
-
-    public static var defaultMirrorURL: String {
-        useQ8
-            ? "https://hf-mirror.com/PaddlePaddle/PaddleOCR-VL-0.9B-GGUF"
-            : "https://hf-mirror.com/PaddlePaddle/PaddleOCR-VL-0.9B"
-    }
-
     public static var customMirrorURL: String {
         get { UserDefaults.standard.string(forKey: customURLKey) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: customURLKey) }
     }
 
+    public static var mainGGUFFile: FormulaModelFileSpec {
+        let name = useQ8 ? "PaddleOCR-VL-0.9B-Q8_0.gguf" : "PaddleOCR-VL-0.9B-Q4_K_M.gguf"
+        let size: Int64 = useQ8 ? 960_000_000 : 495_000_000
+        return FormulaModelFileSpec(
+            fileName: name,
+            repoRelativePath: name,
+            expectedSize: size,
+            expectedSHA256: "",
+            modelScopeURL: URL(string: "https://modelscope.cn/models/\(repositoryID)/resolve/master/\(name)"),
+            huggingFaceURL: URL(string: "https://huggingface.co/\(repositoryID)/resolve/main/\(name)")!,
+            isTokenizer: false
+        )
+    }
+
+    public static var mmprojFile: FormulaModelFileSpec {
+        let name = useQ8 ? "mmproj-PaddleOCR-VL-0.9B-Q8_0.gguf" : "mmproj-PaddleOCR-VL-0.9B-Q4_K_M.gguf"
+        let size: Int64 = useQ8 ? 140_000_000 : 125_000_000
+        return FormulaModelFileSpec(
+            fileName: name,
+            repoRelativePath: name,
+            expectedSize: size,
+            expectedSHA256: "",
+            modelScopeURL: URL(string: "https://modelscope.cn/models/\(repositoryID)/resolve/master/\(name)"),
+            huggingFaceURL: URL(string: "https://huggingface.co/\(repositoryID)/resolve/main/\(name)")!,
+            isTokenizer: true
+        )
+    }
+
+    public static var allFiles: [FormulaModelFileSpec] {
+        [mainGGUFFile, mmprojFile]
+    }
+
+    public static var tierSizeLabel: String {
+        useQ8 ? "约 1.1 GB" : "约 620 MB"
+    }
+
+    public static var defaultHuggingFaceURL: String {
+        "https://huggingface.co/\(repositoryID)"
+    }
+
+    public static var defaultMirrorURL: String {
+        "https://hf-mirror.com/\(repositoryID)"
+    }
+
     public static var statusNote: String {
-        "PaddleOCR-VL-0.9B 为多模态 VLM 视觉模型（\(useQ8 ? "Q8 量化档" : "Q4/默认档")），约 0.9B 参数；未内置权重，推荐在 iPad 侧载包优先使用「Pix2Text 1.5 (~114 MB)」「PP-FormulaNet (~566 MB)」或「在线 OCR 回退」。"
+        "PaddleOCR-VL-0.9B 多模态视觉模型（\(useQ8 ? "Q8 约 1.1GB" : "Q4 约 620MB")），支持图文混合与复杂公式识别。"
     }
 }

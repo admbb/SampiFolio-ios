@@ -48,6 +48,7 @@ pub fn compute_half_width(
     } else {
         0.5
     };
+    let pen_p = p.max(0.18);
     let base = brush.base_width * 0.5;
     match brush.tool {
         ToolType::Highlighter => base * 3.8,
@@ -57,13 +58,13 @@ pub fn compute_half_width(
             (base * brush.pencil_grade.width_scale() * (0.55 + 0.75 * p + tilt_factor)).max(0.5)
         }
         _ => match brush.nib_style {
-            PenNibStyle::Ballpoint => (base * (0.85 + 0.30 * p)).max(0.4),
-            PenNibStyle::Fountain => (base * (0.35 + 1.15 * p)).max(0.35),
+            PenNibStyle::Ballpoint => (base * (0.85 + 0.30 * pen_p)).max(0.45),
+            PenNibStyle::Fountain => (base * (0.52 + 0.96 * pen_p)).max(0.45),
             PenNibStyle::Calligraphy => {
                 // Modulate width by angle between stroke direction and nib orientation.
                 let nib_angle_dot = (stroke_dir_x * azimuth_x + stroke_dir_y * azimuth_y).abs();
                 let angle_factor = 0.45 + 0.95 * (1.0 - nib_angle_dot);
-                (base * (0.4 + 0.8 * p) * angle_factor).max(0.4)
+                (base * (0.50 + 0.75 * pen_p) * angle_factor).max(0.45)
             }
         },
     }

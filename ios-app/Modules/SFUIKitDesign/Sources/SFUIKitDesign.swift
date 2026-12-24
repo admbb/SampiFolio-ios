@@ -13,7 +13,7 @@ public enum SFDesignTokens {
     public static let clearGlassTint = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 0.42)
-            : UIColor(white: 1.0, alpha: 0.22)
+            : UIColor.systemBackground.withAlphaComponent(0.14)
     }
 
     public static let disableGlassRefractionKey = "sf.ui.disableGlassRefraction"

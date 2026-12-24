@@ -130,7 +130,7 @@ kernel void fine_raster_aa_cs(
                 if (d >= 0.5) {
                     continue;
                 }
-                float aa_cov = clamp(0.5 - d, 0.0, 1.0);
+                float aa_cov = smoothstep(0.5, -0.5, d);
 
                 bool merged = false;
                 for (uint k = 0u; k < seen_count; ++k) {
@@ -189,7 +189,7 @@ kernel void fine_raster_aa_cs(
                     if (other_d < 0.5) { alreadyCovered = true; break; }
                 }
                 if (alreadyCovered) continue;
-                float aa_cov = clamp(0.5 - d, 0.0, 1.0);
+                float aa_cov = smoothstep(0.5, -0.5, d);
                 for (uint j = i + 1u; j < count; ++j) {
                     uint other_idx = subtile_indices[base_offset + j];
                     SFShaderFlatSegment other = flat_segments[other_idx];
@@ -198,7 +198,7 @@ kernel void fine_raster_aa_cs(
                     if (other_is_paper != is_paper) continue;
                     if (segment_aabb_reject(px, other)) continue;
                     float other_d = segment_or_shape_distance(px, other);
-                    aa_cov = max(aa_cov, clamp(0.5 - other_d, 0.0, 1.0));
+                    aa_cov = max(aa_cov, smoothstep(0.5, -0.5, other_d));
                 }
                 accum = composite_coverage(accum, styles[seg.style_index], seg.flags, aa_cov, px, cfg);
             }

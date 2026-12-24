@@ -116,7 +116,8 @@ impl ActiveStrokeBuffer {
     }
 
     /// Commits only real points (discarding predictions) into a persistable `Vec<StrokePoint>`.
-    /// Resolve tilt, direction and azimuth while the original samples are still available.
+    /// Resolve tilt, direction and azimuth while the original samples are still available,
+    /// then apply distance-clamped width smoothing and Centripetal Catmull-Rom subdivision.
     pub fn finalize_with_brush(&mut self, brush: crate::nib::BrushParams) -> Vec<StrokePoint> {
         let samples = &self.real_points;
         let mut points = Vec::with_capacity(samples.len());
@@ -142,8 +143,15 @@ impl ActiveStrokeBuffer {
             );
             points.push(point);
         }
+        let base_r = (brush.base_width * 0.5).max(0.4);
+        smooth_widths_distance_clamped(&mut points, base_r);
+        let refined = if points.len() >= 3 {
+            subdivide_catmull_rom(&points)
+        } else {
+            points
+        };
         self.clear();
-        points
+        refined
     }
 
     pub fn finalize_points(&mut self) -> Vec<StrokePoint> {
@@ -157,6 +165,100 @@ impl ActiveStrokeBuffer {
     pub fn total_render_points(&self) -> usize {
         self.real_points.len() + self.predicted_points.len()
     }
+}
+
+/// Applies distance-clamped width smoothing so initial touch-down pressure jumps
+/// never produce a needle-thin cliff tail (`<= 0.28 * base_radius` per `1 pt` arc length).
+pub fn smooth_widths_distance_clamped(points: &mut [StrokePoint], base_radius: f32) {
+    if points.len() < 2 {
+        return;
+    }
+    let max_rate = (base_radius * 0.28).max(0.05);
+    // Gentle lift on the very first 2-3 samples if they start significantly thinner than the body.
+    if points.len() >= 3 {
+        let body_ref = points[2.min(points.len() - 1)].half_width;
+        let floor_r = (body_ref * 0.72).max(base_radius * 0.55);
+        for p in points.iter_mut().take(2) {
+            if p.half_width < floor_r {
+                p.half_width = p.half_width * 0.35 + floor_r * 0.65;
+            }
+        }
+    }
+    for i in 1..points.len() {
+        let prev = points[i - 1];
+        let curr = &mut points[i];
+        let dist = (curr.x - prev.x).hypot(curr.y - prev.y).max(0.5);
+        let max_delta = max_rate * dist;
+        let delta = curr.half_width - prev.half_width;
+        if delta.abs() > max_delta {
+            curr.half_width = prev.half_width + delta.signum() * max_delta;
+        }
+    }
+}
+
+/// Local adaptive Centripetal Catmull-Rom subdivision for sparse or sharp-turning segments.
+pub fn subdivide_catmull_rom(points: &[StrokePoint]) -> Vec<StrokePoint> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut out = Vec::with_capacity(points.len() * 2);
+    out.push(points[0]);
+    for i in 0..(points.len() - 1) {
+        let p0 = points[i.saturating_sub(1)];
+        let p1 = points[i];
+        let p2 = points[i + 1];
+        let p3 = points[(i + 2).min(points.len() - 1)];
+
+        let seg_len = (p2.x - p1.x).hypot(p2.y - p1.y);
+        let v1x = p1.x - p0.x;
+        let v1y = p1.y - p0.y;
+        let v2x = p2.x - p1.x;
+        let v2y = p2.y - p1.y;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        let sharp_turn = if l1 > 1e-3 && l2 > 1e-3 {
+            let cos_a = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
+            cos_a < 0.96
+        } else {
+            false
+        };
+
+        let steps = if seg_len > 14.0 || (sharp_turn && seg_len > 3.5) {
+            ((seg_len / 5.0).ceil() as usize).clamp(2, 6)
+        } else {
+            1
+        };
+
+        if steps > 1 {
+            // Centripetal knot spacing (alpha = 0.5).
+            let t0 = 0.0_f32;
+            let t1 = t0 + (p1.x - p0.x).hypot(p1.y - p0.y).max(1e-3).sqrt();
+            let t2 = t1 + (p2.x - p1.x).hypot(p2.y - p1.y).max(1e-3).sqrt();
+            let t3 = t2 + (p3.x - p2.x).hypot(p3.y - p2.y).max(1e-3).sqrt();
+            let lerp_pt = |a: StrokePoint, b: StrokePoint, u: f32| -> StrokePoint {
+                StrokePoint {
+                    x: a.x + (b.x - a.x) * u,
+                    y: a.y + (b.y - a.y) * u,
+                    pressure: a.pressure + (b.pressure - a.pressure) * u,
+                    tilt: a.tilt + (b.tilt - a.tilt) * u,
+                    half_width: a.half_width + (b.half_width - a.half_width) * u,
+                }
+            };
+            for s in 1..steps {
+                let u = s as f32 / steps as f32;
+                let t = t1 + (t2 - t1) * u;
+                let a1 = lerp_pt(p0, p1, (t - t0) / (t1 - t0).max(1e-4));
+                let a2 = lerp_pt(p1, p2, (t - t1) / (t2 - t1).max(1e-4));
+                let a3 = lerp_pt(p2, p3, (t - t2) / (t3 - t2).max(1e-4));
+                let b1 = lerp_pt(a1, a2, (t - t0) / (t2 - t0).max(1e-4));
+                let b2 = lerp_pt(a2, a3, (t - t1) / (t3 - t1).max(1e-4));
+                let c = lerp_pt(b1, b2, (t - t1) / (t2 - t1).max(1e-4));
+                out.push(c);
+            }
+        }
+        out.push(p2);
+    }
+    out
 }
 
 #[cfg(test)]

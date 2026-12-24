@@ -9,8 +9,8 @@ import SFUIKitDesign
 /// Strictly zero bundled weights and zero SwiftUI.
 public final class FormulaModelManagerViewController: UIViewController, UIDocumentPickerDelegate {
     private static let customMirrorDefaultsKey = "sf.ocr.ppformulanet.customMirrorURL"
-    private static let comparisonOrder: [FormulaModelID] = [.pix2textMFR15, .ppFormulaNetPlusM]
-    private static let sideBySideWidthThreshold: CGFloat = 620
+    private static let comparisonOrder: [FormulaModelID] = [.pix2textMFR15, .ppFormulaNetPlusM, .paddleOCRVL09B]
+    private static let sideBySideWidthThreshold: CGFloat = 660
 
     private enum ModelLifecycleState: Equatable {
         case notInstalled
@@ -137,8 +137,12 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private let pauseResumeBtn = UIButton(type: .system)
     private let cancelBtn = UIButton(type: .system)
 
-    // Lower section: download sources & maintenance
+    // Lower section: collapsible download sources & maintenance
     private let dlCard = UIView()
+    private let dlBodyStack = UIStackView()
+    private let dlChevronView = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+    private let dlSummaryLabel = UILabel()
+    private var isDownloadSourcesExpanded = false
     private let modelScopeBtn = UIButton(type: .system)
     private let hfMirrorBtn = UIButton(type: .system)
     private let huggingFaceBtn = UIButton(type: .system)
@@ -188,7 +192,6 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         buildProgressSection()
         buildDownloadSourcesSection()
         buildMaintenanceSection()
-        buildPaddleVLExperimentalSection()
         buildSpecsFooterSection()
 
         NSLayoutConstraint.activate([
@@ -218,6 +221,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         pollSessionResidency()
         guard opensDownloadSources else { return }
         opensDownloadSources = false
+        setDownloadSourcesExpanded(true, animated: true)
         scrollToDownloadSources()
     }
 
@@ -290,7 +294,12 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         )
         activeBadge.isHidden = true
 
-        let roleText = modelID == .pix2textMFR15 ? "默认推荐" : "可选高精度"
+        let roleText: String
+        switch modelID {
+        case .pix2textMFR15: roleText = "轻量常驻"
+        case .ppFormulaNetPlusM: roleText = "高精度公式"
+        case .paddleOCRVL09B: roleText = "多模态图文"
+        }
         let roleBadge = makePillLabel(
             text: roleText,
             bg: UIColor.tertiarySystemFill,
@@ -399,15 +408,29 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             self?.handleCardPrimaryAction(for: modelID)
         }, for: .touchUpInside)
 
-        let inner = UIStackView(arrangedSubviews: [
+        var arranged: [UIView] = [
             topRow,
             badgeRow,
             residencyRow,
-            summaryLabel,
+            summaryLabel
+        ]
+        if modelID == .paddleOCRVL09B {
+            let tierSeg = UISegmentedControl(items: ["Q4 约 620MB", "Q8 约 1.1GB"])
+            tierSeg.selectedSegmentIndex = PaddleVlModelSpec.useQ8 ? 1 : 0
+            tierSeg.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            tierSeg.addAction(UIAction { [weak self] _ in
+                PaddleVlModelSpec.useQ8 = (tierSeg.selectedSegmentIndex == 1)
+                self?.refreshUI()
+            }, for: .valueChanged)
+            arranged.append(tierSeg)
+        }
+        arranged.append(contentsOf: [
             metricsBox,
             UIView(),
             managingLabel,
             actionBtn
+        ])
+        let inner = UIStackView(arrangedSubviews: arranged)
         ])
         inner.axis = .vertical
         inner.spacing = 9
@@ -518,26 +541,59 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         contentStack.addArrangedSubview(focusCard)
 
         styleCard(dlCard)
-        let dlHeading = makeSectionLabel("下载源与镜像（支持断点续传）")
+        let dlHeaderBtn = UIControl()
+        dlHeaderBtn.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        let globeIcon = UIImageView(image: UIImage(systemName: "globe", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)))
+        globeIcon.tintColor = SFDesignTokens.brandAccent
+        globeIcon.contentMode = .scaleAspectFit
+        globeIcon.setContentHuggingPriority(.required, for: .horizontal)
+        let dlTitle = UILabel()
+        dlTitle.text = "下载源与镜像"
+        dlTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        dlTitle.textColor = .label
+        dlSummaryLabel.text = "魔搭 ModelScope · 点击展开"
+        dlSummaryLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        dlSummaryLabel.textColor = .secondaryLabel
+        dlChevronView.tintColor = .secondaryLabel
+        dlChevronView.contentMode = .scaleAspectFit
+        dlChevronView.setContentHuggingPriority(.required, for: .horizontal)
+        let hdrRow = UIStackView(arrangedSubviews: [globeIcon, dlTitle, UIView(), dlSummaryLabel, dlChevronView])
+        hdrRow.axis = .horizontal
+        hdrRow.alignment = .center
+        hdrRow.spacing = 8
+        hdrRow.isUserInteractionEnabled = false
+        hdrRow.translatesAutoresizingMaskIntoConstraints = false
+        dlHeaderBtn.addSubview(hdrRow)
+        NSLayoutConstraint.activate([
+            hdrRow.leadingAnchor.constraint(equalTo: dlHeaderBtn.leadingAnchor),
+            hdrRow.trailingAnchor.constraint(equalTo: dlHeaderBtn.trailingAnchor),
+            hdrRow.centerYAnchor.constraint(equalTo: dlHeaderBtn.centerYAnchor)
+        ])
+        dlHeaderBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.setDownloadSourcesExpanded(!self.isDownloadSourcesExpanded, animated: true)
+        }, for: .touchUpInside)
 
         configureButton(
             modelScopeBtn,
             title: "从 ModelScope 主源下载",
             symbol: "arrow.down.circle",
-            bg: SFDesignTokens.primaryFill,
+            bg: SFDesignTokens.brandAccent,
             fg: .white,
-            height: 44
+            height: 40
         ) { [weak self] in
+            self?.dlSummaryLabel.text = "魔搭 ModelScope · 点击收起"
             self?.startDownload(.modelScopeWithFallback)
         }
         configureButton(
             hfMirrorBtn,
-            title: "从 HF-Mirror 国内镜像下载（推荐）",
+            title: "从 HF-Mirror 国内镜像下载",
             symbol: "arrow.down.circle",
             bg: SFDesignTokens.selectionFill,
             fg: SFDesignTokens.brandText,
-            height: 44
+            height: 40
         ) { [weak self] in
+            self?.dlSummaryLabel.text = "HF-Mirror · 点击收起"
             self?.startDownload(.hfMirrorWithFallback)
         }
         configureButton(
@@ -546,31 +602,46 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             symbol: "globe",
             bg: .tertiarySystemFill,
             fg: .label,
-            height: 42
+            height: 40
         ) { [weak self] in
+            self?.dlSummaryLabel.text = "Hugging Face · 点击收起"
             self?.startDownload(.huggingFace)
         }
 
-        mirrorField.placeholder = "自定义 HTTPS 镜像（如 https://hf-mirror.com）或局域网 http://192.168.x.x:8080/..."
-        SFDesignTokens.styleInput(mirrorField)
+        mirrorField.placeholder = "自定义 HTTPS 镜像（如 https://hf-mirror.com）"
+        mirrorField.font = .systemFont(ofSize: 13, weight: .regular)
+        mirrorField.backgroundColor = traitCollection.userInterfaceStyle == .dark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        mirrorField.layer.cornerRadius = 10
+        mirrorField.layer.cornerCurve = .continuous
+        mirrorField.layer.borderWidth = 1
+        mirrorField.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        mirrorField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        mirrorField.leftViewMode = .always
+        mirrorField.heightAnchor.constraint(equalToConstant: 36).isActive = true
         mirrorField.autocapitalizationType = .none
         mirrorField.autocorrectionType = .no
         mirrorField.keyboardType = .URL
         mirrorField.text = UserDefaults.standard.string(forKey: Self.customMirrorDefaultsKey)
 
-        let presetRow = SFAdaptiveActionStack()
-        presetRow.minimumHorizontalWidth = 360
+        let presetRow = UIStackView()
         presetRow.axis = .horizontal
         presetRow.spacing = 6
         presetRow.distribution = .fillEqually
         for preset in FormulaModelSpec.presetMirrors {
             let chip = UIButton(type: .system)
-            chip.setTitle(preset.label, for: .normal)
-            SFDesignTokens.styleActionButton(chip)
-            chip.backgroundColor = SFDesignTokens.selectionFill
-            chip.setTitleColor(SFDesignTokens.brandText, for: .normal)
-            chip.layer.cornerRadius = 18
-            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = preset.label
+            cfg.cornerStyle = .capsule
+            cfg.baseBackgroundColor = SFDesignTokens.selectionFill
+            cfg.baseForegroundColor = SFDesignTokens.brandText
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+                var copy = attr
+                copy.font = .systemFont(ofSize: 12, weight: .semibold)
+                return copy
+            }
+            chip.configuration = cfg
+            chip.heightAnchor.constraint(equalToConstant: 28).isActive = true
             chip.addAction(UIAction { [weak self] _ in
                 self?.mirrorField.text = preset.url
             }, for: .touchUpInside)
@@ -579,30 +650,49 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
         configureButton(
             customDownloadBtn,
-            title: "从自定义镜像 / 局域网下载",
+            title: "从自定义镜像下载",
             symbol: "globe",
             bg: .tertiarySystemFill,
             fg: .label,
-            height: 42
+            height: 38
         ) { [weak self] in
             self?.startCustomMirrorDownload()
         }
 
-        let dlStack = UIStackView(arrangedSubviews: [
-            dlHeading,
-            hfMirrorBtn,
-            modelScopeBtn,
-            huggingFaceBtn,
-            mirrorField,
-            presetRow,
-            customDownloadBtn
-        ])
+        dlBodyStack.axis = .vertical
+        dlBodyStack.spacing = 8
+        dlBodyStack.isHidden = !isDownloadSourcesExpanded
+        [hfMirrorBtn, modelScopeBtn, huggingFaceBtn, presetRow, mirrorField, customDownloadBtn].forEach {
+            dlBodyStack.addArrangedSubview($0)
+        }
+
+        let dlStack = UIStackView(arrangedSubviews: [dlHeaderBtn, dlBodyStack])
         dlStack.axis = .vertical
-        dlStack.spacing = 10
+        dlStack.spacing = 4
         dlStack.translatesAutoresizingMaskIntoConstraints = false
         dlCard.addSubview(dlStack)
-        pin(dlStack, to: dlCard, inset: 14)
+        NSLayoutConstraint.activate([
+            dlStack.topAnchor.constraint(equalTo: dlCard.topAnchor, constant: 4),
+            dlStack.bottomAnchor.constraint(equalTo: dlCard.bottomAnchor, constant: -8),
+            dlStack.leadingAnchor.constraint(equalTo: dlCard.leadingAnchor, constant: 14),
+            dlStack.trailingAnchor.constraint(equalTo: dlCard.trailingAnchor, constant: -14)
+        ])
         contentStack.addArrangedSubview(dlCard)
+    }
+
+    private func setDownloadSourcesExpanded(_ expanded: Bool, animated: Bool) {
+        isDownloadSourcesExpanded = expanded
+        dlSummaryLabel.text = expanded ? "点击收起" : "魔搭 ModelScope · 点击展开"
+        let apply = {
+            self.dlBodyStack.isHidden = !expanded
+            self.dlChevronView.transform = expanded ? CGAffineTransform(rotationAngle: .pi * 0.5) : .identity
+            self.view.layoutIfNeeded()
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
     }
 
     private func buildMaintenanceSection() {
@@ -1159,6 +1249,9 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             if Pix2TextMFR15Engine.isAnySessionLoaded {
                 self.releasedModels.remove(.pix2textMFR15)
             }
+            if PaddleVlOcrEngine.isAnySessionLoaded {
+                self.releasedModels.remove(.paddleOCRVL09B)
+            }
             self.updateComparisonCards()
         }
     }
@@ -1170,9 +1263,12 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         let s = service.store(for: modelID)
         let partial = s.partialDownloadedBytes()
         if let meta = s.readMetadata(), s.hasInstalledFiles {
-            let isResident: Bool = (modelID == .ppFormulaNetPlusM)
-                ? ppSessionLoadedSnapshot
-                : Pix2TextMFR15Engine.isAnySessionLoaded
+            let isResident: Bool
+            switch modelID {
+            case .ppFormulaNetPlusM: isResident = ppSessionLoadedSnapshot
+            case .pix2textMFR15: isResident = Pix2TextMFR15Engine.isAnySessionLoaded
+            case .paddleOCRVL09B: isResident = PaddleVlOcrEngine.isAnySessionLoaded
+            }
             if isResident { return .readyResident }
             if releasedModels.contains(modelID) { return .released }
             return .readyIdle(officialVerified: meta.isOfficialDigestVerified)
@@ -1372,6 +1468,15 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             编码 SHA-256：\(Pix2TextModelSpec.encoderFile.expectedSHA256.prefix(24))…
             解码 SHA-256：\(Pix2TextModelSpec.decoderFile.expectedSHA256.prefix(24))…
             词表 SHA-256：\(Pix2TextModelSpec.tokenizerFile.expectedSHA256.prefix(24))…
+            """
+        case .paddleOCRVL09B:
+            specLabel.text = """
+            仓库：\(PaddleVlModelSpec.repositoryID)
+            主权重：\(PaddleVlModelSpec.mainGGUFFile.fileName)（\(Self.formatBytes(PaddleVlModelSpec.mainGGUFFile.expectedSize))）
+            视觉投影：\(PaddleVlModelSpec.mmprojFile.fileName)（\(Self.formatBytes(PaddleVlModelSpec.mmprojFile.expectedSize))）
+            档位：\(PaddleVlModelSpec.useQ8 ? "Q8_0（约 1.1 GB）" : "Q4_K_M（约 620 MB）")
+            存储：Application Support/SampiFolioModels/\(model.rawValue)（排除 iCloud 备份）
+            说明：支持 ModelScope / HF-Mirror / Hugging Face 断点续传下载；本地推理依赖 llama.cpp mtmd/Metal。
             """
         }
     }

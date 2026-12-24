@@ -1862,8 +1862,42 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func presentResourceCenter() {
         floatingWindows.openOrRecall(kind: .resourceCenter, title: "资源中心") { [weak self] in
             let vc = ResourceCenterViewController()
+            vc.isEmbedded = true
             if let lib = self?.library { vc.library = lib }
             vc.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
+            vc.onCreateNotebook = { [weak self] in
+                guard let self else { return }
+                let sheet = NewNotebookSheetViewController(mode: .create(defaultStyle: self.paperStyle))
+                sheet.onCreate = { [weak self] title, subject, cover, customJPEG, style in
+                    guard let self else { return }
+                    var meta = self.library.createNotebook(title: title, subject: subject, cover: cover, style: style, theme: self.paperTheme)
+                    if let jpeg = customJPEG, let savedName = self.library.saveCoverImageData(jpeg, for: meta.id) {
+                        meta.customCoverImageName = savedName
+                        _ = self.library.updateNotebook(meta)
+                    }
+                    self.switchNotebook(to: meta)
+                }
+                self.present(SFGlassPanelController(root: sheet, width: 460, keepBackground: true), animated: true)
+            }
+            vc.onDeleteNotebook = { [weak self] _ in
+                self?.bookshelfDrawer.reloadList()
+            }
+            vc.onDropImportURL = { [weak self] url in
+                guard let self else { return }
+                let ext = url.pathExtension.lowercased()
+                if ext == "pdf", let canvas = self.canvasView {
+                    let pages = canvas.compositor.pdfRasterizer.loadPDF(url: url)
+                    if pages > 0 {
+                        canvas.compositor.hasPDF = true
+                        canvas.wakeDisplayLink()
+                        self.showToast("已导入 PDF（\(pages) 页）")
+                    } else {
+                        self.report("无法加载该 PDF 文件，请检查文件是否损坏或受密码保护。")
+                    }
+                } else {
+                    self.importDocument(url)
+                }
+            }
             vc.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
             vc.onOpenSlidev = { [weak self] in self?.presentSlidevLauncher() }
             vc.onImportPDF = { [weak self] in
@@ -2598,6 +2632,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         roomSync.onWebViewerCountChanged = { [weak self] count in
             self?.updateWebStreamingState(viewerCount: count)
         }
+        NotificationCenter.default.addObserver(
+            forName: .sfCollabViewerQualityDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.roomSync.hosting, self.roomSync.webViewerCount > 0 else { return }
+            self.scheduleWebPageSnapshot(delay: 0.02)
+        }
         presentSheet(collaboration)
     }
 
@@ -2724,6 +2766,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let rev = self.webPageRevision
             let pageIdx = Int(canvas.currentPageIndex)
             let pageSize = canvas.physics.pageSize
+            let quality = CollabViewerQuality.current
+            let maxSide = max(pageSize.width, pageSize.height)
+            let clampedScale = maxSide > 0 ? min(quality.renderScale, 4096.0 / maxSide) : quality.renderScale
             let pageFormulas = self.pageOverlay.cards.compactMap { card -> SFFormulaItem? in
                 if case .formula(let f) = card { return f }
                 return nil
@@ -2732,7 +2777,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 engine: eng,
                 pageIndex: UInt32(pageIdx),
                 pageSize: pageSize,
-                renderScale: 1.25,
+                renderScale: clampedScale,
                 style: self.paperStyle,
                 opacity: Float(self.paperOpacity) / 100.0,
                 densityScale: self.density,
@@ -2742,17 +2787,28 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 guard let self, let cgImage else { return }
                 DispatchQueue.global(qos: .utility).async { [weak self] in
                     let uiImg = UIImage(cgImage: cgImage)
-                    var jpeg = uiImg.jpegData(compressionQuality: 0.82)
-                    if let d = jpeg, d.count > 600 * 1024 {
-                        jpeg = uiImg.jpegData(compressionQuality: 0.72)
+                    let encodedData: Data?
+                    switch quality {
+                    case .standard:
+                        var d = uiImg.jpegData(compressionQuality: 0.82)
+                        if let v = d, v.count > 600 * 1024 { d = uiImg.jpegData(compressionQuality: 0.72) }
+                        encodedData = d
+                    case .hd:
+                        var d = uiImg.jpegData(compressionQuality: 0.88)
+                        if let v = d, v.count > 1_200 * 1024 { d = uiImg.jpegData(compressionQuality: 0.80) }
+                        encodedData = d
+                    case .ultra:
+                        encodedData = uiImg.jpegData(compressionQuality: 0.92)
+                    case .lossless:
+                        encodedData = uiImg.pngData()
                     }
-                    guard let finalJPEG = jpeg else { return }
+                    guard let finalData = encodedData else { return }
                     DispatchQueue.main.async { [weak self] in
                         self?.roomSync.publishWebPageSnapshot(
                             pageIndex: pageIdx,
                             revision: rev,
                             worldSize: pageSize,
-                            jpegData: finalJPEG
+                            jpegData: finalData
                         )
                     }
                 }
@@ -2887,10 +2943,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func openFloatingScientificCalculator() {
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let w: CGFloat = min(376, max(320, safe.width - 32))
+        let h: CGFloat = min(580, max(420, safe.height - 96))
+        let defaultFrame = CGRect(
+            x: max(safe.minX + 16, safe.midX - w * 0.5 + 80),
+            y: max(safe.minY + 62, safe.midY - h * 0.5),
+            width: w,
+            height: h
+        )
         floatingWindows.openOrRecall(
             kind: .calculator,
             title: "科学计算器",
-            minSize: CGSize(width: 310, height: 380)
+            defaultFrame: defaultFrame,
+            minSize: CGSize(width: 320, height: 420)
         ) { [weak self] in
             let hostVC = UIViewController()
             let calcView = ScientificCalculatorView(frame: .zero)
@@ -3084,9 +3150,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             FormulaRecognitionService.shared.releaseMemory()
             self?.showToast("已释放 ONNX 推理会话内存")
         }
-        vc.modalPresentationStyle = .overFullScreen
-        vc.modalTransitionStyle = .crossDissolve
-        present(vc, animated: true)
+        vc.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            style: .plain,
+            target: vc,
+            action: #selector(AppSettingsViewController.closeSettingsModal)
+        )
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 760, height: 620)
+        if let sheet = nav.sheetPresentationController {
+            sheet.prefersGrabberVisible = false
+            sheet.preferredCornerRadius = 22
+        }
+        present(nav, animated: true)
     }
 
     private func presentNotebookShelf() {

@@ -155,7 +155,7 @@ public final class FrameCompositor {
         let maxY = minY + Float(viewportSize.height) * invScale
 
         if hasPDF {
-            let lod = max(-1, min(3, Int(output.target_lod)))
+            let lod = max(-1, min(4, Int(output.target_lod)))
             let ext = CGFloat(SF_SHADER_TILE_SIZE_PX) / pow(2.0, CGFloat(lod))
             let pageSize = pdfRasterizer.pageSize(at: Int(pageIndex))
             let pageHeight = min(10_000_000, 1190.0 * pageSize.height / max(pageSize.width, 1))

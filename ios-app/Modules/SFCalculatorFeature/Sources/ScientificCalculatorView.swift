@@ -445,55 +445,102 @@ public final class ScientificCalculatorView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private let sciGridContainer = UIStackView()
+    private let sciToggleBtn = UIButton(type: .system)
+    private let historyWrap = UIView()
+    private let historyFadeMask = CAGradientLayer()
+    private let calcFooterBar = UIView()
+    private let keyHaptic = UIImpactFeedbackGenerator(style: .light)
+    private var sciCollapsed = false
+
     private func setupUI() {
-        // 1. Top control bar: DEG/RAD + Workbench button
+        let isDark = traitCollection.userInterfaceStyle == .dark
+
+        // 1. Top compact control bar (30 pt): DEG/RAD + f(x) collapse toggle + 求导/绘图 capsule
         angleSeg.selectedSegmentIndex = 0
         angleSeg.accessibilityLabel = "角度单位"
+        angleSeg.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        angleSeg.widthAnchor.constraint(equalToConstant: 92).isActive = true
         angleSeg.addAction(UIAction { [weak self] _ in
             self?.refreshPreview()
         }, for: .valueChanged)
 
+        var sciCfg = UIButton.Configuration.filled()
+        sciCfg.title = "f(x) ▾"
+        sciCfg.cornerStyle = .capsule
+        sciCfg.baseBackgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        sciCfg.baseForegroundColor = .secondaryLabel
+        sciCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        sciCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 12, weight: .semibold)
+            return copy
+        }
+        sciToggleBtn.configuration = sciCfg
+        sciToggleBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        sciToggleBtn.accessibilityLabel = "展开或收起科学函数区"
+        sciToggleBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.sciCollapsed.toggle()
+            self.sciGridContainer.isHidden = self.sciCollapsed
+            var next = self.sciToggleBtn.configuration
+            next?.title = self.sciCollapsed ? "f(x) ▴" : "f(x) ▾"
+            self.sciToggleBtn.configuration = next
+        }, for: .touchUpInside)
+
         let workbenchBtn = UIButton(type: .system)
-        workbenchBtn.setTitle("求导 / 绘图", for: .normal)
-        workbenchBtn.setImage(UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small)), for: .normal)
-        workbenchBtn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
-        workbenchBtn.titleLabel?.adjustsFontForContentSizeCategory = true
-        workbenchBtn.tintColor = SFDesignTokens.accent
-        workbenchBtn.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.12)
-        workbenchBtn.layer.cornerRadius = 16
+        var wbCfg = UIButton.Configuration.filled()
+        wbCfg.title = "求导 / 绘图"
+        wbCfg.image = UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        wbCfg.imagePadding = 4
+        wbCfg.cornerStyle = .capsule
+        wbCfg.baseBackgroundColor = isDark ? SFDesignTokens.selectionFill : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0)
+        wbCfg.baseForegroundColor = isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
+        wbCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        wbCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 12, weight: .semibold)
+            return copy
+        }
+        workbenchBtn.configuration = wbCfg
+        workbenchBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
         workbenchBtn.accessibilityLabel = "打开求导与绘图工作台"
-        workbenchBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        SFDesignTokens.padButton(workbenchBtn, vertical: 6, horizontal: 10)
         workbenchBtn.addAction(UIAction { [weak self] _ in
             let expr = self?.expressionField.text ?? ""
             self?.onOpenWorkbench?(expr)
         }, for: .touchUpInside)
 
-        let modeBar = UIStackView(arrangedSubviews: [angleSeg, UIView(), workbenchBtn])
+        let modeBar = UIStackView(arrangedSubviews: [angleSeg, sciToggleBtn, UIView(), workbenchBtn])
         modeBar.alignment = .center
-        modeBar.spacing = 8
+        modeBar.spacing = 6
+        modeBar.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
-        // 2. Display card (expression + live preview + history strip)
-        let displayCard = UIView()
-        SFDesignTokens.styleContentSurface(displayCard)
+        // 2. Paper micro-grid recessed display card
+        let displayCard = CalcMicroGridDisplayView()
 
+        historyWrap.translatesAutoresizingMaskIntoConstraints = false
+        historyWrap.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        historyWrap.isHidden = true
         historyScroll.showsHorizontalScrollIndicator = false
-        historyScroll.isHidden = true
+        historyScroll.translatesAutoresizingMaskIntoConstraints = false
+        historyWrap.addSubview(historyScroll)
         historyStack.axis = .horizontal
         historyStack.spacing = 6
+        historyStack.alignment = .center
         historyStack.translatesAutoresizingMaskIntoConstraints = false
         historyScroll.addSubview(historyStack)
-        historyScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        historyFadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+        historyFadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        historyFadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
 
         expressionField.placeholder = "输入算式或点击下方按键"
-        expressionField.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .monospacedSystemFont(ofSize: 20, weight: .medium))
-        expressionField.adjustsFontForContentSizeCategory = true
-        expressionField.textColor = .label
+        expressionField.font = .monospacedSystemFont(ofSize: 17, weight: .medium)
+        expressionField.textColor = .secondaryLabel
         expressionField.textAlignment = .right
         expressionField.autocapitalizationType = .none
         expressionField.autocorrectionType = .no
         expressionField.accessibilityLabel = "计算表达式"
-        expressionField.inputView = UIView() // Prefer on-screen keypad while still allowing cursor placement & paste
+        expressionField.inputView = UIView()
         let toolbar = UIToolbar()
         toolbar.sizeToFit()
         toolbar.items = [
@@ -507,62 +554,87 @@ public final class ScientificCalculatorView: UIView {
         }, for: .editingChanged)
 
         resultLabel.text = "0"
-        resultLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 26, weight: .bold))
-        resultLabel.adjustsFontForContentSizeCategory = true
-        resultLabel.textColor = SFDesignTokens.accent
+        resultLabel.font = .monospacedDigitSystemFont(ofSize: 30, weight: .bold)
+        resultLabel.textColor = isDark ? .label : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
         resultLabel.textAlignment = .right
         resultLabel.adjustsFontSizeToFitWidth = true
         resultLabel.minimumScaleFactor = 0.55
-        resultLabel.accessibilityLabel = "计算结果"
+        resultLabel.accessibilityLabel = "计算结果，轻点复制"
+        resultLabel.isUserInteractionEnabled = true
+        resultLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(copyResultTap)))
 
-        let displayStack = UIStackView(arrangedSubviews: [historyScroll, expressionField, resultLabel])
+        let displayStack = UIStackView(arrangedSubviews: [historyWrap, expressionField, resultLabel])
         displayStack.axis = .vertical
         displayStack.spacing = 4
         displayStack.translatesAutoresizingMaskIntoConstraints = false
         displayCard.addSubview(displayStack)
         NSLayoutConstraint.activate([
             displayStack.topAnchor.constraint(equalTo: displayCard.topAnchor, constant: 10),
-            displayStack.bottomAnchor.constraint(equalTo: displayCard.bottomAnchor, constant: -10),
-            displayStack.leadingAnchor.constraint(equalTo: displayCard.leadingAnchor, constant: 12),
-            displayStack.trailingAnchor.constraint(equalTo: displayCard.trailingAnchor, constant: -12),
+            displayStack.bottomAnchor.constraint(equalTo: displayCard.bottomAnchor, constant: -12),
+            displayStack.leadingAnchor.constraint(equalTo: displayCard.leadingAnchor, constant: 14),
+            displayStack.trailingAnchor.constraint(equalTo: displayCard.trailingAnchor, constant: -14),
+
+            historyScroll.topAnchor.constraint(equalTo: historyWrap.topAnchor),
+            historyScroll.bottomAnchor.constraint(equalTo: historyWrap.bottomAnchor),
+            historyScroll.leadingAnchor.constraint(equalTo: historyWrap.leadingAnchor),
+            historyScroll.trailingAnchor.constraint(equalTo: historyWrap.trailingAnchor),
             historyStack.topAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.topAnchor),
             historyStack.bottomAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.bottomAnchor),
             historyStack.leadingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.leadingAnchor),
-            historyStack.trailingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.trailingAnchor),
+            historyStack.trailingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.trailingAnchor, constant: -14),
             historyStack.heightAnchor.constraint(equalTo: historyScroll.frameLayoutGuide.heightAnchor),
-            expressionField.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            resultLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+
+            expressionField.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
+            resultLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 38)
         ])
 
-        // 3. Scientific function keypad (4 rows × 5 cols)
+        // 3. Collapsible scientific function keypad (4×5, 34 pt, calm gray)
         let sciRows: [[String]] = [
             ["sin(", "cos(", "tan(", "ln(", "log("],
             ["asin(", "acos(", "atan(", "√(", "x²"],
             ["π", "e", "^", "(", ")"],
             ["x", "!", "abs(", "%", "exp("]
         ]
+        sciGridContainer.axis = .vertical
+        sciGridContainer.spacing = 5
+        for row in sciRows {
+            sciGridContainer.addArrangedSubview(makeKeyRow(row, height: 34, isScientific: true))
+        }
+        let sciSep = UIView()
+        sciSep.backgroundColor = SFDesignTokens.hairlineBorder
+        sciSep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        sciGridContainer.addArrangedSubview(UIView.spacer(height: 5))
+        sciGridContainer.addArrangedSubview(sciSep)
 
-        // 4. Primary numeric & operator keypad (4 rows × 5 cols)
+        // 4. Primary numeric & operator keypad (4×5, 44 pt, row 4 has double-wide "0")
         let numRows: [[String]] = [
             ["7", "8", "9", "⌫", "AC"],
             ["4", "5", "6", "×", "÷"],
-            ["1", "2", "3", "+", "−"],
-            ["0", ".", "Ans", "插公式", "="]
+            ["1", "2", "3", "+", "−"]
         ]
-
-        let keypadStack = UIStackView()
-        keypadStack.axis = .vertical
-        keypadStack.spacing = 6
-
-        for row in sciRows {
-            keypadStack.addArrangedSubview(makeKeyRow(row, height: 44, isScientific: true))
-        }
-        keypadStack.setCustomSpacing(10, after: keypadStack.arrangedSubviews.last!)
+        let numGrid = UIStackView()
+        numGrid.axis = .vertical
+        numGrid.spacing = 6
         for row in numRows {
-            keypadStack.addArrangedSubview(makeKeyRow(row, height: 44, isScientific: false))
+            numGrid.addArrangedSubview(makeKeyRow(row, height: 44, isScientific: false))
         }
+        numGrid.addArrangedSubview(makeLastNumericRow())
+
+        // Fixed bottom dual-capsule bar (复制结果 + 插公式到画布)
+        buildCalcFooterBar()
 
         tabSeg.selectedSegmentIndex = 0
+        tabSeg.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
+        tabSeg.selectedSegmentTintColor = isDark ? .secondarySystemGroupedBackground : .white
+        tabSeg.setTitleTextAttributes([
+            .foregroundColor: isDark ? UIColor.white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0),
+            .font: UIFont.systemFont(ofSize: 13, weight: .semibold)
+        ], for: .selected)
+        tabSeg.setTitleTextAttributes([
+            .foregroundColor: UIColor.secondaryLabel,
+            .font: UIFont.systemFont(ofSize: 13, weight: .medium)
+        ], for: .normal)
+        tabSeg.heightAnchor.constraint(equalToConstant: 34).isActive = true
         tabSeg.accessibilityLabel = "计算器模式"
         tabSeg.addAction(UIAction { [weak self] _ in self?.switchTab() }, for: .valueChanged)
 
@@ -573,19 +645,21 @@ public final class ScientificCalculatorView: UIView {
         specialPanel.onPlotRequested = { [weak self] expr in self?.onOpenWorkbench?(expr) }
 
         calcContainer.axis = .vertical
-        calcContainer.spacing = 10
+        calcContainer.spacing = 8
         calcContainer.translatesAutoresizingMaskIntoConstraints = false
         calcContainer.addArrangedSubview(modeBar)
         calcContainer.addArrangedSubview(displayCard)
-        calcContainer.addArrangedSubview(keypadStack)
+        calcContainer.addArrangedSubview(sciGridContainer)
+        calcContainer.addArrangedSubview(numGrid)
 
         let calcScroll = UIScrollView()
         calcScroll.keyboardDismissMode = .interactive
+        calcScroll.showsVerticalScrollIndicator = false
         calcScroll.translatesAutoresizingMaskIntoConstraints = false
         calcScroll.addSubview(calcContainer)
         NSLayoutConstraint.activate([
             calcContainer.topAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.topAnchor),
-            calcContainer.bottomAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.bottomAnchor, constant: -8),
+            calcContainer.bottomAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.bottomAnchor, constant: -6),
             calcContainer.leadingAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.leadingAnchor),
             calcContainer.trailingAnchor.constraint(equalTo: calcScroll.contentLayoutGuide.trailingAnchor),
             calcContainer.widthAnchor.constraint(equalTo: calcScroll.frameLayoutGuide.widthAnchor)
@@ -598,27 +672,108 @@ public final class ScientificCalculatorView: UIView {
         tabSeg.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tabSeg)
         addSubview(contentStack)
+        addSubview(calcFooterBar)
 
         NSLayoutConstraint.activate([
             tabSeg.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10),
-            tabSeg.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 10),
-            tabSeg.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            tabSeg.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            tabSeg.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12),
+
             contentStack.topAnchor.constraint(equalTo: tabSeg.bottomAnchor, constant: 10),
-            contentStack.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 10),
-            contentStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -10),
-            contentStack.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor, constant: -10)
+            contentStack.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            contentStack.bottomAnchor.constraint(equalTo: calcFooterBar.topAnchor),
+
+            calcFooterBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            calcFooterBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            calcFooterBar.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
         ])
         switchTab()
     }
 
-    @objc private func dismissKeyboard() { endEditing(true) }
-
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        let border = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        for btn in digitButtons {
-            btn.layer.borderColor = border
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = historyWrap.bounds.width
+        if w > 24 {
+            historyFadeMask.frame = historyWrap.bounds
+            let fadeStart = NSNumber(value: Float(max(0.5, (w - 14) / w)))
+            historyFadeMask.locations = [0, fadeStart, 1]
+            historyWrap.layer.mask = historyFadeMask
         }
+    }
+
+    @objc private func copyResultTap() {
+        let text = resultLabel.text ?? ""
+        guard !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+        keyHaptic.impactOccurred()
+        let orig = resultLabel.text
+        resultLabel.text = "已复制 ✓"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            if self?.resultLabel.text == "已复制 ✓" { self?.resultLabel.text = orig }
+        }
+    }
+
+    private func buildCalcFooterBar() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        calcFooterBar.translatesAutoresizingMaskIntoConstraints = false
+        let sep = UIView()
+        sep.backgroundColor = SFDesignTokens.hairlineBorder
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        calcFooterBar.addSubview(sep)
+
+        let copyBtn = UIButton(type: .system)
+        var cCfg = UIButton.Configuration.filled()
+        cCfg.title = "复制结果"
+        cCfg.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        cCfg.imagePadding = 5
+        cCfg.cornerStyle = .capsule
+        cCfg.baseBackgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.925, green: 0.933, blue: 0.922, alpha: 1.0)
+        cCfg.baseForegroundColor = .label
+        cCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 13, weight: .semibold)
+            return copy
+        }
+        copyBtn.configuration = cCfg
+        copyBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        copyBtn.addAction(UIAction { [weak self] _ in self?.copyResultTap() }, for: .touchUpInside)
+
+        let insertBtn = UIButton(type: .system)
+        var iCfg = UIButton.Configuration.filled()
+        iCfg.title = "插公式到画布"
+        iCfg.image = UIImage(systemName: "function", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        iCfg.imagePadding = 5
+        iCfg.cornerStyle = .capsule
+        iCfg.baseBackgroundColor = SFDesignTokens.brandAccent
+        iCfg.baseForegroundColor = .white
+        iCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 13, weight: .semibold)
+            return copy
+        }
+        insertBtn.configuration = iCfg
+        insertBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        insertBtn.addAction(UIAction { [weak self] _ in self?.handleKey("插公式") }, for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [copyBtn, insertBtn])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.distribution = .fillEqually
+        row.translatesAutoresizingMaskIntoConstraints = false
+        calcFooterBar.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            sep.topAnchor.constraint(equalTo: calcFooterBar.topAnchor),
+            sep.leadingAnchor.constraint(equalTo: calcFooterBar.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: calcFooterBar.trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            row.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 8),
+            row.leadingAnchor.constraint(equalTo: calcFooterBar.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: calcFooterBar.trailingAnchor, constant: -12),
+            row.bottomAnchor.constraint(equalTo: calcFooterBar.bottomAnchor, constant: -10)
+        ])
     }
 
     private func switchTab() {
@@ -626,77 +781,122 @@ public final class ScientificCalculatorView: UIView {
         if let calcScroll = calcContainer.superview {
             calcScroll.isHidden = (idx != 0)
         }
+        calcFooterBar.isHidden = (idx != 0)
         eqPanel.isHidden = (idx != 1)
         tablePanel.isHidden = (idx != 2)
         matrixPanel.isHidden = (idx != 3)
         specialPanel.isHidden = (idx != 4)
     }
 
-    private func makeKeyRow(_ keys: [String], height: CGFloat, isScientific: Bool) -> UIStackView {
+    private func makeLastNumericRow() -> UIStackView {
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = 6
+        row.distribution = .fill
+        let zeroBtn = makeCalcKeyButton("0", height: 44, isScientific: false)
+        let dotBtn = makeCalcKeyButton(".", height: 44, isScientific: false)
+        let ansBtn = makeCalcKeyButton("Ans", height: 44, isScientific: false)
+        let eqBtn = makeCalcKeyButton("=", height: 44, isScientific: false)
+        row.addArrangedSubview(zeroBtn)
+        row.addArrangedSubview(dotBtn)
+        row.addArrangedSubview(ansBtn)
+        row.addArrangedSubview(eqBtn)
+        // 0 spans 2 columns (2:1:1:1 ratio matching 5-column rows above)
+        dotBtn.widthAnchor.constraint(equalTo: ansBtn.widthAnchor).isActive = true
+        ansBtn.widthAnchor.constraint(equalTo: eqBtn.widthAnchor).isActive = true
+        zeroBtn.widthAnchor.constraint(equalTo: dotBtn.widthAnchor, multiplier: 2, constant: 6).isActive = true
+        return row
+    }
+
+    private func makeKeyRow(_ keys: [String], height: CGFloat, isScientific: Bool) -> UIStackView {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.spacing = isScientific ? 5 : 6
         row.distribution = .fillEqually
         for key in keys {
-            let btn = UIButton(type: .system)
-            btn.setTitle(key, for: .normal)
-            btn.layer.cornerRadius = 16
-            btn.layer.cornerCurve = .continuous
-            btn.heightAnchor.constraint(greaterThanOrEqualToConstant: height).isActive = true
-            btn.titleLabel?.adjustsFontSizeToFitWidth = true
-            btn.titleLabel?.minimumScaleFactor = 0.72
-            btn.titleLabel?.adjustsFontForContentSizeCategory = true
-            btn.accessibilityLabel = {
-                switch key {
-                case "⌫": return "退格"
-                case "AC": return "清空"
-                case "=": return "等于"
-                case "插公式": return "插入公式到画布"
-                case "√(": return "平方根"
-                case "x²": return "平方"
-                case "π": return "圆周率派"
-                case "Ans": return "上次结果"
-                default: return key
-                }
-            }()
-
-            let (bg, fg, weight): (UIColor, UIColor, UIFont.Weight) = {
-                if key == "=" {
-                    return (SFDesignTokens.primaryFill, .white, .bold)
-                }
-                if key == "AC" {
-                    return (SFDesignTokens.accentRose.withAlphaComponent(0.16), SFDesignTokens.accentRose, .semibold)
-                }
-                if key == "插公式" {
-                    return (SFDesignTokens.accentIndigo.withAlphaComponent(0.15), SFDesignTokens.accentIndigo, .semibold)
-                }
-                if key == "⌫" {
-                    return (SFDesignTokens.accentAmber.withAlphaComponent(0.14), SFDesignTokens.accentAmber, .semibold)
-                }
-                if ["+", "−", "×", "÷"].contains(key) {
-                    return (SFDesignTokens.accent.withAlphaComponent(0.12), SFDesignTokens.accent, .semibold)
-                }
-                if key.count == 1 && (key.first!.isNumber || key == ".") {
-                    return (SFDesignTokens.surfaceElevated, .label, .semibold)
-                }
-                return (UIColor.tertiarySystemFill, .label, .medium)
-            }()
-
-            btn.backgroundColor = bg
-            btn.setTitleColor(fg, for: .normal)
-            let baseSize: CGFloat = isScientific ? 13 : (key.count > 2 ? 13 : 18)
-            btn.titleLabel?.font = UIFontMetrics(forTextStyle: isScientific ? .footnote : .body).scaledFont(for: .systemFont(ofSize: baseSize, weight: weight))
-            if !isScientific && key.count == 1 && key.first!.isNumber {
-                btn.layer.borderWidth = 0.5
-                btn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-                digitButtons.append(btn)
-            }
-            btn.addAction(UIAction { [weak self] _ in
-                self?.handleKey(key)
-            }, for: .touchUpInside)
-            row.addArrangedSubview(btn)
+            row.addArrangedSubview(makeCalcKeyButton(key, height: height, isScientific: isScientific))
         }
         return row
+    }
+
+    private func makeCalcKeyButton(_ key: String, height: CGFloat, isScientific: Bool) -> UIButton {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let btn = UIButton(type: .system)
+        btn.setTitle(key, for: .normal)
+        btn.layer.cornerRadius = isScientific ? 10 : 12
+        btn.layer.cornerCurve = .continuous
+        btn.heightAnchor.constraint(equalToConstant: height).isActive = true
+        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.minimumScaleFactor = 0.72
+        btn.accessibilityLabel = {
+            switch key {
+            case "⌫": return "退格"
+            case "AC": return "清空"
+            case "=": return "等于"
+            case "√(": return "平方根"
+            case "x²": return "平方"
+            case "π": return "圆周率派"
+            case "Ans": return "上次结果"
+            default: return key
+            }
+        }()
+
+        let isDigit = !isScientific && key.count == 1 && (key.first!.isNumber || key == ".")
+        let isOp = ["+", "−", "×", "÷"].contains(key)
+        let isFn = ["⌫", "AC", "Ans"].contains(key)
+
+        if isScientific {
+            btn.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+            btn.setTitleColor(.label, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        } else if key == "=" {
+            btn.backgroundColor = SFDesignTokens.brandAccent
+            btn.setTitleColor(.white, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 20, weight: .bold)
+        } else if isOp {
+            btn.backgroundColor = isDark ? SFDesignTokens.selectionFill : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0)
+            btn.setTitleColor(isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0), for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 19, weight: .semibold)
+        } else if isFn {
+            btn.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
+            btn.setTitleColor(key == "AC" ? UIColor(red: 0.788, green: 0.357, blue: 0.282, alpha: 1.0) : .label, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: key == "Ans" ? 13 : 16, weight: .semibold)
+        } else if isDigit {
+            btn.backgroundColor = isDark ? .secondarySystemGroupedBackground : .white
+            btn.setTitleColor(.label, for: .normal)
+            btn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 18, weight: .semibold)
+            btn.layer.borderWidth = 1
+            btn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+            btn.layer.shadowColor = UIColor.black.cgColor
+            btn.layer.shadowOpacity = isDark ? 0 : 0.04
+            btn.layer.shadowRadius = 2
+            btn.layer.shadowOffset = CGSize(width: 0, height: 1)
+            digitButtons.append(btn)
+        } else {
+            btn.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+            btn.setTitleColor(.label, for: .normal)
+            btn.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+        }
+
+        if #available(iOS 15.0, *) {
+            btn.isPointerInteractionEnabled = true
+            btn.pointerStyleProvider = { b, effect, _ in
+                let inset = b.bounds.insetBy(dx: 2, dy: 2)
+                return UIPointerStyle(effect: effect, shape: .roundedRect(inset, radius: isScientific ? 8 : 10))
+            }
+        }
+        btn.addAction(UIAction { [weak self, weak btn] _ in
+            self?.keyHaptic.impactOccurred()
+            if let btn, !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.08, animations: {
+                    btn.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+                }) { _ in
+                    UIView.animate(withDuration: 0.08) { btn.transform = .identity }
+                }
+            }
+            self?.handleKey(key)
+        }, for: .touchUpInside)
+        return btn
     }
 
     private func handleKey(_ key: String) {
@@ -818,14 +1018,14 @@ public final class ScientificCalculatorView: UIView {
         for item in historyItems {
             let chip = UIButton(type: .system)
             chip.setTitle("#\(item.id) \(item.expr) = \(item.result)", for: .normal)
-            chip.titleLabel?.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedSystemFont(ofSize: 11, weight: .medium))
-            chip.titleLabel?.adjustsFontForContentSizeCategory = true
+            chip.titleLabel?.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             chip.setTitleColor(.secondaryLabel, for: .normal)
-            chip.backgroundColor = UIColor.tertiarySystemFill
-            chip.layer.cornerRadius = 8
-            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            chip.backgroundColor = traitCollection.userInterfaceStyle == .dark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+            chip.layer.cornerRadius = 12
+            chip.layer.cornerCurve = .continuous
+            chip.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            chip.contentEdgeInsets = UIEdgeInsets(top: 0, left: 9, bottom: 0, right: 9)
             chip.accessibilityLabel = "历史记录 \(item.id)：\(item.expr) 等于 \(item.result)"
-            SFDesignTokens.padButton(chip, vertical: 6, horizontal: 10)
             chip.addAction(UIAction { [weak self] _ in
                 self?.expressionField.text = item.expr
                 self?.committed = false
@@ -846,6 +1046,67 @@ public final class ScientificCalculatorView: UIView {
             ])
             historyStack.addArrangedSubview(chip)
         }
-        historyScroll.isHidden = historyItems.isEmpty
+        historyWrap.isHidden = historyItems.isEmpty
+    }
+}
+
+private extension UIView {
+    static func spacer(height: CGFloat) -> UIView {
+        let v = UIView()
+        v.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return v
+    }
+}
+
+private final class CalcMicroGridDisplayView: UIView {
+    private let gridLayer = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        clipsToBounds = true
+        gridLayer.fillColor = UIColor.clear.cgColor
+        gridLayer.lineWidth = 0.5
+        layer.addSublayer(gridLayer)
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateColors()
+    }
+
+    private func updateColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        backgroundColor = isDark
+            ? UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
+            : UIColor(red: 0.98, green: 0.984, blue: 0.976, alpha: 1.0)
+        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        gridLayer.strokeColor = (isDark ? UIColor.white : UIColor(red: 0.847, green: 0.867, blue: 0.886, alpha: 1.0))
+            .withAlphaComponent(isDark ? 0.08 : 0.40).cgColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let path = UIBezierPath()
+        let step: CGFloat = 12
+        var x: CGFloat = step
+        while x < bounds.width {
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: bounds.height))
+            x += step
+        }
+        var y: CGFloat = step
+        while y < bounds.height {
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: bounds.width, y: y))
+            y += step
+        }
+        gridLayer.path = path.cgPath
     }
 }

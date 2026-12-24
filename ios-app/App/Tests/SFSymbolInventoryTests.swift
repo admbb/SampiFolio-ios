@@ -105,6 +105,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "squareshape.split.2x2",
         "star.slash",
         "text.alignleft",
+        "line.3.horizontal.decrease.circle",
     ]
 
     func testSymbolsResolveOnCurrentSystem() {
