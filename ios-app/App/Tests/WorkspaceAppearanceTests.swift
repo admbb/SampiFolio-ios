@@ -5,6 +5,9 @@ import SFModel
 import SFInkCanvas
 import SFMediaWindowFeature
 import SFAIFeature
+import SFStorage
+import SFOCRFeature
+import SFCalculatorFeature
 @testable import SampiFolioApp
 
 @MainActor
@@ -1137,6 +1140,69 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let eraserAll = descendants(eraserBubble)
         XCTAssertTrue(eraserAll.contains { $0 is BrushStrokePreviewView })
         XCTAssertFalse(eraserAll.contains { $0 is OpacityGradientSlider })
+    }
+
+    func testCorruptCatalogIsPreservedReadOnly() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("sf-corrupt-cat-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let catalogURL = tmp.appendingPathComponent("catalog.json")
+        let corruptData = Data("{not valid json".utf8)
+        try corruptData.write(to: catalogURL)
+
+        let store = NotebookLibraryStore(rootURL: tmp)
+        let loaded = store.loadNotebooks()
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertTrue(store.isCatalogReadOnlyDueToCorruption)
+        XCTAssertNotNil(store.lastCatalogCorruptedBackupURL)
+
+        // Attempt to create a notebook or save must refuse to overwrite corrupt catalog.json
+        _ = store.createNotebook(title: "ShouldNotOverwrite")
+        XCTAssertFalse(store.saveNotebooks(loaded))
+        XCTAssertEqual(try Data(contentsOf: catalogURL), corruptData)
+    }
+
+    func testFormulaModelStoreAsyncDeleteDoesNotDeadlock() {
+        let store = FormulaModelStore(modelID: .pix2textMFR15)
+        let exp = expectation(description: "async delete completes")
+        store.deleteModel { result in
+            if case .failure(let err) = result {
+                XCTFail("Unexpected delete error: \(err)")
+            }
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5.0)
+    }
+
+    func testCalculatorTopButtonsUseDynamicColors() {
+        let calc = ScientificCalculatorView(frame: CGRect(x: 0, y: 0, width: 376, height: 580))
+        let buttons = descendants(calc).compactMap { $0 as? UIButton }
+        let sciBtn = buttons.first { $0.accessibilityLabel == "展开或收起科学函数区" }
+        let wbBtn = buttons.first { $0.accessibilityLabel == "打开求导与绘图工作台" }
+        XCTAssertNotNil(sciBtn)
+        XCTAssertNotNil(wbBtn)
+        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+        let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+        if let bg = sciBtn?.configuration?.baseBackgroundColor {
+            XCTAssertNotEqual(bg.resolvedColor(with: lightTraits), bg.resolvedColor(with: darkTraits))
+        }
+        if let bg = wbBtn?.configuration?.baseBackgroundColor {
+            XCTAssertNotEqual(bg.resolvedColor(with: lightTraits), bg.resolvedColor(with: darkTraits))
+        }
+        if let fg = wbBtn?.configuration?.baseForegroundColor {
+            XCTAssertNotEqual(fg.resolvedColor(with: lightTraits), fg.resolvedColor(with: darkTraits))
+        }
+    }
+
+    func testAIModelCatalogEndpointPolicyAllowsTrustedLocalHTTP() {
+        let localProfile = SFAIServiceProfile(alias: "Local", endpoint: "http://localhost:8000/v1/chat/completions")
+        XCTAssertTrue(localProfile.hasValidEndpoint)
+        let lanProfile = SFAIServiceProfile(alias: "LAN", endpoint: "http://192.168.1.50:8000/v1/chat/completions")
+        XCTAssertTrue(lanProfile.hasValidEndpoint)
+        let publicHttp = SFAIServiceProfile(alias: "Insecure", endpoint: "http://api.openai.com/v1/chat/completions")
+        XCTAssertFalse(publicHttp.hasValidEndpoint)
+        let publicHttps = SFAIServiceProfile(alias: "Secure", endpoint: "https://api.openai.com/v1/chat/completions")
+        XCTAssertTrue(publicHttps.hasValidEndpoint)
     }
 
     private func attachPreview(_ view: UIView, name: String) {

@@ -113,7 +113,12 @@ async fn main() {
 
     let app = build_router(state);
     info!("listening on {addr}");
-    if let Err(e) = axum::serve(listener, app).await {
+    if let Err(e) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    {
         warn!("server error: {e}");
         wait_on_windows_error();
         std::process::exit(1);
@@ -152,22 +157,45 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
-        // Create room & grab secret
-        let room_arc = state.create_or_get_room(Some("123456"));
-        let secret = room_arc.read().await.host_secret.clone();
+        // Create room & grab secret + viewToken
+        let (room_arc, is_new) = state.create_or_get_room(Some("123456")).unwrap();
+        assert!(is_new);
+        let (secret, view_token) = {
+            let r = room_arc.read().await;
+            (r.host_secret.clone(), r.view_token.clone())
+        };
 
-        // Missing room -> 403
+        // Missing room -> 404 (prevents room enumeration)
         let resp = app
             .clone()
             .oneshot(Request::get("/api/rooms/999999/pages/0").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-        // Existing room but empty page -> 204
+        // Missing/invalid viewToken on existing room -> 404
         let resp = app
             .clone()
             .oneshot(Request::get("/api/rooms/123456/pages/0").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let resp = app
+            .clone()
+            .oneshot(Request::get("/api/rooms/123456/pages?t=wrong").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Existing room with valid viewToken but empty page -> 204
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/rooms/123456/pages/0?t={view_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
@@ -185,8 +213,21 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-        // PUT with valid secret -> 200 and GET returns JPEG
+        // PUT with valid secret -> 200
         let payload = vec![0xFFu8, 0xD8, 0xFF, 0xD9];
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::put("/api/rooms/123456/pages/0?rev=3&w=1190&h=1684")
+                    .header("x-host-secret", secret.clone())
+                    .body(Body::from(payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // PUT with equal rev -> 409 Conflict (must strictly increase)
         let resp = app
             .clone()
             .oneshot(
@@ -197,18 +238,40 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
 
+        // GET with wrong rev -> 404
         let resp = app
             .clone()
             .oneshot(
-                Request::get("/api/rooms/123456/pages/0?rev=3")
+                Request::get(format!("/api/rooms/123456/pages/0?rev=2&t={view_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // GET with valid viewToken & matching rev -> 200 with private, no-store
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/rooms/123456/pages/0?rev=3&t={view_token}"))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+        let cache_ctl = resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cache_ctl.contains("no-store"));
+        assert!(!cache_ctl.contains("public"));
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(bytes.as_ref(), payload.as_slice());
 
@@ -228,7 +291,14 @@ mod tests {
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
 
         // Host connects on `/`
         let (mut host_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/"))
@@ -245,16 +315,38 @@ mod tests {
         assert_eq!(joined["type"], "joined");
         assert_eq!(joined["host"], true);
         let room = joined["room"].as_str().unwrap().to_string();
-        assert!(joined["hostSecret"].as_str().unwrap().len() >= 16);
+        let host_secret = joined["hostSecret"].as_str().unwrap().to_string();
+        let view_token = joined["viewToken"].as_str().unwrap().to_string();
+        assert!(host_secret.len() >= 16);
+        assert!(view_token.len() >= 16);
         let _members = host_ws.next().await.unwrap().unwrap();
 
-        // Browser viewer connects on `/ws`
+        // Attacker tries to hijack existing room with create:true -> MUST NOT become host
+        let (mut attacker_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+            .await
+            .unwrap();
+        attacker_ws
+            .send(Message::Text(
+                json!({"type":"join","room":room,"create":true,"id":"host1","name":"Attacker","client":"ipad"})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        let atk_joined: Value = serde_json::from_str(&attacker_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        assert_eq!(atk_joined["type"], "joined");
+        assert_eq!(atk_joined["host"], false);
+        assert!(atk_joined.get("hostSecret").is_none());
+        assert_ne!(atk_joined["id"].as_str().unwrap(), "host1");
+        let _ = attacker_ws.next().await;
+        let _ = host_ws.next().await;
+
+        // Browser viewer connects on `/ws` with viewToken
         let (mut web_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
             .await
             .unwrap();
         web_ws
             .send(Message::Text(
-                json!({"type":"join","room":room,"create":false,"id":"web1","name":"Browser","client":"web"})
+                json!({"type":"join","room":room,"create":false,"id":"web1","name":"Browser","client":"web","viewToken":view_token})
                     .to_string(),
             ))
             .await
@@ -265,7 +357,14 @@ mod tests {
         let web_members: Value = serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
         assert_eq!(web_members["webViewers"], 1);
 
-        // Viewer tries to send policy -> MUST be ignored
+        // Viewer tries to re-join as ipad/host and send policy -> MUST be ignored
+        web_ws
+            .send(Message::Text(
+                json!({"type":"join","room":room,"create":true,"id":"web2","client":"ipad"})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
         web_ws
             .send(Message::Text(json!({"type":"policy","edit":true}).to_string()))
             .await
@@ -283,9 +382,41 @@ mod tests {
         assert_eq!(live_msg["type"], "web_stroke_live");
         assert_eq!(live_msg["seq"], 1);
 
+        // Drop host: another client joining WITHOUT hostSecret must NOT auto-promote
+        drop(host_ws);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let (mut guest_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+            .await
+            .unwrap();
+        guest_ws
+            .send(Message::Text(
+                json!({"type":"join","room":room,"create":true,"id":"guest1","name":"Guest","client":"ipad"})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        let g_joined: Value = serde_json::from_str(&guest_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        assert_eq!(g_joined["host"], false);
+
+        // Host reconnecting WITH hostSecret restores host role
+        let (mut host2_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+            .await
+            .unwrap();
+        host2_ws
+            .send(Message::Text(
+                json!({"type":"join","room":room,"create":false,"id":"host2","name":"iPad","client":"ipad","hostSecret":host_secret})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        let h2_joined: Value = serde_json::from_str(&host2_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        assert_eq!(h2_joined["host"], true);
+
         // Verify empty-room GC removes expired rooms
         assert!(!state.read_owned_count_zero_check(&room).await);
-        drop(host_ws);
+        drop(host2_ws);
+        drop(guest_ws);
+        drop(attacker_ws);
         drop(web_ws);
         tokio::time::sleep(Duration::from_millis(80)).await;
         let removed = state.gc_empty_rooms(Duration::from_millis(1)).await;

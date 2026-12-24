@@ -1,4 +1,5 @@
 import Foundation
+import SFNetwork
 
 public enum AITutorError: Error, LocalizedError {
     case httpStatus(Int)
@@ -31,7 +32,9 @@ public final class AITutorSSEClient {
         bodyJSON: Data,
         onDelta: @escaping (String) -> Void
     ) async throws {
-        guard endpoint.scheme?.lowercased() == "https", endpoint.host != nil else {
+        guard let scheme = endpoint.scheme?.lowercased(),
+              let host = endpoint.host?.lowercased(),
+              scheme == "https" || (scheme == "http" && CollabSecurityPolicy.isTrustedLocalHost(host)) else {
             throw URLError(.secureConnectionFailed)
         }
         var req = URLRequest(url: endpoint)
@@ -39,7 +42,10 @@ public final class AITutorSSEClient {
         req.timeoutInterval = timeoutInterval
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
         req.httpBody = bodyJSON
 
         let (bytes, response) = try await session.bytes(for: req)

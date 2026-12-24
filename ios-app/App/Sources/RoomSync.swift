@@ -17,6 +17,7 @@ final class RoomSync {
         var encrypted: Bool?
         var host: Bool?
         var hostSecret: String?
+        var viewToken: String?
         var edit: Bool?
         var from: String?
         var to: String?
@@ -64,8 +65,10 @@ final class RoomSync {
     var onWebViewerCountChanged: ((Int) -> Void)?
 
     private var isHost = false
+    private var hostID: String?
     private(set) var webViewerCount = 0
     private var hostSecret: String?
+    private var savedHostSecretByRoom: [String: String] = [:]
     private var latestUploadedRevByPage: [Int: UInt64] = [:]
     var hosting: Bool { isHost }
     private var lastViewportSentAt: CFTimeInterval = 0
@@ -87,6 +90,7 @@ final class RoomSync {
         timer = nil
         room = nil
         isHost = false
+        hostID = nil
         hostSecret = nil
         webViewerCount = 0
         latestUploadedRevByPage.removeAll()
@@ -107,8 +111,9 @@ final class RoomSync {
         stop()
         clientID = UUID().uuidString
         panel.showStatus("正在申请加入房间…")
+        let secret = panel.embeddedHostSecret ?? savedHostSecretByRoom[code]
         send(Frame(type: "join", room: code, id: clientID, create: code.isEmpty,
-                   name: "SampiFolio iPad", client: "ipad", encrypted: false))
+                   name: "SampiFolio iPad", client: "ipad", encrypted: false, hostSecret: secret))
     }
 
     private func send(_ frame: Frame, packet: Packet? = nil, completion: ((Bool) -> Void)? = nil) {
@@ -185,19 +190,28 @@ final class RoomSync {
         if frame.type == "joined", room == nil, let code = frame.room, code.count == 6,
            panel.roomCode.isEmpty || code == panel.roomCode {
             room = code
+            if let assigned = frame.id, !assigned.isEmpty {
+                clientID = assigned
+            }
             isHost = (frame.host == true)
             hostSecret = frame.hostSecret
-            panel.setExternalRelayHostActive(isHost, roomCode: code)
+            if isHost, let secret = frame.hostSecret, !secret.isEmpty {
+                savedHostSecretByRoom[code] = secret
+            }
+            panel.setExternalRelayHostActive(isHost, roomCode: code, viewToken: frame.viewToken ?? "")
             onRoomJoined?(code, isHost)
             if isHost && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.publish() }
             }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
             return
         }
         guard let room else { return }
         if frame.type == "members", let members = frame.list {
+            hostID = members.first(where: { $0.role == "HOST" })?.id
             writers = Set(members.filter { $0.role == "HOST" || $0.role == "EDITOR" }.map { $0.id })
             peers.formIntersection(members.map { $0.id })
             let nextWebCount = frame.webViewers ?? 0
@@ -218,7 +232,7 @@ final class RoomSync {
             }
         } else if frame.type == "delta_batch", writers.contains(peer), let data = packet.data {
             receive?(data)
-        } else if frame.type == "viewport_sync", !isHost, isFollowingViewport, let vp = packet.viewport,
+        } else if frame.type == "viewport_sync", !isHost, isFollowingViewport, peer == hostID, let vp = packet.viewport,
                   vp.scale.isFinite, vp.scale >= 0.1, vp.scale <= 8.0, vp.centerX.isFinite, vp.centerY.isFinite {
             onReceiveViewport?(vp)
         } else if frame.type == "room_asset", writers.contains(peer),
@@ -254,19 +268,28 @@ final class RoomSync {
               let url = URL(string: "\(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/rooms/\(room)/pages/\(pageIndex)?rev=\(revision)&w=\(w)&h=\(h)") else {
             return
         }
-        if let latest = latestUploadedRevByPage[pageIndex], revision < latest {
+        if let latest = latestUploadedRevByPage[pageIndex], revision <= latest {
             return
         }
-        latestUploadedRevByPage[pageIndex] = revision
+        let isPNG = jpegData.count >= 4
+            && jpegData[0] == 0x89 && jpegData[1] == 0x50
+            && jpegData[2] == 0x4E && jpegData[3] == 0x47
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
-        req.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        req.setValue(isPNG ? "image/png" : "image/jpeg", forHTTPHeaderField: "Content-Type")
         req.setValue(secret, forHTTPHeaderField: "X-Host-Secret")
         req.httpBody = jpegData
         let expectedSession = session
-        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+        URLSession.shared.dataTask(with: req) { [weak self] _, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.session == expectedSession else { return }
+                let prev = self.latestUploadedRevByPage[pageIndex] ?? 0
+                if revision > prev {
+                    self.latestUploadedRevByPage[pageIndex] = revision
+                }
             }
         }.resume()
     }

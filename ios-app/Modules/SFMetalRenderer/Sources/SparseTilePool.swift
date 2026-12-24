@@ -77,6 +77,10 @@ public final class SparseTilePool {
         }
     }
 
+    public func trim() {
+        releaseMemoryUnderPressure(keepCount: hotHeapSlots)
+    }
+
     private static func makeTileDescriptor(size: Int) -> MTLTextureDescriptor {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm,

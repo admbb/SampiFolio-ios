@@ -454,8 +454,6 @@ public final class ScientificCalculatorView: UIView {
     private var sciCollapsed = false
 
     private func setupUI() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-
         // 1. Top compact control bar (30 pt): DEG/RAD + f(x) collapse toggle + 求导/绘图 capsule
         angleSeg.selectedSegmentIndex = 0
         angleSeg.accessibilityLabel = "角度单位"
@@ -468,7 +466,11 @@ public final class ScientificCalculatorView: UIView {
         var sciCfg = UIButton.Configuration.filled()
         sciCfg.title = "f(x) ▾"
         sciCfg.cornerStyle = .capsule
-        sciCfg.baseBackgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        sciCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? .tertiarySystemFill
+                : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        }
         sciCfg.baseForegroundColor = .secondaryLabel
         sciCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         sciCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
@@ -494,8 +496,16 @@ public final class ScientificCalculatorView: UIView {
         wbCfg.image = UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
         wbCfg.imagePadding = 4
         wbCfg.cornerStyle = .capsule
-        wbCfg.baseBackgroundColor = isDark ? SFDesignTokens.selectionFill : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0)
-        wbCfg.baseForegroundColor = isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
+        wbCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.selectionFill.resolvedColor(with: traits)
+                : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0)
+        }
+        wbCfg.baseForegroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? .white
+                : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
+        }
         wbCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         wbCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr

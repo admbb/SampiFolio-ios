@@ -1169,17 +1169,22 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "确认删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
-            do {
-                try targetStore.deleteModel()
-                self.transientStates[targetModel] = nil
-                self.releasedModels.remove(targetModel)
-                if targetModel == .ppFormulaNetPlusM {
-                    self.ppSessionLoadedSnapshot = false
+            self.setInteractiveControlsEnabled(false)
+            targetStore.deleteModel { [weak self] result in
+                guard let self = self else { return }
+                self.setInteractiveControlsEnabled(true)
+                switch result {
+                case .success:
+                    self.transientStates[targetModel] = nil
+                    self.releasedModels.remove(targetModel)
+                    if targetModel == .ppFormulaNetPlusM {
+                        self.ppSessionLoadedSnapshot = false
+                    }
+                    self.onModelChanged?()
+                    self.refreshUI()
+                case .failure(let error):
+                    self.showAlert(title: "删除失败", message: error.localizedDescription)
                 }
-                self.onModelChanged?()
-                self.refreshUI()
-            } catch {
-                self.showAlert(title: "删除失败", message: error.localizedDescription)
             }
         })
         present(alert, animated: true)

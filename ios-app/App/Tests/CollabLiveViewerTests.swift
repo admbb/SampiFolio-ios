@@ -53,36 +53,73 @@ final class CollabLiveViewerTests: XCTestCase {
         await fulfillment(of: [started], timeout: 20)
         let info = try XCTUnwrap(hostInfo)
         XCTAssertEqual(info.httpPort, 18788)
-        XCTAssertTrue(info.webViewerURLString.contains(":18788/r/\(info.roomCode)?ws=18787"))
+        XCTAssertFalse(info.viewToken.isEmpty)
+        XCTAssertTrue(info.webViewerURLString.contains(":18788/r/\(info.roomCode)?ws=18787&t=\(info.viewToken)"))
 
         // 1. Viewer HTML route
-        let htmlURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/r/\(info.roomCode)?ws=18787"))
+        let htmlURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/r/\(info.roomCode)?ws=18787&t=\(info.viewToken)"))
         let (htmlData, htmlResp) = try await URLSession.shared.data(from: htmlURL)
         XCTAssertEqual((htmlResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertTrue(String(decoding: htmlData, as: UTF8.self).contains("SampiFolio"))
 
-        // 2. Wrong room -> 403
+        // 2. Wrong room -> 404 (prevents enumeration)
         let badURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/000000/pages/0"))
         let (_, badResp) = try await URLSession.shared.data(from: badURL)
-        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 403)
+        XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, 404)
 
-        // 3. Empty page -> 204
-        let emptyURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages/0"))
-        let (_, emptyResp) = try await URLSession.shared.data(from: emptyURL)
+        // 3. Missing/wrong viewToken -> 404
+        let noTokenURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages/0"))
+        let (_, noTokenResp) = try await URLSession.shared.data(from: noTokenURL)
+        XCTAssertEqual((noTokenResp as? HTTPURLResponse)?.statusCode, 404)
+
+        let badTokenURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages?t=invalid"))
+        let (_, badTokenResp) = try await URLSession.shared.data(from: badTokenURL)
+        XCTAssertEqual((badTokenResp as? HTTPURLResponse)?.statusCode, 404)
+
+        // 4. Empty page with valid token -> 204
+        let authedPageURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages/0?t=\(info.viewToken)"))
+        let (_, emptyResp) = try await URLSession.shared.data(from: authedPageURL)
         XCTAssertEqual((emptyResp as? HTTPURLResponse)?.statusCode, 204)
 
-        // 4. Cached page -> 200 image/jpeg
+        // 5. Cached page -> 200 image/jpeg with private, no-store & rev check
         let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9])
         server.updatePageSnapshot(pageIndex: 0, revision: 2, worldWidth: 1190, worldHeight: 1684, jpegData: jpeg)
         try await Task.sleep(nanoseconds: 120_000_000)
-        let (pageData, pageResp) = try await URLSession.shared.data(from: emptyURL)
-        XCTAssertEqual((pageResp as? HTTPURLResponse)?.statusCode, 200)
+
+        let wrongRevURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages/0?rev=1&t=\(info.viewToken)"))
+        let (_, wrongRevResp) = try await URLSession.shared.data(from: wrongRevURL)
+        XCTAssertEqual((wrongRevResp as? HTTPURLResponse)?.statusCode, 404)
+
+        let (pageData, pageResp) = try await URLSession.shared.data(from: authedPageURL)
+        let httpPageResp = try XCTUnwrap(pageResp as? HTTPURLResponse)
+        XCTAssertEqual(httpPageResp.statusCode, 200)
+        let cacheControl = httpPageResp.value(forHTTPHeaderField: "Cache-Control") ?? ""
+        XCTAssertTrue(cacheControl.contains("no-store"))
+        XCTAssertFalse(cacheControl.contains("public"))
         XCTAssertEqual(pageData, jpeg)
 
-        // 5. Pages list JSON
-        let listURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages"))
+        // 6. Pages list JSON with valid token
+        let listURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages?t=\(info.viewToken)"))
         let (listData, listResp) = try await URLSession.shared.data(from: listURL)
         XCTAssertEqual((listResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertTrue(String(decoding: listData, as: UTF8.self).contains("\"rev\":2"))
+
+        // 7. WebSocket repeated join privilege escalation rejected
+        let wsURL = try XCTUnwrap(URL(string: "ws://127.0.0.1:18787/"))
+        let ws = URLSession.shared.webSocketTask(with: wsURL)
+        ws.resume()
+        defer { ws.cancel(with: .goingAway, reason: nil) }
+        try await ws.send(.string("{\"type\":\"join\",\"room\":\"\(info.roomCode)\",\"client\":\"web\",\"viewToken\":\"\(info.viewToken)\"}"))
+        guard case .string(let joinReplyText) = try await ws.receive() else {
+            return XCTFail("Expected text joined frame")
+        }
+        XCTAssertTrue(joinReplyText.contains("\"host\":false"))
+        _ = try await ws.receive() // members frame
+        // Attempt second join claiming ipad + create:true -> must be ignored (no second joined reply)
+        try await ws.send(.string("{\"type\":\"join\",\"room\":\"\(info.roomCode)\",\"client\":\"ipad\",\"create\":true}"))
+        // Verify connection still does not accept host-only policy mutation
+        try await ws.send(.string("{\"type\":\"policy\",\"edit\":true}"))
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertFalse(server.allowEdits)
     }
 }

@@ -294,6 +294,10 @@ impl SparseTileManager {
     }
 
     pub fn enqueue_dirty(&mut self, key: TileKey) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            slot.dirty = true;
+            slot.generation = slot.generation.saturating_add(1);
+        }
         if !self.dirty_queue.contains(&key) {
             self.dirty_queue.push_back(key);
         }

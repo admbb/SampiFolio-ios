@@ -174,6 +174,7 @@ public final class FormulaModelStore: NSObject {
         from sourceURL: URL,
         to destinationURL: URL,
         chunkSize: Int = 1024 * 1024,
+        checkCancel: (() throws -> Void)? = nil,
         onProgress: ((Int64, Int64) -> Void)? = nil
     ) throws -> (sha256Hex: String, byteCount: Int64) {
         let total = fileSize(at: sourceURL) ?? 0
@@ -189,6 +190,7 @@ public final class FormulaModelStore: NSObject {
         var lastReportTime = CFAbsoluteTimeGetCurrent()
 
         while true {
+            try checkCancel?()
             let chunk = try autoreleasepool { () -> Data? in
                 try reader.read(upToCount: chunkSize)
             }
@@ -575,6 +577,8 @@ public final class FormulaModelStore: NSObject {
             return
         }
         isOperationActive = true
+        downloadCancelled = false
+        downloadPaused = false
         stateLock.unlock()
 
         workQueue.async { [weak self] in
@@ -678,7 +682,11 @@ public final class FormulaModelStore: NSObject {
                     : tokSpec.fileName
                 let stagedTok = stagingDir.appendingPathComponent(stagedTokName)
 
-                let onnxCopy = try Self.copyWithStreamingSHA256(from: onnxSource, to: stagedONNX) { done, total in
+                let onnxCopy = try Self.copyWithStreamingSHA256(
+                    from: onnxSource,
+                    to: stagedONNX,
+                    checkCancel: { [weak self] in try self?.checkInterrupt() }
+                ) { done, total in
                     DispatchQueue.main.async {
                         progress(FormulaDownloadProgress(
                             phase: .importing,
@@ -690,10 +698,15 @@ public final class FormulaModelStore: NSObject {
                         ))
                     }
                 }
+                try self.checkInterrupt()
                 var decCopyResult: (sha256Hex: String, byteCount: Int64)?
                 if let decSpec = decSpec, let decSource = decSource {
                     let stagedDec = stagingDir.appendingPathComponent(decSpec.fileName)
-                    decCopyResult = try Self.copyWithStreamingSHA256(from: decSource, to: stagedDec) { done, total in
+                    decCopyResult = try Self.copyWithStreamingSHA256(
+                        from: decSource,
+                        to: stagedDec,
+                        checkCancel: { [weak self] in try self?.checkInterrupt() }
+                    ) { done, total in
                         DispatchQueue.main.async {
                             progress(FormulaDownloadProgress(
                                 phase: .importing,
@@ -705,8 +718,13 @@ public final class FormulaModelStore: NSObject {
                             ))
                         }
                     }
+                    try self.checkInterrupt()
                 }
-                let tokCopy = try Self.copyWithStreamingSHA256(from: tokSource, to: stagedTok) { done, total in
+                let tokCopy = try Self.copyWithStreamingSHA256(
+                    from: tokSource,
+                    to: stagedTok,
+                    checkCancel: { [weak self] in try self?.checkInterrupt() }
+                ) { done, total in
                     DispatchQueue.main.async {
                         progress(FormulaDownloadProgress(
                             phase: .verifying,
@@ -718,9 +736,12 @@ public final class FormulaModelStore: NSObject {
                         ))
                     }
                 }
+                try self.checkInterrupt()
 
-                // Validate tokenizer parses cleanly before committing.
-                _ = try UniMERNetTokenizer.load(from: stagedTok)
+                // Validate tokenizer parses cleanly only for ONNX formula models (GGUF uses mmproj).
+                if self.modelID != .paddleOCRVL09B {
+                    _ = try UniMERNetTokenizer.load(from: stagedTok)
+                }
 
                 let decOK: Bool
                 if let decSpec = decSpec {
@@ -786,6 +807,30 @@ public final class FormulaModelStore: NSObject {
         }
     }
 
+    public func deleteModel(completion: @escaping (Result<Void, Error>) -> Void) {
+        cancelDownload(deletePartial: false)
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            var deletionError: Error?
+            self.onWillModifyInstalledModel?()
+            do {
+                if self.fileManager.fileExists(atPath: self.modelDirectoryURL.path) {
+                    try self.fileManager.removeItem(at: self.modelDirectoryURL)
+                }
+            } catch {
+                deletionError = error
+            }
+            self.ensureBaseDirectories()
+            DispatchQueue.main.async {
+                if let err = deletionError {
+                    completion(.failure(err))
+                } else {
+                    completion(.success(()))
+                }
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func installAtomically(from stagingDir: URL, metadata: FormulaModelMetadata) throws {
@@ -795,13 +840,8 @@ public final class FormulaModelStore: NSObject {
         Self.excludeFromBackup(stagedMeta)
 
         // Ensure no inference session holds open file handles during swap.
-        if Thread.isMainThread {
-            onWillModifyInstalledModel?()
-        } else {
-            DispatchQueue.main.sync {
-                onWillModifyInstalledModel?()
-            }
-        }
+        // Engines synchronize their own teardown internally; avoid main-thread sync (ABBA deadlock fix).
+        onWillModifyInstalledModel?()
 
         let backupDir = stagingRootURL.appendingPathComponent("backup-\(UUID().uuidString)", isDirectory: true)
         var movedOldToBackup = false

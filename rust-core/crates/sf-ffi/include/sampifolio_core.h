@@ -239,6 +239,8 @@ bool sf_engine_has_pending_bake(const SFEngine *engine);
 void sf_engine_mark_tile_ready(SFEngine *engine, uint32_t page_index,
                                uint32_t layer_kind, int32_t lod_level,
                                int32_t tile_x, int32_t tile_y);
+void sf_engine_requeue_bake(SFEngine *engine, uint32_t page_index,
+                            int32_t lod, int32_t tile_x, int32_t tile_y);
 uint32_t sf_engine_collect_visible_tiles(const SFEngine *engine,
                                          uint32_t page_index,
                                          uint32_t layer_kind,

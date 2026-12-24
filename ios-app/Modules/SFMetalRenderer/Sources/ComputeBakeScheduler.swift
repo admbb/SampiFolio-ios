@@ -80,13 +80,12 @@ public final class ComputeBakeScheduler {
             guard batch.has_work != 0 else {
                 break
             }
-            // Note: no Rust re-enqueue FFI exists yet (`sampifolio_core.h` only exposes
-            // prepare/has_pending/mark_ready/invalidate/trim). If texture allocation fails under
-            // extreme memory pressure, break cleanly and warn rather than silently encoding nil.
             guard let targetTexture = tilePool.texture(forSlot: Int(batch.slot_index)) else {
                 #if DEBUG
-                print("[ComputeBakeScheduler] WARNING: tilePool.texture(forSlot: \(batch.slot_index)) returned nil; stopping batch (no re-enqueue FFI available).")
+                print("[ComputeBakeScheduler] WARNING: tilePool.texture(forSlot: \(batch.slot_index)) returned nil; requeueing tile and trimming pool.")
                 #endif
+                sf_engine_requeue_bake(engine, batch.page_index, batch.lod_level, batch.tile_x, batch.tile_y)
+                tilePool.trim()
                 break
             }
 

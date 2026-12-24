@@ -8,6 +8,8 @@ public final class NotebookLibraryStore {
     public let problemImagesRootURL: URL
     private let catalogURL: URL
     private let problemsURL: URL
+    public private(set) var lastCatalogCorruptedBackupURL: URL?
+    public private(set) var isCatalogReadOnlyDueToCorruption = false
 
     public init(rootURL: URL? = nil, problemImagesURL: URL? = nil) {
         if let r = rootURL {
@@ -37,10 +39,14 @@ public final class NotebookLibraryStore {
         do {
             data = try Data(contentsOf: catalogURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            isCatalogReadOnlyDueToCorruption = false
+            lastCatalogCorruptedBackupURL = nil
             let initial = [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
             saveNotebooks(initial)
             return initial
         } catch {
+            preserveCorruptCatalogBackup()
+            isCatalogReadOnlyDueToCorruption = true
             NSLog("NotebookLibraryStore: failed to read catalog.json: %@", error.localizedDescription)
             return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
         }
@@ -48,27 +54,50 @@ public final class NotebookLibraryStore {
         do {
             let list = try JSONDecoder().decode([SFNotebookMeta].self, from: data)
             if list.isEmpty {
+                preserveCorruptCatalogBackup()
+                isCatalogReadOnlyDueToCorruption = true
                 NSLog("NotebookLibraryStore: catalog.json is empty; returning fallback without overwriting disk")
                 return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
             }
+            isCatalogReadOnlyDueToCorruption = false
             return list
         } catch {
-            let timestamp = Int(Date().timeIntervalSince1970)
-            let backupURL = rootURL.appendingPathComponent("catalog.json.corrupt-\(timestamp)")
-            if !FileManager.default.fileExists(atPath: backupURL.path) {
-                do {
-                    try FileManager.default.copyItem(at: catalogURL, to: backupURL)
-                } catch {
-                    NSLog("NotebookLibraryStore: failed to back up corrupt catalog.json: %@", error.localizedDescription)
-                }
-            }
-            NSLog("NotebookLibraryStore: failed to decode catalog.json (backed up to %@): %@", backupURL.lastPathComponent, error.localizedDescription)
+            let backupURL = preserveCorruptCatalogBackup()
+            isCatalogReadOnlyDueToCorruption = true
+            NSLog("NotebookLibraryStore: failed to decode catalog.json (backed up to %@): %@", backupURL?.lastPathComponent ?? "none", error.localizedDescription)
             return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
         }
     }
 
     @discardableResult
+    private func preserveCorruptCatalogBackup() -> URL? {
+        guard FileManager.default.fileExists(atPath: catalogURL.path) else { return nil }
+        if let existing = lastCatalogCorruptedBackupURL, FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let backupURL = rootURL.appendingPathComponent("catalog.json.corrupt-\(timestamp)")
+        if !FileManager.default.fileExists(atPath: backupURL.path) {
+            do {
+                try FileManager.default.copyItem(at: catalogURL, to: backupURL)
+            } catch {
+                NSLog("NotebookLibraryStore: failed to back up corrupt catalog.json: %@", error.localizedDescription)
+                return nil
+            }
+        }
+        lastCatalogCorruptedBackupURL = backupURL
+        return backupURL
+    }
+
+    @discardableResult
     public func saveNotebooks(_ list: [SFNotebookMeta]) -> Bool {
+        if isCatalogReadOnlyDueToCorruption {
+            NSLog(
+                "NotebookLibraryStore: refusing to overwrite corrupt catalog.json (backup: %@)",
+                lastCatalogCorruptedBackupURL?.lastPathComponent ?? "none"
+            )
+            return false
+        }
         do {
             let data = try JSONEncoder().encode(list)
             try data.write(to: catalogURL, options: [.atomic])
@@ -77,6 +106,13 @@ public final class NotebookLibraryStore {
             NSLog("NotebookLibraryStore: failed to save catalog.json: %@", error.localizedDescription)
             return false
         }
+    }
+
+    /// Explicitly clears corruption read-only protection and replaces `catalog.json`.
+    @discardableResult
+    public func resetCorruptedCatalog(with list: [SFNotebookMeta]) -> Bool {
+        isCatalogReadOnlyDueToCorruption = false
+        return saveNotebooks(list)
     }
 
     @discardableResult
@@ -162,6 +198,12 @@ public final class NotebookLibraryStore {
         let wal = rootURL.appendingPathComponent("\(id).sfwal")
         for suffix in ["", ".precompact-backup", ".compact-tmp", ".corrupt-backup"] {
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: wal.path + suffix))
+        }
+        let corruptPrefix = "\(id).sfwal.corrupt-backup"
+        if let files = try? FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.hasPrefix(corruptPrefix) {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
         if let file = problemURL(notebookId: id) { try? FileManager.default.removeItem(at: file) }
         let defaults = UserDefaults.standard

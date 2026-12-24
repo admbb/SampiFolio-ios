@@ -18,6 +18,7 @@ public final class EmbeddedCollabHostServer {
         public let lanIP: String
         public let urlString: String
         public let webViewerURLString: String
+        public let viewToken: String
         public let qrPayloadJSON: String
     }
 
@@ -40,6 +41,7 @@ public final class EmbeddedCollabHostServer {
         var name: String = "Guest"
         var isHost: Bool = false
         var isBrowserViewer: Bool = false
+        var didJoin: Bool = false
 
         init(connection: NWConnection) {
             self.connection = connection
@@ -50,10 +52,13 @@ public final class EmbeddedCollabHostServer {
     public static let defaultHttpPort: UInt16 = 8788
     private static let maxCachedPages = 15
     private static let maxHTTPHeaderBytes = 8 * 1024
+    private static let maxLiveStrokes = 64
+    private static let maxPointsPerStroke = 4096
 
     public private(set) var isRunning = false
     public private(set) var info: HostInfo?
     public private(set) var hostSecret: String = ""
+    public private(set) var viewToken: String = ""
     public var allowEdits: Bool {
         get { queue.sync { allowEditsState } }
         set {
@@ -82,6 +87,7 @@ public final class EmbeddedCollabHostServer {
     private var pageLRU: [Int] = []
     private var activePageIndex: Int?
     private var liveStrokes: [UInt64: [String: Any]] = [:]
+    private var liveStrokeOrder: [UInt64] = []
     private var lastViewportFrame: [String: Any]?
 
     public init() {}
@@ -92,11 +98,13 @@ public final class EmbeddedCollabHostServer {
             let code = Self.generateSixDigitCode()
             self.roomCode = code
             self.hostSecret = Self.generateHostSecret()
+            self.viewToken = Self.generateHostSecret()
             self.hostMemberAssigned = false
             self.pages.removeAll()
             self.pageLRU.removeAll()
             self.activePageIndex = nil
             self.liveStrokes.removeAll()
+            self.liveStrokeOrder.removeAll()
             self.lastViewportFrame = nil
 
             let wsOptions = NWProtocolWebSocket.Options()
@@ -123,7 +131,8 @@ public final class EmbeddedCollabHostServer {
 
                 let ip = Self.localIPv4Address() ?? "127.0.0.1"
                 let urlString = "ws://\(ip):\(port)/"
-                let webViewerURL = "http://\(ip):\(httpPort)/r/\(code)?ws=\(port)"
+                let token = self.viewToken
+                let webViewerURL = "http://\(ip):\(httpPort)/r/\(code)?ws=\(port)&t=\(token)"
                 let qrPayload = Self.makeQRPayload(url: urlString, room: code)
                 let hostInfo = HostInfo(
                     port: port,
@@ -132,6 +141,7 @@ public final class EmbeddedCollabHostServer {
                     lanIP: ip,
                     urlString: urlString,
                     webViewerURLString: webViewerURL,
+                    viewToken: token,
                     qrPayloadJSON: qrPayload
                 )
 
@@ -196,7 +206,7 @@ public final class EmbeddedCollabHostServer {
     ) {
         queue.async { [weak self] in
             guard let self, self.isRunning, !self.roomCode.isEmpty else { return }
-            if let existing = self.pages[pageIndex], revision < existing.meta.rev {
+            if let existing = self.pages[pageIndex], revision <= existing.meta.rev {
                 return
             }
             let meta = PageSnapshotMeta(
@@ -221,6 +231,7 @@ public final class EmbeddedCollabHostServer {
                 let ended = (entry["_ended"] as? Bool) ?? false
                 return !(stPage == pageIndex && ended && stRev <= revision)
             }
+            self.liveStrokeOrder.removeAll { self.liveStrokes[$0] == nil }
 
             let metaPayload = self.makePageMetaPayload(meta)
             self.broadcastToBrowserViewers(metaPayload)
@@ -234,7 +245,7 @@ public final class EmbeddedCollabHostServer {
             "rev": meta.rev,
             "width": meta.width,
             "height": meta.height,
-            "url": "/api/rooms/\(roomCode)/pages/\(meta.page)?rev=\(meta.rev)"
+            "url": "/api/rooms/\(roomCode)/pages/\(meta.page)?rev=\(meta.rev)&t=\(viewToken)"
         ]
     }
 
@@ -244,11 +255,13 @@ public final class EmbeddedCollabHostServer {
         info = nil
         roomCode = ""
         hostSecret = ""
+        viewToken = ""
         hostMemberAssigned = false
         pages.removeAll()
         pageLRU.removeAll()
         activePageIndex = nil
         liveStrokes.removeAll()
+        liveStrokeOrder.removeAll()
         lastViewportFrame = nil
         listener?.cancel()
         listener = nil
@@ -324,8 +337,16 @@ public final class EmbeddedCollabHostServer {
             return
         }
         let rawTarget = String(parts[1])
-        let pathOnly = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawTarget
+        let targetSplit = rawTarget.split(separator: "?", maxSplits: 1)
+        let pathOnly = targetSplit.first.map(String.init) ?? rawTarget
+        let queryParams = Self.parseQuery(targetSplit.count > 1 ? String(targetSplit[1]) : "")
+        let headers = Self.parseHeaders(text)
         let comps = pathOnly.split(separator: "/").map(String.init)
+
+        let queryToken = queryParams["t"] ?? ""
+        let headerSecret = headers["x-host-secret"] ?? ""
+        let isAuthorized = (!viewToken.isEmpty && !queryToken.isEmpty && Self.constantTimeEquals(queryToken, viewToken))
+            || (!hostSecret.isEmpty && !headerSecret.isEmpty && Self.constantTimeEquals(headerSecret, hostSecret))
 
         // GET /r/{room}
         if comps.count == 2, comps[0] == "r", comps[1].count == 6, comps[1].allSatisfy({ $0.isASCII && $0.isNumber }) {
@@ -336,30 +357,34 @@ public final class EmbeddedCollabHostServer {
 
         // GET /api/rooms/{room}/pages
         if comps.count == 4, comps[0] == "api", comps[1] == "rooms", comps[3] == "pages" {
-            guard !roomCode.isEmpty, comps[2] == roomCode else {
-                sendHTTPResponse(connection: connection, status: "403 Forbidden", contentType: "text/plain", cacheControl: "no-store", body: Data("room mismatch".utf8), timeout: timeout)
+            guard !roomCode.isEmpty, comps[2] == roomCode, isAuthorized else {
+                sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data("not found".utf8), timeout: timeout)
                 return
             }
             let list = pages.values
                 .sorted { $0.meta.page < $1.meta.page }
                 .map { ["page": $0.meta.page, "rev": $0.meta.rev, "width": $0.meta.width, "height": $0.meta.height] as [String: Any] }
             let body = (try? JSONSerialization.data(withJSONObject: ["pages": list])) ?? Data("{\"pages\":[]}".utf8)
-            sendHTTPResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", cacheControl: "no-store", body: body, timeout: timeout)
+            sendHTTPResponse(connection: connection, status: "200 OK", contentType: "application/json; charset=utf-8", cacheControl: "private, no-store", body: body, timeout: timeout)
             return
         }
 
-        // GET /api/rooms/{room}/pages/{page}?rev={rev}
+        // GET /api/rooms/{room}/pages/{page}?rev={rev}&t={viewToken}
         if comps.count == 5, comps[0] == "api", comps[1] == "rooms", comps[3] == "pages", let pageIdx = Int(comps[4]) {
-            guard !roomCode.isEmpty, comps[2] == roomCode else {
-                sendHTTPResponse(connection: connection, status: "403 Forbidden", contentType: "text/plain", cacheControl: "no-store", body: Data("room mismatch".utf8), timeout: timeout)
+            guard !roomCode.isEmpty, comps[2] == roomCode, isAuthorized else {
+                sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data("not found".utf8), timeout: timeout)
                 return
             }
             if let cached = pages[pageIdx] {
+                if let revStr = queryParams["rev"], let reqRev = UInt64(revStr), reqRev != cached.meta.rev {
+                    sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data("not found".utf8), timeout: timeout)
+                    return
+                }
                 let isPNG = cached.jpeg.count >= 4
                     && cached.jpeg[0] == 0x89 && cached.jpeg[1] == 0x50
                     && cached.jpeg[2] == 0x4E && cached.jpeg[3] == 0x47
                 let mime = isPNG ? "image/png" : "image/jpeg"
-                sendHTTPResponse(connection: connection, status: "200 OK", contentType: mime, cacheControl: "public, max-age=300", body: cached.jpeg, timeout: timeout)
+                sendHTTPResponse(connection: connection, status: "200 OK", contentType: mime, cacheControl: "private, no-store", body: cached.jpeg, timeout: timeout)
             } else {
                 sendHTTPResponse(connection: connection, status: "204 No Content", contentType: "text/plain", cacheControl: "no-store", body: Data(), timeout: timeout)
             }
@@ -445,14 +470,17 @@ public final class EmbeddedCollabHostServer {
         }
 
         if type == "join" {
+            // Connection-level guard: ignore repeated join frames to prevent role escalation.
+            guard !sender.didJoin else { return }
             let requestedRoom = (obj["room"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let isLoopback = Self.isLoopbackEndpoint(sender.connection.endpoint)
-            let providedSecret = (obj["hostSecret"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let providedSecret = (obj["hostSecret"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let providedViewToken = ((obj["viewToken"] as? String) ?? (obj["t"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let clientKind = (obj["client"] as? String)?.lowercased() ?? "ipad"
             let isWeb = (clientKind == "web")
 
             if isLoopback && !isWeb {
-                guard requestedRoom.isEmpty || requestedRoom == roomCode || (!hostSecret.isEmpty && providedSecret == hostSecret) else {
+                guard requestedRoom.isEmpty || requestedRoom == roomCode || (!hostSecret.isEmpty && Self.constantTimeEquals(providedSecret, hostSecret)) else {
                     sendJSON(["type": "error", "message": "房间码不匹配"], to: sender)
                     return
                 }
@@ -462,23 +490,38 @@ public final class EmbeddedCollabHostServer {
                     return
                 }
             }
-            let rawID = (obj["id"] as? String) ?? UUID().uuidString
-            let safeID = Self.sanitizeIdentifier(rawID) ?? UUID().uuidString
+            if isWeb {
+                guard !viewToken.isEmpty, !providedViewToken.isEmpty, Self.constantTimeEquals(providedViewToken, viewToken) else {
+                    sendJSON(["type": "error", "message": "观看凭证无效"], to: sender)
+                    return
+                }
+            }
+
+            let rawID = (obj["id"] as? String) ?? ""
+            var assignedID = Self.sanitizeIdentifier(rawID) ?? UUID().uuidString
+            let usedIDs = Set(clients.values.compactMap { $0.memberID })
+            if usedIDs.contains(assignedID) {
+                assignedID = UUID().uuidString
+            }
             let safeName = String(((obj["name"] as? String) ?? "Guest").prefix(48))
-            sender.memberID = safeID
+            sender.memberID = assignedID
             sender.name = safeName
             sender.isBrowserViewer = isWeb
-            if !isWeb && isLoopback && !hostMemberAssigned && (providedSecret == nil || (!hostSecret.isEmpty && providedSecret == hostSecret)) {
+            sender.didJoin = true
+            // Require explicit hostSecret match (never auto-promote anonymous loopback clients).
+            if !isWeb && !hostSecret.isEmpty && !providedSecret.isEmpty && Self.constantTimeEquals(providedSecret, hostSecret) {
                 sender.isHost = true
                 hostMemberAssigned = true
             }
             var joined: [String: Any] = [
                 "type": "joined",
                 "room": roomCode,
+                "id": assignedID,
                 "host": sender.isHost
             ]
             if sender.isHost {
                 joined["hostSecret"] = hostSecret
+                joined["viewToken"] = viewToken
             }
             sendJSON(joined, to: sender)
             broadcastMembers()
@@ -530,26 +573,41 @@ public final class EmbeddedCollabHostServer {
             }
 
         case "viewport_sync":
-            guard let senderID = sender.memberID else { return }
+            guard sender.isHost, let senderID = sender.memberID else { return }
             obj["from"] = senderID
-            if sender.isHost {
-                lastViewportFrame = obj
-            }
+            lastViewportFrame = obj
             relay(obj, excluding: sender.key)
 
         case "web_stroke_live":
             guard sender.isHost else { return }
             if let seqVal = (obj["seq"] as? UInt64) ?? (obj["seq"] as? Int).map({ UInt64($0) }) {
-                var stored = liveStrokes[seqVal] ?? obj
-                if let incoming = obj["points"] as? [[Any]] {
-                    var existing = (stored["points"] as? [[Any]]) ?? []
-                    if existing.count < 4096 {
-                        existing.append(contentsOf: incoming)
+                if var stored = liveStrokes[seqVal] {
+                    if let incoming = obj["points"] as? [[Any]] {
+                        var existing = (stored["points"] as? [[Any]]) ?? []
+                        let remaining = max(0, Self.maxPointsPerStroke - existing.count)
+                        if remaining > 0 {
+                            existing.append(contentsOf: incoming.prefix(remaining))
+                        }
+                        stored["points"] = existing
                     }
-                    stored["points"] = existing
+                    if let rev = obj["rev"] { stored["rev"] = rev }
+                    liveStrokes[seqVal] = stored
+                } else {
+                    while liveStrokes.count >= Self.maxLiveStrokes {
+                        if let oldest = liveStrokeOrder.first {
+                            liveStrokeOrder.removeFirst()
+                            liveStrokes.removeValue(forKey: oldest)
+                        } else {
+                            break
+                        }
+                    }
+                    var stored = obj
+                    if let incoming = obj["points"] as? [[Any]] {
+                        stored["points"] = Array(incoming.prefix(Self.maxPointsPerStroke))
+                    }
+                    liveStrokes[seqVal] = stored
+                    liveStrokeOrder.append(seqVal)
                 }
-                if let rev = obj["rev"] { stored["rev"] = rev }
-                liveStrokes[seqVal] = stored
             }
             broadcastToBrowserViewers(obj)
 
@@ -651,6 +709,43 @@ public final class EmbeddedCollabHostServer {
         var bytes = [UInt8](repeating: 0, count: 16)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8)
+        let bb = Array(b.utf8)
+        guard ab.count == bb.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<ab.count {
+            diff |= ab[i] ^ bb[i]
+        }
+        return diff == 0
+    }
+
+    private static func parseQuery(_ query: String) -> [String: String] {
+        var out: [String: String] = [:]
+        guard !query.isEmpty else { return out }
+        for pair in query.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            guard let rawKey = kv.first else { continue }
+            let key = String(rawKey).removingPercentEncoding ?? String(rawKey)
+            let val = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+            out[key] = val
+        }
+        return out
+    }
+
+    private static func parseHeaders(_ requestText: String) -> [String: String] {
+        var out: [String: String] = [:]
+        let lines = requestText.components(separatedBy: "\r\n")
+        for line in lines.dropFirst() {
+            if line.isEmpty { break }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            out[key] = val
+        }
+        return out
     }
 
     private static func isLoopbackEndpoint(_ endpoint: NWEndpoint) -> Bool {

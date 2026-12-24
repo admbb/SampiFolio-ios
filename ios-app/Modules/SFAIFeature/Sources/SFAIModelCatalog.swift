@@ -57,15 +57,19 @@ public struct SFAIServiceProfile: Identifiable, Codable, Equatable {
 
     public var hasValidEndpoint: Bool {
         guard let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https",
-              url.host != nil,
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
               url.user == nil,
               url.password == nil,
               url.query == nil,
               url.fragment == nil else {
             return false
         }
-        return true
+        if scheme == "https" { return true }
+        if scheme == "http" {
+            return CollabSecurityPolicy.isTrustedLocalHost(host)
+        }
+        return false
     }
 }
 
@@ -173,7 +177,7 @@ public enum SFAIModelCatalogStore {
             SFAIServiceProfile(
                 id: "preset-orca",
                 alias: "Orca 局域网",
-                endpoint: "https://localhost:8000/v1/chat/completions",
+                endpoint: "http://localhost:8000/v1/chat/completions",
                 models: []
             )
         ]

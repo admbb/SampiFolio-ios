@@ -85,6 +85,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public var onDisconnected: (() -> Void)?
     public private(set) var roomCode: String = ""
     public var isEmbeddedHostRunning: Bool { hostServer.isRunning }
+    public var embeddedHostSecret: String? {
+        hostServer.isRunning && !hostServer.hostSecret.isEmpty ? hostServer.hostSecret : nil
+    }
     public var activeRelayHTTPBaseURL: URL? {
         guard let ws = lastConnectedEndpoint,
               var comps = URLComponents(url: ws, resolvingAgainstBaseURL: false) else { return nil }
@@ -105,10 +108,12 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         )
     }
 
-    public func setExternalRelayHostActive(_ active: Bool, roomCode: String) {
+    public func setExternalRelayHostActive(_ active: Bool, roomCode: String, viewToken: String = "") {
         isExternalRelayHost = active && !hostServer.isRunning
         if isExternalRelayHost, let base = activeRelayHTTPBaseURL, roomCode.count == 6 {
-            let viewerURL = "\(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/r/\(roomCode)"
+            let trimmedBase = base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let tokenSuffix = viewToken.isEmpty ? "" : "?t=\(viewToken)"
+            let viewerURL = "\(trimmedBase)/r/\(roomCode)\(tokenSuffix)"
             relayViewerURL = viewerURL
             relayQRURLLabel.text = viewerURL
             relayQRImageView.image = CollabQRCodeGenerator.makeImage(from: viewerURL, size: 176)
@@ -788,8 +793,5 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         discovery.stop()
         client.disconnect()
         hostServer.stop()
-        DispatchQueue.main.async {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
     }
 }

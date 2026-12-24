@@ -1,6 +1,6 @@
 import Foundation
 
-/// Embedded offline HTML5 classroom live viewer — byte-identical to `relay-server/web/viewer.html`.
+/// Embedded offline HTML5 classroom live viewer — byte-identical to elay-server/web/viewer.html.
 enum CollabWebViewerHTML {
     static let content = ###"""
 <!doctype html>
@@ -147,6 +147,7 @@ enum CollabWebViewerHTML {
   const match = location.pathname.match(/\/r\/([0-9]{6})/);
   const room = match ? match[1] : (new URLSearchParams(location.search).get('room') || '');
   const query = new URLSearchParams(location.search);
+  const viewToken = query.get('t') || '';
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsPort = query.get('ws') || location.port;
   const hostWithPort = wsPort ? `${location.hostname}:${wsPort}` : location.hostname;
@@ -262,9 +263,15 @@ enum CollabWebViewerHTML {
     nextPageBtn.disabled = keys.length <= 1 || idx >= keys.length - 1;
   }
 
+  function withToken(url) {
+    if (!viewToken || /[?&]t=/.test(url)) return url;
+    return `${url}${url.includes('?') ? '&' : '?'}t=${encodeURIComponent(viewToken)}`;
+  }
+
   function loadPageSnapshot(meta) {
     if (!meta || meta.page !== currentPage) return;
-    const url = meta.url || `/api/rooms/${encodeURIComponent(room)}/pages/${meta.page}?rev=${meta.rev}`;
+    const rawUrl = meta.url || `/api/rooms/${encodeURIComponent(room)}/pages/${meta.page}?rev=${meta.rev}`;
+    const url = withToken(rawUrl);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -308,7 +315,7 @@ enum CollabWebViewerHTML {
 
   function fetchPagesList() {
     if (!room) return;
-    fetch(`/api/rooms/${encodeURIComponent(room)}/pages`, { cache: 'no-store' })
+    fetch(withToken(`/api/rooms/${encodeURIComponent(room)}/pages`), { cache: 'no-store' })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (!data || !Array.isArray(data.pages)) return;
@@ -521,7 +528,8 @@ enum CollabWebViewerHTML {
         create: false,
         id: clientId,
         name: '浏览器观众',
-        client: 'web'
+        client: 'web',
+        viewToken
       }));
       fetchPagesList();
     };

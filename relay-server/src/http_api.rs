@@ -5,9 +5,23 @@ use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::state::{is_valid_room_code, AppState, MAX_PAGE_BYTES};
+use crate::state::{constant_time_eq, is_valid_room_code, AppState, Room, MAX_PAGE_BYTES};
 
 pub const VIEWER_HTML: &str = include_str!("../web/viewer.html");
+
+fn is_authorized(room: &Room, query_token: Option<&str>, headers: &HeaderMap) -> bool {
+    if let Some(token) = query_token {
+        if !token.is_empty() && constant_time_eq(token, &room.view_token) {
+            return true;
+        }
+    }
+    if let Some(secret) = headers.get("x-host-secret").and_then(|v| v.to_str().ok()) {
+        if !secret.is_empty() && constant_time_eq(secret, &room.host_secret) {
+            return true;
+        }
+    }
+    false
+}
 
 pub async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, "ok")
@@ -28,17 +42,30 @@ pub async fn serve_viewer(Path(room): Path<String>) -> Response {
         .into_response()
 }
 
-pub async fn list_pages(State(state): State<AppState>, Path(room_code): Path<String>) -> Response {
+#[derive(Deserialize)]
+pub struct ListPagesQuery {
+    pub t: Option<String>,
+}
+
+pub async fn list_pages(
+    State(state): State<AppState>,
+    Path(room_code): Path<String>,
+    Query(q): Query<ListPagesQuery>,
+    headers: HeaderMap,
+) -> Response {
     let Some(room_arc) = state.get_room(&room_code) else {
-        return (StatusCode::FORBIDDEN, "room not found").into_response();
+        return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let room = room_arc.read().await;
+    if !is_authorized(&room, q.t.as_deref(), &headers) {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     let body = json!({ "pages": room.list_pages() }).to_string();
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CACHE_CONTROL, "private, no-store"),
         ],
         body,
     )
@@ -47,28 +74,37 @@ pub async fn list_pages(State(state): State<AppState>, Path(room_code): Path<Str
 
 #[derive(Deserialize)]
 pub struct GetPageQuery {
-    #[allow(dead_code)]
     pub rev: Option<u64>,
+    pub t: Option<String>,
 }
 
 pub async fn get_page(
     State(state): State<AppState>,
     Path((room_code, page)): Path<(String, u32)>,
-    Query(_q): Query<GetPageQuery>,
+    Query(q): Query<GetPageQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(room_arc) = state.get_room(&room_code) else {
-        return (StatusCode::FORBIDDEN, "room not found").into_response();
+        return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let room = room_arc.read().await;
+    if !is_authorized(&room, q.t.as_deref(), &headers) {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     match room.pages.get(&page) {
         Some(cached) => {
+            if let Some(req_rev) = q.rev {
+                if req_rev != cached.meta.rev {
+                    return (StatusCode::NOT_FOUND, "not found").into_response();
+                }
+            }
             let is_png = cached.jpeg.starts_with(&[0x89, 0x50, 0x4E, 0x47]);
             let mime = if is_png { "image/png" } else { "image/jpeg" };
             (
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, mime),
-                    (header::CACHE_CONTROL, "public, max-age=300"),
+                    (header::CACHE_CONTROL, "private, no-store"),
                 ],
                 cached.jpeg.clone(),
             )
@@ -105,7 +141,7 @@ pub async fn put_page(
         return (StatusCode::PAYLOAD_TOO_LARGE, "page snapshot exceeds 8 MiB").into_response();
     }
     let Some(room_arc) = state.get_room(&room_code) else {
-        return (StatusCode::FORBIDDEN, "room not found").into_response();
+        return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let supplied_secret = headers
         .get("x-host-secret")
@@ -113,10 +149,13 @@ pub async fn put_page(
         .unwrap_or("");
     let meta_msg = {
         let mut room = room_arc.write().await;
-        if supplied_secret.is_empty() || supplied_secret != room.host_secret {
+        if supplied_secret.is_empty() || !constant_time_eq(supplied_secret, &room.host_secret) {
             return (StatusCode::FORBIDDEN, "invalid host secret").into_response();
         }
-        let meta = room.upsert_page(page, q.rev, q.w.max(1), q.h.max(1), body);
+        let meta = match room.upsert_page(page, q.rev, q.w.max(1), q.h.max(1), body) {
+            Ok(m) => m,
+            Err(_) => return (StatusCode::CONFLICT, "stale revision").into_response(),
+        };
         let msg = room.page_meta_message(&meta);
         room.broadcast_web_viewers(&msg);
         msg

@@ -574,7 +574,12 @@ impl SFEngine {
         }
     }
 
-    fn record_stroke_op(&mut self, page_id_str: &str, stroke: &mut InkStroke, ts_ms: i64) {
+    fn record_stroke_op(
+        &mut self,
+        page_id_str: &str,
+        stroke: &mut InkStroke,
+        ts_ms: i64,
+    ) -> (i64, i32) {
         let op = self.lamport.tick();
         let (version, nonce) = op.to_collab_stamp();
         stroke.version = version;
@@ -594,6 +599,7 @@ impl SFEngine {
         if let Some(writer) = &self.wal_writer {
             let _ = writer.append_async(rec);
         }
+        (version, nonce)
     }
 
     fn record_tombstone_op(&mut self, page_id_str: &str, element_id: &str, ts_ms: i64) {
@@ -1288,6 +1294,10 @@ pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
+    eng.selected_stroke_ids.clear();
+    eng.selection_preview = None;
+    eng.lasso_polygon.clear();
+    eng.lasso_rect_origin = None;
     eng.undo_stack = UndoStack::new();
     if idx < eng.current_page_index {
         eng.current_page_index -= 1;
@@ -1377,12 +1387,13 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
     let page_id_str = eng.current_page_mut().id.clone();
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
     struct MovedStroke {
+        idx: usize,
         stroke: InkStroke,
         old_aabb: Option<[f32; 4]>,
         new_aabb: Option<[f32; 4]>,
     }
     let mut moved: Vec<MovedStroke> = Vec::new();
-    for st in &mut eng.doc.pages[page_idx].strokes {
+    for (idx, st) in eng.doc.pages[page_idx].strokes.iter_mut().enumerate() {
         if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
             continue;
         }
@@ -1393,6 +1404,7 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
         }
         let new_aabb = st.aabb();
         moved.push(MovedStroke {
+            idx,
             stroke: st.clone(),
             old_aabb,
             new_aabb,
@@ -1407,7 +1419,11 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
         if let Some(b) = item.new_aabb {
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
-        eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
+        let (ver, nonce) = eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
+        if let Some(mem) = eng.doc.pages[page_idx].strokes.get_mut(item.idx) {
+            mem.version = ver;
+            mem.version_nonce = nonce;
+        }
     }
     if count > 0 {
         eng.undo_stack.push(UndoEntry::Translate {
@@ -1457,12 +1473,13 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
     let page_id_str = eng.current_page_mut().id.clone();
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
     struct ScaledStroke {
+        idx: usize,
         old: Option<[f32; 4]>,
         new: Option<[f32; 4]>,
         stroke: InkStroke,
     }
     let mut scaled: Vec<ScaledStroke> = Vec::new();
-    for st in &mut eng.doc.pages[page_idx].strokes {
+    for (idx, st) in eng.doc.pages[page_idx].strokes.iter_mut().enumerate() {
         if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
             continue;
         }
@@ -1476,6 +1493,7 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
         }
         st.width = (st.width * clamped).clamp(0.2, 200.0);
         scaled.push(ScaledStroke {
+            idx,
             old,
             new: st.aabb(),
             stroke: st.clone(),
@@ -1487,7 +1505,11 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
         for b in [item.old, item.new].into_iter().flatten() {
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
-        eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
+        let (ver, nonce) = eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
+        if let Some(mem) = eng.doc.pages[page_idx].strokes.get_mut(item.idx) {
+            mem.version = ver;
+            mem.version_nonce = nonce;
+        }
     }
     if count > 0 {
         eng.undo_stack.push(UndoEntry::Scale {
@@ -1734,20 +1756,27 @@ pub unsafe extern "C" fn sf_engine_commit_selection_transform(
         return 0;
     };
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
-    type CommittedStroke = (InkStroke, Option<[f32; 4]>, Option<[f32; 4]>);
+    type CommittedStroke = (Option<usize>, InkStroke, Option<[f32; 4]>, Option<[f32; 4]>);
     let mut committed: Vec<CommittedStroke> = Vec::new();
     for (pos, orig) in preview.originals {
+        let mut resolved_idx: Option<usize> = None;
         let target = eng.doc.pages.get_mut(page_idx).and_then(|page| {
             if page
                 .strokes
                 .get(pos)
                 .is_some_and(|st| st.id == orig.id && !st.is_deleted)
             {
+                resolved_idx = Some(pos);
                 page.strokes.get_mut(pos)
+            } else if let Some(found_pos) = page
+                .strokes
+                .iter()
+                .position(|st| st.id == orig.id && !st.is_deleted)
+            {
+                resolved_idx = Some(found_pos);
+                page.strokes.get_mut(found_pos)
             } else {
-                page.strokes
-                    .iter_mut()
-                    .find(|st| st.id == orig.id && !st.is_deleted)
+                None
             }
         });
         let Some(st) = target else {
@@ -1764,18 +1793,27 @@ pub unsafe extern "C" fn sf_engine_commit_selection_transform(
         }
         st.width = (st.width * scale).clamp(0.2, 200.0);
         let new_aabb = st.aabb();
-        committed.push((st.clone(), old_aabb, new_aabb));
+        committed.push((resolved_idx, st.clone(), old_aabb, new_aabb));
     }
     let count = committed.len() as u32;
-    let ids: Vec<String> = committed.iter().map(|(st, _, _)| st.id.clone()).collect();
-    for (mut st, old_aabb, new_aabb) in committed {
+    let ids: Vec<String> = committed
+        .iter()
+        .map(|(_, st, _, _)| st.id.clone())
+        .collect();
+    for (resolved_idx, mut st, old_aabb, new_aabb) in committed {
         if let Some(b) = old_aabb {
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
         if let Some(b) = new_aabb {
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
-        eng.record_stroke_op(&page_id_str, &mut st, ts_ms);
+        let (ver, nonce) = eng.record_stroke_op(&page_id_str, &mut st, ts_ms);
+        if let Some(mem_idx) = resolved_idx {
+            if let Some(mem) = eng.doc.pages[page_idx].strokes.get_mut(mem_idx) {
+                mem.version = ver;
+                mem.version_nonce = nonce;
+            }
+        }
     }
     if count > 0 {
         let did_scale = (scale - 1.0).abs() >= 1e-4;
@@ -1844,21 +1882,25 @@ fn apply_translation_history(
         return false;
     };
     let mut changes = Vec::new();
-    for st in &mut eng.doc.pages[idx].strokes {
+    for (pos, st) in eng.doc.pages[idx].strokes.iter_mut().enumerate() {
         if !st.is_deleted && ids.contains(&st.id) {
             let old = st.aabb();
             for p in &mut st.points {
                 p.x += dx;
                 p.y += dy;
             }
-            changes.push((old, st.aabb(), st.clone()));
+            changes.push((pos, old, st.aabb(), st.clone()));
         }
     }
-    for (old, new, mut st) in changes {
+    for (pos, old, new, mut st) in changes {
         for b in [old, new].into_iter().flatten() {
             eng.tile_manager.invalidate_world_rect(idx as u32, b);
         }
-        eng.record_stroke_op(page_id, &mut st, 0);
+        let (ver, nonce) = eng.record_stroke_op(page_id, &mut st, 0);
+        if let Some(mem) = eng.doc.pages[idx].strokes.get_mut(pos) {
+            mem.version = ver;
+            mem.version_nonce = nonce;
+        }
     }
     eng.rebuild_spatial_index();
     true
@@ -1879,7 +1921,7 @@ fn apply_scale_history(
         return false;
     }
     let mut changes = Vec::new();
-    for st in &mut eng.doc.pages[idx].strokes {
+    for (pos, st) in eng.doc.pages[idx].strokes.iter_mut().enumerate() {
         if !st.is_deleted && ids.contains(&st.id) {
             let old = st.aabb();
             for p in &mut st.points {
@@ -1890,14 +1932,18 @@ fn apply_scale_history(
                 }
             }
             st.width = (st.width * factor).clamp(0.2, 200.0);
-            changes.push((old, st.aabb(), st.clone()));
+            changes.push((pos, old, st.aabb(), st.clone()));
         }
     }
-    for (old, new, mut st) in changes {
+    for (pos, old, new, mut st) in changes {
         for b in [old, new].into_iter().flatten() {
             eng.tile_manager.invalidate_world_rect(idx as u32, b);
         }
-        eng.record_stroke_op(page_id, &mut st, 0);
+        let (ver, nonce) = eng.record_stroke_op(page_id, &mut st, 0);
+        if let Some(mem) = eng.doc.pages[idx].strokes.get_mut(pos) {
+            mem.version = ver;
+            mem.version_nonce = nonce;
+        }
     }
     eng.rebuild_spatial_index();
     true
@@ -2742,6 +2788,11 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
     let Some(eng) = engine.as_mut() else {
         return SFBakeBatchOutput::default();
     };
+    if let Some(pending) = eng.pending_bake_key {
+        if eng.doc.pages.get(pending.page_index as usize).is_none() {
+            return SFBakeBatchOutput::default();
+        }
+    }
     let key = match eng
         .pending_bake_key
         .take()
@@ -2750,14 +2801,13 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         Some(k) => k,
         None => return SFBakeBatchOutput::default(),
     };
+    let Some(page) = eng.doc.pages.get(key.page_index as usize) else {
+        return SFBakeBatchOutput::default();
+    };
     let slot = eng.tile_manager.acquire_slot(key);
     let origin = key.world_origin();
     let extent = TileKey::world_extent(key.lod_level);
     let bounds = [origin[0], origin[1], origin[0] + extent, origin[1] + extent];
-
-    let Some(page) = eng.doc.pages.get(key.page_index as usize) else {
-        return SFBakeBatchOutput::default();
-    };
     let excluded_preview_ids = eng
         .selection_preview
         .as_ref()
@@ -2839,6 +2889,31 @@ pub unsafe extern "C" fn sf_engine_has_pending_bake(engine: *const SFEngine) -> 
         Some(eng) => eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty(),
         None => false,
     }
+}
+
+/// Re-enqueues a tile for baking after a transient GPU texture allocation failure (B4 fix).
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_requeue_bake(
+    engine: *mut SFEngine,
+    page_index: u32,
+    lod: i32,
+    tile_x: i32,
+    tile_y: i32,
+) {
+    let Some(eng) = engine.as_mut() else {
+        return;
+    };
+    if eng.doc.pages.get(page_index as usize).is_none() {
+        return;
+    }
+    let key = TileKey {
+        page_index,
+        layer_kind: LAYER_STATIC_INK,
+        lod_level: lod,
+        tile_x,
+        tile_y,
+    };
+    eng.tile_manager.enqueue_dirty(key);
 }
 
 #[no_mangle]
@@ -3502,6 +3577,10 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
+    eng.selected_stroke_ids.clear();
+    eng.selection_preview = None;
+    eng.lasso_polygon.clear();
+    eng.lasso_rect_origin = None;
     eng.undo_stack = UndoStack::new();
     eng.current_page_index = eng.doc.active_page_index;
     eng.rebuild_spatial_index();
@@ -4979,8 +5058,8 @@ mod tests {
                 dashed: false,
                 filled: false,
                 double_arrow: false,
-                version: 1,
-                version_nonce: 1,
+                version: 0,
+                version_nonce: 0,
                 is_deleted: false,
                 layer_id: 0,
             };
@@ -5061,8 +5140,8 @@ mod tests {
                 dashed: false,
                 filled: false,
                 double_arrow: false,
-                version: 1,
-                version_nonce: 1,
+                version: 0,
+                version_nonce: 0,
                 is_deleted: false,
                 layer_id: 0,
             };
@@ -5103,6 +5182,115 @@ mod tests {
             let u1 = eng_ref.doc.pages[0].strokes[0].points[1];
             assert!((u0.x - 100.0).abs() < 1e-2 && (u0.y - 100.0).abs() < 1e-2);
             assert!((u1.x - 200.0).abs() < 1e-2 && (u1.y - 150.0).abs() < 1e-2);
+
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_b3_transform_writes_back_stroke_version() {
+        let cfg = SFEngineConfig {
+            device_id: [33; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let eng_ref = &mut *eng;
+            let st = InkStroke {
+                id: "s-ver".into(),
+                tool: ToolType::Pen,
+                color_argb: 0xFF112233,
+                width: 3.0,
+                alpha: 255,
+                points: vec![
+                    StrokePoint::new(100.0, 100.0, 0.5, 1.5),
+                    StrokePoint::new(200.0, 150.0, 0.5, 1.5),
+                ],
+                nib_style: PenNibStyle::Fountain,
+                dashed: false,
+                filled: false,
+                double_arrow: false,
+                version: 0,
+                version_nonce: 0,
+                is_deleted: false,
+                layer_id: 0,
+            };
+            eng_ref.doc.pages[0].strokes.push(st);
+            eng_ref.rebuild_spatial_index();
+            eng_ref.selected_stroke_ids.insert("s-ver".into());
+
+            let v0 = eng_ref.doc.pages[0].strokes[0].version;
+            assert_eq!(sf_engine_translate_selection(eng, 10.0, 5.0), 1);
+            let v1 = eng_ref.doc.pages[0].strokes[0].version;
+            assert!(
+                v1 > v0,
+                "translate must bump in-memory stroke.version ({v1} > {v0})"
+            );
+
+            assert_eq!(sf_engine_scale_selection(eng, 1.5), 1);
+            let v2 = eng_ref.doc.pages[0].strokes[0].version;
+            assert!(
+                v2 > v1,
+                "scale must bump in-memory stroke.version ({v2} > {v1})"
+            );
+
+            assert_eq!(sf_engine_begin_selection_transform(eng), 1);
+            assert_eq!(
+                sf_engine_preview_selection_transform(eng, 5.0, 5.0, 1.1, 100.0, 100.0),
+                1
+            );
+            assert_eq!(sf_engine_commit_selection_transform(eng, false), 1);
+            let v3 = eng_ref.doc.pages[0].strokes[0].version;
+            assert!(
+                v3 > v2,
+                "commit_selection_transform must bump version ({v3} > {v2})"
+            );
+
+            assert!(sf_engine_undo(eng));
+            let v4 = eng_ref.doc.pages[0].strokes[0].version;
+            assert!(
+                v4 > v3,
+                "undo must bump in-memory stroke.version ({v4} > {v3})"
+            );
+
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_b4_requeue_bake_reenqueues_dirty_tile() {
+        let cfg = SFEngineConfig {
+            device_id: [34; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            sf_engine_requeue_bake(eng, 0, 0, 1, 2);
+            assert!(sf_engine_has_pending_bake(eng));
+            let batch = sf_engine_prepare_next_bake(eng);
+            assert_ne!(batch.has_work, 0);
+            assert_eq!(batch.page_index, 0);
+            assert_eq!(batch.lod_level, 0);
+            assert_eq!(batch.tile_x, 1);
+            assert_eq!(batch.tile_y, 2);
+
+            // Requeue again after simulated nil texture allocation.
+            sf_engine_requeue_bake(eng, 0, 0, 1, 2);
+            assert!(sf_engine_has_pending_bake(eng));
+            let batch2 = sf_engine_prepare_next_bake(eng);
+            assert_ne!(batch2.has_work, 0);
+            assert_eq!(batch2.tile_x, 1);
+            assert_eq!(batch2.tile_y, 2);
+
+            // Out-of-bounds page must be ignored safely.
+            sf_engine_requeue_bake(eng, 99, 0, 0, 0);
+            assert!(!sf_engine_has_pending_bake(eng));
 
             sf_engine_destroy(eng);
         }
