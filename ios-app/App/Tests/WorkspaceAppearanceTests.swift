@@ -1488,6 +1488,78 @@ final class WorkspaceAppearanceTests: XCTestCase {
         )
     }
 
+    func testFormulaAndTextCardOptionalBackgroundDefaultsAndLegacyDecode() throws {
+        let formula = SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 200, height: 60), latex: "x^2")
+        XCTAssertEqual(formula.bgColorARGB, 0x00000000)
+
+        let textCard = SFTextCard(worldRect: CGRect(x: 0, y: 0, width: 200, height: 60), text: "备注")
+        XCTAssertEqual(textCard.bgColorARGB, 0x00000000)
+
+        let coloredFormula = SFFormulaItem(worldRect: CGRect(x: 10, y: 20, width: 200, height: 60), latex: "y=1", bgColorARGB: 0xEBFEF3C7)
+        let cloned = WorkspaceOverlayStore.cloneCard(.formula(coloredFormula), offsetBy: 12)
+        guard case .formula(let clonedItem) = cloned else {
+            return XCTFail("Expected .formula")
+        }
+        XCTAssertEqual(clonedItem.bgColorARGB, 0xEBFEF3C7)
+
+        let legacyFormulaJSON = """
+        {"id":"f-legacy","worldRect":[[0,0],[200,60]],"latex":"a+b","fontSize":34,"tintARGB":4279179050}
+        """
+        let decodedFormula = try JSONDecoder().decode(SFFormulaItem.self, from: Data(legacyFormulaJSON.utf8))
+        XCTAssertEqual(decodedFormula.bgColorARGB, 0x00000000)
+
+        let legacyTextJSON = """
+        {"id":"t-legacy","worldRect":[[0,0],[200,60]],"text":"旧文本","colorARGB":4279179050,"fontSize":20}
+        """
+        let decodedText = try JSONDecoder().decode(SFTextCard.self, from: Data(legacyTextJSON.utf8))
+        XCTAssertEqual(decodedText.bgColorARGB, 0x00000000)
+
+        let picker = SFCardBackgroundPicker(frame: CGRect(x: 0, y: 0, width: 200, height: 26))
+        XCTAssertEqual(picker.selectedARGB, 0x00000000)
+        XCTAssertEqual(SFCardBackgroundPicker.presets.count, 5)
+        XCTAssertNil(SFCardBackgroundPicker.uiColor(for: 0x00000000))
+        XCTAssertNotNil(SFCardBackgroundPicker.uiColor(for: 0xEBFEF3C7))
+    }
+
+    func testFormulaEditorRefactorThumbOpacityStepperAndNoViolet() throws {
+        let vc = FormulaEditorViewController()
+        vc.isEmbedded = true
+        vc.onSendToGeoGebra = { _ in }
+        vc.loadViewIfNeeded()
+
+        XCTAssertEqual(vc.thumbWebViewAlphaForTesting, 1.0, accuracy: 0.001)
+        XCTAssertEqual(vc.selectedFontSizeForTesting, 34)
+        XCTAssertEqual(vc.selectedBackgroundARGBForTesting, 0x00000000)
+
+        let buttons = descendants(vc.view).compactMap { $0 as? UIButton }
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "送到 GGB" })
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "插入到画布" })
+        let plusBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "增大字号" })
+        plusBtn.sendActions(for: .touchUpInside)
+        XCTAssertEqual(vc.selectedFontSizeForTesting, 36)
+    }
+
+    func testOCRResultRefactorControlsKaTeXAndDualTierFooter() throws {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }
+        let vc = OCRResultViewController(sourceImage: img, mode: .formula, sourceTag: "测试本 · 第 1 页")
+        vc.isEmbedded = true
+        vc.onSendToGeoGebra = { _ in }
+        vc.onSendToCalculator = { _ in }
+        vc.loadViewIfNeeded()
+
+        XCTAssertFalse(vc.isPreviewHiddenForTesting)
+        XCTAssertEqual(vc.selectedBackgroundARGBForTesting, 0x00000000)
+        let buttons = descendants(vc.view).compactMap { $0 as? UIButton }
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "在线识别" })
+        XCTAssertTrue(buttons.contains { $0.accessibilityLabel == "识别设置与模型管理" })
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "发 GGB" })
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "送计算器" })
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "插入公式" })
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

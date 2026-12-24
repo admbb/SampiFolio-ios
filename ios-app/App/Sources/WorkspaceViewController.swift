@@ -655,10 +655,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func insert(_ item: OverlayCard, at point: CGPoint? = nil) {
         guard let canvas = canvasView else { return }
         var card = item
-        // Auto-adapt default dark ink formulas on dark/blackboard themes so they stay readable.
-        if case .formula(var f) = card, paperTheme.isDark, f.tintARGB == 0xFF0F172A {
+        // Auto-adapt default dark ink only when the card has a transparent background on dark themes.
+        if case .formula(var f) = card, paperTheme.isDark, ((f.bgColorARGB >> 24) & 0xFF) == 0, f.tintARGB == 0xFF0F172A {
             f.tintARGB = 0xFFF8FAFC
             card = .formula(f)
+        } else if case .text(var t) = card, paperTheme.isDark, ((t.bgColorARGB >> 24) & 0xFF) == 0, t.colorARGB == 0xFF0F172A {
+            t.colorARGB = 0xFFF8FAFC
+            card = .text(t)
         }
         let center = canvas.physics.screenToWorld(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
         let delta = CGFloat(pageOverlay.cards.count % 11) * 22 / canvas.physics.scale

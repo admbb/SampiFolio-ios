@@ -87,12 +87,33 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
             argb & 255,
             Double((argb >> 24) & 255) / 255.0
         )
+        let bgARGB = item.bgColorARGB
+        let hasBg = ((bgARGB >> 24) & 255) > 0
+        let bgColor = hasBg
+            ? String(
+                format: "rgba(%u,%u,%u,%.4f)",
+                (bgARGB >> 16) & 255,
+                (bgARGB >> 8) & 255,
+                bgARGB & 255,
+                Double((bgARGB >> 24) & 255) / 255.0
+            )
+            : "transparent"
         let sanitized = SFLatexSanitizer.sanitize(item.latex)
         let script = """
+        const el = document.getElementById('formula');
+        if (hasBg) {
+          el.style.backgroundColor = bgColor;
+          el.style.borderRadius = '10px';
+          el.style.padding = '8px 10px';
+          el.style.border = '0.5px solid rgba(15,23,42,0.08)';
+        } else {
+          el.style.backgroundColor = 'transparent';
+          el.style.borderRadius = '0px';
+          el.style.border = 'none';
+        }
         if (typeof window.__sfRenderKaTeX === 'function') {
           return await window.__sfRenderKaTeX(latex, size, color, displayMode, false);
         }
-        const el = document.getElementById('formula');
         el.style.fontSize = size + 'px';
         el.style.color = color;
         katex.render(latex, el, {displayMode: displayMode, throwOnError: false, strict: 'ignore', trust: false});
@@ -104,7 +125,9 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
             "latex": sanitized,
             "size": Double(max(12, item.fontSize)),
             "color": color,
-            "displayMode": true
+            "displayMode": true,
+            "hasBg": hasBg,
+            "bgColor": bgColor
         ]
         webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .page) { [weak self] result in
             guard let self = self, !self.finished else { return }

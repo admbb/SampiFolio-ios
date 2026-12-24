@@ -255,19 +255,32 @@ public struct SFFormulaItem: Identifiable, Codable, Equatable {
     public var latex: String
     public var fontSize: CGFloat
     public var tintARGB: UInt32
+    public var bgColorARGB: UInt32
 
     public init(
         id: String = UUID().uuidString,
         worldRect: CGRect,
         latex: String,
         fontSize: CGFloat = 34.0,
-        tintARGB: UInt32 = 0xFF0F172A
+        tintARGB: UInt32 = 0xFF0F172A,
+        bgColorARGB: UInt32 = 0x00000000
     ) {
         self.id = id
         self.worldRect = worldRect
         self.latex = latex
         self.fontSize = fontSize
         self.tintARGB = tintARGB
+        self.bgColorARGB = bgColorARGB
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        latex = try c.decode(String.self, forKey: .latex)
+        fontSize = try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 34.0
+        tintARGB = try c.decodeIfPresent(UInt32.self, forKey: .tintARGB) ?? 0xFF0F172A
+        bgColorARGB = try c.decodeIfPresent(UInt32.self, forKey: .bgColorARGB) ?? 0x00000000
     }
 }
 
@@ -285,7 +298,7 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
         text: String,
         colorARGB: UInt32 = 0xFF0F172A,
         fontSize: CGFloat = 20,
-        bgColorARGB: UInt32 = 0xE6FFFFFF
+        bgColorARGB: UInt32 = 0x00000000
     ) {
         self.id = id
         self.worldRect = worldRect
@@ -293,6 +306,16 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
         self.colorARGB = colorARGB
         self.fontSize = fontSize
         self.bgColorARGB = bgColorARGB
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        text = try c.decode(String.self, forKey: .text)
+        colorARGB = try c.decodeIfPresent(UInt32.self, forKey: .colorARGB) ?? 0xFF0F172A
+        fontSize = try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 20
+        bgColorARGB = try c.decodeIfPresent(UInt32.self, forKey: .bgColorARGB) ?? 0x00000000
     }
 }
 

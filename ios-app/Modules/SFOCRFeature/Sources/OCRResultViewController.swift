@@ -1,12 +1,12 @@
 import UIKit
+import WebKit
 import SFModel
 import SFUIKitDesign
 
-/// On-device OCR review & dispatch sheet separating:
-/// - `.text`: Apple Vision handwriting-to-text
-/// - `.formula`: Local ONNX formula models (`Pix2Text-MFR-1.5` / `PP-FormulaNet_plus-M`)
-///   with seamless Vision fallback & model management prompt
-public final class OCRResultViewController: UIViewController, SFPanelActionProviding {
+/// On-device OCR review & dispatch sheet with single-row header bar, compact original image card,
+/// live KaTeX formula preview, optional card background picker, editable syntax-highlighted source,
+/// and sticky dual-tier action footer (100% pure UIKit).
+public final class OCRResultViewController: UIViewController, WKNavigationDelegate, UITextViewDelegate, SFPanelActionProviding {
     private let service = FormulaRecognitionService.shared
     private let sourceImage: UIImage
     private var mode: SFOCRMode
@@ -14,10 +14,37 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
     private let sourceTagBanner = UIView()
     private let sourceTagLabel = UILabel()
     private let modeControl = UISegmentedControl(items: ["公式", "文字"])
+    private let onlineBtn = UIButton(type: .system)
+    private let gearBtn = UIButton(type: .system)
+
     private let fallbackBanner = UIView()
     private let fallbackLabel = UILabel()
+
+    private let statusPill = UILabel()
+    private let bgPicker = SFCardBackgroundPicker()
+
+    private let resultCard = UIView()
+    private let previewHost = UIView()
+    private let previewWebView: WKWebView
+    private let previewPlaceholder = UILabel()
+    private let previewDivider = UIView()
+    private let textContainer = UIView()
     private let textView = UITextView()
-    private let statusLabel = UILabel()
+    private let clearInlineBtn = UIButton(type: .system)
+
+    private var previewHeightConstraint: NSLayoutConstraint!
+    private var textHeightConstraint: NSLayoutConstraint!
+
+    private let altInsertBtn = UIButton(type: .system)
+    private let ggbBtn = UIButton(type: .system)
+    private let calcBtn = UIButton(type: .system)
+    private let copyBtn = UIButton(type: .system)
+    private let primaryInsertBtn = UIButton(type: .system)
+
+    private var previewReady = false
+    private var previewDebounce: DispatchWorkItem?
+    private var lastMeasuredSize = CGSize(width: 420, height: 84)
+    private var isApplyingHighlight = false
     private var recognitionGeneration = 0
 
     /// Optional origin metadata (e.g. "数学笔记本 · 第 3 页") displayed in a brand-blue tag pill
@@ -38,15 +65,26 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
     public var isEmbedded = false
     public var onClosePanel: (() -> Void)?
 
+    public var selectedBackgroundARGBForTesting: UInt32 { bgPicker.selectedARGB }
+    public var isPreviewHiddenForTesting: Bool { previewHost.isHidden }
+
     public init(sourceImage: UIImage, mode: SFOCRMode = .formula, sourceTag: String? = nil) {
         self.sourceImage = sourceImage
         self.mode = mode
         self.sourceTag = sourceTag
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        self.previewWebView = WKWebView(frame: .zero, configuration: cfg)
         super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        previewDebounce?.cancel()
+        previewWebView.navigationDelegate = nil
+    }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -54,113 +92,386 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
         view.tintColor = SFDesignTokens.brandAccent
         updateTitle()
 
-        // Source tag banner (shown only when `sourceTag` is non-empty)
+        let topBar = buildTopControlBar()
+        buildSourceTagBanner()
+        let imageCard = buildCompactImageCard()
+        buildFallbackBanner()
+        let resultHeadingRow = buildResultHeadingRow()
+        let bgRow = buildBackgroundRow()
+        buildTwoInOneResultCard()
+        let footer = buildDualTierFooter()
+
+        let contentStack = UIStackView(arrangedSubviews: [
+            sourceTagBanner,
+            imageCard,
+            fallbackBanner,
+            resultHeadingRow,
+            bgRow,
+            resultCard
+        ])
+        contentStack.axis = .vertical
+        contentStack.spacing = 8
+        contentStack.setCustomSpacing(6, after: resultHeadingRow)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.keyboardDismissMode = .interactive
+        scroll.showsVerticalScrollIndicator = false
+        scroll.addSubview(contentStack)
+
+        view.addSubview(topBar)
+        view.addSubview(scroll)
+        view.addSubview(footer)
+
+        NSLayoutConstraint.activate([
+            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            scroll.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor),
+
+            contentStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 2),
+            contentStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            contentStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
+            contentStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+        ])
+
+        if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
+            previewWebView.navigationDelegate = self
+            previewWebView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        }
+
+        applyModeLayout()
+        updateAppearanceColors()
+        updateClearButtonVisibility()
+        runRecognition()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        ggbBtn.isHidden = (onSendToGeoGebra == nil)
+        calcBtn.isHidden = (onSendToCalculator == nil)
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateAppearanceColors()
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            applySyntaxHighlight()
+            schedulePreviewUpdate(immediate: true)
+        }
+    }
+
+    public override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        service.releaseMemory()
+    }
+
+    // MARK: - Top Control Bar
+
+    private func buildTopControlBar() -> UIView {
+        modeControl.selectedSegmentIndex = mode.rawValue
+        modeControl.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        modeControl.setContentCompressionResistancePriority(.required, for: .horizontal)
+        modeControl.addAction(UIAction { [weak self] _ in
+            guard let self,
+                  let next = SFOCRMode(rawValue: self.modeControl.selectedSegmentIndex) else { return }
+            self.mode = next
+            self.updateTitle()
+            self.applyModeLayout()
+            self.runRecognition()
+        }, for: .valueChanged)
+
+        var onlineCfg = UIButton.Configuration.filled()
+        onlineCfg.title = "在线识别"
+        onlineCfg.image = UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        onlineCfg.imagePadding = 4
+        onlineCfg.cornerStyle = .capsule
+        onlineCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.22)
+                : UIColor(red: 0xE8 / 255.0, green: 0xEF / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+        }
+        onlineCfg.baseForegroundColor = SFDesignTokens.brandAccent
+        onlineCfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+        onlineCfg.titleLineBreakMode = .byTruncatingTail
+        onlineCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+        onlineBtn.configuration = onlineCfg
+        onlineBtn.titleLabel?.numberOfLines = 1
+        onlineBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        onlineBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        onlineBtn.addAction(UIAction { [weak self] _ in self?.runOnlineOCR() }, for: .touchUpInside)
+
+        gearBtn.setImage(
+            UIImage(systemName: "gearshape.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)),
+            for: .normal
+        )
+        gearBtn.tintColor = .secondaryLabel
+        gearBtn.backgroundColor = SFDesignTokens.surfaceSecondary
+        gearBtn.layer.cornerRadius = 16
+        gearBtn.layer.cornerCurve = .continuous
+        gearBtn.accessibilityLabel = "识别设置与模型管理"
+        gearBtn.showsMenuAsPrimaryAction = true
+        gearBtn.menu = UIMenu(title: "OCR 管理", children: [
+            UIAction(title: "本地公式模型管理", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
+                self?.openModelManager()
+            },
+            UIAction(title: "在线 OCR 设置", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                self?.openOnlineOCRSettings()
+            },
+            UIAction(title: "重新本地识别", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in
+                self?.runRecognition()
+            }
+        ])
+        gearBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        gearBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+        let bar = UIStackView(arrangedSubviews: [modeControl, UIView(), onlineBtn, gearBtn])
+        bar.axis = .horizontal
+        bar.alignment = .center
+        bar.spacing = 8
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        return bar
+    }
+
+    private func buildSourceTagBanner() {
         sourceTagBanner.backgroundColor = SFDesignTokens.selectionFill
-        sourceTagBanner.layer.cornerRadius = SFDesignTokens.cornerControl
+        sourceTagBanner.layer.cornerRadius = 9
         sourceTagBanner.layer.cornerCurve = .continuous
-        sourceTagBanner.layer.borderWidth = 0.7
+        sourceTagBanner.layer.borderWidth = 0.5
         sourceTagBanner.layer.borderColor = SFDesignTokens.brandAccent.withAlphaComponent(0.32).cgColor
 
         let tagIcon = UIImageView(image: UIImage(
             systemName: "tag",
-            withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
         ))
         tagIcon.tintColor = SFDesignTokens.brandText
         tagIcon.contentMode = .scaleAspectFit
         tagIcon.setContentHuggingPriority(.required, for: .horizontal)
-        tagIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        sourceTagLabel.font = .preferredFont(forTextStyle: .footnote)
-        sourceTagLabel.adjustsFontForContentSizeCategory = true
+        sourceTagLabel.font = .systemFont(ofSize: 12, weight: .medium)
         sourceTagLabel.textColor = SFDesignTokens.brandText
-        sourceTagLabel.numberOfLines = 0
+        sourceTagLabel.numberOfLines = 1
+        sourceTagLabel.lineBreakMode = .byTruncatingMiddle
 
         let tagRow = UIStackView(arrangedSubviews: [tagIcon, sourceTagLabel])
         tagRow.alignment = .center
-        tagRow.spacing = 8
+        tagRow.spacing = 6
         tagRow.translatesAutoresizingMaskIntoConstraints = false
         sourceTagBanner.addSubview(tagRow)
         NSLayoutConstraint.activate([
-            tagRow.topAnchor.constraint(equalTo: sourceTagBanner.topAnchor, constant: 8),
-            tagRow.bottomAnchor.constraint(equalTo: sourceTagBanner.bottomAnchor, constant: -8),
-            tagRow.leadingAnchor.constraint(equalTo: sourceTagBanner.leadingAnchor, constant: 12),
-            tagRow.trailingAnchor.constraint(equalTo: sourceTagBanner.trailingAnchor, constant: -12)
+            tagRow.topAnchor.constraint(equalTo: sourceTagBanner.topAnchor, constant: 6),
+            tagRow.bottomAnchor.constraint(equalTo: sourceTagBanner.bottomAnchor, constant: -6),
+            tagRow.leadingAnchor.constraint(equalTo: sourceTagBanner.leadingAnchor, constant: 10),
+            tagRow.trailingAnchor.constraint(equalTo: sourceTagBanner.trailingAnchor, constant: -10)
         ])
         updateSourceTagBanner()
+    }
 
-        modeControl.selectedSegmentIndex = mode.rawValue
-        modeControl.selectedSegmentTintColor = SFDesignTokens.primaryFill
-        modeControl.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
-        modeControl.setTitleTextAttributes([.foregroundColor: UIColor.label], for: .normal)
-        modeControl.addAction(UIAction { [weak self] _ in
-            guard let self = self,
-                  let next = SFOCRMode(rawValue: self.modeControl.selectedSegmentIndex) else { return }
-            self.mode = next
-            self.updateTitle()
-            self.runRecognition()
-        }, for: .valueChanged)
+    private func buildCompactImageCard() -> UIView {
+        let card = UIControl()
+        card.backgroundColor = SFDesignTokens.surfaceElevated
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 0.5
+        card.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        card.clipsToBounds = true
+        card.heightAnchor.constraint(equalToConstant: 84).isActive = true
+        card.accessibilityLabel = "原图，轻点查看大图"
+        card.addAction(UIAction { [weak self] _ in self?.presentFullImagePreview() }, for: .touchUpInside)
 
         let preview = UIImageView(image: sourceImage)
-        preview.isAccessibilityElement = true
-        preview.accessibilityLabel = "待识别的图片"
         preview.contentMode = .scaleAspectFit
-        SFDesignTokens.styleContentSurface(preview)
-        preview.clipsToBounds = true
-        preview.heightAnchor.constraint(equalToConstant: 142).isActive = true
+        preview.isUserInteractionEnabled = false
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(preview)
 
-        // Fallback / missing model banner
+        let badge = UILabel()
+        badge.text = " 原图 "
+        badge.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        badge.textColor = .secondaryLabel
+        badge.backgroundColor = SFDesignTokens.formBackground.withAlphaComponent(0.82)
+        badge.layer.cornerRadius = 6
+        badge.layer.cornerCurve = .continuous
+        badge.clipsToBounds = true
+        badge.isUserInteractionEnabled = false
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(badge)
+
+        NSLayoutConstraint.activate([
+            preview.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
+            preview.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4),
+            preview.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            preview.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+
+            badge.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
+            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 6),
+            badge.heightAnchor.constraint(equalToConstant: 18)
+        ])
+        return card
+    }
+
+    private func buildFallbackBanner() {
         fallbackBanner.backgroundColor = SFDesignTokens.accentAmber.withAlphaComponent(0.14)
-        fallbackBanner.layer.cornerRadius = SFDesignTokens.cornerCard
+        fallbackBanner.layer.cornerRadius = 10
         fallbackBanner.layer.cornerCurve = .continuous
-        fallbackBanner.layer.borderWidth = 0.6
+        fallbackBanner.layer.borderWidth = 0.5
         fallbackBanner.layer.borderColor = SFDesignTokens.accentAmber.withAlphaComponent(0.35).cgColor
         fallbackBanner.isHidden = true
 
-        fallbackLabel.font = .preferredFont(forTextStyle: .footnote)
-        fallbackLabel.adjustsFontForContentSizeCategory = true
+        fallbackLabel.font = .systemFont(ofSize: 12, weight: .medium)
         fallbackLabel.textColor = .label
-        fallbackLabel.numberOfLines = 0
+        fallbackLabel.numberOfLines = 2
+        fallbackLabel.lineBreakMode = .byTruncatingTail
 
+        var btnCfg = UIButton.Configuration.filled()
+        btnCfg.title = "获取模型"
+        btnCfg.baseBackgroundColor = SFDesignTokens.accentAmber
+        btnCfg.baseForegroundColor = .white
+        btnCfg.cornerStyle = .capsule
+        btnCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+        btnCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 11.5, weight: .semibold)
+            return out
+        }
         let getModelBtn = UIButton(type: .system)
-        getModelBtn.setTitle("获取模型", for: .normal)
-        getModelBtn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
-        getModelBtn.titleLabel?.adjustsFontForContentSizeCategory = true
-        getModelBtn.setTitleColor(.white, for: .normal)
-        getModelBtn.backgroundColor = SFDesignTokens.accentAmber
-        getModelBtn.layer.cornerRadius = SFDesignTokens.cornerControl
-        getModelBtn.layer.cornerCurve = .continuous
-        SFDesignTokens.padButton(getModelBtn, vertical: 6, horizontal: 10)
-        getModelBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        getModelBtn.configuration = btnCfg
+        getModelBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
         getModelBtn.setContentHuggingPriority(.required, for: .horizontal)
         getModelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        getModelBtn.addAction(UIAction { [weak self] _ in
-            self?.openModelManager()
-        }, for: .touchUpInside)
+        getModelBtn.addAction(UIAction { [weak self] _ in self?.openModelManager() }, for: .touchUpInside)
 
-        let bannerRow = SFAdaptiveActionStack(arrangedSubviews: [fallbackLabel, getModelBtn])
-        bannerRow.minimumHorizontalWidth = 300
-        bannerRow.spacing = 10
-        bannerRow.translatesAutoresizingMaskIntoConstraints = false
-        fallbackBanner.addSubview(bannerRow)
+        let row = UIStackView(arrangedSubviews: [fallbackLabel, getModelBtn])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        fallbackBanner.addSubview(row)
         NSLayoutConstraint.activate([
-            bannerRow.topAnchor.constraint(equalTo: fallbackBanner.topAnchor, constant: 10),
-            bannerRow.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -10),
-            bannerRow.leadingAnchor.constraint(equalTo: fallbackBanner.leadingAnchor, constant: 12),
-            bannerRow.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -10)
+            row.topAnchor.constraint(equalTo: fallbackBanner.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: fallbackBanner.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -8),
+            fallbackBanner.heightAnchor.constraint(greaterThanOrEqualToConstant: 38)
+        ])
+    }
+
+    private func buildResultHeadingRow() -> UIStackView {
+        let heading = UILabel()
+        heading.text = "识别结果"
+        heading.font = .systemFont(ofSize: 14, weight: .semibold)
+        heading.textColor = .label
+
+        statusPill.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        statusPill.textColor = .secondaryLabel
+        statusPill.backgroundColor = SFDesignTokens.surfaceSecondary
+        statusPill.layer.cornerRadius = 9
+        statusPill.layer.cornerCurve = .continuous
+        statusPill.clipsToBounds = true
+        statusPill.text = "  正在本地识别…  "
+        statusPill.setContentHuggingPriority(.required, for: .horizontal)
+        statusPill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        statusPill.heightAnchor.constraint(equalToConstant: 20).isActive = true
+
+        let row = UIStackView(arrangedSubviews: [heading, UIView(), statusPill])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        return row
+    }
+
+    private func buildBackgroundRow() -> UIStackView {
+        let label = UILabel()
+        label.text = "背景"
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabel
+        label.setContentHuggingPriority(.required, for: .horizontal)
+
+        bgPicker.selectedARGB = 0x00000000
+        bgPicker.onSelectionChanged = { [weak self] _ in
+            guard let self else { return }
+            self.updatePreviewBackground()
+            self.schedulePreviewUpdate(immediate: true)
+        }
+
+        let row = UIStackView(arrangedSubviews: [label, bgPicker, UIView()])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 10
+        return row
+    }
+
+    private func buildTwoInOneResultCard() {
+        resultCard.backgroundColor = SFDesignTokens.surfaceElevated
+        resultCard.layer.cornerRadius = 12
+        resultCard.layer.cornerCurve = .continuous
+        resultCard.layer.borderWidth = 0.5
+        resultCard.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        resultCard.clipsToBounds = true
+
+        // Top: live KaTeX preview (formula mode only)
+        previewHost.translatesAutoresizingMaskIntoConstraints = false
+        previewHost.backgroundColor = .clear
+        previewHeightConstraint = previewHost.heightAnchor.constraint(equalToConstant: 74)
+        previewHeightConstraint.isActive = true
+
+        previewWebView.translatesAutoresizingMaskIntoConstraints = false
+        previewWebView.isOpaque = false
+        previewWebView.backgroundColor = .clear
+        previewWebView.scrollView.backgroundColor = .clear
+        previewWebView.scrollView.isScrollEnabled = false
+        previewWebView.scrollView.showsVerticalScrollIndicator = false
+        previewWebView.scrollView.showsHorizontalScrollIndicator = false
+        previewHost.addSubview(previewWebView)
+
+        previewPlaceholder.text = "识别后在此实时渲染公式预览"
+        previewPlaceholder.font = .systemFont(ofSize: 12, weight: .regular)
+        previewPlaceholder.textColor = .tertiaryLabel
+        previewPlaceholder.textAlignment = .center
+        previewPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        previewHost.addSubview(previewPlaceholder)
+
+        NSLayoutConstraint.activate([
+            previewWebView.topAnchor.constraint(equalTo: previewHost.topAnchor, constant: 2),
+            previewWebView.bottomAnchor.constraint(equalTo: previewHost.bottomAnchor, constant: -2),
+            previewWebView.leadingAnchor.constraint(equalTo: previewHost.leadingAnchor, constant: 6),
+            previewWebView.trailingAnchor.constraint(equalTo: previewHost.trailingAnchor, constant: -6),
+
+            previewPlaceholder.centerXAnchor.constraint(equalTo: previewHost.centerXAnchor),
+            previewPlaceholder.centerYAnchor.constraint(equalTo: previewHost.centerYAnchor)
         ])
 
-        statusLabel.text = "正在本地识别…"
-        statusLabel.font = .preferredFont(forTextStyle: .footnote)
-        statusLabel.adjustsFontForContentSizeCategory = true
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.numberOfLines = 0
+        previewDivider.backgroundColor = SFDesignTokens.hairlineBorder
+        previewDivider.translatesAutoresizingMaskIntoConstraints = false
+        previewDivider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
 
-        textView.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
-        textView.adjustsFontForContentSizeCategory = true
+        // Bottom: editable source textView inside recessed container
+        textContainer.translatesAutoresizingMaskIntoConstraints = false
+        textHeightConstraint = textContainer.heightAnchor.constraint(equalToConstant: 82)
+        textHeightConstraint.isActive = true
+
+        textView.backgroundColor = .clear
+        textView.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         textView.tintColor = SFDesignTokens.brandAccent
         textView.accessibilityLabel = "识别结果，可编辑"
-        SFDesignTokens.styleContentSurface(textView)
-        textView.textContainerInset = UIEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
+        textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 34)
+        textView.autocapitalizationType = .none
+        textView.autocorrectionType = .no
+        textView.delegate = self
         let keyboardBar = UIToolbar()
         keyboardBar.tintColor = SFDesignTokens.brandAccent
         keyboardBar.sizeToFit()
@@ -169,125 +480,283 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
             UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
         ]
         textView.inputAccessoryView = keyboardBar
+        textView.translatesAutoresizingMaskIntoConstraints = false
 
-        let btnRow1 = SFAdaptiveActionStack(arrangedSubviews: [
-            makeBtn("插入公式", color: SFDesignTokens.primaryFill) { [weak self] in
-                guard let self = self else { return }
-                let t = SFLatexSanitizer.sanitize(self.textView.text ?? "")
-                guard !t.isEmpty else {
-                    self.statusLabel.text = "当前内容为空，无法插入公式"
-                    return
-                }
-                guard self.confirmInsertIfNeeded(contentToCopy: t) else { return }
-                self.onInsertFormula?(SFFormulaItem(worldRect: CGRect(x: 120, y: 200, width: 420, height: 84), latex: t))
-                self.finish()
-            },
-            makeBtn("插入文本卡", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
-                guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else {
-                    self.statusLabel.text = "当前内容为空，无法插入文本卡"
-                    return
-                }
-                guard self.confirmInsertIfNeeded(contentToCopy: t) else { return }
-                self.onInsertText?(SFTextCard(worldRect: CGRect(x: 120, y: 240, width: 380, height: 120), text: t))
-                self.finish()
-            },
-            makeBtn("复制结果", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in
-                guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else { return }
-                UIPasteboard.general.string = t
-                self.statusLabel.text = "已复制到剪贴板"
+        clearInlineBtn.setImage(
+            UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
+            for: .normal
+        )
+        clearInlineBtn.tintColor = .tertiaryLabel
+        SFDesignTokens.applyIconInteraction(to: clearInlineBtn, tooltip: "清空结果")
+        clearInlineBtn.translatesAutoresizingMaskIntoConstraints = false
+        clearInlineBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.textView.text = ""
+            self.applySyntaxHighlight()
+            self.updateClearButtonVisibility()
+            self.schedulePreviewUpdate(immediate: true)
+        }, for: .touchUpInside)
+
+        textContainer.addSubview(textView)
+        textContainer.addSubview(clearInlineBtn)
+        NSLayoutConstraint.activate([
+            textView.topAnchor.constraint(equalTo: textContainer.topAnchor),
+            textView.bottomAnchor.constraint(equalTo: textContainer.bottomAnchor),
+            textView.leadingAnchor.constraint(equalTo: textContainer.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: textContainer.trailingAnchor),
+
+            clearInlineBtn.topAnchor.constraint(equalTo: textContainer.topAnchor, constant: 6),
+            clearInlineBtn.trailingAnchor.constraint(equalTo: textContainer.trailingAnchor, constant: -6),
+            clearInlineBtn.widthAnchor.constraint(equalToConstant: 28),
+            clearInlineBtn.heightAnchor.constraint(equalToConstant: 28)
+        ])
+
+        let cardStack = UIStackView(arrangedSubviews: [previewHost, previewDivider, textContainer])
+        cardStack.axis = .vertical
+        cardStack.spacing = 0
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        resultCard.addSubview(cardStack)
+        NSLayoutConstraint.activate([
+            cardStack.topAnchor.constraint(equalTo: resultCard.topAnchor),
+            cardStack.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor),
+            cardStack.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
+            cardStack.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor)
+        ])
+    }
+
+    private func buildDualTierFooter() -> UIView {
+        let container = UIView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.backgroundColor = SFDesignTokens.formBackground.withAlphaComponent(0.96)
+
+        let sep = UIView()
+        sep.backgroundColor = SFDesignTokens.hairlineBorder
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(sep)
+
+        // Upper tier: fixed horizontal transfer row (NEVER wraps!)
+        configureSecondaryTransferBtn(altInsertBtn, title: "插入文本卡", symbol: "doc.text") { [weak self] in
+            guard let self else { return }
+            if self.mode == .formula {
+                self.insertAsTextCard()
+            } else {
+                self.insertAsFormula()
             }
-        ])
-        btnRow1.spacing = 8
-        btnRow1.distribution = .fillEqually
+        }
+        configureSecondaryTransferBtn(ggbBtn, title: "发 GGB", symbol: "point.3.connected.trianglepath.dotted") { [weak self] in
+            guard let self else { return }
+            let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            let callback = self.onSendToGeoGebra
+            self.finish { callback?(t) }
+        }
+        configureSecondaryTransferBtn(calcBtn, title: "送计算器", symbol: "plus.slash.minus") { [weak self] in
+            guard let self else { return }
+            let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            let callback = self.onSendToCalculator
+            self.finish { callback?(t) }
+        }
+        ggbBtn.isHidden = (onSendToGeoGebra == nil)
+        calcBtn.isHidden = (onSendToCalculator == nil)
 
-        let btnRow2 = SFAdaptiveActionStack(arrangedSubviews: [
-            makeBtn("在线识别", color: SFDesignTokens.selectionFill, textColor: SFDesignTokens.brandText) { [weak self] in
-                self?.runOnlineOCR()
-            },
-            makeBtn("在线设置", color: .secondarySystemGroupedBackground, textColor: .label) { [weak self] in
-                self?.openOnlineOCRSettings()
-            },
-            makeBtn("本地模型", color: SFDesignTokens.selectionFill, textColor: SFDesignTokens.brandText) { [weak self] in
-                self?.openModelManager()
+        let transferRow = UIStackView(arrangedSubviews: [altInsertBtn, ggbBtn, calcBtn])
+        transferRow.axis = .horizontal
+        transferRow.distribution = .fillEqually
+        transferRow.spacing = 8
+        transferRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
+
+        // Lower tier: Copy + Primary deep ink-blue CTA
+        var copyCfg = UIButton.Configuration.filled()
+        copyCfg.title = "复制"
+        copyCfg.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        copyCfg.imagePadding = 5
+        copyCfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
+        copyCfg.baseForegroundColor = .label
+        copyCfg.cornerStyle = .capsule
+        copyCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 14, weight: .semibold)
+            return out
+        }
+        copyBtn.configuration = copyCfg
+        copyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
+        copyBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        copyBtn.setContentHuggingPriority(.required, for: .horizontal)
+        copyBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            UIPasteboard.general.string = t
+            self.setStatus("已复制")
+            var flash = self.copyBtn.configuration
+            flash?.title = "已复制 ✓"
+            self.copyBtn.configuration = flash
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
+                guard let self else { return }
+                var restore = self.copyBtn.configuration
+                restore?.title = "复制"
+                self.copyBtn.configuration = restore
             }
-        ])
-        btnRow2.spacing = 8
-        btnRow2.distribution = .fillEqually
+        }, for: .touchUpInside)
 
-        let btnRow3 = SFAdaptiveActionStack(arrangedSubviews: [
-            makeBtn("发 GeoGebra", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
-                guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else { return }
-                let callback = self.onSendToGeoGebra
-                self.finish { callback?(t) }
-            },
-            makeBtn("送入计算器", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
-                guard let self = self else { return }
-                let t = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !t.isEmpty else { return }
-                let callback = self.onSendToCalculator
-                self.finish { callback?(t) }
+        var primaryCfg = UIButton.Configuration.filled()
+        primaryCfg.title = "插入公式"
+        primaryCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.brandAccent.resolvedColor(with: traits)
+                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+        }
+        primaryCfg.baseForegroundColor = .white
+        primaryCfg.cornerStyle = .capsule
+        primaryCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 14.5, weight: .semibold)
+            return out
+        }
+        primaryInsertBtn.configuration = primaryCfg
+        primaryInsertBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        primaryInsertBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.mode == .formula {
+                self.insertAsFormula()
+            } else {
+                self.insertAsTextCard()
             }
-        ])
-        btnRow3.spacing = 8
-        btnRow3.distribution = .fillEqually
+        }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [
-            sourceTagBanner,
-            modeControl,
-            SFDesignTokens.sectionLabel("原图"),
-            preview,
-            fallbackBanner,
-            SFDesignTokens.sectionLabel("识别结果"),
-            statusLabel,
-            textView,
-            btnRow1,
-            btnRow2,
-            btnRow3
-        ])
-        stack.axis = .vertical
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.keyboardDismissMode = .interactive
-        view.addSubview(scroll)
-        scroll.addSubview(stack)
+        let primaryRow = UIStackView(arrangedSubviews: [copyBtn, primaryInsertBtn])
+        primaryRow.axis = .horizontal
+        primaryRow.spacing = 8
+        primaryRow.alignment = .center
+
+        let footerStack = UIStackView(arrangedSubviews: [transferRow, primaryRow])
+        footerStack.axis = .vertical
+        footerStack.spacing = 8
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(footerStack)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -14),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
-            textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 140)
+            sep.topAnchor.constraint(equalTo: container.topAnchor),
+            sep.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            footerStack.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 8),
+            footerStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            footerStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+            footerStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
         ])
-
-        runRecognition()
+        return container
     }
 
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        fallbackBanner.layer.borderColor = SFDesignTokens.accentAmber.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor
-        sourceTagBanner.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).withAlphaComponent(0.32).cgColor
+    private func configureSecondaryTransferBtn(_ btn: UIButton, title: String, symbol: String, action: @escaping () -> Void) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = title
+        cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        cfg.imagePadding = 4
+        cfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
+        cfg.baseForegroundColor = .label
+        cfg.background.cornerRadius = 10
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        cfg.titleLineBreakMode = .byTruncatingTail
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+        btn.configuration = cfg
+        btn.layer.cornerRadius = 10
+        btn.layer.cornerCurve = .continuous
+        btn.clipsToBounds = true
+        btn.titleLabel?.numberOfLines = 1
+        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.minimumScaleFactor = 0.85
+        btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
-    public override func didReceiveMemoryWarning() {
-        super.didReceiveMemoryWarning()
-        service.releaseMemory()
+    // MARK: - Actions & Mode Sync
+
+    private func applyModeLayout() {
+        let isFormula = (mode == .formula)
+        previewHost.isHidden = !isFormula
+        previewDivider.isHidden = !isFormula
+        textHeightConstraint.constant = isFormula ? 82 : 156
+
+        var altCfg = altInsertBtn.configuration
+        altCfg?.title = isFormula ? "插入文本卡" : "插入公式"
+        altInsertBtn.configuration = altCfg
+
+        var primaryCfg = primaryInsertBtn.configuration
+        primaryCfg?.title = isFormula ? "插入公式" : "插入文本卡"
+        primaryInsertBtn.configuration = primaryCfg
+
+        applySyntaxHighlight()
+        updatePreviewBackground()
+        schedulePreviewUpdate(immediate: true)
+    }
+
+    private func insertAsFormula() {
+        let t = SFLatexSanitizer.sanitize(textView.text ?? "")
+        guard !t.isEmpty else {
+            setStatus("内容为空")
+            return
+        }
+        guard confirmInsertIfNeeded(contentToCopy: t) else { return }
+        let boxW = max(120, min(960, lastMeasuredSize.width))
+        let boxH = max(52, min(520, lastMeasuredSize.height))
+        onInsertFormula?(SFFormulaItem(
+            worldRect: CGRect(x: 120, y: 200, width: boxW, height: boxH),
+            latex: t,
+            bgColorARGB: bgPicker.selectedARGB
+        ))
+        finish()
+    }
+
+    private func insertAsTextCard() {
+        let t = textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else {
+            setStatus("内容为空")
+            return
+        }
+        guard confirmInsertIfNeeded(contentToCopy: t) else { return }
+        onInsertText?(SFTextCard(
+            worldRect: CGRect(x: 120, y: 240, width: 380, height: 120),
+            text: t,
+            bgColorARGB: bgPicker.selectedARGB
+        ))
+        finish()
+    }
+
+    private func presentFullImagePreview() {
+        let vc = UIViewController()
+        vc.modalPresentationStyle = .formSheet
+        vc.view.backgroundColor = SFDesignTokens.formBackground
+        let iv = UIImageView(image: sourceImage)
+        iv.contentMode = .scaleAspectFit
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        vc.view.addSubview(iv)
+        let close = UIButton(type: .close)
+        close.translatesAutoresizingMaskIntoConstraints = false
+        close.addAction(UIAction { [weak vc] _ in vc?.dismiss(animated: true) }, for: .touchUpInside)
+        vc.view.addSubview(close)
+        NSLayoutConstraint.activate([
+            close.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            close.trailingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            iv.topAnchor.constraint(equalTo: close.bottomAnchor, constant: 8),
+            iv.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            iv.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor, constant: 16),
+            iv.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor, constant: -16)
+        ])
+        present(vc, animated: true)
     }
 
     private func updateTitle() {
         title = mode == .formula ? "手写转公式" : "手写转文字"
+    }
+
+    private func setStatus(_ text: String) {
+        statusPill.text = "  \(text)  "
     }
 
     private func updateSourceTagBanner() {
@@ -302,6 +771,118 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
         }
     }
 
+    private func updateAppearanceColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        textContainer.backgroundColor = isDark
+            ? SFDesignTokens.surfaceSecondary
+            : UIColor(red: 0xEF / 255.0, green: 0xF1 / 255.0, blue: 0xF3 / 255.0, alpha: 1.0)
+        resultCard.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        fallbackBanner.layer.borderColor = SFDesignTokens.accentAmber.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor
+        sourceTagBanner.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).withAlphaComponent(0.32).cgColor
+        updatePreviewBackground()
+    }
+
+    private func updatePreviewBackground() {
+        if let bg = SFCardBackgroundPicker.uiColor(for: bgPicker.selectedARGB) {
+            previewHost.backgroundColor = bg
+        } else {
+            previewHost.backgroundColor = SFDesignTokens.surfaceElevated
+        }
+    }
+
+    private func updateClearButtonVisibility() {
+        clearInlineBtn.isHidden = (textView.text ?? "").isEmpty
+    }
+
+    private func applySyntaxHighlight() {
+        guard mode == .formula, !isApplyingHighlight, textView.markedTextRange == nil else { return }
+        let raw = textView.text ?? ""
+        let selected = textView.selectedRange
+        isApplyingHighlight = true
+        defer { isApplyingHighlight = false }
+
+        let baseFont = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        let attr = NSMutableAttributedString(string: raw, attributes: [
+            .font: baseFont,
+            .foregroundColor: UIColor.label
+        ])
+        let fullRange = NSRange(location: 0, length: (raw as NSString).length)
+        if let cmdRegex = try? NSRegularExpression(pattern: "\\\\[A-Za-z]+") {
+            let color = SFDesignTokens.brandAccent
+            for m in cmdRegex.matches(in: raw, range: fullRange) {
+                attr.addAttribute(.foregroundColor, value: color, range: m.range)
+            }
+        }
+        if let symRegex = try? NSRegularExpression(pattern: "[{}_^]") {
+            let color = UIColor.secondaryLabel
+            for m in symRegex.matches(in: raw, range: fullRange) {
+                attr.addAttribute(.foregroundColor, value: color, range: m.range)
+            }
+        }
+        textView.attributedText = attr
+        if selected.location + selected.length <= attr.length {
+            textView.selectedRange = selected
+        }
+    }
+
+    public func textViewDidChange(_ textView: UITextView) {
+        applySyntaxHighlight()
+        updateClearButtonVisibility()
+        schedulePreviewUpdate()
+    }
+
+    // MARK: - Live KaTeX Preview
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
+        previewReady = true
+        updatePreview()
+    }
+
+    private func schedulePreviewUpdate(immediate: Bool = false) {
+        previewDebounce?.cancel()
+        guard mode == .formula else { return }
+        if immediate {
+            updatePreview()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.updatePreview() }
+        previewDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+    }
+
+    private func updatePreview() {
+        guard mode == .formula else { return }
+        let sanitized = SFLatexSanitizer.sanitize(textView.text ?? "")
+        previewPlaceholder.isHidden = !sanitized.isEmpty
+        previewWebView.isHidden = sanitized.isEmpty
+        guard previewReady, !sanitized.isEmpty else { return }
+
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let hasLightBg = ((bgPicker.selectedARGB >> 24) & 0xFF) > 0
+        let color = (!hasLightBg && isDark) ? "#f1f5f9" : "#0f172a"
+        let script = """
+        if (typeof window.__sfRenderKaTeX === 'function') {
+          return await window.__sfRenderKaTeX(latex, 24, color, true, false);
+        }
+        return { ok: false, width: 0, height: 0 };
+        """
+        previewWebView.callAsyncJavaScript(script, arguments: ["latex": sanitized, "color": color], in: nil, in: .page) { [weak self] result in
+            guard let self else { return }
+            if case .success(let raw) = result, let dict = raw as? [String: Any] {
+                let w = (dict["width"] as? NSNumber)?.doubleValue ?? 420
+                let h = (dict["height"] as? NSNumber)?.doubleValue ?? 84
+                let scale = 34.0 / 24.0
+                self.lastMeasuredSize = CGSize(
+                    width: max(120, min(960, w * scale)),
+                    height: max(52, min(520, h * scale))
+                )
+            }
+        }
+    }
+
+    // MARK: - Guard & Recognition
+
     /// Invokes `onConfirmInsert` if installed; when rejected, keeps the result open and warns clearly.
     private func confirmInsertIfNeeded(contentToCopy: String) -> Bool {
         guard let guardFn = onConfirmInsert else { return true }
@@ -311,7 +892,7 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
         let originNote = trimmed.isEmpty
             ? "当前打开的页面或笔记本已发生变化"
             : "此结果来自「\(trimmed)」，当前打开的页面或笔记本已发生变化"
-        statusLabel.text = "已阻止跨页插入，可复制结果或切回原页"
+        setStatus("已阻止跨页插入")
 
         let dialog = SFGlassDialog(
             title: "来源页面已切换",
@@ -320,28 +901,35 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
         )
         dialog.addAction(SFDialogAction(title: "复制结果", style: .default) { [weak self] _ in
             UIPasteboard.general.string = contentToCopy
-            self?.statusLabel.text = "已复制到剪贴板"
+            self?.setStatus("已复制")
         })
         dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
         present(dialog, animated: true)
         return false
     }
 
+    private func setResultText(_ value: String) {
+        textView.text = value
+        applySyntaxHighlight()
+        updateClearButtonVisibility()
+        schedulePreviewUpdate(immediate: true)
+    }
+
     private func runOnlineOCR() {
         recognitionGeneration &+= 1
         let gen = recognitionGeneration
-        statusLabel.text = "正在调用 \(OnlineOcrClient.currentProvider.displayName) 在线识别…"
+        setStatus("正在调用 \(OnlineOcrClient.currentProvider.displayName)…")
         let img = sourceImage
         Task { @MainActor [weak self] in
             do {
                 let text = try await OnlineOcrClient.recognize(image: img)
-                guard let self = self, self.recognitionGeneration == gen else { return }
+                guard let self, self.recognitionGeneration == gen else { return }
                 self.fallbackBanner.isHidden = true
-                self.textView.text = text
-                self.statusLabel.text = "\(OnlineOcrClient.currentProvider.displayName) 在线识别完成（可编辑后再插入）"
+                self.setResultText(text)
+                self.setStatus("\(OnlineOcrClient.currentProvider.displayName) 完成")
             } catch {
-                guard let self = self, self.recognitionGeneration == gen else { return }
-                self.statusLabel.text = "在线识别失败：\(error.localizedDescription)"
+                guard let self, self.recognitionGeneration == gen else { return }
+                self.setStatus("在线识别失败")
             }
         }
     }
@@ -353,49 +941,39 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
 
     private func runRecognition() {
         guard let cg = sourceImage.cgImage else {
-            statusLabel.text = "无法读取图像像素。"
+            setStatus("无法读取图像")
             fallbackBanner.isHidden = true
             return
         }
         recognitionGeneration &+= 1
         let gen = recognitionGeneration
         fallbackBanner.isHidden = true
-        let activeName = service.resolvedInstalledModel()?.displayName ?? service.selectedModel.displayName
-        statusLabel.text = mode == .formula
-            ? "正在使用 \(activeName) 本地识别公式…"
-            : "正在使用 Apple Vision 识别文字…"
+        setStatus(mode == .formula ? "正在本地识别…" : "正在 Vision 识别…")
 
         service.recognize(cgImage: cg, mode: mode) { [weak self] outcome in
-            guard let self = self, self.recognitionGeneration == gen else { return }
+            guard let self, self.recognitionGeneration == gen else { return }
             switch outcome {
             case .ppFormulaNet(let latex, let elapsedMs):
                 self.fallbackBanner.isHidden = true
-                self.textView.text = latex
-                let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
-                self.statusLabel.text = "PP-FormulaNet_plus-M 识别完成（\(secs) · 可编辑后再插入）"
+                self.setResultText(latex)
+                self.setStatus(String(format: "PP-FormulaNet · %.2fs", Double(elapsedMs) / 1000.0))
             case .pix2textMFR(let latex, let elapsedMs):
                 self.fallbackBanner.isHidden = true
-                self.textView.text = latex
-                let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
-                self.statusLabel.text = "Pix2Text-MFR-1.5（KV Cache）识别完成（\(secs) · 可编辑后再插入）"
+                self.setResultText(latex)
+                self.setStatus(String(format: "Pix2Text · %.2fs", Double(elapsedMs) / 1000.0))
             case .paddleOCRVL(let latex, let elapsedMs):
                 self.fallbackBanner.isHidden = true
-                self.textView.text = latex
-                let secs = String(format: "%.2fs", Double(elapsedMs) / 1000.0)
-                self.statusLabel.text = "PaddleOCR-VL-0.9B 识别完成（\(secs) · 可编辑后再插入）"
+                self.setResultText(latex)
+                self.setStatus(String(format: "PaddleOCR-VL · %.2fs", Double(elapsedMs) / 1000.0))
             case .visionFallback(let text, let reason):
-                self.textView.text = text
+                self.setResultText(text)
                 self.fallbackLabel.text = reason.userHint
                 self.fallbackBanner.isHidden = !reason.shouldPromptModelManager
-                self.statusLabel.text = text.isEmpty
-                    ? "未识别到内容，可下载模型或手动编辑"
-                    : "已降级为 Apple Vision 识别（可编辑后再插入）"
+                self.setStatus(text.isEmpty ? "未识别到内容" : "Vision 回退")
             case .visionText(let text):
                 self.fallbackBanner.isHidden = true
-                self.textView.text = text
-                self.statusLabel.text = text.isEmpty
-                    ? "未识别到文字，可手动补全"
-                    : "Apple Vision 文字识别完成（可编辑后再插入）"
+                self.setResultText(text)
+                self.setStatus(text.isEmpty ? "未识别到文字" : "Vision 完成")
             }
         }
     }
@@ -409,7 +987,7 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
     private func openModelManager() {
         let vc = FormulaModelManagerViewController()
         vc.onModelChanged = { [weak self] in
-            guard let self = self, self.mode == .formula else { return }
+            guard let self, self.mode == .formula else { return }
             self.runRecognition()
         }
         present(SFGlassPanelController(root: vc), animated: true)
@@ -424,16 +1002,5 @@ public final class OCRResultViewController: UIViewController, SFPanelActionProvi
         } else {
             dismiss(animated: true, completion: completion)
         }
-    }
-
-    private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
-        b.setTitle(title, for: .normal)
-        SFDesignTokens.styleActionButton(b)
-        b.backgroundColor = color
-        b.setTitleColor(textColor, for: .normal)
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        return b
     }
 }

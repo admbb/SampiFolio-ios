@@ -57,7 +57,7 @@ public final class FormulaAtlasBridge {
     ) -> (texture: MTLTexture, naturalSize: CGSize)? {
         let bucket = max(1, min(4, Int(ceil(effectiveScale))))
         let normalizedLatex = SFLatexSanitizer.sanitize(item.latex)
-        let cacheKey = "\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)"
+        let cacheKey = "\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
         let flightKey = "\(cacheKey)@\(bucket)"
 
         lock.lock()
@@ -107,7 +107,7 @@ public final class FormulaAtlasBridge {
                             // Fall back to a crisp CoreText glyph texture so an inserted formula
                             // is ALWAYS visible on the canvas even if WebKit stalls or fails.
                             if self.cache[cacheKey] == nil,
-                               let fb = self.makeCoreTextFallback(latex: normalizedLatex, fontSize: item.fontSize, tintARGB: item.tintARGB, scale: CGFloat(bucket)),
+                               let fb = self.makeCoreTextFallback(latex: normalizedLatex, fontSize: item.fontSize, tintARGB: item.tintARGB, bgColorARGB: item.bgColorARGB, scale: CGFloat(bucket)),
                                let (tex, bytes) = self.makeTexture(from: fb.image) {
                                 self.storeLocked(id: cacheKey, texture: tex, naturalSize: fb.naturalSize, bucket: 0, byteSize: bytes)
                             }
@@ -236,6 +236,7 @@ public final class FormulaAtlasBridge {
         latex: String,
         fontSize: CGFloat,
         tintARGB: UInt32,
+        bgColorARGB: UInt32 = 0x00000000,
         scale: CGFloat
     ) -> (image: CGImage, naturalSize: CGSize)? {
         let text = latex.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -276,6 +277,18 @@ public final class FormulaAtlasBridge {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         ctx.scaleBy(x: renderScale, y: renderScale)
+        if ((bgColorARGB >> 24) & 0xFF) > 0 {
+            let bg = SFColorUtil.rgbaTuple(argb: bgColorARGB)
+            let box = CGRect(origin: .zero, size: naturalSize).insetBy(dx: 0.5, dy: 0.5)
+            let path = CGPath(roundedRect: box, cornerWidth: 10, cornerHeight: 10, transform: nil)
+            ctx.addPath(path)
+            ctx.setFillColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3))
+            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.setStrokeColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.08)
+            ctx.setLineWidth(0.5)
+            ctx.strokePath()
+        }
         ctx.textPosition = CGPoint(x: padX, y: padY + descent)
         CTLineDraw(line, ctx)
         guard let image = ctx.makeImage() else { return nil }

@@ -191,6 +191,7 @@ targets:
         product: onnxruntime
       - sdk: UIKit.framework
       - sdk: Vision.framework
+      - sdk: WebKit.framework
       - sdk: CryptoKit.framework
       - sdk: CoreGraphics.framework
     settings:

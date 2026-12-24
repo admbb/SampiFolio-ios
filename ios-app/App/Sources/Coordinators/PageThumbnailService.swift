@@ -241,9 +241,11 @@ final class PageThumbnailService {
             let rect = card.rect
             switch card {
             case .text(let t):
-                let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
-                UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
-                UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
+                if ((t.bgColorARGB >> 24) & 0xFF) > 0 {
+                    let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
+                    UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
+                    UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
+                }
                 let fg = SFColorUtil.rgbaTuple(argb: t.colorARGB)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: max(12, t.fontSize)),
@@ -265,11 +267,21 @@ final class PageThumbnailService {
                 gv.layer.render(in: ctx)
                 ctx.restoreGState()
             case .formula(let f):
-                UIColor.secondarySystemBackground.setFill()
-                UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
+                if ((f.bgColorARGB >> 24) & 0xFF) > 0 {
+                    let bg = SFColorUtil.rgbaTuple(argb: f.bgColorARGB)
+                    let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)
+                    UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
+                    path.fill()
+                    UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.08).setStroke()
+                    path.lineWidth = 0.5
+                    path.stroke()
+                }
+                let fg = SFColorUtil.rgbaTuple(argb: f.tintARGB)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: 22, weight: .medium),
-                    .foregroundColor: UIColor.label
+                    .foregroundColor: ((f.bgColorARGB >> 24) & 0xFF) > 0
+                        ? UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
+                        : UIColor.label
                 ]
                 (f.latex as NSString).draw(in: rect.insetBy(dx: 10, dy: 8), withAttributes: attrs)
             case .tape(let mask):

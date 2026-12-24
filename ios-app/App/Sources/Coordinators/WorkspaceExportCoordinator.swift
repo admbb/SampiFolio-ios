@@ -278,9 +278,11 @@ final class WorkspaceExportCoordinator {
             case .formula:
                 continue
             case .text(let t):
-                let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
-                UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
-                UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
+                if ((t.bgColorARGB >> 24) & 0xFF) > 0 {
+                    let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
+                    UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
+                    UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
+                }
                 let fg = SFColorUtil.rgbaTuple(argb: t.colorARGB)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: t.fontSize),

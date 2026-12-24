@@ -606,8 +606,24 @@ final class CanvasOverlayLayerView: UIView {
                 label.text = t.text
                 label.numberOfLines = 0
                 label.font = .systemFont(ofSize: t.fontSize, weight: .regular)
-                label.textColor = .label
-                label.backgroundColor = SFDesignTokens.surfaceElevated
+                let bgAlpha = (t.bgColorARGB >> 24) & 0xFF
+                if bgAlpha == 0 {
+                    label.backgroundColor = .clear
+                    label.layer.borderWidth = 0
+                    if t.colorARGB == 0xFF0F172A {
+                        label.textColor = .label
+                    } else {
+                        let fg = SFColorUtil.rgbaTuple(argb: t.colorARGB)
+                        label.textColor = UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
+                    }
+                } else {
+                    let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
+                    label.backgroundColor = UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3))
+                    let fg = SFColorUtil.rgbaTuple(argb: t.colorARGB)
+                    label.textColor = UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
+                    label.layer.borderWidth = 0.5
+                    label.layer.borderColor = UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.08).cgColor
+                }
                 v = label
             case .image(let item, let data):
                 let image = UIImageView(image: UIImage(data: data))

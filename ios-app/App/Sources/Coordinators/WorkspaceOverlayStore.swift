@@ -154,7 +154,7 @@ final class WorkspaceOverlayStore {
         case .tape(let v):
             return .tape(SFTapeMask(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), revealed: v.revealed, label: v.label))
         case .formula(let v):
-            return .formula(SFFormulaItem(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), latex: v.latex, fontSize: v.fontSize, tintARGB: v.tintARGB))
+            return .formula(SFFormulaItem(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), latex: v.latex, fontSize: v.fontSize, tintARGB: v.tintARGB, bgColorARGB: v.bgColorARGB))
         }
     }
 }

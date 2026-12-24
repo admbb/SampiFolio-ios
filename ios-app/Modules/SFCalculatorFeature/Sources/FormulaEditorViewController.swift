@@ -4,9 +4,9 @@ import SFModel
 import SFMath
 import SFUIKitDesign
 
-/// Pure UIKit LaTeX formula editor with recessed micro-grid live KaTeX preview,
-/// lightweight syntax highlighting, visual math symbol chips, serial single-WebView
-/// rendered preset cards, and fixed keyboard-aware action bar.
+/// Pure UIKit LaTeX formula editor with sticky preview/input/symbol header,
+/// font-size stepper, optional card background picker, crisp 2-column KaTeX preset grid,
+/// and keyboard-aware converged footer (100% pure UIKit).
 public final class FormulaEditorViewController: UIViewController, WKNavigationDelegate, UITextViewDelegate {
     private enum PresetCategory: Int, CaseIterable {
         case common = 0
@@ -29,8 +29,17 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     public var onSendToGeoGebra: ((String) -> Void)?
 
     private let previewContainer = RecessedMicroGridView(cornerRadius: 14)
+    private let previewBgTintView = UIView()
     private let previewWebView: WKWebView
     private let previewErrorLabel = UILabel()
+
+    private let sizeStepper = UIView()
+    private let minusSizeBtn = UIButton(type: .system)
+    private let sizeValueLabel = UILabel()
+    private let plusSizeBtn = UIButton(type: .system)
+    private var selectedFontSize: Int = 34
+
+    private let bgPicker = SFCardBackgroundPicker()
 
     private let latexContainer = UIView()
     private let latexView = UITextView()
@@ -40,11 +49,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private let symScroll = UIScrollView()
     private let symFadeMask = CAGradientLayer()
 
-    private let sizeSlider = UISlider()
-    private let sizeBadge = UILabel()
-
     private var categoryButtons: [PresetCategory: UIButton] = [:]
     private var selectedCategory: PresetCategory = .common
+    private let presetScrollView = UIScrollView()
     private let presetStack = UIStackView()
     private var presetImageViews: [String: [UIImageView]] = [:]
 
@@ -52,7 +59,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private let ggbBtn = UIButton(type: .system)
     private let insertBtn = UIButton(type: .system)
 
-    // Single reusable offscreen WKWebView for serial preset card rendering
+    // Single reusable offscreen WKWebView for serial preset card rendering (alpha MUST be 1.0!)
     private let thumbWebView: WKWebView
     private var thumbReady = false
     private var thumbQueue: [String] = []
@@ -64,6 +71,10 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private var lastMeasuredSize = CGSize(width: 440, height: 84)
     private var isApplyingHighlight = false
 
+    public var thumbWebViewAlphaForTesting: CGFloat { thumbWebView.alpha }
+    public var selectedFontSizeForTesting: Int { selectedFontSize }
+    public var selectedBackgroundARGBForTesting: UInt32 { bgPicker.selectedARGB }
+
     public override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -71,7 +82,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
         let thumbConfig = WKWebViewConfiguration()
         thumbConfig.websiteDataStore = .nonPersistent()
-        self.thumbWebView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 72), configuration: thumbConfig)
+        self.thumbWebView = WKWebView(frame: CGRect(x: -1000, y: -1000, width: 220, height: 48), configuration: thumbConfig)
         super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
     }
 
@@ -84,58 +95,77 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         SFDesignTokens.styleForm(view)
 
         buildPreview()
+        let bgRow = buildBackgroundRow()
         buildLatexInput()
         buildSymbolBar()
-        buildSizeBar()
+        let categoryRow = buildCategoryRow()
         buildPresetsSection()
         let footer = buildFooter()
 
-        let contentStack = UIStackView(arrangedSubviews: [
+        // Sticky top header: preview + bg picker + error + source input + symbol bar
+        let headerStack = UIStackView(arrangedSubviews: [
             previewContainer,
+            bgRow,
             previewErrorLabel,
             latexContainer,
-            symScrollWrap,
-            buildSizeRowView(),
-            buildCategoryRow(),
-            presetStack
+            symScrollWrap
         ])
-        contentStack.axis = .vertical
-        contentStack.spacing = 12
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        headerStack.axis = .vertical
+        headerStack.spacing = 8
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerStack)
 
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.keyboardDismissMode = .interactive
-        scroll.showsVerticalScrollIndicator = false
-        scroll.addSubview(contentStack)
+        let headerDivider = UIView()
+        headerDivider.backgroundColor = SFDesignTokens.hairlineBorder
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerDivider)
 
-        view.addSubview(scroll)
+        // Independent bottom scroll: category row + 2-column preset cards
+        let presetContentStack = UIStackView(arrangedSubviews: [categoryRow, presetStack])
+        presetContentStack.axis = .vertical
+        presetContentStack.spacing = 10
+        presetContentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        presetScrollView.translatesAutoresizingMaskIntoConstraints = false
+        presetScrollView.showsVerticalScrollIndicator = false
+        presetScrollView.keyboardDismissMode = .interactive
+        presetScrollView.addSubview(presetContentStack)
+        view.addSubview(presetScrollView)
         view.addSubview(footer)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            headerStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            headerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            headerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
-            contentStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-            contentStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            contentStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -14),
-            contentStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+            headerDivider.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
+            headerDivider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerDivider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            presetScrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
+            presetScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            presetScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            presetScrollView.bottomAnchor.constraint(equalTo: footer.topAnchor),
+
+            presetContentStack.topAnchor.constraint(equalTo: presetScrollView.contentLayoutGuide.topAnchor, constant: 10),
+            presetContentStack.leadingAnchor.constraint(equalTo: presetScrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            presetContentStack.trailingAnchor.constraint(equalTo: presetScrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            presetContentStack.bottomAnchor.constraint(equalTo: presetScrollView.contentLayoutGuide.bottomAnchor, constant: -12),
+            presetContentStack.widthAnchor.constraint(equalTo: presetScrollView.frameLayoutGuide.widthAnchor, constant: -32),
 
             footer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
         ])
 
-        // Keep single offscreen thumbnail WebView attached in view hierarchy with tiny alpha so WebKit renders snapshots.
+        // Keep offscreen thumbnail WebView at alpha = 1.0 so takeSnapshot produces crisp full-opacity glyphs.
         thumbWebView.isOpaque = false
         thumbWebView.backgroundColor = .clear
         thumbWebView.isUserInteractionEnabled = false
-        thumbWebView.alpha = 0.01
+        thumbWebView.alpha = 1.0
         thumbWebView.navigationDelegate = self
-        thumbWebView.frame = CGRect(x: -1000, y: -1000, width: 320, height: 72)
+        thumbWebView.frame = CGRect(x: -1000, y: -1000, width: 220, height: 48)
         view.addSubview(thumbWebView)
 
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
@@ -177,8 +207,13 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     // MARK: - Section Builders
 
     private func buildPreview() {
-        previewContainer.heightAnchor.constraint(equalToConstant: 116).isActive = true
+        previewContainer.heightAnchor.constraint(equalToConstant: 92).isActive = true
         previewContainer.clipsToBounds = true
+
+        previewBgTintView.translatesAutoresizingMaskIntoConstraints = false
+        previewBgTintView.isUserInteractionEnabled = false
+        previewBgTintView.backgroundColor = .clear
+        previewContainer.addSubview(previewBgTintView)
 
         previewWebView.translatesAutoresizingMaskIntoConstraints = false
         previewWebView.isOpaque = false
@@ -189,11 +224,67 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         previewWebView.scrollView.showsHorizontalScrollIndicator = false
         previewWebView.navigationDelegate = self
         previewContainer.addSubview(previewWebView)
+
+        // Compact 26pt capsule font-size stepper overlaid at top-right of preview
+        sizeStepper.translatesAutoresizingMaskIntoConstraints = false
+        sizeStepper.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.92)
+        sizeStepper.layer.cornerRadius = 13
+        sizeStepper.layer.cornerCurve = .continuous
+        sizeStepper.layer.borderWidth = 0.5
+        sizeStepper.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+
+        let symCfg = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        minusSizeBtn.setImage(UIImage(systemName: "minus", withConfiguration: symCfg), for: .normal)
+        minusSizeBtn.tintColor = .label
+        minusSizeBtn.accessibilityLabel = "减小字号"
+        minusSizeBtn.translatesAutoresizingMaskIntoConstraints = false
+        minusSizeBtn.addAction(UIAction { [weak self] _ in self?.stepFontSize(by: -2) }, for: .touchUpInside)
+
+        plusSizeBtn.setImage(UIImage(systemName: "plus", withConfiguration: symCfg), for: .normal)
+        plusSizeBtn.tintColor = .label
+        plusSizeBtn.accessibilityLabel = "增大字号"
+        plusSizeBtn.translatesAutoresizingMaskIntoConstraints = false
+        plusSizeBtn.addAction(UIAction { [weak self] _ in self?.stepFontSize(by: 2) }, for: .touchUpInside)
+
+        sizeValueLabel.text = "\(selectedFontSize) pt"
+        sizeValueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        sizeValueLabel.textColor = .secondaryLabel
+        sizeValueLabel.textAlignment = .center
+        sizeValueLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stepStack = UIStackView(arrangedSubviews: [minusSizeBtn, sizeValueLabel, plusSizeBtn])
+        stepStack.axis = .horizontal
+        stepStack.alignment = .center
+        stepStack.spacing = 2
+        stepStack.translatesAutoresizingMaskIntoConstraints = false
+        sizeStepper.addSubview(stepStack)
+        previewContainer.addSubview(sizeStepper)
+
         NSLayoutConstraint.activate([
+            previewBgTintView.topAnchor.constraint(equalTo: previewContainer.topAnchor),
+            previewBgTintView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor),
+            previewBgTintView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
+            previewBgTintView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
+
             previewWebView.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 4),
             previewWebView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor, constant: -4),
             previewWebView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor, constant: 6),
-            previewWebView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -6)
+            previewWebView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -6),
+
+            sizeStepper.topAnchor.constraint(equalTo: previewContainer.topAnchor, constant: 8),
+            sizeStepper.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor, constant: -8),
+            sizeStepper.heightAnchor.constraint(equalToConstant: 26),
+
+            stepStack.topAnchor.constraint(equalTo: sizeStepper.topAnchor),
+            stepStack.bottomAnchor.constraint(equalTo: sizeStepper.bottomAnchor),
+            stepStack.leadingAnchor.constraint(equalTo: sizeStepper.leadingAnchor, constant: 2),
+            stepStack.trailingAnchor.constraint(equalTo: sizeStepper.trailingAnchor, constant: -2),
+
+            minusSizeBtn.widthAnchor.constraint(equalToConstant: 26),
+            minusSizeBtn.heightAnchor.constraint(equalToConstant: 26),
+            plusSizeBtn.widthAnchor.constraint(equalToConstant: 26),
+            plusSizeBtn.heightAnchor.constraint(equalToConstant: 26),
+            sizeValueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 36)
         ])
 
         previewErrorLabel.font = .systemFont(ofSize: 12, weight: .regular)
@@ -202,18 +293,55 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         previewErrorLabel.isHidden = true
     }
 
+    private func buildBackgroundRow() -> UIStackView {
+        let label = UILabel()
+        label.text = "背景"
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabel
+        label.setContentHuggingPriority(.required, for: .horizontal)
+
+        bgPicker.selectedARGB = 0x00000000
+        bgPicker.onSelectionChanged = { [weak self] _ in
+            guard let self else { return }
+            self.updatePreviewBackground()
+            self.schedulePreviewUpdate(immediate: true)
+        }
+
+        let row = UIStackView(arrangedSubviews: [label, bgPicker, UIView()])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 10
+        return row
+    }
+
+    private func stepFontSize(by delta: Int) {
+        selectedFontSize = max(22, min(64, selectedFontSize + delta))
+        sizeValueLabel.text = "\(selectedFontSize) pt"
+        minusSizeBtn.isEnabled = selectedFontSize > 22
+        plusSizeBtn.isEnabled = selectedFontSize < 64
+        schedulePreviewUpdate()
+    }
+
+    private func updatePreviewBackground() {
+        if let bgColor = SFCardBackgroundPicker.uiColor(for: bgPicker.selectedARGB) {
+            previewBgTintView.backgroundColor = bgColor
+        } else {
+            previewBgTintView.backgroundColor = .clear
+        }
+    }
+
     private func buildLatexInput() {
-        latexContainer.layer.cornerRadius = 12
+        latexContainer.layer.cornerRadius = 10
         latexContainer.layer.cornerCurve = .continuous
-        latexContainer.layer.borderWidth = 1
+        latexContainer.layer.borderWidth = 0.5
         latexContainer.translatesAutoresizingMaskIntoConstraints = false
-        latexContainer.heightAnchor.constraint(equalToConstant: 70).isActive = true
+        latexContainer.heightAnchor.constraint(equalToConstant: 56).isActive = true
 
         latexView.backgroundColor = .clear
-        latexView.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        latexView.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         latexView.accessibilityLabel = "LaTeX 公式"
         latexView.text = "\\int_a^b f(x)\\,dx = F(b) - F(a)"
-        latexView.textContainerInset = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 36)
+        latexView.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 36)
         latexView.autocapitalizationType = .none
         latexView.autocorrectionType = .no
         latexView.delegate = self
@@ -227,7 +355,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         latexView.translatesAutoresizingMaskIntoConstraints = false
 
         clearInlineBtn.setImage(
-            UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)),
+            UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
             for: .normal
         )
         clearInlineBtn.tintColor = .tertiaryLabel
@@ -251,14 +379,14 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
             clearInlineBtn.topAnchor.constraint(equalTo: latexContainer.topAnchor, constant: 6),
             clearInlineBtn.trailingAnchor.constraint(equalTo: latexContainer.trailingAnchor, constant: -6),
-            clearInlineBtn.widthAnchor.constraint(equalToConstant: 32),
-            clearInlineBtn.heightAnchor.constraint(equalToConstant: 32)
+            clearInlineBtn.widthAnchor.constraint(equalToConstant: 28),
+            clearInlineBtn.heightAnchor.constraint(equalToConstant: 28)
         ])
     }
 
     private func buildSymbolBar() {
         symScrollWrap.translatesAutoresizingMaskIntoConstraints = false
-        symScrollWrap.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        symScrollWrap.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         symScroll.showsHorizontalScrollIndicator = false
         symScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -266,7 +394,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
         let symStack = UIStackView()
         symStack.axis = .horizontal
-        symStack.spacing = 8
+        symStack.spacing = 6
         symStack.alignment = .center
         symStack.translatesAutoresizingMaskIntoConstraints = false
         symScroll.addSubview(symStack)
@@ -304,14 +432,14 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         for entry in mappedSymbols {
             let b = UIButton(type: .system)
             b.setTitle(entry.display, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: entry.display.count >= 3 ? 13 : 16, weight: .medium)
+            b.titleLabel?.font = .systemFont(ofSize: entry.display.count >= 3 ? 12 : 15, weight: .medium)
             b.setTitleColor(.label, for: .normal)
             b.backgroundColor = SFDesignTokens.surfaceSecondary
-            b.layer.cornerRadius = 10
+            b.layer.cornerRadius = 9
             b.layer.cornerCurve = .continuous
             b.accessibilityLabel = "插入 \(entry.display)"
-            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 34).isActive = true
             b.contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
             b.addAction(UIAction { [weak self] _ in
                 self?.insertSnippet(entry.latex, cursorBack: entry.cursorBack)
@@ -319,7 +447,6 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             symStack.addArrangedSubview(b)
         }
 
-        // Right-edge fade mask
         symFadeMask.startPoint = CGPoint(x: 0, y: 0.5)
         symFadeMask.endPoint = CGPoint(x: 1, y: 0.5)
         symFadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
@@ -337,46 +464,6 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             symStack.trailingAnchor.constraint(equalTo: symScroll.contentLayoutGuide.trailingAnchor, constant: -18),
             symStack.heightAnchor.constraint(equalTo: symScroll.frameLayoutGuide.heightAnchor)
         ])
-    }
-
-    private func buildSizeBar() {
-        sizeSlider.minimumValue = 22
-        sizeSlider.maximumValue = 64
-        sizeSlider.value = 34
-        sizeSlider.minimumTrackTintColor = SFDesignTokens.brandAccent
-        sizeSlider.accessibilityLabel = "插入公式的字号"
-        sizeSlider.accessibilityValue = "34 磅"
-        sizeSlider.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            let pt = Int(self.sizeSlider.value.rounded())
-            self.sizeBadge.text = "\(pt) pt"
-            self.sizeSlider.accessibilityValue = "\(pt) 磅"
-            self.schedulePreviewUpdate()
-        }, for: .valueChanged)
-
-        sizeBadge.text = "34 pt"
-        sizeBadge.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        sizeBadge.textColor = .secondaryLabel
-        sizeBadge.backgroundColor = SFDesignTokens.surfaceSecondary
-        sizeBadge.textAlignment = .center
-        sizeBadge.layer.cornerRadius = 7
-        sizeBadge.layer.cornerCurve = .continuous
-        sizeBadge.clipsToBounds = true
-        sizeBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
-        sizeBadge.heightAnchor.constraint(equalToConstant: 26).isActive = true
-    }
-
-    private func buildSizeRowView() -> UIStackView {
-        let label = UILabel()
-        label.text = "字号"
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
-        label.textColor = .label
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [label, sizeSlider, sizeBadge])
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 12
-        return row
     }
 
     private func buildPresetsSection() {
@@ -418,7 +505,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private func buildFooter() -> UIView {
         let container = UIView()
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.backgroundColor = SFDesignTokens.formBackground.withAlphaComponent(0.92)
+        container.backgroundColor = SFDesignTokens.formBackground.withAlphaComponent(0.96)
 
         let sep = UIView()
         sep.backgroundColor = SFDesignTokens.hairlineBorder
@@ -430,13 +517,18 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         copyCfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
         copyCfg.baseForegroundColor = .label
         copyCfg.cornerStyle = .capsule
+        copyCfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        copyCfg.titleLineBreakMode = .byTruncatingTail
         copyCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
-            copy.font = .systemFont(ofSize: 14, weight: .semibold)
+            copy.font = .systemFont(ofSize: 13, weight: .semibold)
             return copy
         }
         copyBtn.configuration = copyCfg
-        copyBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        copyBtn.titleLabel?.numberOfLines = 1
+        copyBtn.setContentHuggingPriority(.required, for: .horizontal)
+        copyBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        copyBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
         copyBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             UIPasteboard.general.string = self.latexView.text ?? ""
@@ -452,18 +544,22 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         }, for: .touchUpInside)
 
         var ggbCfg = UIButton.Configuration.filled()
-        ggbCfg.title = "GGB"
-        ggbCfg.baseBackgroundColor = SFDesignTokens.accentViolet.withAlphaComponent(0.14)
-        ggbCfg.baseForegroundColor = SFDesignTokens.accentViolet
+        ggbCfg.title = "送到 GGB"
+        ggbCfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
+        ggbCfg.baseForegroundColor = .label
         ggbCfg.cornerStyle = .capsule
+        ggbCfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        ggbCfg.titleLineBreakMode = .byTruncatingTail
         ggbCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
             copy.font = .systemFont(ofSize: 13, weight: .semibold)
             return copy
         }
         ggbBtn.configuration = ggbCfg
-        ggbBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        ggbBtn.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        ggbBtn.titleLabel?.numberOfLines = 1
+        ggbBtn.setContentHuggingPriority(.required, for: .horizontal)
+        ggbBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        ggbBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
         ggbBtn.isHidden = (onSendToGeoGebra == nil)
         ggbBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -484,16 +580,20 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
         var insertCfg = UIButton.Configuration.filled()
         insertCfg.title = "插入到画布"
-        insertCfg.baseBackgroundColor = SFDesignTokens.brandAccent
+        insertCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.brandAccent.resolvedColor(with: traits)
+                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+        }
         insertCfg.baseForegroundColor = .white
         insertCfg.cornerStyle = .capsule
         insertCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
-            copy.font = .systemFont(ofSize: 15, weight: .semibold)
+            copy.font = .systemFont(ofSize: 14, weight: .semibold)
             return copy
         }
         insertBtn.configuration = insertCfg
-        insertBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        insertBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let sanitized = SFLatexSanitizer.sanitize(self.latexView.text ?? "")
@@ -503,8 +603,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             let item = SFFormulaItem(
                 worldRect: CGRect(x: 120, y: 180, width: boxW, height: boxH),
                 latex: sanitized,
-                fontSize: CGFloat(self.sizeSlider.value),
-                tintARGB: 0xFF0F172A
+                fontSize: CGFloat(self.selectedFontSize),
+                tintARGB: 0xFF0F172A,
+                bgColorARGB: self.bgPicker.selectedARGB
             )
             self.onInsertFormula?(item)
             if !self.isEmbedded {
@@ -517,7 +618,6 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         row.spacing = 8
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
-        copyBtn.widthAnchor.constraint(equalToConstant: 112).isActive = true
         container.addSubview(row)
 
         NSLayoutConstraint.activate([
@@ -529,7 +629,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             row.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 10),
             row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12)
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
         ])
         return container
     }
@@ -545,18 +645,25 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         let isDark = traitCollection.userInterfaceStyle == .dark
         latexContainer.backgroundColor = isDark
             ? SFDesignTokens.surfaceSecondary
-            : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+            : UIColor(red: 0xEF / 255.0, green: 0xF1 / 255.0, blue: 0xF3 / 255.0, alpha: 1.0)
         latexContainer.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         previewContainer.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        sizeStepper.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        updatePreviewBackground()
         previewContainer.setNeedsDisplay()
     }
 
     private func updateCategoryChips() {
+        let selectedBg = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.22)
+                : UIColor(red: 0xE8 / 255.0, green: 0xEF / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+        }
         for (cat, b) in categoryButtons {
             let active = (cat == selectedCategory)
             var cfg = b.configuration ?? .filled()
-            cfg.baseBackgroundColor = active ? SFDesignTokens.brandAccent : SFDesignTokens.surfaceSecondary
-            cfg.baseForegroundColor = active ? .white : .secondaryLabel
+            cfg.baseBackgroundColor = active ? selectedBg : SFDesignTokens.surfaceSecondary
+            cfg.baseForegroundColor = active ? SFDesignTokens.brandAccent : .secondaryLabel
             b.configuration = cfg
         }
     }
@@ -585,63 +692,81 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         let isDark = traitCollection.userInterfaceStyle == .dark
         let items = filteredPresets()
 
-        for preset in items {
-            let card = UIControl()
-            card.backgroundColor = SFDesignTokens.surfaceElevated
-            card.layer.cornerRadius = 12
-            card.layer.cornerCurve = .continuous
-            card.layer.borderWidth = 0.5
-            card.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-            card.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        var idx = 0
+        while idx < items.count {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 8
 
-            let titleLabel = UILabel()
-            titleLabel.text = preset.title
-            titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-            titleLabel.textColor = .label
-            titleLabel.isUserInteractionEnabled = false
-            titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-            let imgView = UIImageView()
-            imgView.contentMode = .scaleAspectFit
-            imgView.isUserInteractionEnabled = false
-            imgView.translatesAutoresizingMaskIntoConstraints = false
-            imgView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            let cacheKey = "\(preset.latex)|\(isDark)"
-            if let cached = thumbCache[cacheKey] {
-                imgView.image = cached
+            row.addArrangedSubview(makePresetCard(items[idx], isDark: isDark))
+            if idx + 1 < items.count {
+                row.addArrangedSubview(makePresetCard(items[idx + 1], isDark: isDark))
             } else {
-                presetImageViews[cacheKey, default: []].append(imgView)
-                enqueueThumbRender(cacheKey: cacheKey)
+                let spacer = UIView()
+                spacer.isUserInteractionEnabled = false
+                row.addArrangedSubview(spacer)
             }
-
-            let inner = UIStackView(arrangedSubviews: [titleLabel, UIView(), imgView])
-            inner.axis = .horizontal
-            inner.alignment = .center
-            inner.spacing = 10
-            inner.isUserInteractionEnabled = false
-            inner.translatesAutoresizingMaskIntoConstraints = false
-            card.addSubview(inner)
-            NSLayoutConstraint.activate([
-                inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
-                inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
-                inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-                imgView.heightAnchor.constraint(equalToConstant: 36),
-                imgView.widthAnchor.constraint(lessThanOrEqualToConstant: 210)
-            ])
-
-            card.addAction(UIAction { [weak self] _ in
-                guard let self else { return }
-                self.latexView.text = preset.latex
-                self.applySyntaxHighlight()
-                self.updateClearButtonVisibility()
-                self.schedulePreviewUpdate(immediate: true)
-            }, for: .touchUpInside)
-
-            presetStack.addArrangedSubview(card)
+            presetStack.addArrangedSubview(row)
+            idx += 2
         }
         drainThumbQueue()
+    }
+
+    private func makePresetCard(_ preset: SFFormulaPreset, isDark: Bool) -> UIControl {
+        let card = UIControl()
+        card.backgroundColor = SFDesignTokens.surfaceElevated
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 0.5
+        card.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        card.heightAnchor.constraint(equalToConstant: 74).isActive = true
+
+        let titleLabel = UILabel()
+        titleLabel.text = preset.title
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = false
+
+        let imgView = UIImageView()
+        imgView.contentMode = .scaleAspectFit
+        imgView.isUserInteractionEnabled = false
+        imgView.translatesAutoresizingMaskIntoConstraints = false
+
+        let cacheKey = "\(preset.latex)|\(isDark)"
+        if let cached = thumbCache[cacheKey] {
+            imgView.image = cached
+        } else {
+            presetImageViews[cacheKey, default: []].append(imgView)
+            enqueueThumbRender(cacheKey: cacheKey)
+        }
+
+        let inner = UIStackView(arrangedSubviews: [titleLabel, imgView])
+        inner.axis = .vertical
+        inner.alignment = .fill
+        inner.spacing = 4
+        inner.isUserInteractionEnabled = false
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            imgView.heightAnchor.constraint(equalToConstant: 38)
+        ])
+
+        card.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.latexView.text = preset.latex
+            self.applySyntaxHighlight()
+            self.updateClearButtonVisibility()
+            self.schedulePreviewUpdate(immediate: true)
+        }, for: .touchUpInside)
+
+        return card
     }
 
     private func enqueueThumbRender(cacheKey: String) {
@@ -669,7 +794,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
         let script = """
         if (typeof window.__sfRenderKaTeX === 'function') {
-          return await window.__sfRenderKaTeX(latex, 18, color, false, false);
+          return await window.__sfRenderKaTeX(latex, 16, color, false, false);
         }
         return null;
         """
@@ -677,6 +802,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             guard let self else { return }
             let cfg = WKSnapshotConfiguration()
             cfg.rect = CGRect(x: 0, y: 0, width: self.thumbWebView.bounds.width, height: self.thumbWebView.bounds.height)
+            cfg.afterScreenUpdates = true
             self.thumbWebView.takeSnapshot(with: cfg) { [weak self] img, _ in
                 guard let self else { return }
                 if let img {
@@ -714,7 +840,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         isApplyingHighlight = true
         defer { isApplyingHighlight = false }
 
-        let baseFont = UIFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+        let baseFont = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
         let attr = NSMutableAttributedString(string: raw, attributes: [
             .font: baseFont,
             .foregroundColor: UIColor.label
@@ -791,8 +917,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         }
 
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let previewColor = isDark ? "#f1f5f9" : "#0f172a"
-        let targetFontSize = Double(max(20, min(64, sizeSlider.value)))
+        let hasLightBg = ((bgPicker.selectedARGB >> 24) & 0xFF) > 0
+        let previewColor = (!hasLightBg && isDark) ? "#f1f5f9" : "#0f172a"
+        let targetFontSize = Double(max(22, min(64, selectedFontSize)))
         let script = """
         if (typeof window.__sfRenderKaTeX === 'function') {
           return await window.__sfRenderKaTeX(latex, previewSize, color, true, false);
@@ -838,7 +965,7 @@ private final class RecessedMicroGridView: UIView {
         super.init(frame: .zero)
         layer.cornerRadius = cornerRadius
         layer.cornerCurve = .continuous
-        layer.borderWidth = 1
+        layer.borderWidth = 0.5
         clipsToBounds = true
         gridLayer.fillColor = UIColor.clear.cgColor
         gridLayer.lineWidth = 0.5
