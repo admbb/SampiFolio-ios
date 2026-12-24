@@ -25,6 +25,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     private let library = NotebookLibraryStore()
     private let searchField = UISearchTextField()
     private let sortBtn = UIButton(type: .system)
+    private let trashRowBtn = UIButton(type: .system)
     private let webdavDot = UIView()
     private var filterButtons: [FilterMode: UIButton] = [:]
     private var filterMode: FilterMode = .all
@@ -42,6 +43,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     var onUpdateNotebookMeta: ((SFNotebookMeta) -> Void)?
     var onRenameNotebook: ((SFNotebookMeta) -> Void)?
     var onDeleteNotebook: ((SFNotebookMeta) -> Void)?
+    var onOpenTrash: (() -> Void)?
+    var trashCount: Int = 0 {
+        didSet { updateTrashRowTitle() }
+    }
     var onImportMathnote: (() -> Void)?
     var onDropImportURL: ((URL) -> Void)?
     var onOpenProblemBank: (() -> Void)?
@@ -225,13 +230,29 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         utilGrid.axis = .vertical
         utilGrid.spacing = 8
 
+        trashRowBtn.setImage(UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)), for: .normal)
+        trashRowBtn.tintColor = .secondaryLabel
+        trashRowBtn.setTitleColor(.label, for: .normal)
+        trashRowBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        trashRowBtn.contentHorizontalAlignment = .leading
+        trashRowBtn.backgroundColor = SFDesignTokens.surfaceSecondary.withAlphaComponent(0.6)
+        trashRowBtn.layer.cornerRadius = 10
+        trashRowBtn.layer.cornerCurve = .continuous
+        trashRowBtn.contentEdgeInsets = UIEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        trashRowBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        trashRowBtn.addAction(UIAction { [weak self] _ in
+            self?.dismissDrawer()
+            self?.onOpenTrash?()
+        }, for: .touchUpInside)
+        updateTrashRowTitle()
+
         let topSection = UIStackView(arrangedSubviews: [header, searchField, topActions, filterRow])
         topSection.axis = .vertical
         topSection.spacing = 10
         topSection.setCustomSpacing(4, after: header)
         topSection.translatesAutoresizingMaskIntoConstraints = false
 
-        let footerSection = UIStackView(arrangedSubviews: [footerSep, utilGrid])
+        let footerSection = UIStackView(arrangedSubviews: [footerSep, trashRowBtn, utilGrid])
         footerSection.axis = .vertical
         footerSection.spacing = 10
         footerSection.translatesAutoresizingMaskIntoConstraints = false
@@ -314,6 +335,11 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     /// Kept for API compatibility; bookshelf is locked as pure overlay (`isDocked == false`).
     func updatePresentation(canDock: Bool) {
         onDockedWidthChanged?(0)
+    }
+
+    private func updateTrashRowTitle() {
+        trashRowBtn.setTitle(trashCount > 0 ? "  回收站（\(trashCount)）" : "  回收站", for: .normal)
+        trashRowBtn.accessibilityLabel = trashCount > 0 ? "回收站，共 \(trashCount) 项" : "回收站"
     }
 
     func reloadList() {
@@ -522,28 +548,18 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
                 self?.dismissDrawer()
                 self?.onRenameNotebook?(meta)
             },
-            UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            UIAction(title: "移到回收站", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 guard let self else { return }
-                if meta.id == self.activeNotebookId || self.isOpenInWorkspace?(meta.id) == true {
-                    let a = SFGlassDialog(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
-                    a.addAction(SFDialogAction(title: "好", style: .default))
-                    self.onRequestAlert?(a)
-                } else {
-                    let alert = SFGlassDialog(title: "删除笔记本？", message: "将删除“\(meta.title)”的本地笔记和相关数据。", preferredStyle: .alert)
-                    alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-                    alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
-                        guard let self else { return }
-                        guard meta.id != self.activeNotebookId, self.isOpenInWorkspace?(meta.id) != true else {
-                            let warning = SFGlassDialog(title: "无法删除", message: "请先关闭或切换到其他笔记。", preferredStyle: .alert)
-                            warning.addAction(SFDialogAction(title: "好", style: .default))
-                            self.onRequestAlert?(warning)
-                            return
-                        }
-                        self.onDeleteNotebook?(meta)
-                        self.reloadList()
-                    })
-                    self.onRequestAlert?(alert)
-                }
+                let alert = SFGlassDialog(
+                    title: "将“\(meta.title)”移到回收站？",
+                    message: "笔记本将在回收站保留 30 天，期间可随时恢复。",
+                    preferredStyle: .alert
+                )
+                alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+                alert.addAction(SFDialogAction(title: "移到回收站", style: .destructive) { [weak self] _ in
+                    self?.onDeleteNotebook?(meta)
+                })
+                self.onRequestAlert?(alert)
             }
         ])
         row.menu = notebookMenu

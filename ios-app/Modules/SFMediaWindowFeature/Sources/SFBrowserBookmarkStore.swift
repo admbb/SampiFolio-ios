@@ -65,7 +65,8 @@ public struct SFBrowserBookmark: Codable, Equatable, Identifiable {
         guard let host = URLComponents(string: urlString)?.host, !host.isEmpty else {
             return urlString
         }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let lowered = host.lowercased()
+        return lowered.hasPrefix("www.") ? String(lowered.dropFirst(4)) : lowered
     }
 
     public static func monogram(title: String, urlString: String) -> String {

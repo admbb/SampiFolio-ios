@@ -54,6 +54,8 @@ final class AppSettingsViewController: UIViewController {
     var onOpenFormulaModels: ((Bool) -> Void)?
     var onOpenAITutor: (() -> Void)?
     var onOpenWebDav: (() -> Void)?
+    var onOpenTrash: (() -> Void)?
+    var trashCount: Int = 0
     var onExportMathnote: (() -> Void)?
     var onImportMathnote: (() -> Void)?
     var onOpenCollab: (() -> Void)?
@@ -355,8 +357,10 @@ final class AppSettingsViewController: UIViewController {
         right.addArrangedSubview(model)
         right.setCustomSpacing(22, after: model)
         right.addArrangedSubview(section("数据与备份", icon: "icloud"))
+        let trashRowTitle = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
         right.addArrangedSubview(card([
             navigation("WebDAV 同步", icon: "icloud", onOpenWebDav),
+            navigation(trashRowTitle, icon: "trash", onOpenTrash),
             navigation("备份 .mathnote", icon: "square.and.arrow.up", onExportMathnote),
             navigation("恢复 .mathnote", icon: "square.and.arrow.down") { [weak self] in
                 guard let self else { return }

@@ -888,6 +888,10 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             opGridStack,
             resultCard
         ])
+        inputField.setContentHuggingPriority(.required, for: .vertical)
+        symbolHost.setContentHuggingPriority(.required, for: .vertical)
+        paramRow.setContentHuggingPriority(.required, for: .vertical)
+        opGridStack.setContentHuggingPriority(.required, for: .vertical)
         contentStack.axis = .vertical
         contentStack.spacing = 10
         contentStack.setCustomSpacing(6, after: inputField)
@@ -1132,16 +1136,20 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         resultCard.addSubview(resultDivider)
         resultCard.addSubview(graphView)
 
+        resultTopBox.setContentHuggingPriority(.required, for: .vertical)
+        resultTopBox.setContentCompressionResistancePriority(.required, for: .vertical)
+        let topPrefH = resultTopBox.heightAnchor.constraint(equalToConstant: 72)
+        topPrefH.priority = UILayoutPriority(740)
+
         let graphMinH = graphView.heightAnchor.constraint(greaterThanOrEqualToConstant: 210)
         graphMinH.priority = .required
-        let graphPrefH = graphView.heightAnchor.constraint(equalToConstant: 210)
-        graphPrefH.priority = .defaultLow
 
         NSLayoutConstraint.activate([
             resultTopBox.topAnchor.constraint(equalTo: resultCard.topAnchor),
             resultTopBox.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
             resultTopBox.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
             resultTopBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
+            topPrefH,
 
             opBadgeLabel.topAnchor.constraint(equalTo: resultTopBox.topAnchor, constant: 8),
             opBadgeLabel.leadingAnchor.constraint(equalTo: resultTopBox.leadingAnchor, constant: 10),

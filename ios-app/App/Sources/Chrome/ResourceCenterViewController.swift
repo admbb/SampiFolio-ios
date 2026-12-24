@@ -46,6 +46,10 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
     var onSelectNotebook: ((SFNotebookMeta) -> Void)?
     var onCreateNotebook: (() -> Void)?
     var onDeleteNotebook: ((SFNotebookMeta) -> Void)?
+    var onOpenTrash: (() -> Void)?
+    var trashCount: Int = 0 {
+        didSet { updateTrashButtonTitle() }
+    }
     var onUpdateNotebookMeta: ((SFNotebookMeta) -> Void)?
     var onDropImportURL: ((URL) -> Void)?
     var onOpenProblemBank: (() -> Void)?
@@ -63,6 +67,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
     private let sectionHeader = UIView()
     private let sectionTitleLabel = UILabel()
     private let sortBtn = UIButton(type: .system)
+    private let trashBtn = UIButton(type: .system)
     private let listStack = UIStackView()
     private let footerView = UIView()
 
@@ -164,8 +169,17 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         sortBtn.showsMenuAsPrimaryAction = true
         SFDesignTokens.applyIconInteraction(to: sortBtn, tooltip: "排序方式")
         updateSortMenu()
-        let hdrRow = UIStackView(arrangedSubviews: [sectionTitleLabel, UIView(), sortBtn])
+        trashBtn.tintColor = .secondaryLabel
+        trashBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        trashBtn.setImage(UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)), for: .normal)
+        trashBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        trashBtn.addAction(UIAction { [weak self] _ in
+            self?.invokeAction { $0.onOpenTrash?() }
+        }, for: .touchUpInside)
+        updateTrashButtonTitle()
+        let hdrRow = UIStackView(arrangedSubviews: [sectionTitleLabel, UIView(), trashBtn, sortBtn])
         hdrRow.alignment = .center
+        hdrRow.spacing = 6
         hdrRow.translatesAutoresizingMaskIntoConstraints = false
         sectionHeader.addSubview(hdrRow)
         NSLayoutConstraint.activate([
@@ -362,6 +376,11 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
             b.configuration = cfg
             b.accessibilityTraits = active ? [.button, .selected] : .button
         }
+    }
+
+    private func updateTrashButtonTitle() {
+        trashBtn.setTitle(trashCount > 0 ? " 回收站 \(trashCount)" : " 回收站", for: .normal)
+        trashBtn.accessibilityLabel = trashCount > 0 ? "回收站，共 \(trashCount) 项" : "回收站"
     }
 
     private func updateSortMenu() {
@@ -562,11 +581,9 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
             UIAction(title: fav ? "取消收藏" : "收藏", image: UIImage(systemName: fav ? "star.slash" : "star")) { [weak self] _ in
                 self?.toggleFavorite(for: meta)
             },
-            UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            UIAction(title: "移到回收站", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 guard let self else { return }
-                self.library.deleteNotebook(id: meta.id)
                 self.onDeleteNotebook?(meta)
-                self.reloadContent()
             }
         ])
         SFDesignTokens.applyIconInteraction(to: moreBtn, tooltip: "更多操作")

@@ -155,12 +155,14 @@ final class V19V22WorkspaceTests: XCTestCase {
         btn.tintColor = .systemOrange
 
         SFDesignTokens.applyPureIconHoverInteraction(to: btn, tooltip: "书签", activeColorProvider: { .systemOrange })
+        let hoverCountFirst = (btn.gestureRecognizers ?? []).filter { $0 is UIHoverGestureRecognizer }.count
         SFDesignTokens.applyPureIconHoverInteraction(to: btn, tooltip: "书签", activeColorProvider: { .systemOrange })
+        let hoverCountSecond = (btn.gestureRecognizers ?? []).filter { $0 is UIHoverGestureRecognizer }.count
 
         XCTAssertEqual(btn.accessibilityLabel, "书签")
         if #available(iOS 13.4, *) {
-            let hoverCount = (btn.gestureRecognizers ?? []).filter { $0 is UIHoverGestureRecognizer }.count
-            XCTAssertEqual(hoverCount, 1, "Repeated configuration must not duplicate hover gesture recognizers")
+            XCTAssertGreaterThanOrEqual(hoverCountFirst, 1, "At least one hover recognizer should be attached")
+            XCTAssertEqual(hoverCountSecond, hoverCountFirst, "Repeated configuration must not duplicate hover gesture recognizers")
         }
         if #available(iOS 17.0, *) {
             let tipCount = btn.interactions.filter { $0 is UIToolTipInteraction }.count

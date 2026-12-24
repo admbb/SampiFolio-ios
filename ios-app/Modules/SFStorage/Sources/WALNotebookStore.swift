@@ -70,9 +70,55 @@ public enum WebDavReachability: Equatable {
     case unreachable(String)
 }
 
+public struct WebDavPutResponse: Equatable, Sendable {
+    public let statusCode: Int
+    public let etag: String?
+
+    public init(statusCode: Int, etag: String?) {
+        self.statusCode = statusCode
+        self.etag = etag
+    }
+}
+
+public struct WebDavGetResponse: Equatable, Sendable {
+    public let statusCode: Int
+    public let data: Data
+    public let etag: String?
+
+    public init(statusCode: Int, data: Data, etag: String?) {
+        self.statusCode = statusCode
+        self.data = data
+        self.etag = etag
+    }
+}
+
+public struct WebDavHeadResponse: Equatable, Sendable {
+    public let exists: Bool
+    public let statusCode: Int
+    public let etag: String?
+    public let contentLength: Int?
+
+    public init(exists: Bool, statusCode: Int, etag: String?, contentLength: Int?) {
+        self.exists = exists
+        self.statusCode = statusCode
+        self.etag = etag
+        self.contentLength = contentLength
+    }
+}
+
+public protocol WebDavTransport: AnyObject {
+    var endpoint: URL { get }
+    func checkReachability(username: String?, password: String?) async -> WebDavReachability
+    func head(remotePath: String, username: String?, password: String?) async throws -> WebDavHeadResponse
+    func get(remotePath: String, username: String?, password: String?) async throws -> WebDavGetResponse
+    func put(data: Data, remotePath: String, ifMatch: String?, ifNoneMatch: String?, username: String?, password: String?) async throws -> WebDavPutResponse
+    func listDirectory(remotePath: String, username: String?, password: String?) async throws -> [String]
+    func ensureDirectory(remotePath: String, username: String?, password: String?) async throws
+}
+
 /// WebDAV sync client aligned with Android `WebDavBackupManager` paths
 /// (`blobs/<sha256>`, `notebooks/<id>/manifest.json`, `notebooks/<id>/wal/<device_id>.sfwal`).
-public final class WebDavSyncClient {
+public final class WebDavSyncClient: WebDavTransport {
     public let endpoint: URL
     private let session: URLSession
 
@@ -94,6 +140,81 @@ public final class WebDavSyncClient {
         guard let u = username, let p = password, !u.isEmpty else { return }
         let raw = Data("\(u):\(p)".utf8).base64EncodedString()
         req.setValue("Basic \(raw)", forHTTPHeaderField: "Authorization")
+    }
+
+    public func ensureDirectory(remotePath: String, username: String?, password: String?) async throws {
+        let components = remotePath.split(separator: "/")
+        guard !components.isEmpty else { return }
+        var directory = ""
+        for component in components {
+            directory += String(component) + "/"
+            guard let url = remoteURL(directory) else { throw URLError(.badURL) }
+            var mkdir = URLRequest(url: url)
+            mkdir.httpMethod = "MKCOL"
+            mkdir.timeoutInterval = 30
+            applyAuth(&mkdir, username: username, password: password)
+            let (_, response) = try await session.data(for: mkdir)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) || http.statusCode == 405 else {
+                throw URLError(.badServerResponse)
+            }
+        }
+    }
+
+    public func head(remotePath: String, username: String?, password: String?) async throws -> WebDavHeadResponse {
+        guard let target = remoteURL(remotePath) else { throw URLError(.badURL) }
+        var req = URLRequest(url: target)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 20
+        applyAuth(&req, username: username, password: password)
+        let (_, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        let len = http.value(forHTTPHeaderField: "Content-Length").flatMap { Int($0) }
+        let etag = http.value(forHTTPHeaderField: "ETag")
+        if http.statusCode == 404 {
+            return WebDavHeadResponse(exists: false, statusCode: 404, etag: nil, contentLength: nil)
+        }
+        return WebDavHeadResponse(exists: (200...299).contains(http.statusCode), statusCode: http.statusCode, etag: etag, contentLength: len)
+    }
+
+    public func get(remotePath: String, username: String?, password: String?) async throws -> WebDavGetResponse {
+        guard let target = remoteURL(remotePath) else { throw URLError(.badURL) }
+        var req = URLRequest(url: target)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 60
+        applyAuth(&req, username: username, password: password)
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return WebDavGetResponse(statusCode: http.statusCode, data: data, etag: http.value(forHTTPHeaderField: "ETag"))
+    }
+
+    public func put(
+        data: Data,
+        remotePath: String,
+        ifMatch: String?,
+        ifNoneMatch: String?,
+        username: String?,
+        password: String?
+    ) async throws -> WebDavPutResponse {
+        guard let target = remoteURL(remotePath) else { throw URLError(.badURL) }
+        let components = remotePath.split(separator: "/")
+        if components.count > 1 {
+            try await ensureDirectory(remotePath: components.dropLast().joined(separator: "/"), username: username, password: password)
+        }
+        var req = URLRequest(url: target)
+        req.httpMethod = "PUT"
+        req.httpBody = data
+        req.timeoutInterval = 60
+        if let ifMatch, !ifMatch.isEmpty {
+            req.setValue(ifMatch, forHTTPHeaderField: "If-Match")
+        }
+        if let ifNoneMatch, !ifNoneMatch.isEmpty {
+            req.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match")
+        }
+        applyAuth(&req, username: username, password: password)
+        let (_, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return WebDavPutResponse(statusCode: http.statusCode, etag: http.value(forHTTPHeaderField: "ETag"))
     }
 
     /// Distinguishes reachable (2xx), authRequired (401), and unreachable states (L6 fix).

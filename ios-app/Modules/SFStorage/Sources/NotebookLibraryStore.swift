@@ -182,19 +182,40 @@ public final class NotebookLibraryStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    public func deleteNotebook(id: String) {
-        guard WALNotebookStore.isSafeIdentifier(id) else { return }
+    /// Atomically removes `id` from `catalog.json` WITHOUT touching `.sfwal`, covers, problems, or prefs (V30 soft delete).
+    @discardableResult
+    public func hideNotebookFromCatalog(id: String) -> SFNotebookMeta? {
+        guard WALNotebookStore.isSafeIdentifier(id), !isCatalogReadOnlyDueToCorruption else { return nil }
         var list = loadNotebooks()
-        let removed = list.filter { $0.id == id }
-        for item in removed {
-            deleteCoverImage(fileName: item.customCoverImageName)
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = list.remove(at: idx)
+        guard saveNotebooks(list) else { return nil }
+        return removed
+    }
+
+    /// Inserts a restored notebook metadata entry without overwriting any existing notebook ID.
+    @discardableResult
+    public func insertRestoredNotebook(_ meta: SFNotebookMeta) -> Bool {
+        guard WALNotebookStore.isSafeIdentifier(meta.id), !isCatalogReadOnlyDueToCorruption else { return false }
+        var list = loadNotebooks()
+        guard !list.contains(where: { $0.id == meta.id }) else { return false }
+        list.insert(meta, at: 0)
+        return saveNotebooks(list)
+    }
+
+    /// Internal / permanent physical cleanup skipping any cover or blob filename still referenced elsewhere.
+    public func permanentlyPurgeNotebookFiles(id: String, preservingSharedBlobs: Set<String> = []) {
+        guard WALNotebookStore.isSafeIdentifier(id) else { return }
+        let list = loadNotebooks()
+        for item in list where item.id == id {
+            if let cover = item.customCoverImageName, !preservingSharedBlobs.contains(cover) {
+                deleteCoverImage(fileName: cover)
+            }
         }
-        deleteCoverImage(fileName: "cover-\(id).jpg")
-        list.removeAll { $0.id == id }
-        if list.isEmpty {
-            list.append(SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义"))
+        let defaultCover = "cover-\(id).jpg"
+        if !preservingSharedBlobs.contains(defaultCover) {
+            deleteCoverImage(fileName: defaultCover)
         }
-        saveNotebooks(list)
         let wal = rootURL.appendingPathComponent("\(id).sfwal")
         for suffix in ["", ".precompact-backup", ".compact-tmp", ".corrupt-backup"] {
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: wal.path + suffix))
@@ -214,6 +235,21 @@ public final class NotebookLibraryStore {
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(scopedHashPrefix) {
             defaults.removeObject(forKey: key)
         }
+    }
+
+    public func deleteNotebook(id: String) {
+        guard WALNotebookStore.isSafeIdentifier(id) else { return }
+        var list = loadNotebooks()
+        let removed = list.filter { $0.id == id }
+        for item in removed {
+            deleteCoverImage(fileName: item.customCoverImageName)
+        }
+        list.removeAll { $0.id == id }
+        if list.isEmpty {
+            list.append(SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义"))
+        }
+        saveNotebooks(list)
+        permanentlyPurgeNotebookFiles(id: id)
     }
 
     private func problemURL(notebookId: String) -> URL? {

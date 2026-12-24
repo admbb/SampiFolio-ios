@@ -110,6 +110,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var statusBarObserver: NSObjectProtocol?
     private var bgObserver: NSObjectProtocol?
     private var viewerQualityObserver: NSObjectProtocol?
+    private var trashObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
+    private weak var undoToastView: UIView?
     private let quickWheel = QuickActionWheelView()
     private lazy var quickBar = QuickToolsBarView(workspaceId: floatingWindows.workspaceId)
     private let quickCollapsedTab = SFQuickToolsCollapsedTabView()
@@ -124,6 +127,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private let walStore = WALNotebookStore()
     private let library = NotebookLibraryStore()
+    private lazy var trashStore = TrashStore(rootURL: library.rootURL)
+    private lazy var syncCoordinator = SFWebDavSyncCoordinator(rootURL: library.rootURL)
     private var brush = SFBrushState()
     private var paperStyle: SFPaperStyle = .grid
     private var paperTheme: SFPaperTheme = .warmIvory
@@ -186,15 +191,35 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = SFDesignTokens.workspace
-        let books = library.loadNotebooks()
+        let books = library.loadNotebooks().filter { !trashStore.isNotebookTrashed($0.id) }
         let last = UserDefaults.standard.string(forKey: "sf.lastNotebook")
         let available = books.filter { !Self.isOpen($0.id) }
         activeNotebookId = (available.first { $0.id == last } ?? available.first
             ?? library.createNotebook(title: "新窗口笔记")).id
+        _ = trashStore.purgeExpiredItems(library: library)
         Self.workspaces.add(self)
         setupEngineAndCanvas()
         setupFloatingChrome()
         configureAutoBackupTimer()
+        bookshelfDrawer.trashCount = trashStore.activeCount()
+        trashObserver = NotificationCenter.default.addObserver(
+            forName: .sfTrashDidChange,
+            object: trashStore,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.bookshelfDrawer.trashCount = self.trashStore.activeCount()
+            if self.bookshelfDrawer.isOpen { self.bookshelfDrawer.reloadList() }
+        }
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            _ = self.trashStore.purgeExpiredItems(library: self.library)
+            self.bookshelfDrawer.trashCount = self.trashStore.activeCount()
+        }
         viewerQualityObserver = NotificationCenter.default.addObserver(
             forName: .sfCollabViewerQualityDidChange,
             object: nil,
@@ -218,6 +243,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if let statusBarObserver { NotificationCenter.default.removeObserver(statusBarObserver) }
         if let bgObserver { NotificationCenter.default.removeObserver(bgObserver) }
         if let viewerQualityObserver { NotificationCenter.default.removeObserver(viewerQualityObserver) }
+        if let trashObserver { NotificationCenter.default.removeObserver(trashObserver) }
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         splitCompare.tearDown()
         canvasView?.tearDown()
         if let engine = engine {
@@ -1117,7 +1144,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         bookshelfDrawer.onRenameNotebook = { [weak self] meta in self?.promptRenameNotebook(meta) }
-        bookshelfDrawer.onDeleteNotebook = { [weak self] meta in self?.library.deleteNotebook(id: meta.id) }
+        bookshelfDrawer.onDeleteNotebook = { [weak self] meta in self?.requestSoftDeleteNotebook(meta) }
+        bookshelfDrawer.onOpenTrash = { [weak self] in self?.presentTrash() }
         bookshelfDrawer.onImportMathnote = { [weak self] in
             self?.picking = .mathnote
             self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
@@ -1981,8 +2009,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
                 self.present(SFGlassPanelController(root: sheet, width: 460, keepBackground: true), animated: true)
             }
-            vc.onDeleteNotebook = { [weak self] _ in
-                self?.bookshelfDrawer.reloadList()
+            vc.trashCount = self.trashStore.activeCount()
+            vc.onOpenTrash = { [weak self] in self?.presentTrash() }
+            vc.onDeleteNotebook = { [weak self] meta in
+                self?.requestSoftDeleteNotebook(meta)
             }
             vc.onUpdateNotebookMeta = { [weak self] _ in
                 self?.bookshelfDrawer.reloadList()
@@ -2268,30 +2298,220 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             report("至少保留一页，无法删除最后一页。")
             return
         }
+        let targetPageID = pageIDString(at: idx)
+        let prevPageID = idx > 0 ? pageIDString(at: idx - 1) : nil
+        let nextPageID = (idx + 1 < count) ? pageIDString(at: idx + 1) : nil
         let alert = SFGlassDialog(
-            title: "删除第 \(idx + 1) 页？",
-            message: "此操作无法撤销。",
+            title: "将第 \(idx + 1) 页移到回收站？",
+            message: "该页面将在回收站保留 30 天，期间可按原位置恢复。",
             preferredStyle: .alert
         )
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
-            guard let self, let liveEng = self.engine else { return }
-            let cur = Int(self.canvasView?.currentPageIndex ?? 0)
-            let liveCount = Int(sf_engine_page_count(liveEng))
-            guard liveCount > 1, sf_engine_delete_page(liveEng, UInt32(idx)) else {
-                self.report("删除页面失败。")
-                return
-            }
-            self.thumbnailService.invalidateNotebook(self.activeNotebookId)
-            self.canvasView?.compositor.bakeScheduler.invalidatePending()
-            self.canvasView?.compositor.clearCaches()
-            let nextTarget = (idx == cur)
-                ? min(idx, liveCount - 2)
-                : (idx < cur ? max(0, cur - 1) : cur)
-            self.switchPage(to: nextTarget)
-            self.refreshActiveReferenceShelf(centerCurrentPage: true)
+        alert.addAction(SFDialogAction(title: "移到回收站", style: .destructive) { [weak self] _ in
+            self?.performSoftDeletePage(
+                pageID: targetPageID,
+                prevPageID: prevPageID,
+                nextPageID: nextPageID,
+                fallbackIndex: idx
+            )
         })
         present(alert, animated: true)
+    }
+
+    private func performSoftDeletePage(pageID: String, prevPageID: String?, nextPageID: String?, fallbackIndex: Int) {
+        guard let eng = engine else { return }
+        let liveCount = Int(sf_engine_page_count(eng))
+        guard liveCount > 1 else {
+            report("至少保留一页，无法删除最后一页。")
+            return
+        }
+        let liveIndex = (0..<liveCount).first { pageIDString(at: $0) == pageID } ?? fallbackIndex
+        guard liveIndex >= 0, liveIndex < liveCount else { return }
+        let cur = Int(canvasView?.currentPageIndex ?? 0)
+        let snapRes = pageID.withCString { sf_engine_export_page_snapshot(eng, $0) }
+        defer { sf_string_free(snapRes.ptr) }
+        guard snapRes.ok, let snapPtr = snapRes.ptr else {
+            report("保存页面快照失败，已取消删除。")
+            return
+        }
+        let snapJSON = String(cString: snapPtr)
+        let nbTitle = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? activeNotebookId
+        let deleteResult = trashStore.softDeletePage(
+            notebookID: activeNotebookId,
+            notebookTitle: nbTitle,
+            pageID: pageID,
+            prevPageID: prevPageID,
+            nextPageID: nextPageID,
+            originalIndex: liveIndex,
+            snapshotJSON: snapJSON,
+            deviceID: deviceID.uuidString
+        ) {
+            let deleted = pageID.withCString { sf_engine_delete_page_by_id(eng, $0) }
+            guard deleted else { return false }
+            return sf_wal_flush(eng)
+        }
+        switch deleteResult {
+        case .success(let trashed):
+            thumbnailService.invalidateNotebook(activeNotebookId)
+            canvasView?.compositor.bakeScheduler.invalidatePending()
+            canvasView?.compositor.clearCaches()
+            let nextTarget = (liveIndex == cur)
+                ? min(liveIndex, liveCount - 2)
+                : (liveIndex < cur ? max(0, cur - 1) : cur)
+            switchPage(to: nextTarget)
+            refreshActiveReferenceShelf(centerCurrentPage: true)
+            showUndoToast(message: "已将第 \(liveIndex + 1) 页移到回收站（保留 30 天）") { [weak self] in
+                self?.restoreTrashedPage(trashed)
+            }
+        case .failure(let err):
+            report("删除页面失败：\(err.localizedDescription)")
+        }
+    }
+
+    private func requestSoftDeleteNotebook(_ meta: SFNotebookMeta) {
+        let wasActive = (meta.id == activeNotebookId)
+        if wasActive, let eng = engine, !sf_wal_flush(eng) {
+            report("当前笔记保存失败，已取消移到回收站。")
+            return
+        }
+        if splitCompare.isOpen(notebookId: meta.id) {
+            splitCompare.close()
+        }
+        if wasActive && roomSync.hosting {
+            collaboration.disconnect()
+        }
+        let res = trashStore.softDeleteNotebook(
+            meta: meta,
+            library: library,
+            deviceID: deviceID.uuidString
+        )
+        switch res {
+        case .success(let trashed):
+            if wasActive {
+                let others = library.loadNotebooks().filter { !trashStore.isNotebookTrashed($0.id) && $0.id != meta.id }
+                let nextBook = others.first ?? library.createNotebook(title: "新建笔记")
+                switchNotebook(to: nextBook)
+            }
+            bookshelfDrawer.trashCount = trashStore.activeCount()
+            bookshelfDrawer.reloadList()
+            showUndoToast(message: "已将「\(meta.title)」移到回收站（保留 30 天）") { [weak self] in
+                self?.restoreTrashedNotebook(trashed)
+            }
+        case .failure(let err):
+            report("移到回收站失败：\(err.localizedDescription)")
+        }
+    }
+
+    private func restoreTrashedNotebook(_ item: SFTrashItem) {
+        switch trashStore.restoreNotebook(deleteID: item.deleteID, library: library, walStore: walStore, deviceID: deviceID.uuidString) {
+        case .success(let meta):
+            bookshelfDrawer.trashCount = trashStore.activeCount()
+            bookshelfDrawer.reloadList()
+            showToast("已恢复「\(meta.title)」")
+        case .failure(let err):
+            report("恢复笔记本失败：\(err.localizedDescription)")
+        }
+    }
+
+    private func restoreTrashedPage(_ item: SFTrashItem) {
+        let outcome = trashStore.restorePage(deleteID: item.deleteID, library: library) { [weak self] trashed, snapJSON in
+            guard let self, let eng = self.engine, trashed.notebookID == self.activeNotebookId else { return nil }
+            let idx = snapJSON.withCString { sPtr -> Int32 in
+                let prev = trashed.prevPageID ?? ""
+                let next = trashed.nextPageID ?? ""
+                return prev.withCString { pPtr in
+                    next.withCString { nPtr in
+                        sf_engine_restore_page_snapshot(eng, sPtr, pPtr, nPtr, UInt32(trashed.originalPageIndex), false)
+                    }
+                }
+            }
+            guard idx >= 0, sf_wal_flush(eng) else { return nil }
+            return Int(idx)
+        }
+        switch outcome {
+        case .success(.restoredInParent(_, let pageIndex)):
+            thumbnailService.invalidateNotebook(activeNotebookId)
+            canvasView?.compositor.bakeScheduler.invalidatePending()
+            canvasView?.compositor.clearCaches()
+            switchPage(to: pageIndex)
+            refreshActiveReferenceShelf(centerCurrentPage: true)
+            showToast("已恢复页面至第 \(pageIndex + 1) 页")
+        case .success(.needsParentRestore(let parentDeleteID, _)):
+            let alert = SFGlassDialog(
+                title: "父笔记本仍在回收站",
+                message: "是否先恢复父笔记本后再恢复该页面？",
+                preferredStyle: .alert
+            )
+            alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+            alert.addAction(SFDialogAction(title: "恢复父笔记本", style: .default) { [weak self] _ in
+                guard let self else { return }
+                if let parentItem = self.trashStore.activeTrashItems().first(where: { $0.deleteID == parentDeleteID }) {
+                    self.restoreTrashedNotebook(parentItem)
+                }
+            })
+            present(alert, animated: true)
+        case .success(.restoredToNewNotebook(let meta)):
+            bookshelfDrawer.reloadList()
+            showToast("原笔记本已清除，已恢复到新本「\(meta.title)」")
+        case .failure(let err):
+            report("恢复页面失败：\(err.localizedDescription)")
+        }
+    }
+
+    private func presentTrash() {
+        _ = trashStore.purgeExpiredItems(library: library)
+        let vc = TrashViewController(trashStore: trashStore, library: library, walStore: walStore)
+        vc.onRestoreNotebook = { [weak self] item in self?.restoreTrashedNotebook(item) }
+        vc.onRestorePage = { [weak self] item in self?.restoreTrashedPage(item) }
+        present(SFGlassPanelController(root: vc, width: 620, keepBackground: true), animated: true)
+    }
+
+    private func showUndoToast(message: String, onUndo: @escaping () -> Void) {
+        undoToastView?.removeFromSuperview()
+        let bar = UIView()
+        bar.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(white: 0.16, alpha: 0.96) : UIColor(red: 0x1D/255, green: 0x27/255, blue: 0x3B/255, alpha: 0.95)
+        }
+        bar.layer.cornerRadius = 18
+        bar.layer.cornerCurve = .continuous
+        bar.translatesAutoresizingMaskIntoConstraints = false
+
+        let msg = UILabel()
+        msg.text = message
+        msg.font = .systemFont(ofSize: 13, weight: .medium)
+        msg.textColor = .white
+        msg.numberOfLines = 1
+
+        let undoBtn = UIButton(type: .system)
+        undoBtn.setTitle("撤销", for: .normal)
+        undoBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        undoBtn.setTitleColor(UIColor(red: 0x60/255, green: 0xA5/255, blue: 1.0, alpha: 1.0), for: .normal)
+        undoBtn.addAction(UIAction { [weak bar] _ in
+            bar?.removeFromSuperview()
+            onUndo()
+        }, for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [msg, undoBtn])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+        row.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(row)
+        view.addSubview(bar)
+        undoToastView = bar
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: bar.topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -9),
+            row.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14),
+            bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -76)
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak bar] in
+            UIView.animate(withDuration: 0.25, animations: { bar?.alpha = 0 }) { _ in
+                bar?.removeFromSuperview()
+            }
+        }
     }
 
     @discardableResult
@@ -2353,6 +2573,63 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func presentWebDav() {
         let wv = WebDavSettingsViewController()
         wv.currentDeviceID = deviceID.uuidString
+        let currentMeta = library.loadNotebooks().first(where: { $0.id == activeNotebookId })
+        wv.currentNotebookTitle = currentMeta?.title ?? activeNotebookId
+        if let rawURL = UserDefaults.standard.string(forKey: "sf.webdav.url"), let ep = URL(string: rawURL) {
+            let scope = SFSyncAccountScope(endpoint: ep, username: UserDefaults.standard.string(forKey: "sf.webdav.user") ?? "")
+            wv.isDeltaSyncEnabledForBook = syncCoordinator.cursorStore.enabledNotebookIDs(scope: scope).contains(activeNotebookId)
+        }
+        wv.onDeltaSyncEnabledChanged = { [weak self] enabled in
+            guard let self,
+                  let rawURL = UserDefaults.standard.string(forKey: "sf.webdav.url"),
+                  let ep = URL(string: rawURL) else { return }
+            let scope = SFSyncAccountScope(endpoint: ep, username: UserDefaults.standard.string(forKey: "sf.webdav.user") ?? "")
+            self.syncCoordinator.cursorStore.setNotebookEnabled(enabled, notebookID: self.activeNotebookId, scope: scope)
+        }
+        wv.onOpenTrashRequested = { [weak self, weak wv] in
+            guard let self else { return }
+            wv?.dismiss(animated: true) { self.presentTrash() }
+        }
+        wv.onIncrementalSyncRequested = { [weak self] client, user, pass in
+            guard let self, let eng = self.engine else {
+                return SFSyncStatusSnapshot(phase: .offline)
+            }
+            _ = sf_wal_flush(eng)
+            let scope = SFSyncAccountScope(endpoint: client.endpoint, username: user)
+            let book = self.activeNotebookId
+            let status = await self.syncCoordinator.synchronizeBook(
+                notebookID: book,
+                deviceID: self.deviceID,
+                scope: scope,
+                transport: client,
+                username: user,
+                password: pass,
+                trashStore: self.trashStore,
+                library: self.library,
+                exportLocalDelta: { devBytes, afterClock, afterSeq in
+                    guard let liveEng = self.engine, self.activeNotebookId == book else {
+                        return (Data(), afterClock, afterSeq, 0)
+                    }
+                    var outClock: UInt64 = afterClock
+                    var outSeq: UInt64 = afterSeq
+                    var outCount: UInt32 = 0
+                    let res = devBytes.withUnsafeBufferPointer { ptr in
+                        sf_wal_export_local_delta_bytes(liveEng, ptr.baseAddress, afterClock, afterSeq, &outClock, &outSeq, &outCount)
+                    }
+                    defer { sf_bytes_free(res) }
+                    guard let p = res.ptr, res.len > 0 else {
+                        return (Data(), outClock, outSeq, 0)
+                    }
+                    return (Data(bytes: p, count: res.len), outClock, outSeq, Int(outCount))
+                },
+                mergeRemoteDelta: { data in
+                    guard self.activeNotebookId == book else { return 0 }
+                    return Int(self.merge(data))
+                }
+            )
+            _ = self.trashStore.purgeExpiredItems(library: self.library)
+            return status
+        }
         wv.onBackupRequested = { [weak self] client, user, pass in
             guard let self = self,
                   let url = self.walStore.walURL(for: self.activeNotebookId) else {
@@ -3472,6 +3749,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         vc.onOpenAITutor = { [weak self] in self?.presentAITutor(attachCanvas: false) }
+        vc.trashCount = trashStore.activeCount()
+        vc.onOpenTrash = { [weak self] in self?.presentTrash() }
         vc.onOpenWebDav = { [weak self] in self?.presentWebDav() }
         vc.onExportMathnote = { [weak self] in self?.exportMathnoteShare() }
         vc.onImportMathnote = { [weak self] in
@@ -3569,12 +3848,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if idx >= 0 { self.switchPage(to: Int(idx)) }
         }
         vc.onDeletePage = { [weak self] idx in
-            guard let self = self, let eng = self.engine else { return }
-            if sf_engine_delete_page(eng, UInt32(idx)) {
-                self.canvasView?.compositor.bakeScheduler.invalidatePending()
-                self.canvasView?.compositor.clearCaches()
-                self.switchPage(to: max(0, idx - 1))
-            }
+            self?.confirmDeletePage(at: idx)
         }
         vc.onToggleBookmark = { [weak self] idx in
             guard let self = self else { return }

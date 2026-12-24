@@ -1320,8 +1320,291 @@ pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index
     true
 }
 
+/// Deletes a page strictly by stable `page_id` (refuses the last remaining page).
 #[no_mangle]
-pub unsafe extern "C" fn sf_engine_page_paper_info(
+pub unsafe extern "C" fn sf_engine_delete_page_by_id(
+    engine: *mut SFEngine,
+    page_id_utf8: *const c_char,
+) -> bool {
+    let (Some(eng), Some(page_id)) = (engine.as_ref(), cstr_to_str(page_id_utf8)) else {
+        return false;
+    };
+    let Some(idx) = eng.page_index_by_id(page_id) else {
+        return false;
+    };
+    sf_engine_delete_page(engine, idx as u32)
+}
+
+/// Exports a self-contained JSON snapshot of the page identified by `page_id` for 30-day Trash recovery.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_export_page_snapshot(
+    engine: *const SFEngine,
+    page_id_utf8: *const c_char,
+) -> SFStringResult {
+    use sf_protocol::json::JsonValue;
+    use std::collections::BTreeMap;
+    let (Some(eng), Some(page_id)) = (engine.as_ref(), cstr_to_str(page_id_utf8)) else {
+        return err_string("invalid engine or page_id");
+    };
+    let Some(idx) = eng.page_index_by_id(page_id) else {
+        return err_string("page not found");
+    };
+    let page = &eng.doc.pages[idx];
+    let prev_id = if idx > 0 {
+        JsonValue::String(eng.doc.pages[idx - 1].id.clone())
+    } else {
+        JsonValue::Null
+    };
+    let next_id = if idx + 1 < eng.doc.pages.len() {
+        JsonValue::String(eng.doc.pages[idx + 1].id.clone())
+    } else {
+        JsonValue::Null
+    };
+
+    let mut strokes_arr = Vec::new();
+    for s in page.strokes.iter().filter(|s| !s.is_deleted) {
+        let mut smap = BTreeMap::new();
+        smap.insert("id".into(), JsonValue::String(s.id.clone()));
+        smap.insert("tool".into(), JsonValue::Number(s.tool as u8 as f64));
+        smap.insert(
+            "nibStyle".into(),
+            JsonValue::Number(s.nib_style as u8 as f64),
+        );
+        smap.insert("colorARGB".into(), JsonValue::Number(s.color_argb as f64));
+        smap.insert("width".into(), JsonValue::Number(s.width as f64));
+        smap.insert("alpha".into(), JsonValue::Number(s.alpha as f64));
+        smap.insert("dashed".into(), JsonValue::Bool(s.dashed));
+        smap.insert("filled".into(), JsonValue::Bool(s.filled));
+        smap.insert("doubleArrow".into(), JsonValue::Bool(s.double_arrow));
+        smap.insert("layerId".into(), JsonValue::Number(s.layer_id as f64));
+        let pts = s
+            .points
+            .iter()
+            .map(|p| {
+                JsonValue::Array(vec![
+                    JsonValue::Number(p.x as f64),
+                    JsonValue::Number(p.y as f64),
+                    JsonValue::Number(p.pressure as f64),
+                    JsonValue::Number(p.tilt as f64),
+                    JsonValue::Number(p.half_width as f64),
+                ])
+            })
+            .collect();
+        smap.insert("points".into(), JsonValue::Array(pts));
+        strokes_arr.push(JsonValue::Object(smap));
+    }
+
+    let mut root = BTreeMap::new();
+    root.insert("schemaVersion".into(), JsonValue::Number(1.0));
+    root.insert("notebookId".into(), JsonValue::String(eng.doc.id.clone()));
+    root.insert("pageId".into(), JsonValue::String(page.id.clone()));
+    root.insert(
+        "paperStyle".into(),
+        JsonValue::Number(page.paper_style as u8 as f64),
+    );
+    root.insert(
+        "paperOpacity".into(),
+        JsonValue::Number(page.paper_options.opacity as f64),
+    );
+    root.insert("bookmarked".into(), JsonValue::Bool(page.bookmarked));
+    root.insert(
+        "overlayJson".into(),
+        JsonValue::String(page.overlay_json.clone()),
+    );
+    root.insert("prevPageId".into(), prev_id);
+    root.insert("nextPageId".into(), next_id);
+    root.insert("originalIndex".into(), JsonValue::Number(idx as f64));
+    root.insert("strokes".into(), JsonValue::Array(strokes_arr));
+    ok_string(JsonValue::Object(root).to_json_string())
+}
+
+/// Restores a page from a V30 snapshot JSON using strictly greater WAL `OpId`s so old
+/// `OP_KIND_DELETE_PAGE` tombstones never swallow the restored page on reopen or CRDT merge.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
+    engine: *mut SFEngine,
+    snapshot_json: *const c_char,
+    prev_page_id_utf8: *const c_char,
+    next_page_id_utf8: *const c_char,
+    fallback_index: u32,
+    force_new_page_id: bool,
+) -> i32 {
+    let (Some(eng), Some(raw_json)) = (engine.as_mut(), cstr_to_str(snapshot_json)) else {
+        return -1;
+    };
+    let Ok(val) = sf_protocol::json::parse(raw_json) else {
+        return -1;
+    };
+    let Some(obj) = val.as_object() else {
+        return -1;
+    };
+    let Some(orig_id) = obj.get("pageId").and_then(|v| v.as_str()) else {
+        return -1;
+    };
+    let paper_style = obj
+        .get("paperStyle")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(PaperStyle::Grid as i64)
+        .clamp(0, 255) as u8;
+    let paper_opacity = obj
+        .get("paperOpacity")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(100)
+        .clamp(0, 100) as u8;
+    let bookmarked = obj
+        .get("bookmarked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let overlay_json = obj
+        .get("overlayJson")
+        .and_then(|v| v.as_str())
+        .unwrap_or("{}");
+
+    let needs_new_id = force_new_page_id
+        || !sf_protocol::mathnote_v2::is_safe_id(orig_id)
+        || eng.page_index_by_id(orig_id).is_some();
+    let target_id = if needs_new_id {
+        let prefix: String = orig_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        let base = if prefix.is_empty() {
+            "page".to_string()
+        } else {
+            prefix
+        };
+        let mut candidate = format!("{}-restored-{}", base, eng.lamport.current_clock() + 1);
+        let mut suffix = 2u32;
+        while eng.page_index_by_id(&candidate).is_some() {
+            candidate = format!(
+                "{}-restored-{}-{}",
+                base,
+                eng.lamport.current_clock() + 1,
+                suffix
+            );
+            suffix += 1;
+        }
+        candidate
+    } else {
+        orig_id.to_string()
+    };
+
+    let prev_id = cstr_to_str(prev_page_id_utf8).filter(|s| !s.is_empty());
+    let next_id = cstr_to_str(next_page_id_utf8).filter(|s| !s.is_empty());
+    let insert_idx = if let Some(pid) = prev_id.and_then(|id| eng.page_index_by_id(id)) {
+        pid + 1
+    } else if let Some(nid) = next_id.and_then(|id| eng.page_index_by_id(id)) {
+        nid
+    } else {
+        (fallback_index as usize).min(eng.doc.pages.len())
+    };
+
+    let mut page = sf_protocol::model::NotePage::new(&target_id);
+    page.paper_style = PaperStyle::from_u8(paper_style);
+    page.paper_options.opacity = paper_opacity;
+    page.bookmarked = bookmarked;
+    page.overlay_json = overlay_json.to_string();
+
+    if let Some(arr) = obj.get("strokes").and_then(|v| v.as_array()) {
+        for (i, sv) in arr.iter().enumerate() {
+            let Some(so) = sv.as_object() else { continue };
+            let raw_sid = so
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("s");
+            let sid = if needs_new_id || !sf_protocol::mathnote_v2::is_safe_id(raw_sid) {
+                format!("{target_id}-s{i}")
+            } else {
+                raw_sid.to_string()
+            };
+            let tool_u8 = so.get("tool").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8;
+            let nib_u8 = so
+                .get("nibStyle")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, 255) as u8;
+            let color_argb = so
+                .get("colorARGB")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0xFF0F172Au32 as f64)
+                .clamp(0.0, u32::MAX as f64) as u32;
+            let width = so.get("width").and_then(|v| v.as_f64()).unwrap_or(3.0) as f32;
+            let alpha = so
+                .get("alpha")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(255)
+                .clamp(0, 255) as u8;
+            let dashed = so.get("dashed").and_then(|v| v.as_bool()).unwrap_or(false);
+            let filled = so.get("filled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let double_arrow = so
+                .get("doubleArrow")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let layer_id = so
+                .get("layerId")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, u32::MAX as i64) as u32;
+            let mut pts = Vec::new();
+            if let Some(parr) = so.get("points").and_then(|v| v.as_array()) {
+                for pv in parr {
+                    if let Some(nums) = pv.as_array() {
+                        if nums.len() >= 4 {
+                            let x = nums[0].as_f64().unwrap_or(0.0) as f32;
+                            let y = nums[1].as_f64().unwrap_or(0.0) as f32;
+                            let pressure = nums[2].as_f64().unwrap_or(0.5) as f32;
+                            let tilt = nums[3].as_f64().unwrap_or(0.0) as f32;
+                            let half_width = nums
+                                .get(4)
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0) as f32;
+                            pts.push(sf_protocol::model::StrokePoint {
+                                x,
+                                y,
+                                pressure,
+                                tilt,
+                                half_width,
+                            });
+                        }
+                    }
+                }
+            }
+            page.strokes.push(InkStroke {
+                id: sid,
+                tool: sf_protocol::model::ToolType::from_u8(tool_u8),
+                color_argb,
+                width,
+                alpha,
+                points: pts,
+                nib_style: sf_protocol::model::PenNibStyle::from_u8(nib_u8),
+                dashed,
+                filled,
+                double_arrow,
+                version: 0,
+                version_nonce: 0,
+                is_deleted: false,
+                layer_id,
+            });
+        }
+    }
+
+    // Emit fresh strictly-greater WAL ops so restore always beats prior DELETE_PAGE tombstone.
+    eng.record_page_op(&target_id, paper_style, paper_opacity, 0);
+    if !overlay_json.is_empty() && overlay_json != "{}" {
+        eng.record_overlay(&target_id, overlay_json);
+    }
+    for stroke in &mut page.strokes {
+        eng.record_stroke_op(&target_id, stroke, 0);
+    }
+    eng.doc.pages.insert(insert_idx, page);
+    eng.record_page_order();
+    eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+    eng.pending_bake_key = None;
+    eng.pending_bake_strokes.clear();
+    eng.rebuild_spatial_index();
+    insert_idx as i32
+}
     engine: *const SFEngine,
     page_index: u32,
     out_style: *mut u8,
@@ -3342,6 +3625,75 @@ pub unsafe extern "C" fn sf_wal_export_bytes(
     bytes.len()
 }
 
+/// Exports strictly local WAL records generated by `device_id` after `(after_clock, after_seq)`.
+/// Remote-replayed records are excluded to prevent echo-back loops.
+#[no_mangle]
+pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
+    engine: *const SFEngine,
+    device_id: *const u8,
+    after_clock: u64,
+    after_seq: u64,
+    out_last_clock: *mut u64,
+    out_last_seq: *mut u64,
+    out_record_count: *mut u32,
+) -> SFBytesResult {
+    if !out_last_clock.is_null() {
+        *out_last_clock = after_clock;
+    }
+    if !out_last_seq.is_null() {
+        *out_last_seq = after_seq;
+    }
+    if !out_record_count.is_null() {
+        *out_record_count = 0;
+    }
+    let (Some(eng), false) = (engine.as_ref(), device_id.is_null()) else {
+        return SFBytesResult {
+            ptr: core::ptr::null_mut(),
+            len: 0,
+        };
+    };
+    let dev = core::slice::from_raw_parts(device_id, 16);
+    let mut delta: Vec<&WalRecord> = eng
+        .crdt_state
+        .all_records()
+        .filter(|r| {
+            r.header.op_id.device_id.0 == dev
+                && (r.header.op_id.clock, r.header.op_id.seq) > (after_clock, after_seq)
+        })
+        .collect();
+    if delta.is_empty() {
+        return SFBytesResult {
+            ptr: core::ptr::null_mut(),
+            len: 0,
+        };
+    }
+    delta.sort_by_key(|r| (r.header.op_id.clock, r.header.op_id.seq));
+    let last_op = delta.last().unwrap().header.op_id;
+    let header = WalFileHeader {
+        notebook_id: string_id_to_bytes16(&eng.doc.id),
+        created_at_ms: 0,
+        base_clock: last_op.clock,
+        flags: 0,
+    };
+    let mut bytes = header.encode().to_vec();
+    for rec in &delta {
+        bytes.extend_from_slice(&rec.encode_frame());
+    }
+    if !out_last_clock.is_null() {
+        *out_last_clock = last_op.clock;
+    }
+    if !out_last_seq.is_null() {
+        *out_last_seq = last_op.seq;
+    }
+    if !out_record_count.is_null() {
+        *out_record_count = delta.len() as u32;
+    }
+    let len = bytes.len();
+    let ptr = bytes.as_mut_ptr();
+    core::mem::forget(bytes);
+    SFBytesResult { ptr, len }
+}
+
 /// Validates a complete WAL buffer before merging and appending winning records.
 #[no_mangle]
 pub unsafe extern "C" fn sf_wal_merge_bytes(
@@ -5324,6 +5676,207 @@ mod tests {
             // Out-of-bounds page must be ignored safely.
             sf_engine_requeue_bake(eng, 99, 0, 0, 0);
             assert!(!sf_engine_has_pending_bake(eng));
+
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn v30_page_snapshot_delete_restore_survives_reopen_and_preserves_other_edits() {
+        let dir = std::env::temp_dir().join(format!("sf_v30_restore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let wal_path = CString::new(dir.join("nb1.sfwal").to_string_lossy().to_string()).unwrap();
+        let nb_id = CString::new("nb1").unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [51; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng, wal_path.as_ptr(), nb_id.as_ptr()));
+            let p2 = CString::new("page-2").unwrap();
+            let p3 = CString::new("page-3").unwrap();
+            assert_eq!(sf_engine_add_page(eng, p2.as_ptr(), 2, 80), 1);
+            assert_eq!(sf_engine_add_page(eng, p3.as_ptr(), 1, 90), 2);
+            let eng_mut = &mut *eng;
+            let mut stroke = InkStroke {
+                id: "s-p2-1".into(),
+                tool: ToolType::Pen,
+                color_argb: 0xFF2563EB,
+                width: 4.0,
+                alpha: 255,
+                points: vec![
+                    StrokePoint::new(10.0, 20.0, 0.5, 0.0),
+                    StrokePoint::new(50.0, 60.0, 0.8, 0.1),
+                ],
+                nib_style: PenNibStyle::Fountain,
+                dashed: false,
+                filled: false,
+                double_arrow: false,
+                version: 0,
+                version_nonce: 0,
+                is_deleted: false,
+                layer_id: 0,
+            };
+            eng_mut.record_stroke_op("page-2", &mut stroke, 100);
+            eng_mut.doc.pages[1].strokes.push(stroke);
+
+            let snap = sf_engine_export_page_snapshot(eng, p2.as_ptr());
+            assert!(snap.ok);
+            let snap_str = CStr::from_ptr(snap.ptr).to_string_lossy().to_string();
+            sf_string_free(snap.ptr);
+
+            assert!(sf_engine_delete_page_by_id(eng, p2.as_ptr()));
+            assert_eq!(sf_engine_page_count(eng), 2);
+
+            // Modify page-3 before restoring page-2
+            let mut other_stroke = InkStroke {
+                id: "s-p3-keep".into(),
+                tool: ToolType::Pen,
+                color_argb: 0xFF000000,
+                width: 3.0,
+                alpha: 255,
+                points: vec![StrokePoint::new(1.0, 2.0, 0.5, 0.0)],
+                nib_style: PenNibStyle::Fountain,
+                dashed: false,
+                filled: false,
+                double_arrow: false,
+                version: 0,
+                version_nonce: 0,
+                is_deleted: false,
+                layer_id: 0,
+            };
+            eng_mut.record_stroke_op("page-3", &mut other_stroke, 200);
+            eng_mut.doc.pages[1].strokes.push(other_stroke);
+
+            let p0_res = sf_engine_page_id(eng, 0);
+            let p0_str = CStr::from_ptr(p0_res.ptr).to_string_lossy().to_string();
+            sf_string_free(p0_res.ptr);
+            let prev_c = CString::new(p0_str).unwrap();
+            let next_c = CString::new("page-3").unwrap();
+            let snap_c = CString::new(snap_str).unwrap();
+            let restored_idx = sf_engine_restore_page_snapshot(
+                eng,
+                snap_c.as_ptr(),
+                prev_c.as_ptr(),
+                next_c.as_ptr(),
+                1,
+                false,
+            );
+            assert_eq!(restored_idx, 1);
+            assert_eq!(sf_engine_page_count(eng), 3);
+            assert!(sf_wal_flush(eng));
+            sf_engine_destroy(eng);
+
+            // Reopen from disk and confirm old tombstone did not swallow restored page or drop page-3 edit
+            let eng2 = sf_engine_create(cfg);
+            assert!(sf_wal_open(eng2, wal_path.as_ptr(), nb_id.as_ptr()));
+            assert_eq!(sf_engine_page_count(eng2), 3);
+            let e2_ref = &*eng2;
+            assert_eq!(e2_ref.doc.pages[1].id, "page-2");
+            assert_eq!(e2_ref.doc.pages[1].strokes.len(), 1);
+            assert_eq!(e2_ref.doc.pages[2].strokes.len(), 1);
+            sf_engine_destroy(eng2);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v30_delete_last_page_rejected_by_id() {
+        let cfg = SFEngineConfig {
+            device_id: [52; 16],
+            tile_pool_capacity: 16,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let pid = sf_engine_page_id(eng, 0);
+            assert!(pid.ok);
+            assert!(!sf_engine_delete_page_by_id(eng, pid.ptr));
+            assert_eq!(sf_engine_page_count(eng), 1);
+            sf_string_free(pid.ptr);
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn v30_local_delta_export_excludes_remote_and_zero_when_unchanged() {
+        let dev_a = [61u8; 16];
+        let dev_b = [62u8; 16];
+        let cfg_a = SFEngineConfig {
+            device_id: dev_a,
+            tile_pool_capacity: 16,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg_a);
+            let eng_mut = &mut *eng;
+            // Inject a remote record from dev_b
+            let remote_rec = WalRecord {
+                header: OpHeader {
+                    op_id: OpId::new(10, DeviceId::from_bytes(dev_b), 1),
+                    target_op_id: 0,
+                    page_id: [1u8; 16],
+                    op_kind: OP_KIND_UPSERT_PAGE,
+                    payload_encoding: ENCODING_RAW,
+                    flags: 0,
+                },
+                payload: encode_page_payload("remote-p", 1, 100, 10),
+            };
+            eng_mut.crdt_state.apply(remote_rec);
+
+            let mut lc = 0u64;
+            let mut ls = 0u64;
+            let mut rc = 0u32;
+            let empty_res = sf_wal_export_local_delta_bytes(
+                eng,
+                dev_a.as_ptr(),
+                0,
+                0,
+                &mut lc,
+                &mut ls,
+                &mut rc,
+            );
+            assert_eq!(empty_res.len, 0);
+            assert_eq!(rc, 0);
+            sf_bytes_free(empty_res);
+
+            // Add one local page op from dev_a
+            eng_mut.record_page_op("local-p", 2, 90, 20);
+            let delta = sf_wal_export_local_delta_bytes(
+                eng,
+                dev_a.as_ptr(),
+                0,
+                0,
+                &mut lc,
+                &mut ls,
+                &mut rc,
+            );
+            assert!(delta.len > 64);
+            assert_eq!(rc, 1);
+            sf_bytes_free(delta);
+
+            // Second export after cursor yields zero bytes
+            let second = sf_wal_export_local_delta_bytes(
+                eng,
+                dev_a.as_ptr(),
+                lc,
+                ls,
+                &mut lc,
+                &mut ls,
+                &mut rc,
+            );
+            assert_eq!(second.len, 0);
+            assert_eq!(rc, 0);
+            sf_bytes_free(second);
 
             sf_engine_destroy(eng);
         }

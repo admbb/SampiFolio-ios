@@ -2216,9 +2216,16 @@ public final class WebDavSettingsViewController: UIViewController {
     private let passField = UITextField()
     private let autoSwitch = UISwitch()
     private let intervalSeg = UISegmentedControl(items: ["退后台自动备份", "每 15 分钟自动备份"])
+    private let deltaAutoSwitch = UISwitch()
+    private let deltaStatusLabel = UILabel()
     private let lastBackupLabel = UILabel()
     private let statusLabel = UILabel()
     public var currentDeviceID: String?
+    public var currentNotebookTitle: String = "当前笔记本"
+    public var isDeltaSyncEnabledForBook: Bool = false
+    public var onDeltaSyncEnabledChanged: ((Bool) -> Void)?
+    public var onIncrementalSyncRequested: ((WebDavSyncClient, String, String) async -> SFSyncStatusSnapshot)?
+    public var onOpenTrashRequested: (() -> Void)?
     public var onBackupRequested: ((WebDavSyncClient, String, String) async -> String)?
     public var onMergeRequested: ((WebDavSyncClient, String, String, String) async -> String)?
     public var onListDevicesRequested: ((WebDavSyncClient, String, String) async -> Result<[String], Error>)?
@@ -2305,22 +2312,69 @@ public final class WebDavSettingsViewController: UIViewController {
         lastBackupLabel.textColor = .secondaryLabel
         refreshLastBackupLabel()
 
+        deltaAutoSwitch.onTintColor = SFDesignTokens.switchTint
+        deltaAutoSwitch.accessibilityLabel = "本本自动增量同步"
+        deltaAutoSwitch.isOn = isDeltaSyncEnabledForBook
+        deltaAutoSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.deltaAutoSwitch.isOn {
+                let preview = SFGlassDialog(
+                    title: "启用双向增量同步？",
+                    message: "将为「\(self.currentNotebookTitle)」启用 sync-v1 双向增量同步：仅交换新增笔迹、去重附件与回收站事件，同名不同 ID 不会互相覆盖。",
+                    preferredStyle: .alert
+                )
+                preview.addAction(SFDialogAction(title: "取消", style: .cancel) { [weak self] _ in
+                    self?.deltaAutoSwitch.setOn(false, animated: true)
+                })
+                preview.addAction(SFDialogAction(title: "启用", style: .default) { [weak self] _ in
+                    self?.onDeltaSyncEnabledChanged?(true)
+                })
+                self.present(preview, animated: true)
+            } else {
+                self.onDeltaSyncEnabledChanged?(false)
+            }
+        }, for: .valueChanged)
+
+        let deltaTitle = UILabel()
+        deltaTitle.text = "本本自动增量同步"
+        deltaTitle.font = .preferredFont(forTextStyle: .body)
+        deltaTitle.adjustsFontForContentSizeCategory = true
+        let deltaAutoRow = UIStackView(arrangedSubviews: [deltaTitle, UIView(), deltaAutoSwitch])
+        deltaAutoRow.alignment = .center
+
+        deltaStatusLabel.numberOfLines = 0
+        deltaStatusLabel.font = .preferredFont(forTextStyle: .footnote)
+        deltaStatusLabel.adjustsFontForContentSizeCategory = true
+        deltaStatusLabel.textColor = .secondaryLabel
+        deltaStatusLabel.text = "状态：离线 / 未运行 · 待传 0 · 上/下载 0 B"
+
+        let deltaSyncBtn = makeBtn("立即双向增量同步 (sync-v1)", color: SFDesignTokens.brandAccent) { [weak self] in
+            self?.triggerIncrementalSync()
+        }
+        let openTrashBtn = makeBtn("打开回收站", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
+            self?.onOpenTrashRequested?()
+        }
+
         let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.primaryFill) { [weak self] in
             self?.testConnection()
         }
-        let backupBtn = makeBtn("立即上传备份当前笔记本", color: SFDesignTokens.accent.withAlphaComponent(0.14), textColor: SFDesignTokens.accent) { [weak self] in
+        let backupBtn = makeBtn("立即上传整本备份（旧版）", color: SFDesignTokens.accent.withAlphaComponent(0.14), textColor: SFDesignTokens.accent) { [weak self] in
             self?.triggerBackup()
         }
-        let listBtn = makeBtn("查看远端设备备份并合并", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+        let listBtn = makeBtn("查看远端设备备份并合并（旧版）", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
             self?.listRemoteDevices()
         }
-        let mergeBtn = makeBtn("按设备 UUID 手动合并", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
+        let mergeBtn = makeBtn("按设备 UUID 手动合并（旧版）", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
             self?.promptMerge()
         }
 
         let stack = UIStackView(arrangedSubviews: [
             urlField, userField, passField,
-            testBtn, backupBtn, listBtn, mergeBtn,
+            testBtn,
+            SFDesignTokens.sectionLabel("双向增量同步 (sync-v1)"),
+            deltaSyncBtn, deltaAutoRow, deltaStatusLabel, openTrashBtn,
+            SFDesignTokens.sectionLabel("整本备份与恢复（旧版兼容）"),
+            backupBtn, listBtn, mergeBtn,
             SFDesignTokens.sectionLabel("自动备份策略"),
             autoRow, intervalSeg, lastBackupLabel,
             statusLabel
@@ -2391,6 +2445,30 @@ public final class WebDavSettingsViewController: UIViewController {
             lastBackupLabel.text = "最近备份：\(fmt.string(from: date)) · \(lastStatus)"
         } else {
             lastBackupLabel.text = "最近备份：\(lastStatus)"
+        }
+    }
+
+    private func triggerIncrementalSync() {
+        guard let (url, user, pass) = saveCredentials() else { return }
+        guard let handler = onIncrementalSyncRequested else {
+            deltaStatusLabel.text = "当前上下文未配置增量同步处理器。"
+            return
+        }
+        deltaStatusLabel.text = "状态：同步中…"
+        let client = WebDavSyncClient(endpoint: url)
+        Task { @MainActor in
+            let snap = await handler(client, user, pass)
+            let phaseText: String
+            switch snap.phase {
+            case .offline: phaseText = "离线"
+            case .syncing: phaseText = "同步中…"
+            case .synced: phaseText = "已同步"
+            case .needsAttention(_, let msg): phaseText = "需处理（\(msg)）"
+            }
+            let fmt = DateFormatter()
+            fmt.dateFormat = "HH:mm:ss"
+            let ts = snap.lastSuccessAt.map { fmt.string(from: $0) } ?? "无"
+            self.deltaStatusLabel.text = "状态：\(phaseText) · 上次成功：\(ts) · 待传 \(snap.pendingCount)\n上传 \(snap.uploadedBytes) B（\(snap.logicalRecordsUploaded) 条） · 下载 \(snap.downloadedBytes) B（\(snap.logicalRecordsApplied) 条）"
         }
     }
 

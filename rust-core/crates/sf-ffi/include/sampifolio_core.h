@@ -213,6 +213,13 @@ SFStringResult sf_engine_page_id(const SFEngine *engine, uint32_t page_index);
 bool sf_engine_move_page(SFEngine *engine, uint32_t from_index, uint32_t to_index);
 uint32_t sf_engine_page_count(const SFEngine *engine);
 bool sf_engine_delete_page(SFEngine *engine, uint32_t page_index);
+bool sf_engine_delete_page_by_id(SFEngine *engine, const char *page_id_utf8);
+SFStringResult sf_engine_export_page_snapshot(const SFEngine *engine, const char *page_id_utf8);
+int32_t sf_engine_restore_page_snapshot(SFEngine *engine, const char *snapshot_json,
+                                        const char *prev_page_id_utf8,
+                                        const char *next_page_id_utf8,
+                                        uint32_t fallback_index,
+                                        bool force_new_page_id);
 bool sf_engine_page_paper_info(const SFEngine *engine, uint32_t page_index,
                                uint8_t *out_style, uint8_t *out_opacity);
 void sf_engine_set_lasso_mode(SFEngine *engine, uint8_t mode);
@@ -254,6 +261,13 @@ bool sf_wal_open(SFEngine *engine, const char *path, const char *notebook_id_utf
 bool sf_wal_flush(SFEngine *engine);
 uint64_t sf_wal_revision(const SFEngine *engine);
 size_t sf_wal_export_bytes(const SFEngine *engine, uint8_t *out, size_t capacity);
+SFBytesResult sf_wal_export_local_delta_bytes(const SFEngine *engine,
+                                              const uint8_t device_id[16],
+                                              uint64_t after_clock,
+                                              uint64_t after_seq,
+                                              uint64_t *out_last_clock,
+                                              uint64_t *out_last_seq,
+                                              uint32_t *out_record_count);
 uint32_t sf_wal_merge_bytes(SFEngine *engine, const uint8_t *input, size_t len);
 bool sf_wal_export_file(const SFEngine *engine, const char *path);
 uint32_t sf_wal_merge_file(SFEngine *engine, const char *path);
