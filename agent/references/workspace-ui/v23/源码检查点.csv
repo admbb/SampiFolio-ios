@@ -1,0 +1,59 @@
+﻿文件,行号,检查类别,源码（仅定位，非缺陷结论）
+ios-app/App/Sources/Chrome/BrushControlConfig.swift,192,explicitSpace,"if let srgb = CGColorSpace(name: CGColorSpace.sRGB),"
+ios-app/App/Sources/Chrome/BrushControlConfig.swift,196,components,"} else if color.getRed(&r, green: &g, blue: &b, alpha: &a) {"
+ios-app/App/Sources/Chrome/ExcalidrawLibraryViewController.swift,1307,renderer,let fmt = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/Chrome/ExcalidrawLibraryViewController.swift,1310,renderer,"return UIGraphicsImageRenderer(size: size, format: fmt).image { rendererCtx in"
+ios-app/App/Sources/Chrome/ExcalidrawLibraryViewController.swift,1479,renderer,let fmt = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/Chrome/ExcalidrawLibraryViewController.swift,1481,renderer,"return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: fmt).image { ctx in"
+ios-app/App/Sources/Chrome/HandwritingScratchpadView.swift,579,renderer,return UIGraphicsImageRenderer(size: padded.size).image { ctx in
+ios-app/App/Sources/Chrome/MovableToolDockView.swift,1580,renderer,let format = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/Chrome/MovableToolDockView.swift,1582,renderer,"return UIGraphicsImageRenderer(size: size, format: format).image { ctx in"
+ios-app/App/Sources/Chrome/NewNotebookSheetViewController.swift,720,renderer,let format = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/Chrome/NewNotebookSheetViewController.swift,723,renderer,"let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in"
+ios-app/App/Sources/Chrome/SlidevCoursewareViewController.swift,195,renderer,let merged = UIGraphicsImageRenderer(size: self.view.bounds.size).image { ctx in
+ios-app/App/Sources/Chrome/WorkspacePanels.swift,775,components,"base.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)"
+ios-app/App/Sources/Coordinators/PageThumbnailService.swift,129,renderer,let format = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/Coordinators/PageThumbnailService.swift,132,renderer,"let rendered = UIGraphicsImageRenderer(size: size, format: format).image { ctx in"
+ios-app/App/Sources/Coordinators/PageThumbnailService.swift,168,theme,static func paperBackgroundColor(for theme: SFPaperTheme) -> UIColor {
+ios-app/App/Sources/Coordinators/PageThumbnailService.swift,187,theme,"let alpha = CGFloat(min(100, opacity)) / 100.0 * (theme.isDark ? 0.22 : 0.34)"
+ios-app/App/Sources/Coordinators/WorkspaceExportCoordinator.swift,253,theme,let bg = SFColorUtil.rgbaTuple(argb: paperTheme.pageARGB)
+ios-app/App/Sources/Coordinators/WorkspaceExportCoordinator.swift,307,renderer,let renderer = UIGraphicsImageRenderer(size: rect.size)
+ios-app/App/Sources/WorkspaceViewController.swift,1226,renderer,let format = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/WorkspaceViewController.swift,1229,renderer,"UIGraphicsImageRenderer(bounds: canvas.bounds, format: format).image { context in"
+ios-app/App/Sources/WorkspaceViewController.swift,1313,renderer,let resized = UIGraphicsImageRenderer(size: targetSize).image { _ in
+ios-app/App/Sources/WorkspaceViewController.swift,3086,renderer,let fmt = UIGraphicsImageRendererFormat()
+ios-app/App/Sources/WorkspaceViewController.swift,3088,renderer,"let scaled = UIGraphicsImageRenderer(size: targetSize, format: fmt).image { _ in"
+ios-app/App/Sources/WorkspaceViewController.swift,4114,renderer,let resized = UIGraphicsImageRenderer(size: targetSize).image { _ in
+ios-app/Modules/SFAIFeature/Sources/MarkdownBlockRenderer.swift,612,components,"guard resolved.getRed(&r, green: &g, blue: &b, alpha: &a) else {"
+ios-app/Modules/SFInkCanvas/Sources/CanvasMetalView.swift,145,format,metalLayer.pixelFormat = .bgra8Unorm
+ios-app/Modules/SFInkCanvas/Sources/CanvasMetalView.swift,212,theme,equalsGuide.isDarkTheme = currentTheme.resolvedColors(darkMode: isDark).isDark
+ios-app/Modules/SFInkCanvas/Sources/CanvasMetalView.swift,492,deviceRGB,"bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Shaders/FineRasterAA.metal,77,alpha,src_a *= 0.45;
+ios-app/Modules/SFMetalRenderer/Shaders/LiveStroke.metal,67,alpha,if ((in.flags & SF_SHADER_FLAG_HIGHLIGHTER) != 0u) alpha *= 0.45;
+ios-app/Modules/SFMetalRenderer/Sources/FormulaAtlasBridge.swift,212,deviceRGB,"bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Sources/FormulaAtlasBridge.swift,220,format,"let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)"
+ios-app/Modules/SFMetalRenderer/Sources/FormulaAtlasBridge.swift,248,deviceRGB,"colorSpace: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Sources/FormulaAtlasBridge.swift,276,deviceRGB,"space: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Sources/FrameCompositor.swift,114,theme,let resolvedTheme = theme.resolvedColors(darkMode: isDarkAppearance)
+ios-app/Modules/SFMetalRenderer/Sources/FrameCompositor.swift,366,format,"pixelFormat: .bgra8Unorm,"
+ios-app/Modules/SFMetalRenderer/Sources/FrameCompositor.swift,410,theme,let resolvedTheme = theme.resolvedColors(darkMode: self.isDarkAppearance)
+ios-app/Modules/SFMetalRenderer/Sources/FrameCompositor.swift,561,deviceRGB,"space: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Sources/FrameCompositor.swift,679,format,"pixelFormat: .bgra8Unorm,"
+ios-app/Modules/SFMetalRenderer/Sources/FrameCompositor.swift,854,deviceRGB,"space: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Sources/MetalContext.swift,29,format,public init?(pixelFormat: MTLPixelFormat = .bgra8Unorm) {
+ios-app/Modules/SFMetalRenderer/Sources/MetalContext.swift,120,alpha,att.sourceRGBBlendFactor = .one
+ios-app/Modules/SFMetalRenderer/Sources/MetalContext.swift,121,alpha,att.destinationRGBBlendFactor = .oneMinusSourceAlpha
+ios-app/Modules/SFMetalRenderer/Sources/PDFTileRasterizer.swift,138,deviceRGB,"space: CGColorSpaceCreateDeviceRGB(),"
+ios-app/Modules/SFMetalRenderer/Sources/PDFTileRasterizer.swift,191,deviceRGB,let colorSpace = CGColorSpaceCreateDeviceRGB()
+ios-app/Modules/SFMetalRenderer/Sources/PDFTileRasterizer.swift,226,format,"let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false)"
+ios-app/Modules/SFMetalRenderer/Sources/SparseTilePool.swift,86,format,"pixelFormat: .rgba8Unorm,"
+ios-app/Modules/SFModel/Sources/SFModelTypes.swift,236,theme,public func resolvedColors(
+ios-app/Modules/SFNotebookFeature/Sources/HandoutPDFGenerator.swift,172,renderer,let format = UIGraphicsImageRendererFormat()
+ios-app/Modules/SFNotebookFeature/Sources/HandoutPDFGenerator.swift,176,renderer,"let renderer = UIGraphicsImageRenderer(size: baseSize, format: format)"
+ios-app/Modules/SFNotebookFeature/Sources/NotebookShelfViewController.swift,59,theme,let resolved = theme.resolvedColors(darkMode: traitCollection.userInterfaceStyle == .dark)
+ios-app/Modules/SFNotebookFeature/Sources/NotebookShelfViewController.swift,220,theme,let resolved = entry.theme.resolvedColors(darkMode: isDark)
+ios-app/Modules/SFNotebookFeature/Sources/PageAndProblemViewControllers.swift,2096,renderer,let format = UIGraphicsImageRendererFormat()
+ios-app/Modules/SFNotebookFeature/Sources/PageAndProblemViewControllers.swift,2099,renderer,"let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)"
+ios-app/Modules/SFOCRFeature/Sources/Pix2TextMFR15Engine.swift,25,deviceRGB,let colorSpace = CGColorSpaceCreateDeviceRGB()
+ios-app/Modules/SFOCRFeature/Sources/UniMERNetProcessor.swift,26,deviceRGB,let colorSpace = CGColorSpaceCreateDeviceRGB()
+ios-app/Modules/SFUIKitDesign/Sources/SFPaperPatternView.swift,72,theme,let resolved = theme.resolvedColors(darkMode: isDark)

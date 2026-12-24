@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>V23 · 纸色核对</title>
+<style>
+*{box-sizing:border-box}body{background:#edf0f3;color:#1d273b;font:15px system-ui;margin:4% auto;width:min(94%,940px)}small,p{color:#566376}h1{font-size:26px}article{background:white;border-radius:18px;padding:20px;margin:20px 0}section{display:grid;grid-template-columns:1fr 1fr;gap:12px}div{border-radius:12px;padding:18px;min-height:190px;overflow-wrap:anywhere}strong{display:block;font:600 19px monospace;margin:12px 0}em{font:italic 24px Georgia;display:block;margin-top:36px}label,select{margin-right:12px}select{font:inherit;background:white;border:0;border-radius:8px;padding:8px}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:10px 4px;border-bottom:1px solid #eee}i{display:inline-block;width:16px;height:16px;border:1px solid #9994;border-radius:5px;margin-right:6px;vertical-align:middle}a{color:#2563eb}@media(max-width:580px){section{grid-template-columns:1fr}article{padding:10px}table{font-size:12px}div{min-height:135px}}
+</style>
+<small>SampiFolio　/　V23　原生色彩审计</small><h1>同一张纸，两个颜色来源</h1>
+<p>根据源码常量计算。按 8 位 sRGB 取整，关闭系统深色联动，不含格线与材质。此页不读取设备屏幕，也不代表原生实测。</p>
+<select aria-label="纸张"></select><label><input type="checkbox">预览统一纸色</label>
+<article><section><div></div><div></div></section><p id="diff"></p></article>
+<article><b>当前源码对照 · 每通道最大偏差</b><table><thead><tr><th>纸张</th><th>模型</th><th>缩略图</th><th>最大差值</th></tr></thead><tbody></tbody></table></article>
+<a href="sRGB-16.png">16 色 sRGB 标准图</a>　<a href="任务书.md">修复任务书</a>　<a href="验收.csv">验收清单</a>
+<script>
+const papers=[['柔和米白','FAF8F2',[.992,.976,.941]],['纯白','FFFFFF',[1,1,1]],['护眼绿','EFF6EE',[.914,.957,.918]],['暗夜深灰','1E2126',[.118,.129,.157]],['黑板绿','18352B',[.086,.212,.161]]]
+const q=s=>document.querySelector(s),rgb=h=>h.match(/../g).map(x=>parseInt(x,16)),hex=a=>a.map(x=>Math.round(x*255).toString(16).padStart(2,'0')).join('').toUpperCase(),diff=(a,b)=>rgb(b).map((x,i)=>x-rgb(a)[i])
+for(let [n,a,b] of papers){q('select').add(new Option(n));q('tbody').insertRow().innerHTML='<td>'+n+'</td>'+[a,hex(b)].map(h=>'<td><i style="background:#'+h+'"></i>'+h+'</td>').join('')+'<td>'+Math.max(...diff(a,hex(b)).map(Math.abs))+'</td>'}
+function render(){let [n,a,t]=papers[q('select').selectedIndex],b=q('input').checked?a:hex(t);document.querySelectorAll('div').forEach((d,i)=>{let h=i?b:a;d.style.background='#'+h;d.style.color=rgb(h)[0]<100?'white':'#1d273b';d.innerHTML=(i?'缩略图':'画布模型')+'<strong>#'+h+'</strong><em>f (x) = x² + 1</em>'});q('#diff').textContent='缩略图减画布模型　ΔRGB = ('+diff(a,b).join(', ')+')'}
+document.onchange=render;render()
+</script></html>
