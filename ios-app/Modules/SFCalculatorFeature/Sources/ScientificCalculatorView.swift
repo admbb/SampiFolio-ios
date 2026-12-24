@@ -565,7 +565,11 @@ public final class ScientificCalculatorView: UIView {
 
         resultLabel.text = "0"
         resultLabel.font = .monospacedDigitSystemFont(ofSize: 30, weight: .bold)
-        resultLabel.textColor = isDark ? .label : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
+        resultLabel.textColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? .label
+                : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
+        }
         resultLabel.textAlignment = .right
         resultLabel.adjustsFontSizeToFitWidth = true
         resultLabel.minimumScaleFactor = 0.55
@@ -634,10 +638,20 @@ public final class ScientificCalculatorView: UIView {
         buildCalcFooterBar()
 
         tabSeg.selectedSegmentIndex = 0
-        tabSeg.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
-        tabSeg.selectedSegmentTintColor = isDark ? .secondarySystemGroupedBackground : .white
+        tabSeg.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? .tertiarySystemFill
+                : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
+        }
+        tabSeg.selectedSegmentTintColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .secondarySystemGroupedBackground : .white
+        }
         tabSeg.setTitleTextAttributes([
-            .foregroundColor: isDark ? UIColor.white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0),
+            .foregroundColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? .white
+                    : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0)
+            },
             .font: UIFont.systemFont(ofSize: 13, weight: .semibold)
         ], for: .selected)
         tabSeg.setTitleTextAttributes([
