@@ -33,7 +33,7 @@ final class GeoGebraCardView: UIView {
         var cfg = UIButton.Configuration.filled()
         cfg.title = title.isEmpty ? "GeoGebra" : title
         cfg.image = UIImage(
-            systemName: "arrow.up.right",
+            systemName: "arrow.up.forward.app",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         )
         cfg.imagePlacement = .trailing
@@ -322,60 +322,51 @@ final class CanvasOverlayLayerView: UIView {
         lassoBar.isHidden = true
         addSubview(lassoBar)
 
-        // Floating card action pill shown when tapping a card in POINTER mode (aligned with Android).
+        // Floating pure-icon card action pill matching lassoBar (36×36 SF Symbols, zero text, 44 pt tall).
+        func makeCardIconButton(
+            symbol: String,
+            tint: UIColor,
+            label: String,
+            action: (() -> Void)? = nil
+        ) -> UIButton {
+            let b = UIButton(type: .system)
+            SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
+            var cfg = UIButton.Configuration.plain()
+            cfg.image = UIImage(systemName: symbol, withConfiguration: iconCfg)
+            cfg.baseForegroundColor = tint
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = .zero
+            b.configuration = cfg
+            b.configurationUpdateHandler = { btn in
+                guard var c = btn.configuration else { return }
+                c.background.backgroundColor = btn.isHighlighted ? SFDesignTokens.surfaceSecondary : .clear
+                btn.configuration = c
+            }
+            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            if let action {
+                b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+            }
+            return b
+        }
+
         cardBar.translatesAutoresizingMaskIntoConstraints = true
-        cardBar.contentStack.spacing = 8
-        cEdit.setTitle("编辑", for: .normal)
-        cEdit.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        cEdit.addAction(UIAction { [weak self] _ in
-            guard let i = self?.selectedCardIndex else { return }
-            self?.selectedCardIndex = nil
-            self?.onEdit?(i)
-        }, for: .touchUpInside)
+        cardBar.contentStack.spacing = 2
 
-        let cDup = UIButton(type: .system)
-        cDup.setTitle("复制", for: .normal)
-        cDup.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        cDup.addAction(UIAction { [weak self] _ in
-            guard let i = self?.selectedCardIndex else { return }
-            self?.onDuplicate?(i)
-            self?.selectedCardIndex = nil
-        }, for: .touchUpInside)
-
-        let cUp = UIButton(type: .system)
-        cUp.setImage(UIImage(systemName: "plus.magnifyingglass"), for: .normal)
-        cUp.accessibilityLabel = "放大卡片"
-        cUp.addAction(UIAction { [weak self] _ in
-            guard let i = self?.selectedCardIndex else { return }
-            self?.onScale?(i, 1.16)
-        }, for: .touchUpInside)
-
-        let cDown = UIButton(type: .system)
-        cDown.setImage(UIImage(systemName: "minus.magnifyingglass"), for: .normal)
-        cDown.accessibilityLabel = "缩小卡片"
-        cDown.addAction(UIAction { [weak self] _ in
-            guard let i = self?.selectedCardIndex else { return }
-            self?.onScale?(i, 0.86)
-        }, for: .touchUpInside)
-
-        let cDel = UIButton(type: .system)
-        cDel.setImage(UIImage(systemName: "trash"), for: .normal)
-        cDel.tintColor = .systemRed
-        cDel.accessibilityLabel = "删除卡片"
-        cDel.addAction(UIAction { [weak self] _ in
-            guard let i = self?.selectedCardIndex else { return }
-            self?.selectedCardIndex = nil
-            self?.onDelete?(i)
-        }, for: .touchUpInside)
-
-        let cClose = UIButton(type: .system)
-        cClose.setImage(UIImage(systemName: "xmark"), for: .normal)
-        cClose.accessibilityLabel = "关闭"
-        cClose.addAction(UIAction { [weak self] _ in self?.selectedCardIndex = nil }, for: .touchUpInside)
-
-        cTapeToggle.setTitle("揭晓", for: .normal)
-        cTapeToggle.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        cTapeToggle.tintColor = .systemOrange
+        var tapeCfg = UIButton.Configuration.plain()
+        tapeCfg.image = UIImage(systemName: "eye", withConfiguration: iconCfg)
+        tapeCfg.baseForegroundColor = .systemOrange
+        tapeCfg.cornerStyle = .capsule
+        tapeCfg.contentInsets = .zero
+        cTapeToggle.configuration = tapeCfg
+        cTapeToggle.configurationUpdateHandler = { btn in
+            guard var c = btn.configuration else { return }
+            c.background.backgroundColor = btn.isHighlighted ? SFDesignTokens.surfaceSecondary : .clear
+            btn.configuration = c
+        }
+        cTapeToggle.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        cTapeToggle.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        SFDesignTokens.applyIconInteraction(to: cTapeToggle, tooltip: "揭晓遮盖")
         cTapeToggle.isHidden = true
         cTapeToggle.addAction(UIAction { [weak self] _ in
             guard let self, let i = self.selectedCardIndex, self.cards.indices.contains(i),
@@ -383,6 +374,48 @@ final class CanvasOverlayLayerView: UIView {
             tape.revealed.toggle()
             self.onChange?(i, .tape(tape))
         }, for: .touchUpInside)
+
+        var editCfg = UIButton.Configuration.plain()
+        editCfg.image = UIImage(systemName: "square.and.pencil", withConfiguration: iconCfg)
+        editCfg.baseForegroundColor = .label
+        editCfg.cornerStyle = .capsule
+        editCfg.contentInsets = .zero
+        cEdit.configuration = editCfg
+        cEdit.configurationUpdateHandler = { btn in
+            guard var c = btn.configuration else { return }
+            c.background.backgroundColor = btn.isHighlighted ? SFDesignTokens.surfaceSecondary : .clear
+            btn.configuration = c
+        }
+        cEdit.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        cEdit.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        SFDesignTokens.applyIconInteraction(to: cEdit, tooltip: "编辑")
+        cEdit.addAction(UIAction { [weak self] _ in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.selectedCardIndex = nil
+            self?.onEdit?(i)
+        }, for: .touchUpInside)
+
+        let cDup = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "复制") { [weak self] in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.onDuplicate?(i)
+            self?.selectedCardIndex = nil
+        }
+        let cUp = makeCardIconButton(symbol: "plus.magnifyingglass", tint: .label, label: "放大卡片") { [weak self] in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.onScale?(i, 1.16)
+        }
+        let cDown = makeCardIconButton(symbol: "minus.magnifyingglass", tint: .label, label: "缩小卡片") { [weak self] in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.onScale?(i, 0.86)
+        }
+        let cDel = makeCardIconButton(symbol: "trash", tint: .systemRed, label: "删除卡片") { [weak self] in
+            guard let i = self?.selectedCardIndex else { return }
+            self?.selectedCardIndex = nil
+            self?.onDelete?(i)
+        }
+        let cClose = makeCardIconButton(symbol: "xmark", tint: .secondaryLabel, label: "取消选中") { [weak self] in
+            self?.selectedCardIndex = nil
+        }
 
         [cTapeToggle, cEdit, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
         cardBar.isHidden = true
@@ -408,8 +441,11 @@ final class CanvasOverlayLayerView: UIView {
         return hit
     }
 
-    func deselectAll() {
+    @discardableResult
+    func deselectAll() -> Bool {
+        guard selectedCardIndex != nil else { return false }
         selectedCardIndex = nil
+        return true
     }
 
     private func screenToWorld(_ p: CGPoint) -> CGPoint {
@@ -691,21 +727,26 @@ final class CanvasOverlayLayerView: UIView {
             return
         }
         if case .geogebra = cards[idx] {
-            cEdit.setTitle("编辑图形", for: .normal)
+            cEdit.accessibilityLabel = "编辑图形"
         } else {
-            cEdit.setTitle("编辑", for: .normal)
+            cEdit.accessibilityLabel = "编辑"
         }
         if case .tape(let tape) = cards[idx] {
             cTapeToggle.isHidden = false
-            cTapeToggle.setTitle(tape.revealed ? "遮盖" : "揭晓", for: .normal)
+            let sym = tape.revealed ? "eye.slash" : "eye"
+            if var cfg = cTapeToggle.configuration {
+                cfg.image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+                cTapeToggle.configuration = cfg
+            }
+            cTapeToggle.accessibilityLabel = tape.revealed ? "重新遮盖" : "揭晓遮盖"
         } else {
             cTapeToggle.isHidden = true
         }
         let rect = cardViews[idx].frame
         cardBar.isHidden = false
         let fitted = cardBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let width = max(210, min(bounds.width - 24, fitted.width + 8))
-        let height = max(38, fitted.height)
+        let width = max(44, min(bounds.width - 24, fitted.width + 8))
+        let height: CGFloat = 44
         let maxX = max(12, bounds.width - width - 12)
         let x = max(12, min(maxX, rect.midX - width * 0.5))
         let safeTop = safeAreaInsets.top + 60

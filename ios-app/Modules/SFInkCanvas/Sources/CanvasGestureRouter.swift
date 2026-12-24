@@ -57,6 +57,8 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
     public var onPinch: ((CGFloat, CGPoint) -> Void)?
     public var onInertia: ((CGPoint) -> Void)?
     public var onSinglePanBegan: ((CGPoint) -> Void)?
+    public var onSinglePanChanged: ((CGPoint) -> Void)?
+    public var onSinglePanCancelled: (() -> Void)?
     /// Returns `true` if the gesture was consumed as an A4 page flip (suppressing inertia).
     public var onSinglePanEnded: ((CGPoint, CGPoint, CFTimeInterval) -> Bool)?
     public var onTwoFingerTapUndo: (() -> Void)?
@@ -172,18 +174,23 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
                 if gr.numberOfTouches > 1 {
                     singlePanAborted = true
                     singlePanActive = false
+                    onSinglePanCancelled?()
                 }
                 return
             }
             let curr = gr.location(in: view)
             onPan?(CGPoint(x: curr.x - lastSinglePoint.x, y: curr.y - lastSinglePoint.y))
+            onSinglePanChanged?(gr.translation(in: view))
             lastSinglePoint = curr
         case .ended:
             let wasValid = singleFingerPanEnabled && !singlePanAborted && singlePanActive
             let duration = max(0, CACurrentMediaTime() - singleStartTime)
             singlePanActive = false
             singlePanAborted = false
-            guard wasValid else { return }
+            guard wasValid else {
+                onSinglePanCancelled?()
+                return
+            }
             let translation = gr.translation(in: view)
             let velocity = gr.velocity(in: view)
             let consumed = onSinglePanEnded?(translation, velocity, duration) ?? false
@@ -193,6 +200,7 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         case .cancelled, .failed:
             singlePanActive = false
             singlePanAborted = false
+            onSinglePanCancelled?()
         default:
             break
         }
@@ -202,6 +210,7 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         guard let view = gr.view else { return }
         switch gr.state {
         case .began:
+            if singlePanActive { onSinglePanCancelled?() }
             singlePanAborted = true
             singlePanActive = false
             lastPanPoint = gr.location(in: view)
@@ -238,6 +247,7 @@ public final class CanvasGestureRouter: NSObject, UIGestureRecognizerDelegate {
         guard let view = gr.view else { return }
         switch gr.state {
         case .began:
+            if singlePanActive { onSinglePanCancelled?() }
             singlePanAborted = true
             singlePanActive = false
             pinchStartScale = gr.scale

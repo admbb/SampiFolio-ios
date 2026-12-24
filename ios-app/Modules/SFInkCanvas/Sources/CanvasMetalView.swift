@@ -115,8 +115,13 @@ public final class CanvasMetalView: UIView {
     }
     /// Returns true if a page swipe in direction `-1` (prev) / `+1` (next) is allowed right now.
     public var canSwipePage: ((Int) -> Bool)?
+    /// Returns true when the current page is the last page so right-edge pull shows "松手新建一页".
+    public var isOnLastPageForSwipeNew: (() -> Bool)?
     /// Fired when a qualifying A4 page-edge horizontal swipe ends.
     public var onPageSwipeRequested: ((Int) -> Void)?
+    private let swipeNewPagePill = UIView()
+    private let swipeNewPageIcon = UIImageView()
+    private let swipeNewPageLabel = UILabel()
     private var preSwipeOffset: CGPoint = .zero
     private var leftPageEdgeVisibleAtSwipeStart = false
     private var rightPageEdgeVisibleAtSwipeStart = false
@@ -148,6 +153,40 @@ public final class CanvasMetalView: UIView {
         equalsGuide.frame = bounds
         syncAppearance()
         addSubview(equalsGuide)
+
+        swipeNewPagePill.isUserInteractionEnabled = false
+        swipeNewPagePill.layer.cornerRadius = 18
+        swipeNewPagePill.layer.cornerCurve = .continuous
+        swipeNewPagePill.layer.borderWidth = 0.5
+        swipeNewPagePill.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x23 / 255.0, green: 0x26 / 255.0, blue: 0x2C / 255.0, alpha: 0.92)
+                : UIColor(white: 1.0, alpha: 0.92)
+        }
+        swipeNewPagePill.layer.borderColor = UIColor.separator.cgColor
+        swipeNewPagePill.alpha = 0
+        swipeNewPagePill.isHidden = true
+        swipeNewPageIcon.image = UIImage(
+            systemName: "plus.circle",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        )
+        swipeNewPageIcon.tintColor = .secondaryLabel
+        swipeNewPageIcon.contentMode = .scaleAspectFit
+        swipeNewPageLabel.text = "松手新建一页"
+        swipeNewPageLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        swipeNewPageLabel.textColor = .secondaryLabel
+        let pillStack = UIStackView(arrangedSubviews: [swipeNewPageIcon, swipeNewPageLabel])
+        pillStack.axis = .horizontal
+        pillStack.alignment = .center
+        pillStack.spacing = 6
+        pillStack.translatesAutoresizingMaskIntoConstraints = false
+        swipeNewPagePill.addSubview(pillStack)
+        NSLayoutConstraint.activate([
+            pillStack.leadingAnchor.constraint(equalTo: swipeNewPagePill.leadingAnchor, constant: 12),
+            pillStack.trailingAnchor.constraint(equalTo: swipeNewPagePill.trailingAnchor, constant: -12),
+            pillStack.centerYAnchor.constraint(equalTo: swipeNewPagePill.centerYAnchor)
+        ])
+        addSubview(swipeNewPagePill)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handlePaperAppearanceNotification),
@@ -224,6 +263,10 @@ public final class CanvasMetalView: UIView {
             width: max(1, bounds.width * scale),
             height: max(1, bounds.height * scale)
         )
+        let pillW: CGFloat = 136
+        let pillH: CGFloat = 36
+        swipeNewPagePill.frame = CGRect(x: max(12, bounds.width - pillW - 14), y: bounds.midY - pillH * 0.5, width: pillW, height: pillH)
+        swipeNewPagePill.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         if bounds.width > 0 && bounds.height > 0 && bounds.size != lastViewport {
             physics.viewportSize = bounds.size
             if lastViewport == .zero {
@@ -510,8 +553,33 @@ public final class CanvasMetalView: UIView {
             self.leftPageEdgeVisibleAtSwipeStart = pageLeft >= self.bounds.minX - tol && pageLeft <= self.bounds.maxX + tol
             self.rightPageEdgeVisibleAtSwipeStart = pageRight >= self.bounds.minX - tol && pageRight <= self.bounds.maxX + tol
         }
+        gestureRouter.onSinglePanChanged = { [weak self] translation in
+            guard let self else { return }
+            guard self.rightPageEdgeVisibleAtSwipeStart,
+                  self.isOnLastPageForSwipeNew?() == true,
+                  self.canSwipePage?(1) == true,
+                  translation.x < 0,
+                  abs(translation.x) >= abs(translation.y) * 1.2 else {
+                self.setSwipeNewPageHint(visible: false, ready: false)
+                return
+            }
+            let threshold = max(
+                A4SwipeDecision.dragMinDistance,
+                min(A4SwipeDecision.dragMaxDistance, self.bounds.width * A4SwipeDecision.dragWidthFraction)
+            )
+            let pull = -translation.x
+            if pull >= threshold * 0.5 {
+                self.setSwipeNewPageHint(visible: true, ready: pull >= threshold)
+            } else {
+                self.setSwipeNewPageHint(visible: false, ready: false)
+            }
+        }
+        gestureRouter.onSinglePanCancelled = { [weak self] in
+            self?.setSwipeNewPageHint(visible: false, ready: false)
+        }
         gestureRouter.onSinglePanEnded = { [weak self] translation, velocity, duration in
             guard let self else { return false }
+            self.setSwipeNewPageHint(visible: false, ready: false)
             let dir = A4SwipeDecision.evaluate(
                 translation: translation,
                 velocity: velocity,
@@ -566,6 +634,29 @@ public final class CanvasMetalView: UIView {
             }
         }
         gestureRouter.attach(to: self)
+    }
+
+    private func setSwipeNewPageHint(visible: Bool, ready: Bool) {
+        let accent: UIColor = ready ? .systemBlue : .secondaryLabel
+        swipeNewPageIcon.tintColor = accent
+        swipeNewPageLabel.textColor = accent
+        swipeNewPagePill.layer.borderColor = (ready ? UIColor.systemBlue.withAlphaComponent(0.55) : UIColor.separator)
+            .resolvedColor(with: traitCollection).cgColor
+        if visible {
+            if swipeNewPagePill.isHidden {
+                swipeNewPagePill.isHidden = false
+                bringSubviewToFront(swipeNewPagePill)
+            }
+            swipeNewPagePill.alpha = ready ? 1.0 : 0.78
+        } else if !swipeNewPagePill.isHidden {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, delay: 0, options: [.beginFromCurrentState]) {
+                self.swipeNewPagePill.alpha = 0
+            } completion: { finished in
+                if finished && self.swipeNewPagePill.alpha <= 0.01 {
+                    self.swipeNewPagePill.isHidden = true
+                }
+            }
+        }
     }
 
     private func setupDisplayLink() {

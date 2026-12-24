@@ -426,6 +426,18 @@
     {
       "name": "safari",
       "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.up.forward.app",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "plus.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "eye",
+      "sf_symbols_version": "SF Symbols 1.0"
     }
   ]
 }

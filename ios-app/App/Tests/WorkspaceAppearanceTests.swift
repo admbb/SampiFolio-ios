@@ -1427,6 +1427,69 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(tbButtons.contains("内置浏览器"))
     }
 
+    func testOverlayDeselectAllReturnsConsumptionState() throws {
+        let pngData = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { ctx in
+                UIColor.systemGreen.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+        )
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        XCTAssertFalse(overlay.deselectAll(), "Empty selection must return false")
+        overlay.display([.image(SFImageCard(worldRect: CGRect(x: 20, y: 20, width: 100, height: 80), fileName: "a.png", caption: "a"), pngData)])
+        XCTAssertFalse(overlay.deselectAll(), "No selected card must still return false")
+    }
+
+    func testCardBarUsesPureIconsWithoutTextTitles() throws {
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        let pills = overlay.subviews.compactMap { $0 as? SFFloatingPillView }
+        XCTAssertGreaterThanOrEqual(pills.count, 2) // lassoBar + cardBar
+        let cardBar = pills[1]
+        let buttons = descendants(cardBar).compactMap { $0 as? UIButton }
+        XCTAssertEqual(buttons.count, 7)
+        for btn in buttons {
+            let title = btn.configuration?.title ?? btn.currentTitle ?? ""
+            XCTAssertTrue(title.isEmpty, "cardBar button must be icon-only, found title '\(title)'")
+            XCTAssertNotNil(btn.configuration?.image ?? btn.currentImage)
+        }
+    }
+
+    func testCalculatorWorkbenchSingleScreenAndGraphLinkage() throws {
+        let vc = CalculatorPanelViewController()
+        vc.isEmbedded = true
+        vc.loadViewIfNeeded()
+        XCTAssertEqual(vc.title, "数学工作台")
+        XCTAssertEqual(vc.opGroupControlForTesting.numberOfSegments, 3)
+        XCTAssertEqual(vc.opGroupControlForTesting.selectedSegmentIndex, 1) // default 微积分
+
+        vc.runCalc(op: 3, autoPlot: true) // derivative -> dual curve with dashed index 1
+        XCTAssertEqual(vc.graphViewForTesting.expressions.count, 2)
+        XCTAssertEqual(vc.graphViewForTesting.dashedCurveIndices, [1])
+        XCTAssertNil(vc.graphViewForTesting.shadedIntegralRange)
+
+        vc.runCalc(op: 6, autoPlot: true) // definite integral -> shaded region
+        XCTAssertEqual(vc.graphViewForTesting.expressions.count, 1)
+        XCTAssertNotNil(vc.graphViewForTesting.shadedIntegralRange)
+        XCTAssertTrue((vc.lastResultLatexForTesting ?? "").contains("\\int_"))
+    }
+
+    func testA4LastPageSwipeAllowance() {
+        // When canGoNext is true (last page allows auto-create in WorkspaceViewController), fast left swipe returns +1.
+        XCTAssertEqual(
+            A4SwipeDecision.evaluate(
+                translation: CGPoint(x: -60, y: 0),
+                velocity: CGPoint(x: -950, y: 0),
+                duration: 0.2,
+                viewportWidth: 1024,
+                leftPageEdgeVisibleAtStart: true,
+                rightPageEdgeVisibleAtStart: true,
+                canGoPrev: true,
+                canGoNext: true
+            ),
+            1
+        )
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

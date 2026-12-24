@@ -110,6 +110,9 @@ final class SFSymbolInventoryTests: XCTestCase {
         "arrow.clockwise",
         "crop",
         "safari",
+        "arrow.up.forward.app",
+        "plus.circle",
+        "eye",
     ]
 
     func testSymbolsResolveOnCurrentSystem() {

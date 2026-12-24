@@ -150,6 +150,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var focusMode = false
     private var currentPageCount = 1
     private var isAddingPage = false
+    private var lastSwipeNewPageTime: CFTimeInterval = 0
     private let thumbnailService = PageThumbnailService()
     private weak var activeReferenceShelf: ReferenceShelfViewController?
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
@@ -366,12 +367,28 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self, let eng = self.engine, self.canvasMode == .a4Paged else { return false }
             let count = max(1, Int(sf_engine_page_count(eng)))
             let target = Int(self.canvasView?.currentPageIndex ?? 0) + delta
+            if delta == 1 {
+                return target >= 0 && target <= count
+            }
             return target >= 0 && target < count
+        }
+        canvas.isOnLastPageForSwipeNew = { [weak self] in
+            guard let self, let eng = self.engine, self.canvasMode == .a4Paged else { return false }
+            let count = max(1, Int(sf_engine_page_count(eng)))
+            return Int(self.canvasView?.currentPageIndex ?? 0) >= count - 1
         }
         canvas.onPageSwipeRequested = { [weak self] delta in
             guard let self, let eng = self.engine, let cv = self.canvasView else { return }
             let count = max(1, Int(sf_engine_page_count(eng)))
             let target = Int(cv.currentPageIndex) + delta
+            if delta == 1 && target >= count && self.canvasMode == .a4Paged {
+                let now = CACurrentMediaTime()
+                guard now - self.lastSwipeNewPageTime >= 0.45 else { return }
+                self.lastSwipeNewPageTime = now
+                self.addNewPage()
+                self.showToast("已新建第 \(count + 1) 页")
+                return
+            }
             guard target >= 0 && target < count else { return }
             self.switchPage(to: target)
         }
@@ -2001,7 +2018,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentCalculator(initialExpression: String? = nil) {
-        let id = floatingWindows.openOrRecall(kind: .graph, title: "Rust 数学工作台") { [weak self] in
+        let id = floatingWindows.openOrRecall(kind: .graph, title: "数学工作台") { [weak self] in
             let vc = CalculatorPanelViewController()
             vc.isEmbedded = true
             vc.initialExpression = initialExpression
@@ -2427,12 +2444,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     @objc private func handleWorkspaceBlankTap(_ gr: UITapGestureRecognizer) {
         guard gr.state == .ended else { return }
-        overlayView.deselectAll()
+        var consumedSelection = overlayView.deselectAll()
         if let eng = engine, overlayView.lassoScreenRect != nil {
             sf_engine_clear_selection(eng)
             overlayView.lassoScreenRect = nil
             canvasView?.wakeDisplayLink()
+            consumedSelection = true
         }
+        if consumedSelection { return }
         if !topLeftPill.isCollapsedToCircle {
             topLeftPill.handleBlankCanvasTapped()
         }
