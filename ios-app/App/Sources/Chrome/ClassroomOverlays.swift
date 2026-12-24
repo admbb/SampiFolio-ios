@@ -801,6 +801,7 @@ final class CanvasOverlayLayerView: UIView {
         var card = cards[v.tag]
         if gesture.state == .began {
             original = v.frame
+            cardBar.isHidden = true
             v.layer.borderWidth = 2
             v.layer.borderColor = tintColor.cgColor
         }
@@ -814,11 +815,12 @@ final class CanvasOverlayLayerView: UIView {
         }
         // World-space rect from the live screen rect (same math as the `.ended` commit path).
         let oldRect = card.rect
+        let safeScale = max(0.001, lastScale)
         let liveWorldRect = CGRect(
-            x: oldRect.minX + (r.minX - original.minX) / lastScale,
-            y: oldRect.minY + (r.minY - original.minY) / lastScale,
-            width: r.width / lastScale,
-            height: r.height / lastScale
+            x: oldRect.minX + (r.minX - original.minX) / safeScale,
+            y: oldRect.minY + (r.minY - original.minY) / safeScale,
+            width: max(20, r.width / safeScale),
+            height: max(20, r.height / safeScale)
         )
         switch gesture.state {
         case .began, .changed:
@@ -839,6 +841,7 @@ final class CanvasOverlayLayerView: UIView {
         case .ended:
             card.rect = liveWorldRect
             onChange?(v.tag, card)
+            updateCardBar()
         default:
             v.layer.borderWidth = 0
             if v is GraphViewportView {
@@ -855,6 +858,7 @@ final class CanvasOverlayLayerView: UIView {
             v.center = CGPoint(x: original.midX, y: original.midY)
             // Gesture cancelled/failed: restore the transient Metal render state to the model.
             onLiveChange?(v.tag, card)
+            updateCardBar()
         }
     }
 

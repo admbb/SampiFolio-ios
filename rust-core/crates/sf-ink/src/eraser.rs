@@ -223,10 +223,9 @@ mod tests {
         if let Some(runs) = split_stroke_by_circle(&st, 50.0, 30.0, 6.0) {
             for run in &runs {
                 assert!(run.len() >= 2, "no degenerate fragments");
-                assert!(
-                    run.iter()
-                        .all(|p| p.x.is_finite() && p.y.is_finite() && p.half_width.is_finite())
-                );
+                assert!(run
+                    .iter()
+                    .all(|p| p.x.is_finite() && p.y.is_finite() && p.half_width.is_finite()));
             }
         }
     }

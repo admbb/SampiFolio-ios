@@ -71,7 +71,12 @@ fn stroke_crosses_boundary(stroke: &InkStroke, poly: &[(f32, f32)]) -> bool {
     let edges: Vec<(Point, Point)> = poly
         .iter()
         .zip(poly.iter().cycle().skip(1))
-        .map(|(&(ax, ay), &(bx, by))| (Point::new(ax as f64, ay as f64), Point::new(bx as f64, by as f64)))
+        .map(|(&(ax, ay), &(bx, by))| {
+            (
+                Point::new(ax as f64, ay as f64),
+                Point::new(bx as f64, by as f64),
+            )
+        })
         .collect();
     for win in stroke.points.windows(2) {
         let a = Point::new(win[0].x as f64, win[0].y as f64);
@@ -94,7 +99,12 @@ pub fn polygon_aabb(poly: &[(f32, f32)]) -> Option<[f32; 4]> {
         return None;
     }
     let rect = polygon_bezpath(poly).bounding_box();
-    Some([rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32])
+    Some([
+        rect.x0 as f32,
+        rect.y0 as f32,
+        rect.x1 as f32,
+        rect.y1 as f32,
+    ])
 }
 
 #[cfg(test)]

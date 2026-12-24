@@ -7,6 +7,7 @@ import CSampiFolioCore
 
 /// Owns the single-window secondary engine, canvas, overlay, divider, and header bar
 /// for side-by-side Split Compare mode, preserving strict teardown order (C2/H4).
+@MainActor
 final class WorkspaceSplitCompareController {
     let compareContainer = UIView()
     let compareDivider = CompareDividerView()
@@ -17,6 +18,7 @@ final class WorkspaceSplitCompareController {
     private(set) var compareCanvasView: CanvasMetalView?
     private(set) var compareNotebookId: String?
     private(set) var comparePageOverlay = PageOverlay()
+    private var compareUndoCoordinator: SFWorkspaceUndoCoordinator?
     private var compareOverlayRevision = UUID()
     private var compareFraction: CGFloat = 0.5
     private var compareLeadingConstraint: NSLayoutConstraint?
@@ -150,6 +152,19 @@ final class WorkspaceSplitCompareController {
         compareEngine = eng
         compareNotebookId = meta.id
         compareCanvasView = cCanvas
+        compareUndoCoordinator = SFWorkspaceUndoCoordinator(backend: SFWorkspaceUndoBackend(
+            inkPushSeq: { [weak self] in guard let engine = self?.compareEngine else { return 0 }; return sf_engine_undo_push_seq(engine) },
+            undoInk: { [weak self] in guard let engine = self?.compareEngine else { return false }; return sf_engine_undo(engine) },
+            redoInk: { [weak self] in guard let engine = self?.compareEngine else { return false }; return sf_engine_redo(engine) },
+            canUndoInk: { [weak self] in guard let engine = self?.compareEngine else { return false }; return sf_engine_can_undo(engine) },
+            applyOverlay: { _, _, completion in completion(false) },
+            wakeCanvas: { [weak self] in self?.compareCanvasView?.wakeDisplayLink() }, onStateChanged: {}
+        ))
+        cCanvas.onFrameRendered = { [weak self] in self?.compareUndoCoordinator?.syncInkMutationIfCommitted() }
+        cCanvas.onRequestUndoRedo = { [weak self] undo in
+            if undo { self?.compareUndoCoordinator?.undo { _ in } }
+            else { self?.compareUndoCoordinator?.redo { _ in } }
+        }
         cCanvas.translatesAutoresizingMaskIntoConstraints = false
         cCanvas.applyBrush(brush)
         cCanvas.onCameraChanged = { [weak self] in
@@ -198,6 +213,7 @@ final class WorkspaceSplitCompareController {
     func tearDown() {
         compareOverlayRevision = UUID()
         compareCanvasView?.tearDown()
+        compareUndoCoordinator = nil
         compareCanvasView?.removeFromSuperview()
         compareCanvasView = nil
         if let eng = compareEngine {

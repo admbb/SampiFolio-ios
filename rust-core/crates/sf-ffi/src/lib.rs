@@ -2380,6 +2380,11 @@ pub unsafe extern "C" fn sf_engine_snap_active_stroke(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_undo_push_seq(engine: *const SFEngine) -> u64 {
+    engine.as_ref().map_or(0, |eng| eng.undo_stack.push_seq())
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_can_undo(engine: *const SFEngine) -> bool {
     engine.as_ref().is_some_and(|eng| eng.undo_stack.can_undo())
 }
@@ -4036,6 +4041,88 @@ pub unsafe extern "C" fn sf_bytes_free(res: SFBytesResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_undo_push_seq_only_increments_on_real_commit() {
+        unsafe {
+            assert_eq!(sf_engine_undo_push_seq(std::ptr::null()), 0);
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [42; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 0,
+                max_compute_cubics: 0,
+                max_compute_styles: 0,
+            });
+            assert_eq!(sf_engine_undo_push_seq(eng), 0);
+            (*eng).undo_stack.begin_group();
+            (*eng).undo_stack.finish_group();
+            assert_eq!(sf_engine_delete_selection(eng), 0);
+            assert_eq!(sf_engine_undo_push_seq(eng), 0);
+            sf_engine_set_brush(eng, 10, 0, 0xFF000000, 10.0, 1.0);
+            for phase in [SAMPLE_PHASE_BEGAN, SAMPLE_PHASE_MOVED, SAMPLE_PHASE_ENDED] {
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x: 20.0,
+                        y: 20.0,
+                        force: 0.7,
+                        phase,
+                        ..Default::default()
+                    }
+                ));
+            }
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1024.0,
+                    viewport_h: 768.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(sf_engine_undo_push_seq(eng), 0);
+            sf_engine_set_brush(eng, 6, 0, 0xFF000000, 2.0, 1.0);
+            for (phase, x) in [
+                (SAMPLE_PHASE_BEGAN, 10.0),
+                (SAMPLE_PHASE_MOVED, 100.0),
+                (SAMPLE_PHASE_ENDED, 100.0),
+            ] {
+                assert!(sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x,
+                        y: x,
+                        force: 0.7,
+                        phase,
+                        ..Default::default()
+                    }
+                ));
+            }
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 1024.0,
+                    viewport_h: 768.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(sf_engine_undo_push_seq(eng), 1);
+            assert!(sf_engine_undo(eng));
+            assert!(sf_engine_redo(eng));
+            assert_eq!(sf_engine_undo_push_seq(eng), 1);
+            let stroke_id = (&*eng).doc.pages[0].strokes[0].id.clone();
+            (*eng).selected_stroke_ids.insert(stroke_id);
+            assert_eq!(sf_engine_delete_selection(eng), 1);
+            assert_eq!(sf_engine_undo_push_seq(eng), 2);
+            assert!(sf_engine_undo(eng));
+            assert!(sf_engine_redo(eng));
+            assert_eq!(sf_engine_undo_push_seq(eng), 2);
+            sf_engine_destroy(eng);
+        }
+    }
 
     #[test]
     fn remote_deletion_of_all_pages_preserves_a_usable_page() {

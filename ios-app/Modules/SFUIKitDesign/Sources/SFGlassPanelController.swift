@@ -162,10 +162,9 @@ public class SFGlassPanelController: UIViewController {
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
             header.addArrangedSubview(button)
         }
-        let close = UIButton(type: .close)
-        close.accessibilityLabel = "关闭"
-        close.accessibilityIdentifier = "glass.close"
-        close.addAction(UIAction { [weak self] _ in self?.requestClose() }, for: .touchUpInside)
+        let close = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭", accessibilityIdentifier: "glass.close") { [weak self] in
+            self?.requestClose()
+        }
         header.addArrangedSubview(close)
         header.translatesAutoresizingMaskIntoConstraints = false
         body.addSubview(header)

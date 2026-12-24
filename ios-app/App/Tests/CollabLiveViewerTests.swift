@@ -1,9 +1,29 @@
 import XCTest
-import SFCollabFeature
+@testable import SFCollabFeature
 @testable import SampiFolioApp
 
 @MainActor
 final class CollabLiveViewerTests: XCTestCase {
+    func testTransferRatesHandleCounterResetAndDecay() {
+        var meter = CollabTransferRateMeter()
+        _ = meter.sample(sent: 1_000, received: 2_000, timestamp: 0)
+        let rate = meter.sample(sent: 2_000, received: 4_000, timestamp: 1)
+        XCTAssertEqual(rate.0, 400, accuracy: 0.01)
+        XCTAssertEqual(rate.1, 800, accuracy: 0.01)
+        let reset = meter.sample(sent: 50, received: 100, timestamp: 2)
+        XCTAssertGreaterThanOrEqual(reset.0, 0)
+        XCTAssertGreaterThanOrEqual(reset.1, 0)
+        var lastRate = reset
+        for index in 3...30 { lastRate = meter.sample(sent: 50, received: 100, timestamp: Double(index)) }
+        XCTAssertEqual(lastRate.0, 0)
+        XCTAssertEqual(lastRate.1, 0)
+    }
+
+    func testTransferRateFormatting() {
+        XCTAssertEqual(CollabTransferRateMeter.formatRate(0), "0 B/s")
+        XCTAssertEqual(CollabTransferRateMeter.formatRate(1024), "1.0 KB/s")
+        XCTAssertEqual(CollabTransferRateMeter.formatRate(1_048_576), "1.0 MB/s")
+    }
     func testParseJoinPayloadSupportsAllThreeFormatsAndRejectsUnsafeURLs() {
         // 1. External relay URL (single port)
         let relay = CollabRoomViewController.parseJoinPayload("http://192.168.1.50:8787/r/123456")

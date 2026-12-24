@@ -11,6 +11,21 @@ import SFNetwork
 /// - Pure TCP HTTP read-only live viewer server on TCP `8788`
 /// Speaks the exact same protocol as `sampifolio-relay` so `viewer.html` and `RoomSync` never fork.
 public final class EmbeddedCollabHostServer {
+    private let trafficLock = NSLock()
+    private var totalBytesSent: UInt64 = 0
+    private var totalBytesReceived: UInt64 = 0
+    func trafficSnapshot() -> (sent: UInt64, received: UInt64) {
+        trafficLock.lock(); defer { trafficLock.unlock() }
+        return (totalBytesSent, totalBytesReceived)
+    }
+    func resetTrafficCounters() {
+        trafficLock.lock(); defer { trafficLock.unlock() }
+        totalBytesSent = 0; totalBytesReceived = 0
+    }
+    private func recordTraffic(sent: Int = 0, received: Int = 0) {
+        trafficLock.lock(); defer { trafficLock.unlock() }
+        totalBytesSent &+= UInt64(sent); totalBytesReceived &+= UInt64(received)
+    }
     public struct HostInfo: Equatable {
         public let port: UInt16
         public let httpPort: UInt16
@@ -250,6 +265,7 @@ public final class EmbeddedCollabHostServer {
     }
 
     private func stopLocked() {
+        resetTrafficCounters()
         let wasRunning = isRunning || listener != nil || httpListener != nil
         isRunning = false
         info = nil
@@ -405,6 +421,7 @@ public final class EmbeddedCollabHostServer {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nCache-Control: \(cacheControl)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var packet = Data(header.utf8)
         packet.append(body)
+        recordTraffic(sent: packet.count)
         connection.send(content: packet, isComplete: true, completion: .contentProcessed { _ in
             timeout.cancel()
             connection.cancel()
@@ -440,6 +457,7 @@ public final class EmbeddedCollabHostServer {
     private func receiveNext(from client: ClientConn) {
         client.connection.receiveMessage { [weak self, weak client] content, context, isComplete, error in
             guard let self, let client else { return }
+            self.recordTraffic(received: content?.count ?? 0)
             if error != nil {
                 self.remove(client)
                 return
@@ -677,6 +695,7 @@ public final class EmbeddedCollabHostServer {
               data.count <= CollabSecurityPolicy.maxMessageBytes else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "ws-text", metadata: [meta])
+        recordTraffic(sent: data.count)
         client.connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self, weak client] error in
             if error != nil, let client {
                 self?.remove(client)

@@ -1,5 +1,11 @@
 # 交接日志
 
+## 2026-12-25 — 玻璃按钮、协作与撤销事务（待 iOS 验证）
+- 工作区新增玻璃按钮工厂、协作表单与流量显示、协作书架状态，以及卡片拖动预览调整。
+- Rust 导出 `sf_engine_undo_push_seq`；工作区与分屏画布接入撤销协调器，公式识别支持针对原选区的复合替换。卡片持久化失败时尝试撤销对应笔迹变更；这不是跨进程崩溃恢复的原子 WAL 事务。
+- Windows 本地：Rust workspace 测试、Clippy、架构门禁和符号清单检查通过；Swift 源文件经语法解析，未做 Swift 类型检查。
+- 待 macOS：重新构建 iOS XCFramework，执行 Xcode 全量构建及 XCTest；待 iPad 真机验证玻璃视觉、协作不中断与速率、原选区替换及单步撤销/重做、卡片拖动和缩放。
+
 ## 2026-12-23 — 初始架构与完整工程落地
 - 基线来源：Android `sampifolio-andriod` `v7.24.28`（`sampifolio_core v3.1.0`）。
 - 目标平台：iPadOS 16.0+（优先 Metal 3），主远端 `http://192.168.100.159:3000/csn/SampiFolio-ios.git`，镜像至 GitHub 运行 GitHub Actions 构建未签名 `.ipa`。

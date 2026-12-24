@@ -207,7 +207,11 @@ mod tests {
         let big = synthesize_geometry(ToolType::Oval, 0.0, 0.0, 2000.0, 2000.0, false);
         let small = synthesize_geometry(ToolType::Oval, 0.0, 0.0, 40.0, 40.0, false);
         assert!(big.len() > small.len());
-        assert!(big.len() <= 258, "ellipse point count capped: {}", big.len());
+        assert!(
+            big.len() <= 258,
+            "ellipse point count capped: {}",
+            big.len()
+        );
         assert!(big.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     }
 }

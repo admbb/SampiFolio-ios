@@ -189,6 +189,17 @@ public final class CollabWebSocketClient: NSObject {
     private var pinnedCertSha256Hex: String?
     private var connectionID = UUID()
     private var connected = false
+    private let trafficLock = NSLock()
+    private var totalBytesSent: UInt64 = 0
+    private var totalBytesReceived: UInt64 = 0
+    public func trafficSnapshot() -> (sent: UInt64, received: UInt64) {
+        trafficLock.lock(); defer { trafficLock.unlock() }
+        return (totalBytesSent, totalBytesReceived)
+    }
+    public func resetTrafficCounters() {
+        trafficLock.lock(); defer { trafficLock.unlock() }
+        totalBytesSent = 0; totalBytesReceived = 0
+    }
     public var onMessage: ((String) -> Void)?
     public var onError: ((String) -> Void)?
     public var onConnected: (() -> Void)?
@@ -250,6 +261,8 @@ public final class CollabWebSocketClient: NSObject {
             return
         }
         let id = connectionID
+        guard task != nil else { return }
+        trafficLock.lock(); totalBytesSent &+= UInt64(text.utf8.count); trafficLock.unlock()
         task?.send(.string(text)) { [weak self] err in
             if let err = err {
                 DispatchQueue.main.async {
@@ -261,6 +274,7 @@ public final class CollabWebSocketClient: NSObject {
     }
 
     public func disconnect() {
+        resetTrafficCounters()
         connectionID = UUID()
         if connected { connected = false; onDisconnected?() }
         task?.cancel(with: .normalClosure, reason: nil)
@@ -289,6 +303,13 @@ public final class CollabWebSocketClient: NSObject {
             }
             DispatchQueue.main.async {
                 guard let self = self, let currentTask = currentTask, self.task === currentTask else { return }
+                self.trafficLock.lock()
+                switch result {
+                case .success(.string(let text)): self.totalBytesReceived &+= UInt64(text.utf8.count)
+                case .success(.data(let data)): self.totalBytesReceived &+= UInt64(data.count)
+                default: break
+                }
+                self.trafficLock.unlock()
                 switch result {
                 case .success(.string):
                     if droppedMalformed {

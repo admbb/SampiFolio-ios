@@ -89,6 +89,13 @@ private final class MenuLifecycleButton: UIButton {
 final class WorkspaceTopLeftPill: UIView {
     let pill = SFFloatingPillView(axis: .horizontal)
     private let bookshelfBtn = UIButton(type: .system)
+    private var isCollabActive = false
+    var bookshelfTintColorForTesting: UIColor { bookshelfBtn.tintColor }
+    func updateCollabActive(_ active: Bool) {
+        isCollabActive = active
+        bookshelfBtn.tintColor = active ? .systemGreen : .label
+        bookshelfBtn.accessibilityValue = active ? "局域网协作运行中" : nil
+    }
     private let titleBtn = UIButton(type: .system)
     private let modeDivider = UIView()
     private let modeBtn = MenuLifecycleButton(type: .system)
@@ -367,7 +374,8 @@ final class WorkspaceTopLeftPill: UIView {
         bookshelfBtn.accessibilityLabel = collapsed ? "展开笔记控制" : "返回书架"
         SFDesignTokens.applyPureIconHoverInteraction(
             to: bookshelfBtn,
-            tooltip: collapsed ? "展开笔记控制" : "返回书架"
+            tooltip: collapsed ? "展开笔记控制" : "返回书架",
+            activeColorProvider: { [weak self] in self?.isCollabActive == true ? .systemGreen : .label }
         )
 
         titleBtn.isHidden = hideTitle

@@ -149,6 +149,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var paperOpacity: UInt8 = 100
     private var canvasMode: SFCanvasMode = .a4Paged
     private var activeNotebookId = "default-ipad-notebook"
+    private var selectionGeneration: UInt64 = 0
     private var pageOverlay: PageOverlay { overlayStore.current }
     private var overlayRevision: UUID { overlayStore.revision }
     private var overlayReadable: Bool { overlayStore.isReadable }
@@ -174,16 +175,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private weak var activeReferenceShelf: ReferenceShelfViewController?
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
     private var picking: Pick = .pdf
-    private struct OverlayUndoEntry {
-        let pageIndex: UInt32
-        let before: PageOverlay
-        let after: PageOverlay
-    }
-    private enum UndoDomain { case ink, overlay }
-    private var overlayUndoStack: [OverlayUndoEntry] = []
-    private var overlayRedoStack: [OverlayUndoEntry] = []
-    private var undoTimeline: [UndoDomain] = []
-    private var redoTimeline: [UndoDomain] = []
+    private lazy var undoCoordinator = SFWorkspaceUndoCoordinator(backend: SFWorkspaceUndoBackend(
+        inkPushSeq: { [weak self] in guard let engine = self?.engine else { return 0 }; return sf_engine_undo_push_seq(engine) },
+        undoInk: { [weak self] in guard let engine = self?.engine else { return false }; return sf_engine_undo(engine) },
+        redoInk: { [weak self] in guard let engine = self?.engine else { return false }; return sf_engine_redo(engine) },
+        canUndoInk: { [weak self] in guard let engine = self?.engine else { return false }; return sf_engine_can_undo(engine) },
+        applyOverlay: { [weak self] page, index, completion in
+            guard let self else { completion(false); return }
+            self.store(page, at: index, recordUndo: false, completion: completion)
+        },
+        wakeCanvas: { [weak self] in self?.canvasView?.wakeDisplayLink() },
+        onStateChanged: { [weak self] in self?.syncUndoRedoState() }
+    ))
     private var browserWindowID: SFFloatingWindowID {
         SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .browser)
     }
@@ -373,6 +376,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func setupEngineAndCanvas() {
         let eng = sf_engine_create(engineConfiguration())
         self.engine = eng
+        _ = undoCoordinator
         if let eng = eng {
             guard walStore.openNotebook(engine: eng, notebookId: activeNotebookId) else {
                 sf_engine_destroy(eng)
@@ -440,6 +444,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         // Zero-thrash zoom label update (only updates when integer percentage changes)
         canvas.onFrameRendered = { [weak self] in
             guard let self else { return }
+            self.undoCoordinator.syncInkMutationIfCommitted()
             self.perfHUD.recordRenderedFrame()
             if !self.spotlight.isHidden, self.spotlight.isFollowingPencil, !self.spotlight.isPinnedState,
                let c = self.canvasView, c.hasActivePencilPoint {
@@ -482,8 +487,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.view.setNeedsLayout()
         }
         canvas.onSelectionChanged = { [weak self] rect in
-            self?.overlayView.lassoScreenRect = rect
-            self?.syncUndoRedoState()
+            guard let self else { return }
+            self.selectionGeneration &+= 1
+            self.overlayView.lassoScreenRect = rect
+            self.syncUndoRedoState()
         }
         canvas.onStrokeBegan = { [weak self] touchType, tool in
             guard touchType == .pencil, [.pen, .pencil, .highlighter].contains(tool) else { return }
@@ -491,11 +498,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onStrokeCommitted = { [weak self] in
             guard let self else { return }
-            self.undoTimeline.append(.ink)
-            if self.undoTimeline.count > 64 { self.undoTimeline.removeFirst() }
-            self.redoTimeline.removeAll()
-            self.overlayRedoStack.removeAll()
-            self.syncUndoRedoState()
             if self.pendingWritingAutoCollapse {
                 self.pendingWritingAutoCollapse = false
                 self.topLeftPill.handleCanvasWritingStarted()
@@ -515,9 +517,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         blankTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         blankTap.delegate = self
         canvas.addGestureRecognizer(blankTap)
-        canvas.onUndoRedoTriggered = { [weak self] _ in
-            self?.syncUndoRedoState()
-            self?.scheduleWebPageSnapshot()
+        canvas.onRequestUndoRedo = { [weak self] undo in
+            self?.handleDockAction(undo ? .undo : .redo)
         }
         canvas.onTextTapRequested = { [weak self] worldPt in
             self?.promptTextCard(at: worldPt)
@@ -541,6 +542,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         overlayView.onDeleteSelection = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
             _ = sf_engine_delete_selection(eng)
+            self.undoCoordinator.syncInkMutationIfCommitted(label: "删除笔迹")
             self.overlayView.lassoScreenRect = nil
             self.syncUndoRedoState()
             self.canvasView?.wakeDisplayLink()
@@ -548,6 +550,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         overlayView.onMoveSelection = { [weak self] dx, dy in
             guard let self = self, let eng = self.engine else { return }
             _ = sf_engine_translate_selection(eng, Float(dx), Float(dy))
+            self.undoCoordinator.syncInkMutationIfCommitted(label: "移动笔迹")
             self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
             self.syncUndoRedoState()
             self.canvasView?.wakeDisplayLink()
@@ -555,6 +558,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         overlayView.onScaleSelection = { [weak self] factor in
             guard let self = self, let eng = self.engine else { return }
             if sf_engine_scale_selection(eng, Float(factor)) > 0 {
+                self.undoCoordinator.syncInkMutationIfCommitted(label: "缩放笔迹")
                 self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
                 self.syncUndoRedoState()
                 self.canvasView?.wakeDisplayLink()
@@ -572,6 +576,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         overlayView.onCommitTransformSelection = { [weak self] cancel in
             guard let self, let eng = self.engine else { return }
             _ = sf_engine_commit_selection_transform(eng, cancel)
+            if !cancel { self.undoCoordinator.syncInkMutationIfCommitted(label: "变换笔迹") }
             self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
             if !cancel {
                 self.syncUndoRedoState()
@@ -581,6 +586,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         overlayView.onDuplicateSelection = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
             if sf_engine_duplicate_selection(eng, 28, 28) > 0 {
+                self.undoCoordinator.syncInkMutationIfCommitted(label: "复制笔迹")
                 self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
                 self.syncUndoRedoState()
                 self.canvasView?.wakeDisplayLink()
@@ -614,13 +620,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self, self.pageOverlay.cards.indices.contains(i) else { return }
             // Transient render-state update only — no WAL write. The model is committed by
             // onChange on gesture end; this keeps Metal Pass 2b / formulas frame-locked.
-            var cards = self.pageOverlay.cards
-            cards[i] = card
-            self.canvasView?.compositor.formulas = cards.compactMap {
-                if case .formula(let item) = $0 { return item }
-                return nil
+            guard let canvas = self.canvasView else { return }
+            if case .formula(let item) = card,
+               let index = canvas.compositor.formulas.firstIndex(where: { $0.id == item.id }) {
+                canvas.compositor.formulas[index].worldRect = item.worldRect
+            } else if let item = card.underInkCard,
+                      let index = canvas.compositor.underInkCards.firstIndex(where: { $0.id == item.id }) {
+                canvas.compositor.underInkCards[index].worldRect = item.worldRect
             }
-            self.canvasView?.applyUnderInkCards(cards.compactMap { $0.underInkCard })
+            canvas.wakeDisplayLink()
         }
         overlayView.onEdit = { [weak self] in self?.editCard($0) }
         overlayView.onEditGeoGebraCard = { [weak self] _, item in
@@ -700,9 +708,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         )
     }
 
-    private func store(_ page: PageOverlay, at otherPage: UInt32? = nil) {
-        guard let canvas = canvasView else { return }
+    private func store(_ page: PageOverlay, at otherPage: UInt32? = nil, recordUndo: Bool = true, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard let canvas = canvasView else { completion(false); return }
         let index = otherPage ?? canvas.currentPageIndex
+        let before = index == canvas.currentPageIndex ? pageOverlay : nil
         overlayStore.store(
             page,
             engine: engine,
@@ -712,7 +721,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             onRestoreCurrent: { [weak self] restored in self?.showOverlay(restored) },
             onAppliedCurrent: { [weak self] applied in self?.showOverlay(applied) },
             onError: { [weak self] msg in self?.report(msg) },
-            onDeferredRemote: { [weak self] remote in _ = self?.merge(remote) }
+            onDeferredRemote: { [weak self] remote in _ = self?.merge(remote) },
+            onComplete: { [weak self] success in
+                if success, recordUndo, let self, let before {
+                    self.undoCoordinator.recordOverlayMutation(pageIndex: index, before: before, after: page)
+                }
+                completion(success)
+            }
         )
     }
 
@@ -1273,6 +1288,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func syncTopChrome() {
+        collaboration.onSessionStateChanged = { [weak self] _ in self?.syncTopChrome() }
+        topLeftPill.updateCollabActive(collaboration.sessionState.isActive)
         if bookshelfDrawer.isOpen && bookshelfDrawer.activeNotebookId != activeNotebookId {
             bookshelfDrawer.activeNotebookId = activeNotebookId
             bookshelfDrawer.reloadList()
@@ -1405,45 +1422,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func handleDockAction(_ action: MovableToolDockView.DockAction) {
         switch action {
         case .undo:
-            if undoTimeline.last == .overlay, let entry = overlayUndoStack.popLast() {
-                _ = undoTimeline.popLast()
-                overlayRedoStack.append(entry)
-                redoTimeline.append(.overlay)
-                store(entry.before, at: entry.pageIndex)
-                showToast("已撤销卡片修改")
-            } else if let eng = engine, sf_engine_undo(eng) {
-                if undoTimeline.last == .ink { _ = undoTimeline.popLast() }
-                redoTimeline.append(.ink)
-                canvasView?.wakeDisplayLink()
-            } else if let entry = overlayUndoStack.popLast() {
-                overlayRedoStack.append(entry)
-                redoTimeline.append(.overlay)
-                store(entry.before, at: entry.pageIndex)
-                showToast("已撤销卡片修改")
-            } else {
-                showToast("没有可撤销的操作")
+            undoCoordinator.undo { [weak self] record in
+                guard let self else { return }
+                self.showToast(record.map { "已撤销\($0.label)" } ?? "没有可撤销的操作")
+                self.scheduleWebPageSnapshot()
             }
-            syncUndoRedoState()
         case .redo:
-            if redoTimeline.last == .overlay, let entry = overlayRedoStack.popLast() {
-                _ = redoTimeline.popLast()
-                overlayUndoStack.append(entry)
-                undoTimeline.append(.overlay)
-                store(entry.after, at: entry.pageIndex)
-                showToast("已重做卡片修改")
-            } else if let eng = engine, sf_engine_redo(eng) {
-                if redoTimeline.last == .ink { _ = redoTimeline.popLast() }
-                undoTimeline.append(.ink)
-                canvasView?.wakeDisplayLink()
-            } else if let entry = overlayRedoStack.popLast() {
-                overlayUndoStack.append(entry)
-                undoTimeline.append(.overlay)
-                store(entry.after, at: entry.pageIndex)
-                showToast("已重做卡片修改")
-            } else {
-                showToast("没有可重做的操作")
+            undoCoordinator.redo { [weak self] record in
+                guard let self else { return }
+                self.showToast(record.map { "已重做\($0.label)" } ?? "没有可重做的操作")
+                self.scheduleWebPageSnapshot()
             }
-            syncUndoRedoState()
         case .paperSettings:
             presentNotebookShelf()
         case .insert:
@@ -1964,7 +1953,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         showToast("已插入题目：\(problem.title)")
     }
 
-    private func openOCRWindow(sourceImage: UIImage, mode: SFOCRMode, sourceLabel: String) {
+    private func openOCRWindow(sourceImage: UIImage, mode: SFOCRMode, sourceLabel: String, selection: (rect: CGRect, generation: UInt64, inkSequence: UInt64)? = nil) {
         let origin = currentTaskContext()
         let noteTitle = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? activeNotebookId
         let pageNum = Int(canvasView?.currentPageIndex ?? 0) + 1
@@ -1976,6 +1965,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             minSize: CGSize(width: 320, height: 320)
         ) { [weak self] in
             let vc = OCRResultViewController(sourceImage: sourceImage, mode: mode, sourceTag: tag)
+            vc.canReplaceOriginal = selection != nil
             vc.isEmbedded = true
             vc.onClosePanel = { [weak self] in
                 guard let self else { return }
@@ -1989,6 +1979,32 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.onInsertFormula = { [weak self] item in
                 self?.insert(.formula(item))
                 self?.showToast("已插入公式")
+            }
+            vc.onReplaceFormula = { [weak self] item, completion in
+                guard let self, let selection, let eng = self.engine,
+                      self.selectionGeneration == selection.generation,
+                      sf_engine_undo_push_seq(eng) == selection.inkSequence,
+                      let current = self.canvasView?.querySelectionWorldRect(), current == selection.rect,
+                      let page = self.canvasView?.currentPageIndex else {
+                    completion(false); return
+                }
+                var positioned = item
+                positioned.worldRect.origin = CGPoint(x: current.midX - item.worldRect.width / 2, y: current.midY - item.worldRect.height / 2)
+                let before = self.pageOverlay
+                var after = before
+                after.cards.append(.formula(positioned))
+                self.undoCoordinator.performCompositeTransaction(label: "公式替换", pageIndex: page, before: before, after: after, mutateInk: {
+                    sf_engine_delete_selection(eng) > 0
+                }) { [weak self] success in
+                    if success {
+                        if let self {
+                            self.selectionGeneration &+= 1
+                            self.overlayView.lassoScreenRect = nil
+                            self.showToast("已替换为公式（可一键撤销）")
+                        }
+                    }
+                    completion(success)
+                }
             }
             vc.onInsertText = { [weak self] card in
                 self?.insert(.text(card))
@@ -2113,9 +2129,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentOCR(mode: SFOCRMode = .formula, preferSelection: Bool = false) {
+        let selection: (rect: CGRect, generation: UInt64, inkSequence: UInt64)?
+        if preferSelection, let rect = canvasView?.querySelectionWorldRect(), let engine {
+            selection = (rect, selectionGeneration, sf_engine_undo_push_seq(engine))
+        } else { selection = nil }
         captureCleanForOCR(preferSelection: preferSelection) { [weak self] img in
             guard let self = self, let img = img else { return }
-            self.openOCRWindow(sourceImage: img, mode: mode, sourceLabel: preferSelection ? "套索选区" : "当前画布")
+            self.openOCRWindow(sourceImage: img, mode: mode, sourceLabel: selection != nil ? "套索选区" : "当前画布", selection: selection)
         }
     }
 
@@ -2509,6 +2529,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         ) {
             let deleted = pageID.withCString { sf_engine_delete_page_by_id(eng, $0) }
             guard deleted else { return false }
+            undoCoordinator.reset()
             return sf_wal_flush(eng)
         }
         switch deleteResult {
@@ -2586,7 +2607,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     }
                 }
             }
-            guard idx >= 0, sf_wal_flush(eng) else { return nil }
+            guard idx >= 0 else { return nil }
+            self.undoCoordinator.reset()
+            guard sf_wal_flush(eng) else { return nil }
             return Int(idx)
         }
         switch outcome {
@@ -2689,6 +2712,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard from >= 0, to >= 0, from < count, to < count else { return false }
         let activeID = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
         guard sf_engine_move_page(eng, UInt32(from), UInt32(to)) else { return false }
+        undoCoordinator.reset()
         thumbnailService.invalidateNotebook(activeNotebookId)
         let newActiveIndex = (0..<count).first { pageIDString(at: $0) == activeID } ?? to
         canvasView?.currentPageIndex = UInt32(newActiveIndex)
@@ -2871,16 +2895,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func syncUndoRedoState() {
-        let canOverlayUndo = !overlayUndoStack.isEmpty
-        let canOverlayRedo = !overlayRedoStack.isEmpty
-        guard let eng = engine else {
-            dock.setUndoRedoEnabled(canUndo: canOverlayUndo, canRedo: canOverlayRedo)
-            return
-        }
-        dock.setUndoRedoEnabled(
-            canUndo: sf_engine_can_undo(eng) || canOverlayUndo,
-            canRedo: sf_engine_can_redo(eng) || canOverlayRedo
-        )
+        dock.setUndoRedoEnabled(canUndo: undoCoordinator.canUndo, canRedo: undoCoordinator.canRedo)
     }
 
     private func maskSelectedInkWithTape() {
@@ -3195,7 +3210,21 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self?.updateWebStreamingState(viewerCount: count)
             }
         }
-        presentSheet(collaboration)
+        guard collaboration.presentingViewController == nil else { return }
+        if let oldNav = collaboration.navigationController {
+            oldNav.setViewControllers([], animated: false)
+        } else if collaboration.parent != nil {
+            collaboration.willMove(toParent: nil)
+            collaboration.view.removeFromSuperview()
+            collaboration.removeFromParent()
+        }
+        collaboration.onRequestPanelDismiss = nil
+        let nav = UINavigationController(rootViewController: collaboration)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 760, height: 620)
+        nav.sheetPresentationController?.prefersGrabberVisible = false
+        nav.sheetPresentationController?.preferredCornerRadius = 22
+        present(nav, animated: true)
     }
 
     private func updateWebStreamingState(viewerCount: Int) {
@@ -3577,16 +3606,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         return pngData
     }
 
-    private func recordOverlayUndo(pageIndex: UInt32, before: PageOverlay, after: PageOverlay) {
-        overlayUndoStack.append(OverlayUndoEntry(pageIndex: pageIndex, before: before, after: after))
-        if overlayUndoStack.count > 20 { overlayUndoStack.removeFirst() }
-        undoTimeline.append(.overlay)
-        if undoTimeline.count > 64 { undoTimeline.removeFirst() }
-        overlayRedoStack.removeAll()
-        redoTimeline.removeAll()
-        syncUndoRedoState()
-    }
-
     private func computeGeoGebraWorldSize(for image: UIImage, aspectPreset: String) -> CGSize {
         let w = image.size.width
         let h = image.size.height
@@ -3632,7 +3651,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
                 return false
             }), case .geogebra(var existing, _) = pageOverlay.cards[idx] {
-                let before = pageOverlay
                 existing.mode = mode
                 existing.ggbBase64 = ggbBase64
                 existing.aspectPreset = aspectPreset
@@ -3645,8 +3663,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 existing.worldRect = CGRect(x: oldRect.midX - newW * 0.5, y: oldRect.midY - newH * 0.5, width: newW, height: newH)
                 var next = pageOverlay
                 next.cards[idx] = .geogebra(existing, previewData)
-                let currentPage = canvasView?.currentPageIndex ?? 0
-                recordOverlayUndo(pageIndex: currentPage, before: before, after: next)
                 store(next)
                 showToast("已更新 GeoGebra 卡片")
                 return
@@ -3685,8 +3701,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     )
                     var otherOverlay = beforeOverlay
                     otherOverlay.cards[idx] = .geogebra(existing, previewData)
-                    recordOverlayUndo(pageIndex: UInt32(p), before: beforeOverlay, after: otherOverlay)
-                    store(otherOverlay, at: UInt32(p))
+                    store(otherOverlay, at: UInt32(p), recordUndo: false) { [weak self] success in
+                        if success { self?.undoCoordinator.recordOverlayMutation(pageIndex: UInt32(p), before: beforeOverlay, after: otherOverlay) }
+                    }
                     showToast("已更新第 \(p + 1) 页 GeoGebra 卡片")
                     return
                 }
@@ -3710,10 +3727,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             ggbBase64: ggbBase64,
             aspectPreset: aspectPreset
         )
-        let before = pageOverlay
         insert(.geogebra(card, previewData))
-        let currentPage = canvasView?.currentPageIndex ?? 0
-        recordOverlayUndo(pageIndex: currentPage, before: before, after: pageOverlay)
     }
 
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
@@ -4041,9 +4055,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.onToggleBookmark = { [weak self] idx in
             guard let self = self else { return }
             self.readOverlay(at: UInt32(idx)) { [weak self] page in
+                guard let self else { return }
                 var updated = page
                 updated.bookmarked.toggle()
-                self?.store(updated, at: UInt32(idx))
+                let isCurrentPage = self.canvasView?.currentPageIndex == UInt32(idx)
+                self.store(updated, at: UInt32(idx), recordUndo: isCurrentPage) { [weak self] success in
+                    if success && !isCurrentPage {
+                        self?.undoCoordinator.recordOverlayMutation(pageIndex: UInt32(idx), before: page, after: updated)
+                    }
+                }
             }
         }
         presentSheet(vc)
@@ -4143,10 +4163,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             return
         }
         overlayStore.clearDeferredRemote()
-        overlayUndoStack.removeAll()
-        overlayRedoStack.removeAll()
-        undoTimeline.removeAll()
-        redoTimeline.removeAll()
+        undoCoordinator.reset()
         roomSync.stop()
         collaboration.disconnect()
         canvasView?.compositor.resetDocument()

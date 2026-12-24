@@ -15,7 +15,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     private let sourceTagLabel = UILabel()
     private let modeControl = UISegmentedControl(items: ["公式", "文字"])
     private let onlineBtn = UIButton(type: .system)
-    private let gearBtn = UIButton(type: .system)
+    private let gearBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "gearshape.fill", accessibilityLabel: "识别设置与模型管理")
 
     private let fallbackBanner = UIView()
     private let fallbackLabel = UILabel()
@@ -59,6 +59,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     public var onConfirmInsert: ((String?) -> Bool)?
 
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
+    public var onReplaceFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
+    public var canReplaceOriginal = false
     public var onInsertText: ((SFTextCard) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
     public var onSendToCalculator: ((String) -> Void)?
@@ -215,15 +217,6 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         onlineBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         onlineBtn.addAction(UIAction { [weak self] _ in self?.runOnlineOCR() }, for: .touchUpInside)
 
-        gearBtn.setImage(
-            UIImage(systemName: "gearshape.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)),
-            for: .normal
-        )
-        gearBtn.tintColor = .secondaryLabel
-        gearBtn.backgroundColor = SFDesignTokens.surfaceSecondary
-        gearBtn.layer.cornerRadius = 16
-        gearBtn.layer.cornerCurve = .continuous
-        gearBtn.accessibilityLabel = "识别设置与模型管理"
         gearBtn.showsMenuAsPrimaryAction = true
         gearBtn.menu = UIMenu(title: "OCR 管理", children: [
             UIAction(title: "本地公式模型管理", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
@@ -236,8 +229,6 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
                 self?.runRecognition()
             }
         ])
-        gearBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
-        gearBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
 
         let bar = UIStackView(arrangedSubviews: [modeControl, UIView(), onlineBtn, gearBtn])
         bar.axis = .horizontal
@@ -535,10 +526,10 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         container.addSubview(sep)
 
         // Upper tier: fixed horizontal transfer row (NEVER wraps!)
-        configureSecondaryTransferBtn(altInsertBtn, title: "插入文本卡", symbol: "doc.text") { [weak self] in
+        configureSecondaryTransferBtn(altInsertBtn, title: "替换原文", symbol: "arrow.triangle.2.circlepath") { [weak self] in
             guard let self else { return }
             if self.mode == .formula {
-                self.insertAsTextCard()
+                self.replaceOriginalWithFormula()
             } else {
                 self.insertAsFormula()
             }
@@ -684,8 +675,11 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         textHeightConstraint.constant = isFormula ? 82 : 156
 
         var altCfg = altInsertBtn.configuration
-        altCfg?.title = isFormula ? "插入文本卡" : "插入公式"
+        altCfg?.title = isFormula ? "替换原文" : "插入公式"
+        altCfg?.image = UIImage(systemName: isFormula ? "arrow.triangle.2.circlepath" : "function")
         altInsertBtn.configuration = altCfg
+        altInsertBtn.isEnabled = !isFormula || canReplaceOriginal
+        altInsertBtn.accessibilityLabel = isFormula ? "删除原手写并替换为公式" : "插入公式"
 
         var primaryCfg = primaryInsertBtn.configuration
         primaryCfg?.title = isFormula ? "插入公式" : "插入文本卡"
@@ -713,6 +707,19 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         finish()
     }
 
+    private func replaceOriginalWithFormula() {
+        let latex = SFLatexSanitizer.sanitize(textView.text ?? "")
+        guard !latex.isEmpty else { setStatus("内容为空"); return }
+        guard canReplaceOriginal, let replace = onReplaceFormula, confirmInsertIfNeeded(contentToCopy: latex) else { return }
+        let item = SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: max(120, min(960, lastMeasuredSize.width)), height: max(52, min(520, lastMeasuredSize.height))), latex: latex, bgColorARGB: bgPicker.selectedARGB)
+        altInsertBtn.isEnabled = false
+        replace(item) { [weak self] success in
+            guard let self else { return }
+            if success { self.finish() }
+            else { self.altInsertBtn.isEnabled = self.canReplaceOriginal; self.setStatus("替换失败，请重新选择原笔迹") }
+        }
+    }
+
     private func insertAsTextCard() {
         let t = textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else {
@@ -736,9 +743,9 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         iv.contentMode = .scaleAspectFit
         iv.translatesAutoresizingMaskIntoConstraints = false
         vc.view.addSubview(iv)
-        let close = UIButton(type: .close)
-        close.translatesAutoresizingMaskIntoConstraints = false
-        close.addAction(UIAction { [weak vc] _ in vc?.dismiss(animated: true) }, for: .touchUpInside)
+        let close = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭图片预览") { [weak vc] in
+            vc?.dismiss(animated: true)
+        }
         vc.view.addSubview(close)
         NSLayoutConstraint.activate([
             close.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor, constant: 12),

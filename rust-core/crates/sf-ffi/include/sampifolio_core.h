@@ -234,6 +234,7 @@ uint32_t sf_engine_delete_selection(SFEngine *engine);
 void sf_engine_clear_selection(SFEngine *engine);
 uint8_t sf_engine_snap_active_stroke(SFEngine *engine, uint64_t timestamp_ns);
 bool sf_engine_can_undo(const SFEngine *engine);
+uint64_t sf_engine_undo_push_seq(const SFEngine *engine);
 bool sf_engine_can_redo(const SFEngine *engine);
 bool sf_engine_undo(SFEngine *engine);
 bool sf_engine_redo(SFEngine *engine);

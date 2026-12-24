@@ -12,6 +12,37 @@ import SFCalculatorFeature
 
 @MainActor
 final class WorkspaceAppearanceTests: XCTestCase {
+    func testGlassHeaderButtonAndDynamicSymbol() {
+        let button = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭", accessibilityIdentifier: "test.close")
+        let glass = button.subviews.compactMap { $0 as? SFGlassMaterialView }.first
+        XCTAssertNotNil(glass)
+        XCTAssertEqual(glass?.isUserInteractionEnabled, false)
+        XCTAssertTrue(button.isPointerInteractionEnabled)
+        XCTAssertEqual(button.accessibilityIdentifier, "test.close")
+        SFDesignTokens.updateGlassCircleHeaderButton(button, symbol: "gearshape.fill")
+        XCTAssertNotNil(button.configuration?.image)
+    }
+
+    func testCollaborationBookshelfTintRestores() {
+        let pill = WorkspaceTopLeftPill()
+        pill.updateCollabActive(true)
+        XCTAssertEqual(pill.bookshelfTintColorForTesting, .systemGreen)
+        pill.updateCollabActive(false)
+        XCTAssertEqual(pill.bookshelfTintColorForTesting, .label)
+    }
+
+    func testFormulaReplacementRequiresSelection() throws {
+        let withoutSelection = OCRResultViewController(sourceImage: UIImage(), mode: .formula)
+        withoutSelection.loadViewIfNeeded()
+        let disabled = try XCTUnwrap(descendants(withoutSelection.view).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "删除原手写并替换为公式" })
+        XCTAssertFalse(disabled.isEnabled)
+        let withSelection = OCRResultViewController(sourceImage: UIImage(), mode: .formula)
+        withSelection.canReplaceOriginal = true
+        withSelection.loadViewIfNeeded()
+        let enabled = try XCTUnwrap(descendants(withSelection.view).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "删除原手写并替换为公式" })
+        XCTAssertTrue(enabled.isEnabled)
+        XCTAssertEqual(enabled.configuration?.title, "替换原文")
+    }
     private func descendants(_ root: UIView) -> [UIView] {
         [root] + root.subviews.flatMap { descendants($0) }
     }

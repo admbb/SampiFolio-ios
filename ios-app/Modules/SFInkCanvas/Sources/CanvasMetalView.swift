@@ -46,7 +46,7 @@ public final class CanvasMetalView: UIView {
     public var onZoomChanged: ((CGFloat) -> Void)?
     public var onCameraChanged: (() -> Void)?
     public var onPencilDoubleTap: ((UIPencilPreferredAction) -> Void)?
-    public var onUndoRedoTriggered: ((Bool) -> Void)?
+    public var onRequestUndoRedo: ((Bool) -> Void)?
     /// Fired once in `touchesBegan` after touch filtering, tool routing, and pushing `SF_SAMPLE_PHASE_BEGAN` (V13 §18.6).
     public var onStrokeBegan: ((UITouch.TouchType, SFToolType) -> Void)?
     public var onStrokeCommitted: (() -> Void)?
@@ -634,18 +634,10 @@ public final class CanvasMetalView: UIView {
             self?.wakeDisplayLink()
         }
         gestureRouter.onTwoFingerTapUndo = { [weak self] in
-            guard let self = self else { return }
-            if sf_engine_undo(self.engine) {
-                self.onUndoRedoTriggered?(true)
-                self.wakeDisplayLink()
-            }
+            self?.onRequestUndoRedo?(true)
         }
         gestureRouter.onThreeFingerTapRedo = { [weak self] in
-            guard let self = self else { return }
-            if sf_engine_redo(self.engine) {
-                self.onUndoRedoTriggered?(false)
-                self.wakeDisplayLink()
-            }
+            self?.onRequestUndoRedo?(false)
         }
         gestureRouter.attach(to: self)
     }

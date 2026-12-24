@@ -60,6 +60,37 @@ public enum CollabSessionState: Equatable {
     }
 }
 
+struct CollabTransferRateMeter {
+    private var lastSent: UInt64 = 0
+    private var lastReceived: UInt64 = 0
+    private var lastTimestamp: TimeInterval?
+    private var up: Double = 0
+    private var down: Double = 0
+    mutating func sample(sent: UInt64, received: UInt64, timestamp: TimeInterval) -> (Double, Double) {
+        guard let previous = lastTimestamp else {
+            lastTimestamp = timestamp; lastSent = sent; lastReceived = received
+            return (0, 0)
+        }
+        let dt = max(0.1, timestamp - previous)
+        let ds = sent >= lastSent ? sent - lastSent : sent
+        let dr = received >= lastReceived ? received - lastReceived : received
+        up = 0.4 * Double(ds) / dt + 0.6 * up
+        down = 0.4 * Double(dr) / dt + 0.6 * down
+        if ds == 0 && up < 10 { up = 0 }
+        if dr == 0 && down < 10 { down = 0 }
+        lastTimestamp = timestamp; lastSent = sent; lastReceived = received
+        return (up, down)
+    }
+    static func formatRate(_ value: Double) -> String {
+        if value >= 1_048_576 { return String(format: "%.1f MB/s", value / 1_048_576) }
+        if value >= 1024 { return String(format: "%.1f KB/s", value / 1024) }
+        return String(format: "%.0f B/s", value)
+    }
+    static func formatTotal(_ value: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .binary)
+    }
+}
+
 /// Full LAN / WSS Collaboration controller (V20 §37–§38, 100% pure UIKit).
 public final class CollabRoomViewController: UIViewController, NetServiceDelegate, SFCustomPanelContentProviding {
     private let discovery = LanDiscoveryService()
@@ -73,6 +104,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public private(set) var preferredPanelHeight: CGFloat = 500
     public var onPreferredPanelHeightChanged: ((CGFloat) -> Void)?
     public var onRequestPanelDismiss: (() -> Void)?
+    public var onSessionStateChanged: ((CollabSessionState) -> Void)?
 
     // Unified state
     public private(set) var sessionState: CollabSessionState = .idle {
@@ -80,17 +112,23 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             if sessionState != oldValue {
                 applySessionState()
                 updatePreferredHeight()
+                onSessionStateChanged?(sessionState)
             }
         }
     }
     public var connectionBadgeTextForTesting: String { badgeLabel.text ?? "" }
+    public var transferRateTextForTesting: String { transferRateBar.text ?? "" }
+    private let transferRateBar = UILabel()
+    private var transferTimer: Timer?
+    private var transferMeter = CollabTransferRateMeter()
+    private var isPanelVisible = false
 
     // Header chrome
     private let titleLabel = UILabel()
     private let badgeView = UIView()
     private let badgeDot = UIView()
     private let badgeLabel = UILabel()
-    private let closeBtn = UIButton(type: .system)
+    private let closeBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭局域网协作")
     private let modeSeg = UISegmentedControl(items: ["加入房间", "创建房间"])
     private let scrollView = UIScrollView()
     private let activeStack = UIStackView()
@@ -271,12 +309,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         super.viewDidLoad()
         viewLoadedOnce = true
         title = "局域网协作"
-        // Opaque panel interior (#F7F8F6 light / systemGroupedBackground dark)
-        view.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? .systemGroupedBackground
-                : UIColor(red: 0xF7 / 255.0, green: 0xF8 / 255.0, blue: 0xF6 / 255.0, alpha: 1.0)
-        }
+        let isInNavSheet = navigationController != nil
+        SFDesignTokens.styleForm(view)
 
         // Fixed Header
         titleLabel.text = "局域网协作"
@@ -305,24 +339,6 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             badgeLabel.bottomAnchor.constraint(equalTo: badgeView.bottomAnchor, constant: -4)
         ])
 
-        closeBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
-        closeBtn.tintColor = .secondaryLabel
-        closeBtn.accessibilityLabel = "关闭局域网协作"
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
-        let closeBg = UIView()
-        closeBg.backgroundColor = SFDesignTokens.surfaceSecondary
-        closeBg.layer.cornerRadius = 15
-        closeBg.isUserInteractionEnabled = false
-        closeBg.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.insertSubview(closeBg, at: 0)
-        NSLayoutConstraint.activate([
-            closeBtn.widthAnchor.constraint(equalToConstant: 44),
-            closeBtn.heightAnchor.constraint(equalToConstant: 44),
-            closeBg.widthAnchor.constraint(equalToConstant: 30),
-            closeBg.heightAnchor.constraint(equalToConstant: 30),
-            closeBg.centerXAnchor.constraint(equalTo: closeBtn.centerXAnchor),
-            closeBg.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor)
-        ])
         closeBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             if let onDismiss = self.onRequestPanelDismiss {
@@ -343,6 +359,13 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         headerRow.alignment = .center
         headerRow.spacing = 8
         headerRow.translatesAutoresizingMaskIntoConstraints = false
+        if isInNavSheet {
+            badgeView.removeFromSuperview()
+            navigationItem.leftBarButtonItem = UIBarButtonItem(customView: badgeView)
+            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), style: .plain, target: self, action: #selector(closeCollabModal))
+            navigationItem.rightBarButtonItem?.accessibilityLabel = "关闭局域网协作"
+            headerRow.isHidden = true
+        }
 
         modeSeg.selectedSegmentIndex = 0
         modeSeg.accessibilityLabel = "协作模式"
@@ -351,6 +374,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         modeSeg.addAction(UIAction { [weak self] _ in
             self?.switchMode(animated: false)
         }, for: .valueChanged)
+        transferRateBar.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        transferRateBar.textColor = .secondaryLabel
+        transferRateBar.translatesAutoresizingMaskIntoConstraints = false
+        transferRateBar.isHidden = true
 
         buildJoinSection()
         buildHostSection()
@@ -368,6 +395,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
         view.addSubview(headerRow)
         view.addSubview(modeSeg)
+        view.addSubview(transferRateBar)
         view.addSubview(scrollView)
 
         NSLayoutConstraint.activate([
@@ -375,11 +403,14 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             headerRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             headerRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
 
-            modeSeg.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
+            isInNavSheet ? modeSeg.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12) : modeSeg.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
             modeSeg.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             modeSeg.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
 
-            scrollView.topAnchor.constraint(equalTo: modeSeg.bottomAnchor, constant: 14),
+            transferRateBar.topAnchor.constraint(equalTo: modeSeg.bottomAnchor, constant: 6),
+            transferRateBar.leadingAnchor.constraint(equalTo: modeSeg.leadingAnchor),
+            transferRateBar.trailingAnchor.constraint(equalTo: modeSeg.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: transferRateBar.bottomAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
@@ -404,8 +435,14 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         updatePreferredHeight()
     }
 
+    @objc private func closeCollabModal() {
+        if let onRequestPanelDismiss { onRequestPanelDismiss() } else { dismiss(animated: true) }
+    }
+
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isPanelVisible = true
+        updateTransferTimer()
         // Restore active role tab when reopening while connected
         if case .connectedHost = sessionState {
             modeSeg.selectedSegmentIndex = 1
@@ -415,6 +452,30 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             switchMode(animated: false)
         }
         updatePreferredHeight()
+    }
+
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isPanelVisible = false
+        updateTransferTimer()
+    }
+
+    private func updateTransferTimer() {
+        transferRateBar.isHidden = !sessionState.isActive
+        guard isPanelVisible && sessionState.isActive else {
+            transferTimer?.invalidate(); transferTimer = nil
+            transferMeter = CollabTransferRateMeter()
+            return
+        }
+        guard transferTimer == nil else { return }
+        updateTransferRate()
+        transferTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateTransferRate() }
+    }
+
+    private func updateTransferRate() {
+        let snapshot = hostServer.isRunning ? hostServer.trafficSnapshot() : client.trafficSnapshot()
+        let rates = transferMeter.sample(sent: snapshot.sent, received: snapshot.received, timestamp: ProcessInfo.processInfo.systemUptime)
+        transferRateBar.text = "↑ \(CollabTransferRateMeter.formatRate(rates.0)) · ↓ \(CollabTransferRateMeter.formatRate(rates.1)) · 累计 \(CollabTransferRateMeter.formatTotal(snapshot.sent &+ snapshot.received))"
     }
 
     private func switchMode(animated: Bool) {
@@ -907,6 +968,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     // MARK: - Unified Session State Presentation (§37.2)
 
     private func applySessionState() {
+        updateTransferTimer()
         let isDark = traitCollection.userInterfaceStyle == .dark
         let successBg = isDark
             ? UIColor(red: 0x16 / 255.0, green: 0xA3 / 255.0, blue: 0x4A / 255.0, alpha: 0.22)
@@ -1455,6 +1517,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     deinit {
+        transferTimer?.invalidate()
         resolvingService?.stop()
         discovery.stop()
         client.disconnect()

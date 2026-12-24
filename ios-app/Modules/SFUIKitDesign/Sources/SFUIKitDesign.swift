@@ -4,6 +4,47 @@ import SFModel
 /// Refined pure-UIKit design tokens with frosted glass surfaces, calm harmonious accents,
 /// continuous Apple curves, and soft ambient elevation (zero SwiftUI).
 public enum SFDesignTokens {
+    @MainActor
+    public static func makeGlassCircleHeaderButton(
+        symbol: String, accessibilityLabel: String,
+        accessibilityIdentifier: String? = nil, onTap: (() -> Void)? = nil
+    ) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        configuration.baseForegroundColor = .label
+        configuration.contentInsets = .zero
+        configuration.background.backgroundColor = .clear
+        let button = UIButton(configuration: configuration)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityLabel = accessibilityLabel
+        button.accessibilityIdentifier = accessibilityIdentifier
+        button.isPointerInteractionEnabled = true
+        let glass = SFGlassMaterialView(interactive: false, shape: .capsule, style: .regular)
+        glass.isUserInteractionEnabled = false
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        button.insertSubview(glass, at: 0)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44),
+            glass.widthAnchor.constraint(equalToConstant: 34),
+            glass.heightAnchor.constraint(equalToConstant: 34),
+            glass.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            glass.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+        ])
+        button.configurationUpdateHandler = { button in
+            button.transform = button.isHighlighted ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
+        }
+        if let onTap { button.addAction(UIAction { _ in onTap() }, for: .touchUpInside) }
+        return button
+    }
+
+    @MainActor
+    public static func updateGlassCircleHeaderButton(_ button: UIButton, symbol: String) {
+        var configuration = button.configuration
+        configuration?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        button.configuration = configuration
+    }
+
     public enum GlassStyle: Equatable {
         case regular
         case clear

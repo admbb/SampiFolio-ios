@@ -97,10 +97,12 @@ final class WorkspaceOverlayStore {
         onRestoreCurrent: @escaping (PageOverlay) -> Void,
         onAppliedCurrent: @escaping (PageOverlay) -> Void,
         onError: @escaping (String) -> Void,
-        onDeferredRemote: @escaping (Data) -> Void
+        onDeferredRemote: @escaping (Data) -> Void,
+        onComplete: @escaping (Bool) -> Void = { _ in }
     ) {
         guard isReadable else {
             onError("页面仍在加载中，请稍后再试。")
+            onComplete(false)
             return
         }
         let expectedRevision = revision
@@ -111,23 +113,28 @@ final class WorkspaceOverlayStore {
                 if let lockView = lockView {
                     WorkspaceInteractionLock.release(lockView)
                 }
-                guard let self = self else { return }
+                guard let self = self else { onComplete(false); return }
                 defer {
                     if let remote = self.consumeDeferredRemote() {
                         onDeferredRemote(remote)
                     }
                 }
-                guard expectedRevision == self.revision, let engine = engine else { return }
+                guard expectedRevision == self.revision, let engine = engine else {
+                    onComplete(false)
+                    return
+                }
                 guard let encoded = encoded, encoded.count <= 1_048_576,
                       String(decoding: encoded, as: UTF8.self).withCString({ sf_engine_set_page_overlay(engine, targetPageIndex, $0) }) else {
                     onRestoreCurrent(self.current)
                     onError("无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。")
+                    onComplete(false)
                     return
                 }
                 if targetPageIndex == activePageIndex {
                     self.current = page
                     onAppliedCurrent(page)
                 }
+                onComplete(true)
             }
         }
     }

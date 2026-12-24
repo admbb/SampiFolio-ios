@@ -36,6 +36,7 @@ pub struct UndoStack {
     undo: VecDeque<UndoEntry>,
     redo: Vec<UndoEntry>,
     group: Option<Vec<UndoEntry>>,
+    push_seq: u64,
 }
 
 impl UndoStack {
@@ -57,6 +58,7 @@ impl UndoStack {
         if let Some(entries) = self.group.take() {
             if !entries.is_empty() {
                 self.undo.push_back(UndoEntry::Batch(entries));
+                self.push_seq = self.push_seq.saturating_add(1);
                 self.trim_undo();
                 self.redo.clear();
             }
@@ -68,6 +70,7 @@ impl UndoStack {
             return;
         }
         self.undo.push_back(entry);
+        self.push_seq = self.push_seq.saturating_add(1);
         self.trim_undo();
         self.redo.clear();
     }
@@ -89,6 +92,10 @@ impl UndoStack {
         !self.undo.is_empty()
     }
 
+    pub fn push_seq(&self) -> u64 {
+        self.push_seq
+    }
+
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
@@ -97,6 +104,29 @@ impl UndoStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_tracks_new_commits_not_empty_groups_or_redo() {
+        let mut stack = UndoStack::new();
+        stack.begin_group();
+        stack.finish_group();
+        assert_eq!(stack.push_seq(), 0);
+        let entry = UndoEntry::AddStroke {
+            page_id: "p".into(),
+            stroke_id: "s".into(),
+        };
+        stack.push(entry.clone());
+        assert_eq!(stack.push_seq(), 1);
+        assert!(stack.pop_undo().is_some());
+        assert!(stack.pop_redo().is_some());
+        assert_eq!(stack.push_seq(), 1);
+        stack.begin_group();
+        stack.push(entry.clone());
+        stack.push(entry);
+        assert_eq!(stack.push_seq(), 1);
+        stack.finish_group();
+        assert_eq!(stack.push_seq(), 2);
+    }
 
     #[test]
     fn undo_stack_caps_at_max_entries_dropping_oldest() {

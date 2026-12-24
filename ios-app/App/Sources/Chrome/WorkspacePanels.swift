@@ -107,26 +107,9 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         brandGroup.alignment = .center
         brandGroup.spacing = 6
 
-        let closeBtn = UIButton(type: .system)
-        let closeCircle = UIView()
-        closeCircle.isUserInteractionEnabled = false
-        closeCircle.backgroundColor = SFDesignTokens.surfaceSecondary
-        closeCircle.layer.cornerRadius = 15
-        closeCircle.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.addSubview(closeCircle)
-        closeBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
-        closeBtn.tintColor = .secondaryLabel
-        SFDesignTokens.applyIconInteraction(to: closeBtn, tooltip: "关闭书架")
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.addAction(UIAction { [weak self] _ in self?.dismissDrawer() }, for: .touchUpInside)
-        NSLayoutConstraint.activate([
-            closeCircle.widthAnchor.constraint(equalToConstant: 30),
-            closeCircle.heightAnchor.constraint(equalToConstant: 30),
-            closeCircle.centerXAnchor.constraint(equalTo: closeBtn.centerXAnchor),
-            closeCircle.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-            closeBtn.widthAnchor.constraint(equalToConstant: 44),
-            closeBtn.heightAnchor.constraint(equalToConstant: 44)
-        ])
+        let closeBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭书架") { [weak self] in
+            self?.dismissDrawer()
+        }
 
         let header = UIStackView(arrangedSubviews: [brandGroup, UIView(), closeBtn])
         header.alignment = .center
@@ -1026,29 +1009,7 @@ final class InsertHubViewController: UIViewController, UICollectionViewDataSourc
     }
 
     private func makeMinimalCloseButton() -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.accessibilityLabel = "关闭插入面板"
-        let bg = UIView()
-        bg.isUserInteractionEnabled = false
-        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
-        bg.layer.cornerRadius = 16
-        bg.layer.cornerCurve = .continuous
-        bg.translatesAutoresizingMaskIntoConstraints = false
-        let icon = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-        icon.tintColor = .secondaryLabel
-        icon.isUserInteractionEnabled = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(bg)
-        bg.addSubview(icon)
-        NSLayoutConstraint.activate([
-            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-            bg.widthAnchor.constraint(equalToConstant: 32),
-            bg.heightAnchor.constraint(equalToConstant: 32),
-            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
-        ])
-        return btn
+        SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭插入面板")
     }
 
     private func makeLayout() -> UICollectionViewCompositionalLayout {
@@ -1675,31 +1636,7 @@ final class MoreHubViewController: UIViewController {
     }
 
     private func makeHeaderCircleBtn(symbol: String, label: String, onTap: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.accessibilityLabel = label
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        let bg = UIView()
-        bg.isUserInteractionEnabled = false
-        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
-        bg.layer.cornerRadius = 16
-        bg.layer.cornerCurve = .continuous
-        bg.translatesAutoresizingMaskIntoConstraints = false
-        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-        icon.tintColor = .secondaryLabel
-        icon.isUserInteractionEnabled = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(bg)
-        bg.addSubview(icon)
-        NSLayoutConstraint.activate([
-            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-            bg.widthAnchor.constraint(equalToConstant: 32),
-            bg.heightAnchor.constraint(equalToConstant: 32),
-            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
-        ])
-        btn.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
-        return btn
+        SFDesignTokens.makeGlassCircleHeaderButton(symbol: symbol, accessibilityLabel: label, onTap: onTap)
     }
 
     private func makeSectionLabel(_ text: String) -> UIView {
@@ -2035,31 +1972,7 @@ final class MathToolboxHubViewController: UIViewController {
     }
 
     private func makeHeaderCloseBtn() -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.accessibilityLabel = "关闭数学工具箱"
-        let bg = UIView()
-        bg.isUserInteractionEnabled = false
-        bg.backgroundColor = SFDesignTokens.surfaceSecondary
-        bg.layer.cornerRadius = 16
-        bg.layer.cornerCurve = .continuous
-        bg.translatesAutoresizingMaskIntoConstraints = false
-        let icon = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-        icon.tintColor = .secondaryLabel
-        icon.isUserInteractionEnabled = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(bg)
-        bg.addSubview(icon)
-        NSLayoutConstraint.activate([
-            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-            bg.widthAnchor.constraint(equalToConstant: 32),
-            bg.heightAnchor.constraint(equalToConstant: 32),
-            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
-        ])
-        btn.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
-        return btn
+        SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭数学工具箱") { [weak self] in self?.dismiss(animated: true) }
     }
 
     private func makeTile(title: String, symbol: String, handler: @escaping () -> Void) -> UIButton {
@@ -2155,8 +2068,8 @@ final class SideDockedPanelHostView: UIView {
 
     private let glass = SFGlassPanelView()
     private let titleLabel = UILabel()
-    private let extraBtn = UIButton(type: .system)
-    private let closeBtn = UIButton(type: .system)
+    private let extraBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "gearshape.fill", accessibilityLabel: "更多选项")
+    private let closeBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭侧边面板")
     private let contentContainer = UIView()
     private var headerStyle: HeaderStyle = .standard
     private var extraHandler: (() -> Void)?
@@ -2185,18 +2098,10 @@ final class SideDockedPanelHostView: UIView {
         titleLabel.accessibilityTraits = .header
 
         extraBtn.isHidden = true
-        extraBtn.tintColor = .secondaryLabel
-        extraBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        extraBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        Self.installMinimalCircle(on: extraBtn, symbol: "gearshape.fill")
         extraBtn.addAction(UIAction { [weak self] _ in
             self?.extraHandler?()
         }, for: .touchUpInside)
 
-        closeBtn.accessibilityLabel = "关闭侧边面板"
-        closeBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        closeBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        Self.installMinimalCircle(on: closeBtn, symbol: "xmark")
         closeBtn.addAction(UIAction { [weak self] _ in self?.hide() }, for: .touchUpInside)
 
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), extraBtn, closeBtn])
@@ -2230,31 +2135,6 @@ final class SideDockedPanelHostView: UIView {
         ])
     }
 
-    private static func installMinimalCircle(on btn: UIButton, symbol: String) {
-        let bg = UIView()
-        bg.tag = 901
-        bg.isUserInteractionEnabled = false
-        bg.backgroundColor = SFDesignTokens.surfaceSecondary
-        bg.layer.cornerRadius = 16
-        bg.layer.cornerCurve = .continuous
-        bg.translatesAutoresizingMaskIntoConstraints = false
-        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-        icon.tag = 902
-        icon.tintColor = .secondaryLabel
-        icon.isUserInteractionEnabled = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(bg)
-        bg.addSubview(icon)
-        NSLayoutConstraint.activate([
-            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-            bg.widthAnchor.constraint(equalToConstant: 32),
-            bg.heightAnchor.constraint(equalToConstant: 32),
-            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
-        ])
-    }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
@@ -2270,9 +2150,7 @@ final class SideDockedPanelHostView: UIView {
         if let trailingAction {
             extraHandler = trailingAction.handler
             extraBtn.accessibilityLabel = trailingAction.accessibilityLabel
-            if let icon = extraBtn.viewWithTag(902) as? UIImageView {
-                icon.image = UIImage(systemName: trailingAction.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-            }
+            SFDesignTokens.updateGlassCircleHeaderButton(extraBtn, symbol: trailingAction.symbol)
             extraBtn.isHidden = false
         } else {
             extraHandler = nil

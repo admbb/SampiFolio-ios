@@ -300,26 +300,9 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         titleLabel.textColor = .label
         titleLabel.accessibilityTraits = .header
 
-        let closeBtn = UIButton(type: .system)
-        let closeCircle = UIView()
-        closeCircle.isUserInteractionEnabled = false
-        closeCircle.backgroundColor = SFDesignTokens.surfaceSecondary
-        closeCircle.layer.cornerRadius = 15
-        closeCircle.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.addSubview(closeCircle)
-        closeBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
-        closeBtn.tintColor = .secondaryLabel
-        SFDesignTokens.applyIconInteraction(to: closeBtn, tooltip: "关闭")
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
-        closeBtn.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
-        NSLayoutConstraint.activate([
-            closeCircle.widthAnchor.constraint(equalToConstant: 30),
-            closeCircle.heightAnchor.constraint(equalToConstant: 30),
-            closeCircle.centerXAnchor.constraint(equalTo: closeBtn.centerXAnchor),
-            closeCircle.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
-            closeBtn.widthAnchor.constraint(equalToConstant: 44),
-            closeBtn.heightAnchor.constraint(equalToConstant: 44)
-        ])
+        let closeBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭") { [weak self] in
+            self?.dismiss(animated: true)
+        }
 
         let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), closeBtn])
         header.alignment = .center

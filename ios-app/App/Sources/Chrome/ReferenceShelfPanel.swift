@@ -202,30 +202,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     private func makeCloseButton() -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.accessibilityLabel = "关闭资料预览"
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        let bg = UIView()
-        bg.isUserInteractionEnabled = false
-        bg.backgroundColor = UIColor.label.withAlphaComponent(0.06)
-        bg.layer.cornerRadius = 16
-        bg.layer.cornerCurve = .continuous
-        bg.translatesAutoresizingMaskIntoConstraints = false
-        let icon = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
-        icon.tintColor = .secondaryLabel
-        icon.isUserInteractionEnabled = false
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(bg)
-        bg.addSubview(icon)
-        NSLayoutConstraint.activate([
-            bg.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            bg.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-            bg.widthAnchor.constraint(equalToConstant: 32),
-            bg.heightAnchor.constraint(equalToConstant: 32),
-            icon.centerXAnchor.constraint(equalTo: bg.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: bg.centerYAnchor)
-        ])
-        return btn
+        SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭资料预览")
     }
 
     private func makeLayout() -> UICollectionViewCompositionalLayout {

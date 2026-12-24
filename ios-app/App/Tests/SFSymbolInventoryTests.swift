@@ -9,6 +9,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "arrow.counterclockwise",
         "arrow.down.circle",
         "arrow.down.right.and.arrow.up.left",
+        "arrow.triangle.2.circlepath",
         "arrow.up",
         "arrow.up.arrow.down",
         "arrow.up.left.and.arrow.down.right",
