@@ -1179,8 +1179,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             graphView.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
             graphView.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
             graphView.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor),
-            graphMinH,
-            graphPrefH
+            graphMinH
         ])
     }
 
