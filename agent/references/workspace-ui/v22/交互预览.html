@@ -1,0 +1,89 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>V22 · 课堂聚光灯</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e4e9ea;color:#1d273b;font:14px system-ui}header,footer,nav,nav button{display:flex;align-items:center;gap:8px}header,footer,main{width:min(1040px,98%);margin:18px auto}header,footer{flex-wrap:wrap}b{margin-right:auto}button{font:inherit;color:inherit;border:none;cursor:pointer;background:#fff;border-radius:22px;padding:8px 14px}button:disabled{opacity:.5;cursor:default}main{position:relative;overflow:hidden;border-radius:20px;height:clamp(390px,75vh,680px);background:#fffef9;box-shadow:0 12px 42px #16243816}canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}nav,#open{position:absolute;left:50%;top:14px;transform:translateX(-50%);border:1px solid #ffffff80;background:#fcfcfaf2;box-shadow:0 3px 16px #121b2930;backdrop-filter:blur(16px);border-radius:25px;white-space:nowrap}nav{height:42px;gap:2px;padding:4px}nav button{height:34px;background:none;padding:0 12px;font-weight:550;gap:5px}nav button:hover{color:#2563eb}nav .active{color:#2563eb;background:#e8effa}nav i{height:18px;width:.5px;background:#1d273b40;margin:0 4px}nav svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}#exit{color:#b33b48}aside{position:absolute;top:64px;left:50%;transform:translateX(-30%);width:min(260px,95%);background:#fffffff7;padding:14px;border-radius:18px;box-shadow:0 8px 36px #16243830}label{display:flex;justify-content:space-between;align-items:center;min-height:36px}input{accent-color:#2563eb}select{border:0;padding:4px;background:#eff2f7;border-radius:6px}footer{font-size:13px;color:#526172}output{font:600 14px monospace;color:#173a72;margin-right:auto}small{color:#526172}button.sel{background:#1d273b;color:white}[hidden]{display:none!important}@media(max-width:490px){nav button{padding:0 7px}aside{transform:translateX(-50%)}}
+</style>
+<header><b>SampiFolio　/　V22　课堂聚光灯</b><button id="line">框选一行</button><button id="column">框选一列</button><button id="ink">模拟笔批注</button><button id="reset">重置</button></header>
+<main><canvas></canvas><nav>
+<button id="circle"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>圆形</button>
+<button id="rect"><svg viewBox="0 0 20 20"><rect x="1" y="4" width="18" height="12" rx="2"/></svg>矩形</button><i></i>
+<button id="more" aria-label="更多"><svg viewBox="0 0 20 20"><path stroke-width="3.5" d="M3 10h.1M10 10h.1M17 10h.1"/></svg></button>
+<button id="exit"><svg viewBox="0 0 20 20"><path d="M4 4L16 16M4 16L16 4"/></svg>退出</button></nav>
+<button id="open" hidden>打开聚光灯</button>
+<aside hidden><label>遮罩暗度<select id="alpha"><option value=".55">柔和 55%</option><option value=".72" selected>标准 72%</option><option value=".88">深邃 88%</option></select></label>
+<label id="preset">圆形半径<select id="size"><option value="">自定义</option><option>100</option><option>150</option><option>240</option></select></label>
+<label>柔边过渡<input id="soft" type="checkbox" checked></label><label>跟随笔尖<input id="follow" type="checkbox"></label><label>允许 Pencil 书写穿透<input id="pass" type="checkbox" checked></label><label>固定位置<input id="pin" type="checkbox"></label><small>外接投影与真实笔迹须在 iPad 验证</small></aside></main>
+<footer><output></output>拖动白柄缩放 · 拖动亮区或暗区移动 · 双指捏合或滚轮缩放 · Esc 退出</footer>
+<script>
+const q=s=>document.querySelector(s),can=q('canvas'),c=can.getContext('2d'),on=(id,f)=>q('#'+id).onclick=f,yes=id=>q('#'+id).checked,cl=(v,a,b)=>Math.max(a,Math.min(b,v)),key='sf-v22-demo'
+let penID=null,W,H,x,y,w,h,r,rect=false,active=true,ink=false,lines=[],handles=[],drag=null,pts=new Map(),pref={rect:false,w:420,h:200,r:140}
+try{Object.assign(pref,JSON.parse(localStorage.getItem(key)))}catch{}
+rect=pref.rect
+function save(size=true){pref.rect=rect;if(size){if(rect)Object.assign(pref,{w,h});else pref.r=r}try{localStorage.setItem(key,JSON.stringify(pref))}catch{}}
+function fit(){w=cl(w,100,W-32);h=cl(h,64,H-96);r=cl(r,60,Math.min(420,(H-96)/2,(W-32)/2));let a=rect?w/2:r,b=rect?h/2:r;x=cl(x,16+a,W-16-a);y=cl(y,70+b,H-16-b)}
+function resize(){W=can.clientWidth;H=can.clientHeight;let d=devicePixelRatio;can.width=W*d;can.height=H*d;c.setTransform(d,0,0,d,0,0);x=W/2;y=H/2+10;({w,h,r}=pref);drag=null;pts.clear();fit();draw()}
+function board(){
+c.fillStyle='#fffef9';c.fillRect(0,0,W,H);c.strokeStyle='#243f6810';c.lineWidth=1;c.beginPath();for(let i=0;i<W;i+=26){c.moveTo(i,0);c.lineTo(i,H)}for(let i=0;i<H;i+=26){c.moveTo(0,i);c.lineTo(W,i)}c.stroke()
+let cy=H/2+10,ox=W/2-166
+function label(t,X,Y,font='italic 26px Georgia',col='#193e6e'){c.fillStyle=col;c.font=font;c.fillText(t,X,Y)}
+label('02    函数的单调性与极值',Math.max(20,W*.07),108,'bold 24px system-ui','#192b43')
+label('例 3　求函数  f (x) = x³ − 3x  的单调区间。',Math.max(20,ox-60),cy-126,'20px system-ui')
+label('f ′(x) = 3x² − 3 = 3(x − 1)(x + 1)',ox,cy-49)
+label('f ′(x) = 0     ⇒     x = −1,   x = 1',ox,cy+8)
+label('f (−1) = 2,           f (1) = −2',ox,cy+66)
+label('递增区间　(−∞, −1)  与  (1, +∞)',Math.max(20,ox),cy+146,'20px system-ui')
+label('递减区间　(−1, 1)',Math.max(20,ox),cy+193,'20px system-ui')
+if(W>840){let a=.85*W;c.strokeStyle='#475c79';c.beginPath();c.moveTo(a-118,cy);c.lineTo(a+118,cy);c.moveTo(a,cy-128);c.lineTo(a,cy+127);c.stroke();c.beginPath();for(let i=-2.19;i<2.2;i+=.01)c.lineTo(a+48*i,cy-30*(i*i*i-3*i));c.strokeStyle='#2762bb';c.lineWidth=2.5;c.stroke();label('−1',a-61,cy+23,'16px Georgia');label('1',a+43,cy-8,'16px Georgia')}
+c.strokeStyle='#e15238';c.lineWidth=3;c.lineCap='round';for(let l of lines){c.beginPath();for(let p of l)c.lineTo(...p);c.stroke()}
+}
+function draw(){
+board();handles=[];let fixed=yes('pin')
+q('#circle').classList.toggle('active',!rect);q('#rect').classList.toggle('active',rect);q('#preset').hidden=rect
+for(let id of ['line','column','rect','circle','size'])q('#'+id).disabled=fixed||!active
+q('output').textContent=active?(rect?'矩形  '+Math.round(w)+' × '+Math.round(h)+' pt':'圆形  r = '+Math.round(r)+' pt')+(fixed?' · 已固定':''):'聚光灯已退出'
+if(!active)return
+let a=rect?w/2:r,b=rect?h/2:r
+function path(e){let p=new Path2D();if(rect)p.roundRect(x-a-e,y-b-e,w+2*e,h+2*e,12+e);else p.arc(x,y,r+e,0,2*Math.PI);return p}
+let amount=+q('#alpha').value,steps=yes('soft')?18:1
+for(let i=0;i<steps;i++){let p=path(i);p.rect(0,0,W,H);c.fillStyle='rgba(8,15,26,'+(1-Math.pow(1-amount,1/steps))+')';c.fill(p,'evenodd')}
+c.strokeStyle='#ffffffbf';c.lineWidth=1.5;c.stroke(path(0));if(fixed)return
+for(let dx of [-1,0,1])for(let dy of [-1,0,1]){if(!dx&&!dy||!rect&&dx&&dy)continue;let corner=dx&&dy,px=x+dx*(a-(corner?3.5:0)),py=y+dy*(b-(corner?3.5:0));handles.push({dx,dy,px,py});c.save();c.beginPath();if(!rect||corner)c.arc(px,py,rect?5:4,0,7);else c.roundRect(px-(dx?2:13),py-(dx?13:2),dx?4:26,dx?26:4,2);c.shadowColor='#16243e88';c.shadowBlur=5;c.fillStyle=corner?'white':'#ffffffe8';c.fill();c.strokeStyle='#1d273b35';c.lineWidth=.7;c.stroke();c.restore()}
+}
+function shape(v){if(yes('pin'))return;drag=null;pts.clear();rect=v;fit();save(false);draw()}
+on('circle',()=>shape(false));on('rect',()=>shape(true))
+on('line',()=>{shape(true);w=480;h=64;x=W/2;y=H/2+10;fit();save();draw()})
+on('column',()=>{shape(true);w=124;h=300;x=W/2-117;y=H/2+10;fit();save();draw()})
+on('reset',()=>{localStorage.removeItem(key);location.reload()})
+on('ink',()=>{ink=!ink;q('#ink').classList.toggle('sel',ink)})
+on('more',()=>q('aside').hidden=!q('aside').hidden)
+function show(v){active=v;drag=null;pts.clear();q('nav').hidden=!v;q('#open').hidden=v;q('aside').hidden=true;draw()}
+on('exit',()=>show(false));on('open',()=>show(true))
+document.onkeydown=e=>{if(e.key=='Escape')show(false)}
+q('aside').onchange=e=>{let id=e.target.id;if(id=='pin'&&yes('pin'))q('#follow').checked=false;if(id=='follow'&&yes('follow'))q('#pin').checked=false;if(id=='size'&&e.target.value){r=+e.target.value;fit();save()}draw()}
+function hit(X,Y){return handles.map(t=>({...t,d:Math.hypot(X-t.px,Y-t.py)})).filter(t=>t.d<=28).sort((a,b)=>a.d-b.d||Math.abs(b.dx*b.dy)-Math.abs(a.dx*a.dy))[0]}
+const snapshot=()=>({x,y,w,h,r}),dist=()=>{let [p,z]=pts.values();return Math.max(1,Math.hypot(p[0]-z[0],p[1]-z[1]))}
+function scale(s,k){let A=2*Math.min(s.x-16,W-16-s.x),B=2*Math.min(s.y-70,H-16-s.y);if(rect){k=cl(k,Math.max(100/s.w,64/s.h),Math.min(A/s.w,B/s.h,(H-96)/s.h));w=s.w*k;h=s.h*k}else r=cl(s.r*k,60,Math.min(A/2,B/2,420,(H-96)/2));draw()}
+can.onpointerdown=e=>{
+q('aside').hidden=true;let X=e.offsetX,Y=e.offsetY;can.setPointerCapture(e.pointerId)
+if(e.pointerType=='pen'||ink){if(!active||yes('pass')){lines.push([[X,Y],[X+.1,Y]]);penID=e.pointerId;draw()}return}
+if(!active||yes('pin')||penID!==null||pts.size>=2)return
+pts.set(e.pointerId,[X,Y]);drag={...snapshot(),X,Y,t:hit(X,Y),start:pts.size==2?dist():0}
+}
+can.onpointermove=e=>{
+let X=e.offsetX,Y=e.offsetY
+if(penID===e.pointerId){lines.at(-1).push([X,Y]);if(!drag&&active&&yes('follow')&&!yes('pin')){x=X;y=Y;fit()}draw();return}
+if(!drag||!pts.has(e.pointerId)){let t=hit(X,Y);can.style.cursor=ink?'crosshair':!active||yes('pin')?'default':!t?'move':t.dx*t.dy>0?'nwse-resize':t.dx*t.dy<0?'nesw-resize':t.dx?'ew-resize':'ns-resize';return}
+let s=drag,dx=X-s.X,dy=Y-s.Y;pts.set(e.pointerId,[X,Y]);q('#follow').checked=false
+if(s.start){scale(s,dist()/s.start);return}
+if(!s.t){x=s.x+dx;y=s.y+dy;fit()}
+else if(!rect)r=cl(s.r+Math.hypot(X-x,Y-y)-Math.hypot(s.X-x,s.Y-y),60,Math.min(420,x-16,W-16-x,y-70,H-16-y,(H-96)/2))
+else{let a=s.t.dx,b=s.t.dy
+if(a){let anchor=s.x-a*s.w/2;w=cl(s.w+a*dx,100,a>0?W-16-anchor:anchor-16);x=anchor+a*w/2}
+if(b){let anchor=s.y-b*s.h/2;h=cl(s.h+b*dy,64,Math.min(H-96,b>0?H-16-anchor:anchor-70));y=anchor+b*h/2}}
+draw()
+}
+can.onpointerup=can.onpointercancel=e=>{if(penID===e.pointerId){penID=null;return}if(!pts.has(e.pointerId)||!drag)return
+if(e.type=='pointercancel'){({x,y,w,h,r}=drag);draw()}else save();pts.clear();drag=null}
+can.onwheel=e=>{if(active&&!yes('pin')){e.preventDefault();scale(snapshot(),Math.exp(-e.deltaY*.001));save()}}
+can.ondblclick=e=>{if(e.pointerType!='pen'&&active&&!ink&&!hit(e.offsetX,e.offsetY))shape(!rect)}
+new ResizeObserver(resize).observe(can)
+</script></html>
