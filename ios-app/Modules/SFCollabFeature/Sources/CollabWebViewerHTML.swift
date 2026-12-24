@@ -1,6 +1,6 @@
 import Foundation
 
-/// Embedded offline HTML5 classroom live viewer — byte-identical to elay-server/web/viewer.html.
+/// Embedded offline HTML5 classroom live viewer — byte-identical to `relay-server/web/viewer.html`.
 enum CollabWebViewerHTML {
     static let content = ###"""
 <!doctype html>
