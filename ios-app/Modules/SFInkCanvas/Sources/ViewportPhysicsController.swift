@@ -5,7 +5,10 @@ import CoreGraphics
 /// callback BEFORE `nextDrawable()`, guaranteeing zero UIScrollView/CA frame drift.
 public final class ViewportPhysicsController {
     public var offset: CGPoint = CGPoint(x: 40, y: 40)
-    public var scale: CGFloat = 1.0
+    private var invScale: CGFloat = 1.0
+    public var scale: CGFloat = 1.0 {
+        didSet { invScale = 1.0 / max(scale, 0.001) }
+    }
     public let minScale: CGFloat = 0.35
     public let maxScale: CGFloat = 8.0
 
@@ -84,7 +87,7 @@ public final class ViewportPhysicsController {
     }
 
     public func screenToWorld(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: (p.x - offset.x) / max(scale, 0.001), y: (p.y - offset.y) / max(scale, 0.001))
+        CGPoint(x: (p.x - offset.x) * invScale, y: (p.y - offset.y) * invScale)
     }
 
     public func worldToScreen(_ p: CGPoint) -> CGPoint {

@@ -1205,6 +1205,46 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(publicHttps.hasValidEndpoint)
     }
 
+    func testViewportScreenToWorldInvScaleMatchesDivision() {
+        let physics = ViewportPhysicsController()
+        physics.offset = CGPoint(x: 37.5, y: -124.25)
+        let samplePoint = CGPoint(x: 412.0, y: 890.5)
+        for scale in [CGFloat(0.35), 0.72, 1.0, 2.5, 8.0, 0.0005] {
+            physics.scale = scale
+            let got = physics.screenToWorld(samplePoint)
+            let denom = max(scale, 0.001)
+            let expectedX = (samplePoint.x - physics.offset.x) / denom
+            let expectedY = (samplePoint.y - physics.offset.y) / denom
+            XCTAssertEqual(got.x, expectedX, accuracy: 1e-3)
+            XCTAssertEqual(got.y, expectedY, accuracy: 1e-3)
+        }
+    }
+
+    func testPerformanceHUDDisplaysLatencyIdleAndActive() {
+        let hud = PerformanceHUDView(frame: CGRect(x: 0, y: 0, width: 280, height: 64))
+        hud.metricsProvider = {
+            PerformanceHUDView.Snapshot(activeTiles: 4, tileCapacity: 256, pdfTiles: 1, onnxResident: false, walBytes: 2048)
+        }
+        hud.setVisible(true)
+        XCTAssertTrue((hud.accessibilityValue ?? "").contains("延迟 P50 -- / P95 -- ms"))
+
+        hud.metricsProvider = {
+            PerformanceHUDView.Snapshot(
+                activeTiles: 8,
+                tileCapacity: 256,
+                pdfTiles: 2,
+                onnxResident: true,
+                walBytes: 2 * 1_048_576,
+                latencyP50Ms: 11.4,
+                latencyP95Ms: 16.8
+            )
+        }
+        hud.setVisible(true)
+        let activeText = hud.accessibilityValue ?? ""
+        XCTAssertTrue(activeText.contains("延迟 P50 11.4 / P95 16.8 ms"))
+        hud.setVisible(false)
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

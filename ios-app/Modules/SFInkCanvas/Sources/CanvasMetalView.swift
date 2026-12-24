@@ -59,6 +59,14 @@ public final class CanvasMetalView: UIView {
     private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
     private var idleSinceTime: CFTimeInterval = 0
+    private var lastAppliedFrameRateRange: CAFrameRateRange?
+    private var cachedMaxFps: Float = 0
+    private var latestTouchTimestamp: TimeInterval = 0
+    private var lastLatencyRecordTime: CFTimeInterval = 0
+    private var latencyRing = [Double](repeating: 0, count: 60)
+    private var latencySortScratch = [Double](repeating: 0, count: 60)
+    private var latencyWriteIndex = 0
+    private var latencyCount = 0
     private var strokeSeq: UInt32 = 0
     private var activePencilTouch: UITouch?
     private var activeHandTouch: UITouch?
@@ -169,6 +177,7 @@ public final class CanvasMetalView: UIView {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
+            refreshFrameRateRange()
             syncAppearance()
         }
     }
@@ -233,17 +242,72 @@ public final class CanvasMetalView: UIView {
         wakeDisplayLink()
     }
 
-    private func adaptiveFrameRateRange() -> CAFrameRateRange {
+    private static func frameRateRangesEqual(_ a: CAFrameRateRange, _ b: CAFrameRateRange) -> Bool {
+        a.minimum == b.minimum && a.maximum == b.maximum && a.preferred == b.preferred
+    }
+
+    private func refreshFrameRateRange(force: Bool = false) {
         let maxFps = Float(window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond)
         let safeMax = max(60, maxFps)
-        return CAFrameRateRange(minimum: min(80, safeMax), maximum: safeMax, preferred: safeMax)
+        cachedMaxFps = safeMax
+        let range = CAFrameRateRange(minimum: min(80, safeMax), maximum: safeMax, preferred: safeMax)
+        guard force || lastAppliedFrameRateRange == nil || !Self.frameRateRangesEqual(lastAppliedFrameRateRange!, range) else {
+            return
+        }
+        displayLink?.preferredFrameRateRange = range
+        lastAppliedFrameRateRange = range
     }
 
     public func wakeDisplayLink() {
         needsRedraw = true
         idleSinceTime = 0
-        displayLink?.preferredFrameRateRange = adaptiveFrameRateRange()
+        if lastAppliedFrameRateRange == nil {
+            refreshFrameRateRange()
+        }
         displayLink?.isPaused = false
+    }
+
+    /// Zero-allocation P50/P95 touch-to-present latency stats (ms) over the last 60 active frames.
+    /// Returns `(0, 0)` when no active writing samples were recorded recently.
+    public func currentLatencyStats() -> (p50Ms: Double, p95Ms: Double) {
+        let n = latencyCount
+        guard n > 0 else { return (0, 0) }
+        if activePencilTouch == nil && (CACurrentMediaTime() - lastLatencyRecordTime) > 8.0 {
+            return (0, 0)
+        }
+        for i in 0..<n {
+            latencySortScratch[i] = latencyRing[i]
+        }
+        // In-place insertion sort on N <= 60 (zero heap allocation).
+        if n > 1 {
+            for i in 1..<n {
+                let key = latencySortScratch[i]
+                var j = i - 1
+                while j >= 0 && latencySortScratch[j] > key {
+                    latencySortScratch[j + 1] = latencySortScratch[j]
+                    j -= 1
+                }
+                latencySortScratch[j + 1] = key
+            }
+        }
+        let p50 = latencySortScratch[(n - 1) / 2]
+        let p95Idx = min(n - 1, Int((Double(n - 1) * 0.95).rounded()))
+        let p95 = latencySortScratch[p95Idx]
+        return (p50, p95)
+    }
+
+    @inline(__always)
+    private func recordPresentLatencyIfActive() {
+        guard activePencilTouch != nil, latestTouchTimestamp > 0 else { return }
+        let now = CACurrentMediaTime()
+        let latencyMs = (now - latestTouchTimestamp) * 1000.0
+        guard latencyMs.isFinite, latencyMs >= 0, latencyMs < 500 else { return }
+        latencyRing[latencyWriteIndex] = latencyMs
+        latencyWriteIndex = (latencyWriteIndex + 1) % latencyRing.count
+        if latencyCount < latencyRing.count {
+            latencyCount += 1
+        }
+        lastLatencyRecordTime = now
     }
 
     /// Resets the physical canvas viewport to exact `1.0` (100%) anchored at the visible center,
@@ -508,9 +572,9 @@ public final class CanvasMetalView: UIView {
         displayLink?.invalidate()
         let proxy = DisplayLinkProxy(target: self)
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
-        link.preferredFrameRateRange = adaptiveFrameRateRange()
-        link.add(to: .main, forMode: .common)
         self.displayLink = link
+        refreshFrameRateRange(force: true)
+        link.add(to: .main, forMode: .common)
     }
 
     fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
@@ -548,6 +612,9 @@ public final class CanvasMetalView: UIView {
                 DispatchQueue.main.async {
                     self?.wakeDisplayLink()
                 }
+            },
+            onBeforePresent: { [weak self] in
+                self?.recordPresentLatencyIfActive()
             }
         )
         let clearReticle = hoverEnded
@@ -693,7 +760,10 @@ public final class CanvasMetalView: UIView {
         strokeMinY = min(strokeMinY, endW.y)
         strokeMaxY = max(strokeMaxY, endW.y)
         pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
-        if touch === activePencilTouch { activePencilTouch = nil }
+        if touch === activePencilTouch {
+            activePencilTouch = nil
+            latestTouchTimestamp = 0
+        }
         equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
         equalsGuide.observeCommittedStroke(tool: activeTool, start: strokeStartWorld, end: strokeEndWorld, minY: strokeMinY, maxY: strokeMaxY)
         wakeDisplayLink()
@@ -710,7 +780,10 @@ public final class CanvasMetalView: UIView {
         if !wasSnapped {
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
         }
-        if touch === activePencilTouch { activePencilTouch = nil }
+        if touch === activePencilTouch {
+            activePencilTouch = nil
+            latestTouchTimestamp = 0
+        }
         wakeDisplayLink()
     }
 
@@ -791,6 +864,9 @@ public final class CanvasMetalView: UIView {
             flags: pencilFlag | extraFlags,
             _pad: 0
         )
+        if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0 {
+            latestTouchTimestamp = touch.timestamp
+        }
         _ = sf_input_push_sample(engine, sample)
         if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
            let liveCB = onLiveStrokeEvent,

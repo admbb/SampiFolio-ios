@@ -1011,12 +1011,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                let size = attrs[.size] as? NSNumber {
                 walBytes += size.int64Value
             }
+            let lat = self.canvasView?.currentLatencyStats() ?? (0, 0)
             return PerformanceHUDView.Snapshot(
                 activeTiles: activeTiles,
                 tileCapacity: tileCapacity,
                 pdfTiles: pdfTiles,
                 onnxResident: FormulaRecognitionService.shared.isModelResident,
-                walBytes: walBytes
+                walBytes: walBytes,
+                latencyP50Ms: lat.p50Ms,
+                latencyP95Ms: lat.p95Ms
             )
         }
         view.addSubview(perfHUD)

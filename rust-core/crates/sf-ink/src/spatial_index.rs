@@ -90,9 +90,15 @@ impl SpatialIndex {
         }
     }
 
-    /// Queries all IDs whose AABB intersects `query_aabb`.
-    pub fn query(&self, query_aabb: [f32; 4], out: &mut Vec<u64>) {
+    /// Queries all IDs whose AABB intersects `query_aabb`, reusing caller scratch buffers.
+    pub fn query_with_scratch(
+        &self,
+        query_aabb: [f32; 4],
+        out: &mut Vec<u64>,
+        seen: &mut HashSet<u64>,
+    ) {
         out.clear();
+        seen.clear();
         let Some((x0, y0, x1, y1)) = Self::cell_range(query_aabb) else {
             return;
         };
@@ -102,7 +108,6 @@ impl SpatialIndex {
             query_aabb[2].clamp(-MAX_WORLD_COORD, MAX_WORLD_COORD),
             query_aabb[3].clamp(-MAX_WORLD_COORD, MAX_WORLD_COORD),
         ];
-        let mut seen = HashSet::new();
         for cy in y0..=y1 {
             for cx in x0..=x1 {
                 if let Some(bucket) = self.cells.get(&(cx, cy)) {
@@ -118,6 +123,12 @@ impl SpatialIndex {
                 }
             }
         }
+    }
+
+    /// Queries all IDs whose AABB intersects `query_aabb`.
+    pub fn query(&self, query_aabb: [f32; 4], out: &mut Vec<u64>) {
+        let mut seen = HashSet::new();
+        self.query_with_scratch(query_aabb, out, &mut seen);
     }
 }
 
@@ -153,5 +164,44 @@ mod tests {
         let mut hits = Vec::new();
         idx.query([-1e20, -1e20, 1e20, 1e20], &mut hits);
         assert_eq!(hits, vec![3]);
+    }
+
+    #[test]
+    fn query_with_scratch_matches_query_across_repeated_calls() {
+        let mut idx = SpatialIndex::new();
+        for i in 0..500u64 {
+            let x = ((i % 25) * 80) as f32;
+            let y = ((i / 25) * 80) as f32;
+            // Spanning multiple grid cells tests deduplication across buckets.
+            idx.insert(i, [x, y, x + 300.0, y + 300.0]);
+        }
+        let queries = [
+            [0.0, 0.0, 500.0, 500.0],
+            [120.0, 120.0, 620.0, 620.0],
+            [9000.0, 9000.0, 9200.0, 9200.0],
+            [-100.0, -100.0, 100.0, 100.0],
+            [f32::NAN, 0.0, 10.0, 10.0],
+            [0.0, 0.0, 500.0, 500.0],
+            [200.0, 200.0, 400.0, 400.0],
+        ];
+        let mut out_scratch = Vec::with_capacity(64);
+        let mut seen_scratch = HashSet::with_capacity(64);
+        let mut out_ref = Vec::new();
+        let mut stable_out_cap = 0usize;
+        let mut stable_seen_cap = 0usize;
+        for (i, q) in queries.iter().enumerate() {
+            idx.query_with_scratch(*q, &mut out_scratch, &mut seen_scratch);
+            idx.query(*q, &mut out_ref);
+            out_scratch.sort_unstable();
+            out_ref.sort_unstable();
+            assert_eq!(out_scratch, out_ref);
+            if i == 1 {
+                stable_out_cap = out_scratch.capacity();
+                stable_seen_cap = seen_scratch.capacity();
+            } else if i > 1 {
+                assert_eq!(out_scratch.capacity(), stable_out_cap);
+                assert_eq!(seen_scratch.capacity(), stable_seen_cap);
+            }
+        }
     }
 }

@@ -10,6 +10,7 @@
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 use core::ptr;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
 use std::fmt::Write as _;
@@ -192,6 +193,11 @@ pub struct SFEngine {
     pending_bake_strokes: Vec<PendingBakeStroke>,
     bake_query_hits: Vec<u64>,
     bake_index_scratch: Vec<usize>,
+    query_seen_scratch: HashSet<u64>,
+    visible_tiles_scratch: RefCell<Vec<TileKey>>,
+    hit_scratch: Vec<u64>,
+    emitted_slots_scratch: RefCell<HashSet<u32>>,
+    pending_indices_scratch: Vec<usize>,
     // Geometry tool drag endpoints
     drag_start: Option<ActivePoint>,
     drag_current: Option<ActivePoint>,
@@ -253,6 +259,11 @@ impl SFEngine {
             pending_bake_strokes: Vec::new(),
             bake_query_hits: Vec::new(),
             bake_index_scratch: Vec::new(),
+            query_seen_scratch: HashSet::with_capacity(64),
+            visible_tiles_scratch: RefCell::new(Vec::with_capacity(64)),
+            hit_scratch: Vec::with_capacity(64),
+            emitted_slots_scratch: RefCell::new(HashSet::with_capacity(64)),
+            pending_indices_scratch: Vec::with_capacity(16),
             drag_start: None,
             drag_current: None,
             eraser_touched_ids: HashSet::new(),
@@ -2585,24 +2596,36 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     eng.drain_scratch = samples;
 
     // 2. Zero-copy write Layer A: pending-bake strokes + previews + active stroke + laser trail.
-    let mut pending_refs: Vec<&InkStroke> = Vec::new();
+    eng.pending_indices_scratch.clear();
     if !eng.pending_bake_strokes.is_empty() {
         if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
             for item in &eng.pending_bake_strokes {
                 if item.page_index != eng.current_page_index as u32 {
                     continue;
                 }
-                if let Some(st) = page
+                if let Some(pos) = page
                     .strokes
                     .iter()
-                    .rev()
-                    .find(|s| s.id == item.stroke_id && !s.is_deleted)
+                    .rposition(|s| s.id == item.stroke_id && !s.is_deleted)
                 {
-                    pending_refs.push(st);
+                    eng.pending_indices_scratch.push(pos);
                 }
             }
         }
     }
+    let mut pending_refs: Vec<&InkStroke> = if eng.pending_indices_scratch.is_empty() {
+        Vec::new()
+    } else {
+        let mut refs = Vec::with_capacity(eng.pending_indices_scratch.len());
+        if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
+            for &pos in &eng.pending_indices_scratch {
+                if let Some(st) = page.strokes.get(pos) {
+                    refs.push(st);
+                }
+            }
+        }
+        refs
+    };
 
     let mut preview_transformed: Vec<InkStroke> = Vec::new();
     if let Some(ref preview) = eng.selection_preview {
@@ -2720,21 +2743,23 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     }
 
     if wx1 >= wx0 && wy1 >= wy0 {
-        let visible = eng.tile_manager.visible_tiles(
+        let mut visible = std::mem::take(eng.visible_tiles_scratch.get_mut());
+        eng.tile_manager.fill_visible_tiles(
             eng.current_page_index as u32,
             LAYER_STATIC_INK,
             [wx0, wy0, wx1, wy1],
             target_lod,
+            &mut visible,
         );
-        let mut hit_scratch = Vec::new();
-        for key in visible {
+        for &key in &visible {
             let origin = key.world_origin();
             let extent = TileKey::world_extent(key.lod_level);
-            eng.spatial_index.query(
+            eng.spatial_index.query_with_scratch(
                 [origin[0], origin[1], origin[0] + extent, origin[1] + extent],
-                &mut hit_scratch,
+                &mut eng.hit_scratch,
+                &mut eng.query_seen_scratch,
             );
-            let has_ink = !hit_scratch.is_empty();
+            let has_ink = !eng.hit_scratch.is_empty();
             if !has_ink {
                 // Only re-bake an empty tile if it previously held stale ink.
                 if let Some(slot) = eng.tile_manager.get(&key) {
@@ -2749,6 +2774,7 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                 eng.tile_manager.enqueue_dirty(key);
             }
         }
+        *eng.visible_tiles_scratch.get_mut() = visible;
     }
     if eng.pending_bake_key.is_none() {
         eng.pending_bake_key = eng.tile_manager.pop_dirty();
@@ -2814,7 +2840,11 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         .filter(|p| p.page_index == key.page_index as usize)
         .map(|p| &p.ids);
     let strokes: Vec<&InkStroke> = if key.page_index as usize == eng.indexed_page_index {
-        eng.spatial_index.query(bounds, &mut eng.bake_query_hits);
+        eng.spatial_index.query_with_scratch(
+            bounds,
+            &mut eng.bake_query_hits,
+            &mut eng.query_seen_scratch,
+        );
         eng.bake_index_scratch.clear();
         for &sid in &eng.bake_query_hits {
             if let Some(&pos) = eng.stroke_index_map.get(&sid) {
@@ -2993,20 +3023,23 @@ pub unsafe extern "C" fn sf_engine_collect_visible_tiles(
     if out_tiles.is_null() || out_cap == 0 {
         return 0;
     }
-    let keys = eng.tile_manager.visible_tiles(
+    let mut keys = eng.visible_tiles_scratch.borrow_mut();
+    eng.tile_manager.fill_visible_tiles(
         page_index,
         layer_kind,
         [min_x, min_y, max_x, max_y],
         target_lod,
+        &mut keys,
     );
-    let mut emitted = HashSet::new();
+    let mut emitted = eng.emitted_slots_scratch.borrow_mut();
+    emitted.clear();
     let mut count = 0u32;
-    for k in keys {
+    for &k in keys.iter() {
         if count >= out_cap {
             break;
         }
         if let Some((rk, slot)) = eng.tile_manager.resolve_with_fallback(k) {
-            if !emitted.insert(rk) {
+            if !emitted.insert(slot.slot_index) {
                 continue;
             }
             *out_tiles.add(count as usize) = GpuTileDescriptor {

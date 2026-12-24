@@ -1,7 +1,7 @@
 //! 512×512 unified sparse tile directory, multi-LOD selection, coarse-LOD fallback,
 //! dirty invalidation queue, and fixed-budget LRU physical slot allocator.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::gpu_types::{LAYER_STATIC_INK, TILE_SIZE_PX};
 
@@ -68,6 +68,7 @@ pub struct SparseTileManager {
     entries: HashMap<TileKey, TileSlot>,
     lru: VecDeque<TileKey>,
     dirty_queue: VecDeque<TileKey>,
+    dirty_set: HashSet<TileKey>,
     frame_counter: u64,
 }
 
@@ -80,6 +81,7 @@ impl SparseTileManager {
             entries: HashMap::new(),
             lru: VecDeque::new(),
             dirty_queue: VecDeque::new(),
+            dirty_set: HashSet::new(),
             frame_counter: 0,
         }
     }
@@ -232,20 +234,20 @@ impl SparseTileManager {
         Some((x0, y0, x1, y1))
     }
 
-    /// Computes all visible tile keys for the viewport world rect `[min_x, min_y, max_x, max_y]`.
-    pub fn visible_tiles(
+    /// Fills `out` with all visible tile keys for the viewport world rect `[min_x, min_y, max_x, max_y]`.
+    pub fn fill_visible_tiles(
         &self,
         page_index: u32,
         layer_kind: u32,
         world_rect: [f32; 4],
         lod_level: i32,
-    ) -> Vec<TileKey> {
+        out: &mut Vec<TileKey>,
+    ) {
+        out.clear();
         let ext = TileKey::world_extent(lod_level);
         let Some((x0, y0, x1, y1)) = Self::tile_coord_bounds(world_rect, ext) else {
-            return Vec::new();
+            return;
         };
-
-        let mut out = Vec::new();
         for ty in y0..=y1 {
             for tx in x0..=x1 {
                 out.push(TileKey {
@@ -257,6 +259,18 @@ impl SparseTileManager {
                 });
             }
         }
+    }
+
+    /// Computes all visible tile keys for the viewport world rect `[min_x, min_y, max_x, max_y]`.
+    pub fn visible_tiles(
+        &self,
+        page_index: u32,
+        layer_kind: u32,
+        world_rect: [f32; 4],
+        lod_level: i32,
+    ) -> Vec<TileKey> {
+        let mut out = Vec::new();
+        self.fill_visible_tiles(page_index, layer_kind, world_rect, lod_level, &mut out);
         out
     }
 
@@ -298,7 +312,7 @@ impl SparseTileManager {
             slot.dirty = true;
             slot.generation = slot.generation.saturating_add(1);
         }
-        if !self.dirty_queue.contains(&key) {
+        if self.dirty_set.insert(key) {
             self.dirty_queue.push_back(key);
         }
     }
@@ -308,7 +322,14 @@ impl SparseTileManager {
     }
 
     pub fn pop_dirty(&mut self) -> Option<TileKey> {
-        self.dirty_queue.pop_front()
+        let key = self.dirty_queue.pop_front()?;
+        self.dirty_set.remove(&key);
+        Some(key)
+    }
+
+    pub fn clear_dirty(&mut self) {
+        self.dirty_queue.clear();
+        self.dirty_set.clear();
     }
 }
 
@@ -408,5 +429,73 @@ mod tests {
         mgr.invalidate_world_rect(0, [10.0, 10.0, 200.0, 200.0]);
         assert_eq!(mgr.pop_dirty(), Some(key));
         assert!(!mgr.has_dirty());
+    }
+
+    #[test]
+    fn dirty_set_stays_in_sync_with_dirty_queue() {
+        let mut mgr = SparseTileManager::new(32);
+        let keys: Vec<TileKey> = (0..6)
+            .map(|i| TileKey {
+                page_index: 0,
+                layer_kind: LAYER_STATIC_INK,
+                lod_level: 0,
+                tile_x: i,
+                tile_y: 0,
+            })
+            .collect();
+
+        for &k in &keys {
+            mgr.enqueue_dirty(k);
+            mgr.enqueue_dirty(k);
+            let qset: HashSet<TileKey> = mgr.dirty_queue.iter().copied().collect();
+            assert_eq!(mgr.dirty_set.len(), mgr.dirty_queue.len());
+            assert_eq!(mgr.dirty_set, qset);
+        }
+        assert_eq!(mgr.dirty_queue.len(), keys.len());
+
+        // Acquire & invalidate existing tiles to exercise invalidate_world_rect path.
+        for &k in &keys {
+            mgr.acquire_slot(k);
+        }
+        mgr.invalidate_world_rect(0, [0.0, 0.0, 2000.0, 200.0]);
+        assert_eq!(mgr.dirty_set.len(), mgr.dirty_queue.len());
+
+        // Pop two and verify sync.
+        assert_eq!(mgr.pop_dirty(), Some(keys[0]));
+        assert_eq!(mgr.pop_dirty(), Some(keys[1]));
+        let qset: HashSet<TileKey> = mgr.dirty_queue.iter().copied().collect();
+        assert_eq!(mgr.dirty_set.len(), mgr.dirty_queue.len());
+        assert_eq!(mgr.dirty_set, qset);
+
+        // Re-enqueue a popped key.
+        mgr.enqueue_dirty(keys[0]);
+        assert!(mgr.dirty_set.contains(&keys[0]));
+        assert_eq!(mgr.dirty_set.len(), mgr.dirty_queue.len());
+
+        // Clear dirty empties both queue and set.
+        mgr.clear_dirty();
+        assert!(mgr.dirty_queue.is_empty());
+        assert!(mgr.dirty_set.is_empty());
+        assert!(!mgr.has_dirty());
+    }
+
+    #[test]
+    fn fill_visible_tiles_reuses_capacity() {
+        let mgr = SparseTileManager::new(32);
+        let mut out = Vec::with_capacity(64);
+        let rect_large = [0.0, 0.0, 2000.0, 2000.0];
+        let rect_small = [0.0, 0.0, 400.0, 400.0];
+
+        mgr.fill_visible_tiles(0, LAYER_STATIC_INK, rect_large, 0, &mut out);
+        assert_eq!(out, mgr.visible_tiles(0, LAYER_STATIC_INK, rect_large, 0));
+        let cap_after_large = out.capacity();
+
+        for _ in 0..10 {
+            mgr.fill_visible_tiles(0, LAYER_STATIC_INK, rect_small, 0, &mut out);
+            assert_eq!(out, mgr.visible_tiles(0, LAYER_STATIC_INK, rect_small, 0));
+            assert_eq!(out.capacity(), cap_after_large);
+            mgr.fill_visible_tiles(0, LAYER_STATIC_INK, rect_large, 0, &mut out);
+            assert_eq!(out.capacity(), cap_after_large);
+        }
     }
 }

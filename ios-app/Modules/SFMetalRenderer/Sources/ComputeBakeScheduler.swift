@@ -47,10 +47,12 @@ public final class ComputeBakeScheduler {
         lock.unlock()
     }
 
-    /// Attempts to batch up to 4 dirty tiles into a single async Metal Compute command buffer.
+    /// Attempts to batch up to `maxTiles` dirty tiles (capped at `UnifiedBufferPool.maxBatchTiles`)
+    /// into a single async Metal Compute command buffer, with a 2.0 ms CPU encoding budget.
     public func scheduleIfIdle(
         engine: OpaquePointer,
         liveFrameIndex: Int,
+        maxTiles: Int = UnifiedBufferPool.maxBatchTiles,
         onTileReady: @escaping () -> Void
     ) {
         lock.lock()
@@ -71,7 +73,12 @@ public final class ComputeBakeScheduler {
             return
         }
 
-        for stageIdx in 0..<UnifiedBufferPool.maxBatchTiles {
+        let tileLimit = max(1, min(maxTiles, UnifiedBufferPool.maxBatchTiles))
+        let encodeStart = CFAbsoluteTimeGetCurrent()
+        for stageIdx in 0..<tileLimit {
+            if stageIdx > 0 && (CFAbsoluteTimeGetCurrent() - encodeStart) > 0.002 {
+                break
+            }
             sf_engine_bind_shared_buffers(
                 engine,
                 buffers.makeRustBinding(frameIndex: liveFrameIndex, computeStageIndex: stageIdx)
@@ -177,10 +184,6 @@ public final class ComputeBakeScheduler {
                     sf_engine_mark_tile_ready(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty)
                 }
                 onTileReady()
-                // Immediately chain the next dirty batch without waiting for the next VSync.
-                if sf_engine_has_pending_bake(engine) {
-                    self.scheduleIfIdle(engine: engine, liveFrameIndex: liveFrameIndex, onTileReady: onTileReady)
-                }
             }
         }
         cmdBuffer.commit()

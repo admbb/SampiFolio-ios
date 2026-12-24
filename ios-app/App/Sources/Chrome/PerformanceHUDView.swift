@@ -11,6 +11,8 @@ final class PerformanceHUDView: UIView {
         let pdfTiles: Int
         let onnxResident: Bool
         let walBytes: Int64
+        var latencyP50Ms: Double = 0
+        var latencyP95Ms: Double = 0
     }
 
     var metricsProvider: (() -> Snapshot)?
@@ -35,7 +37,7 @@ final class PerformanceHUDView: UIView {
         label.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
         label.textColor = .label
         label.numberOfLines = 0
-        label.text = "-- FPS   瓦片 --/--\n内存 -- MB   ONNX --   WAL --"
+        label.text = "-- FPS   瓦片 --/--\n内存 -- MB   ONNX --   WAL --\n延迟 P50 -- / P95 -- ms"
         addSubview(label)
 
         NSLayoutConstraint.activate([
@@ -103,8 +105,14 @@ final class PerformanceHUDView: UIView {
         }
         let onnxText = snap.onnxResident ? "驻留" : "空闲"
         let memWarn = footprintMB >= 1800 ? " ⚠" : ""
+        let latencyLine: String
+        if snap.latencyP50Ms > 0 || snap.latencyP95Ms > 0 {
+            latencyLine = String(format: "延迟 P50 %.1f / P95 %.1f ms", snap.latencyP50Ms, snap.latencyP95Ms)
+        } else {
+            latencyLine = "延迟 P50 -- / P95 -- ms"
+        }
         label.text = String(
-            format: "%d FPS   瓦片 %d/%d   PDF %d\n内存 %.0f MB%@   ONNX %@   WAL %@",
+            format: "%d FPS   瓦片 %d/%d   PDF %d\n内存 %.0f MB%@   ONNX %@   WAL %@\n%@",
             measuredFPS,
             snap.activeTiles,
             snap.tileCapacity,
@@ -112,7 +120,8 @@ final class PerformanceHUDView: UIView {
             footprintMB,
             memWarn,
             onnxText,
-            walStr
+            walStr,
+            latencyLine
         )
         label.textColor = footprintMB >= 1800 ? .systemOrange : .label
         accessibilityValue = label.text

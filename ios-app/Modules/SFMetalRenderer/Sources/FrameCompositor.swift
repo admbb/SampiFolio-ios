@@ -66,7 +66,8 @@ public final class FrameCompositor {
         theme: SFPaperTheme,
         timestampNs: UInt64,
         onAsyncTileReady: @escaping () -> Void,
-        snapshot: ((MTLBuffer, Int, Int, Int) -> Void)? = nil
+        snapshot: ((MTLBuffer, Int, Int, Int) -> Void)? = nil,
+        onBeforePresent: (() -> Void)? = nil
     ) -> Bool {
         // Low-latency double-buffer guard: drop frame instead of stalling past 12ms.
         guard frameSemaphore.wait(timeout: .now() + .milliseconds(12)) == .success else {
@@ -91,7 +92,13 @@ public final class FrameCompositor {
         let output = sf_engine_step_frame(engine, req)
 
         if output.has_pending_bake != 0 {
-            bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx, onTileReady: onAsyncTileReady)
+            let maxBakeTiles = output.active_stroke_in_flight != 0 ? 1 : UnifiedBufferPool.maxBatchTiles
+            bakeScheduler.scheduleIfIdle(
+                engine: engine,
+                liveFrameIndex: slotIdx,
+                maxTiles: maxBakeTiles,
+                onTileReady: onAsyncTileReady
+            )
         }
 
         guard let drawable = layer.nextDrawable(),
@@ -306,6 +313,7 @@ public final class FrameCompositor {
             blit.endEncoding()
             snapshotBuffer = buffer
         }
+        onBeforePresent?()
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
         if let snapshot = snapshot, let buffer = snapshotBuffer {
