@@ -284,13 +284,28 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let retryBtn = UIButton(type: .system)
 
     public var onSnapshotExported: ((UIImage, Data) -> Void)?
+    public var onCardExported: ((_ editingCardID: String?, _ image: UIImage, _ pngData: Data, _ ggbBase64: String, _ mode: String) -> Void)?
     public var onRequestPresenter: (() -> UIViewController?)?
     public var onRequestImportGgb: (() -> Void)?
     public var shellWidthProvider: (() -> CGFloat)?
 
+    private struct PendingCardExport {
+        let tag: String
+        let editingCardID: String?
+        let mode: String
+        var image: UIImage?
+        var pngData: Data?
+        var ggbBase64: String?
+        var timeoutWork: DispatchWorkItem?
+    }
+
     private let modes = ["graphing", "geometry", "3d", "classic"]
     private let names = ["函数", "几何", "3D", "经典"]
     private var currentMode = "graphing"
+    private var editingCardID: String?
+    private var pendingMode: String?
+    private var pendingCardExport: PendingCardExport?
+    private var lastIconOnlyInsert = false
     private var pendingTemplateNames: [String: String] = [:]
     private var pendingExportRequests: Set<String> = []
     private var pendingExportTempURL: URL?
@@ -349,6 +364,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     deinit {
         slowLoadWorkItem?.cancel()
         transientHideWorkItem?.cancel()
+        pendingCardExport?.timeoutWork?.cancel()
         cleanupPendingExportFile()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfGeoBridge")
     }
@@ -418,7 +434,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
         configureInsertButton(iconOnly: false)
         insertBtn.accessibilityIdentifier = "geo.insert"
-        insertBtn.addAction(UIAction { [weak self] _ in self?.exportSnapshotToCanvas() }, for: .touchUpInside)
+        insertBtn.addAction(UIAction { [weak self] _ in self?.requestCardExport(saveAsNew: false) }, for: .touchUpInside)
 
         [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, insertBtn].forEach {
             headerView.addSubview($0)
@@ -469,6 +485,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func configureInsertButton(iconOnly: Bool) {
+        lastIconOnlyInsert = iconOnly
+        let actionTitle = editingCardID != nil ? "更新卡片" : "插入画布"
         var cfg = UIButton.Configuration.filled()
         cfg.baseBackgroundColor = SFDesignTokens.brandAccent
         cfg.baseForegroundColor = .white
@@ -479,7 +497,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             cfg.contentInsets = .init(top: 6, leading: 6, bottom: 6, trailing: 6)
         } else {
             cfg.image = nil
-            cfg.title = "插入画布"
+            cfg.title = actionTitle
             cfg.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
             cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming
@@ -488,7 +506,14 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             }
         }
         insertBtn.configuration = cfg
-        insertBtn.accessibilityLabel = "插入画布"
+        insertBtn.accessibilityLabel = actionTitle
+    }
+
+    private func updateEditingUI() {
+        configureInsertButton(iconOnly: lastIconOnlyInsert)
+        refreshGgbMenu()
+        refreshOverflowMenu()
+        setNeedsLayout()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -700,8 +725,76 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadTemplate(_ key: String, mode: String) {
+        clearEditingCard()
         selectMode(mode)
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.loadBuiltinTemplate('\(key)', '\(mode)');", completionHandler: nil)
+    }
+
+    public func loadCardForEditing(cardID: String, ggbBase64: String, mode: String) {
+        editingCardID = cardID
+        updateEditingUI()
+        let targetMode = modes.contains(mode) ? mode : "graphing"
+        if isGeoReady {
+            if targetMode != currentMode {
+                pendingFile = ggbBase64
+                setMode(targetMode)
+            } else {
+                pendingFile = nil
+                loadGgbBase64(ggbBase64)
+            }
+        } else {
+            pendingMode = (targetMode != currentMode) ? targetMode : nil
+            pendingFile = ggbBase64
+            selectMode(targetMode)
+        }
+    }
+
+    public func clearEditingCard() {
+        guard editingCardID != nil else { return }
+        editingCardID = nil
+        updateEditingUI()
+    }
+
+    public func requestCardExport(saveAsNew: Bool = false) {
+        guard isGeoReady else {
+            showBanner("引擎尚未就绪，请稍候", isError: true)
+            return
+        }
+        pendingCardExport?.timeoutWork?.cancel()
+        let tag = "card_insert_\(UUID().uuidString)"
+        let targetID = saveAsNew ? nil : editingCardID
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingCardExport?.tag == tag else { return }
+            self.pendingCardExport = nil
+            self.showBanner("导出超时，请重试", isError: true)
+        }
+        pendingCardExport = PendingCardExport(
+            tag: tag,
+            editingCardID: targetID,
+            mode: currentMode,
+            image: nil,
+            pngData: nil,
+            ggbBase64: nil,
+            timeoutWork: timeout
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: timeout)
+        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportPngToCanvas();", completionHandler: nil)
+        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('\(tag)');", completionHandler: nil)
+    }
+
+    private func tryFinishCardExport() {
+        guard let req = pendingCardExport,
+              let img = req.image,
+              let pngData = req.pngData,
+              let ggb = req.ggbBase64 else { return }
+        req.timeoutWork?.cancel()
+        pendingCardExport = nil
+        if let onCardExported {
+            onCardExported(req.editingCardID, img, pngData, ggb, req.mode)
+        } else {
+            onSnapshotExported?(img, pngData)
+        }
+        showBanner(req.editingCardID != nil ? "已更新 GeoGebra 卡片" : "已插入 GeoGebra 卡片", isError: false)
     }
 
     public func loadGgbBase64(_ base64: String) {
@@ -733,6 +826,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     private func confirmResetBoard() {
         guard let presenter = onRequestPresenter?() ?? findViewController() else {
+            clearEditingCard()
             webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
             return
         }
@@ -743,37 +837,48 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         )
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "确认重置", style: .destructive) { [weak self] _ in
+            self?.clearEditingCard()
             self?.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
         })
         presenter.present(alert, animated: true)
     }
 
     private func refreshGgbMenu() {
-        ggbBtn.menu = UIMenu(title: ".ggb 文件", children: [
-            UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                self?.onRequestImportGgb?()
-            },
-            UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-                self?.requestExportGgbFile()
-            }
-        ])
+        var actions: [UIAction] = []
+        if editingCardID != nil {
+            actions.append(UIAction(title: "另存为新卡片", image: UIImage(systemName: "plus")) { [weak self] _ in
+                self?.requestCardExport(saveAsNew: true)
+            })
+        }
+        actions.append(UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+            self?.onRequestImportGgb?()
+        })
+        actions.append(UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+            self?.requestExportGgbFile()
+        })
+        ggbBtn.menu = UIMenu(title: ".ggb 文件", children: actions)
     }
 
     private func refreshOverflowMenu() {
-        overflowBtn.menu = UIMenu(title: "画布操作", children: [
-            UIAction(title: "存为模板", image: UIImage(systemName: "bookmark")) { [weak self] _ in
-                self?.promptSaveCustomTemplate()
-            },
-            UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                self?.onRequestImportGgb?()
-            },
-            UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-                self?.requestExportGgbFile()
-            },
-            UIAction(title: "重置画布", image: UIImage(systemName: "arrow.counterclockwise"), attributes: .destructive) { [weak self] _ in
-                self?.confirmResetBoard()
-            }
-        ])
+        var actions: [UIAction] = []
+        if editingCardID != nil {
+            actions.append(UIAction(title: "另存为新卡片", image: UIImage(systemName: "plus")) { [weak self] _ in
+                self?.requestCardExport(saveAsNew: true)
+            })
+        }
+        actions.append(UIAction(title: "存为模板", image: UIImage(systemName: "bookmark")) { [weak self] _ in
+            self?.promptSaveCustomTemplate()
+        })
+        actions.append(UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+            self?.onRequestImportGgb?()
+        })
+        actions.append(UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+            self?.requestExportGgbFile()
+        })
+        actions.append(UIAction(title: "重置画布", image: UIImage(systemName: "arrow.counterclockwise"), attributes: .destructive) { [weak self] _ in
+            self?.confirmResetBoard()
+        })
+        overflowBtn.menu = UIMenu(title: "画布操作", children: actions)
     }
 
     // MARK: - Custom Template Persistence (Application Support)
@@ -834,6 +939,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                 UIAction(title: tpl.name) { [weak self] _ in
                     let url = Self.templatesDirURL.appendingPathComponent(tpl.fileName)
                     if let b64 = try? String(contentsOf: url, encoding: .utf8), !b64.isEmpty {
+                        self?.clearEditingCard()
                         self?.loadGgbBase64(b64)
                         self?.showBanner("已加载模板：\(tpl.name)", isError: false)
                     } else {
@@ -909,6 +1015,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             isGeoReady = true
             selectMode(payload)
             hideBanner()
+            if let targetMode = pendingMode {
+                pendingMode = nil
+                if targetMode != currentMode {
+                    setMode(targetMode)
+                    return
+                }
+            }
             if let file = pendingFile {
                 pendingFile = nil
                 loadGgbBase64(file)
@@ -982,14 +1095,36 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             }
             return
         }
+        if type.hasPrefix("card_insert_") {
+            guard pendingCardExport?.tag == type else { return }
+            guard !payload.isEmpty else {
+                pendingCardExport?.timeoutWork?.cancel()
+                pendingCardExport = nil
+                showBanner("未获取到 GeoGebra 构造数据", isError: true)
+                return
+            }
+            pendingCardExport?.ggbBase64 = payload
+            tryFinishCardExport()
+            return
+        }
         if type == "png" {
             guard let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
                   let img = UIImage(data: data) else {
+                if pendingCardExport != nil {
+                    pendingCardExport?.timeoutWork?.cancel()
+                    pendingCardExport = nil
+                }
                 showBanner("未获取到有效图像", isError: true)
                 return
             }
-            onSnapshotExported?(img, data)
-            showBanner("已插入图像到画布", isError: false)
+            if pendingCardExport != nil {
+                pendingCardExport?.image = img
+                pendingCardExport?.pngData = data
+                tryFinishCardExport()
+            } else {
+                onSnapshotExported?(img, data)
+                showBanner("已插入图像到画布", isError: false)
+            }
         }
     }
 }

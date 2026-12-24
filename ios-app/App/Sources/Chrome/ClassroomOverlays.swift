@@ -5,10 +5,105 @@ import SFCalculatorFeature
 
 /// Renders interactive pure-UIKit canvas overlays aligned pixel-locked with world coordinates:
 /// Text cards, Image/GeoGebra snapshot cards, Graph cards, Study Tape Masks, and Lasso action bar.
+final class GeoGebraBadgeButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let dx = max(0, (36 - bounds.width) * 0.5)
+        let dy = max(0, (32 - bounds.height) * 0.5)
+        return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+    }
+}
+
+final class GeoGebraCardView: UIView {
+    let imageView = UIImageView()
+    let badgeButton = GeoGebraBadgeButton(type: .system)
+    var allowBodyHit = false
+
+    init(image: UIImage?, title: String) {
+        super.init(frame: .zero)
+        backgroundColor = SFDesignTokens.surfaceElevated
+        layer.borderWidth = 1
+        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+
+        imageView.image = image
+        imageView.contentMode = .scaleAspectFit
+        imageView.accessibilityLabel = title.isEmpty ? "GeoGebra 卡片" : title
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(imageView)
+
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = title.isEmpty ? "GeoGebra" : title
+        cfg.image = UIImage(
+            systemName: "arrow.up.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        )
+        cfg.imagePlacement = .trailing
+        cfg.imagePadding = 3
+        cfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.14, green: 0.16, blue: 0.20, alpha: 0.88)
+                : UIColor(red: 0.97, green: 0.973, blue: 0.965, alpha: 0.90)
+        }
+        cfg.baseForegroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? .white
+                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+        }
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 7)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 11, weight: .semibold)
+            return out
+        }
+        badgeButton.configuration = cfg
+        badgeButton.layer.cornerRadius = 12
+        badgeButton.layer.cornerCurve = .continuous
+        badgeButton.clipsToBounds = true
+        badgeButton.layer.borderWidth = 0.5
+        badgeButton.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        badgeButton.accessibilityLabel = "打开 GeoGebra 编辑"
+        badgeButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(badgeButton)
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            badgeButton.heightAnchor.constraint(equalToConstant: 24),
+            badgeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            badgeButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            badgeButton.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+            if layer.borderWidth <= 1.1 {
+                layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+            }
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        let badgePt = convert(point, to: badgeButton)
+        if badgeButton.point(inside: badgePt, with: event) {
+            return badgeButton
+        }
+        guard allowBodyHit else { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
 final class CanvasOverlayLayerView: UIView {
     private var cards: [OverlayCard] = []
     private var cardViews: [UIView] = []
     var onEdit: ((Int) -> Void)?
+    var onEditGeoGebraCard: ((Int, SFGeoGebraCard) -> Void)?
     var onDuplicate: ((Int) -> Void)?
     var onScale: ((Int, CGFloat) -> Void)?
     var onDelete: ((Int) -> Void)?
@@ -303,7 +398,8 @@ final class CanvasOverlayLayerView: UIView {
         guard hit !== self else { return nil }
         if let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
             let isActionChrome = hit.map { v in
-                v.isDescendant(of: cardBar)
+                v is GeoGebraBadgeButton
+                    || v.isDescendant(of: cardBar)
                     || v.isDescendant(of: lassoBar)
                     || lassoCornerHandles.values.contains(where: { v.isDescendant(of: $0) })
             } ?? false
@@ -450,8 +546,14 @@ final class CanvasOverlayLayerView: UIView {
 
     private func updateInteractions() {
         for (i, v) in cardViews.enumerated() {
-            if case .tape = cards[i] { v.isUserInteractionEnabled = true }
-            else { v.isUserInteractionEnabled = canEditCards }
+            if case .tape = cards[i] {
+                v.isUserInteractionEnabled = true
+            } else if case .geogebra = cards[i] {
+                v.isUserInteractionEnabled = true
+                (v as? GeoGebraCardView)?.allowBodyHit = canEditCards
+            } else {
+                v.isUserInteractionEnabled = canEditCards
+            }
         }
     }
 
@@ -475,6 +577,12 @@ final class CanvasOverlayLayerView: UIView {
                 image.accessibilityLabel = item.caption
                 image.contentMode = .scaleAspectFit
                 v = image
+            case .geogebra(let item, let data):
+                let geoCard = GeoGebraCardView(image: UIImage(data: data), title: item.title)
+                geoCard.badgeButton.addAction(UIAction { [weak self] _ in
+                    self?.onEditGeoGebraCard?(index, item)
+                }, for: .touchUpInside)
+                v = geoCard
             case .graph(let g):
                 let graph = GraphViewportView(frame: .zero)
                 graph.expressions = g.expressions
@@ -508,7 +616,14 @@ final class CanvasOverlayLayerView: UIView {
             v.layer.cornerRadius = 10
             v.layer.cornerCurve = .continuous
             v.clipsToBounds = true
-            v.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapCard(_:))))
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(tapCard(_:)))
+            if case .geogebra = card {
+                let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapGeoGebraCard(_:)))
+                doubleTap.numberOfTapsRequired = 2
+                singleTap.require(toFail: doubleTap)
+                v.addGestureRecognizer(doubleTap)
+            }
+            v.addGestureRecognizer(singleTap)
             let pan = UIPanGestureRecognizer(target: self, action: #selector(transformCard(_:)))
             pan.maximumNumberOfTouches = 1
             v.addGestureRecognizer(pan)
@@ -553,11 +668,20 @@ final class CanvasOverlayLayerView: UIView {
         }
     }
 
+    @objc private func doubleTapGeoGebraCard(_ gesture: UITapGestureRecognizer) {
+        guard let i = gesture.view?.tag, cards.indices.contains(i),
+              case .geogebra(let item, _) = cards[i] else { return }
+        onEditGeoGebraCard?(i, item)
+    }
+
     private func updateCardBar() {
         for (i, v) in cardViews.enumerated() {
             if canEditCards && selectedCardIndex == i {
                 v.layer.borderWidth = 2
                 v.layer.borderColor = SFDesignTokens.accent.cgColor
+            } else if v is GeoGebraCardView {
+                v.layer.borderWidth = 1
+                v.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
             } else {
                 v.layer.borderWidth = 0
             }

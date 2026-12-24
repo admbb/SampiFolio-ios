@@ -310,6 +310,28 @@ public struct SFImageCard: Identifiable, Codable, Equatable {
     }
 }
 
+public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
+    public let id: String
+    public var worldRect: CGRect
+    public var title: String
+    public var mode: String
+    public var ggbBase64: String
+
+    public init(
+        id: String = UUID().uuidString,
+        worldRect: CGRect,
+        title: String = "GeoGebra",
+        mode: String = "graphing",
+        ggbBase64: String
+    ) {
+        self.id = id
+        self.worldRect = worldRect
+        self.title = title
+        self.mode = mode
+        self.ggbBase64 = ggbBase64
+    }
+}
+
 public struct SFGraphCard: Identifiable, Codable, Equatable {
     public let id: String
     public var worldRect: CGRect

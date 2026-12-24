@@ -16,6 +16,11 @@ struct PageOverlay: Codable, Equatable {
             case .text(let v): return (1...512).contains(v.fontSize)
             case .formula(let v): return (1...512).contains(v.fontSize)
             case .graph(let v): return v.expressions.count <= 32 && v.expressions.allSatisfy { $0.utf8.count <= 2048 }
+            case .geogebra(let v, let data):
+                return !v.ggbBase64.isEmpty
+                    && v.ggbBase64.utf8.count <= 2_500_000
+                    && !data.isEmpty
+                    && data.count <= 4_000_000
             default: return true
             }
         }
@@ -25,6 +30,7 @@ struct PageOverlay: Codable, Equatable {
 enum OverlayCard: Codable, Equatable {
     case text(SFTextCard)
     case image(SFImageCard, Data)
+    case geogebra(SFGeoGebraCard, Data)
     case graph(SFGraphCard)
     case tape(SFTapeMask)
     case formula(SFFormulaItem)
@@ -34,6 +40,7 @@ enum OverlayCard: Codable, Equatable {
             switch self {
             case .text(let v): return v.worldRect
             case .image(let v, _): return v.worldRect
+            case .geogebra(let v, _): return v.worldRect
             case .graph(let v): return v.worldRect
             case .tape(let v): return v.worldRect
             case .formula(let v): return v.worldRect
@@ -46,6 +53,7 @@ enum OverlayCard: Codable, Equatable {
                 v.worldRect = newValue
                 self = .text(v)
             case .image(var v, let data): v.worldRect = newValue; self = .image(v, data)
+            case .geogebra(var v, let data): v.worldRect = newValue; self = .geogebra(v, data)
             case .graph(var v): v.worldRect = newValue; self = .graph(v)
             case .tape(var v): v.worldRect = newValue; self = .tape(v)
             case .formula(var v):
@@ -61,6 +69,7 @@ enum OverlayCard: Codable, Equatable {
             switch self {
             case .text(let v): return v.text
             case .image(let v, _): return v.caption
+            case .geogebra(let v, _): return v.title
             case .graph(let v): return v.expressions.joined(separator: ";")
             case .tape(let v): return v.label
             case .formula(let v): return v.latex
@@ -70,6 +79,7 @@ enum OverlayCard: Codable, Equatable {
             switch self {
             case .text(var v): v.text = newValue; self = .text(v)
             case .image(var v, let data): v.caption = newValue; self = .image(v, data)
+            case .geogebra(var v, let data): v.title = newValue; self = .geogebra(v, data)
             case .graph(var v): v.expressions = newValue.split(separator: ";").map(String.init); self = .graph(v)
             case .tape(var v): v.label = newValue; self = .tape(v)
             case .formula(var v): v.latex = newValue; self = .formula(v)

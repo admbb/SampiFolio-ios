@@ -887,6 +887,11 @@ private final class RefCardCell: UICollectionViewCell {
             previewLabel.isHidden = true
             previewImage.isHidden = false
             previewImage.image = UIImage(data: data)
+        case .geogebra(let item, let data):
+            typeLabel.text = item.title.isEmpty ? "GeoGebra" : item.title
+            previewLabel.isHidden = true
+            previewImage.isHidden = false
+            previewImage.image = UIImage(data: data)
         }
         isAccessibilityElement = true
         accessibilityTraits = .button

@@ -287,7 +287,7 @@ final class WorkspaceExportCoordinator {
                     .foregroundColor: UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)
-            case .image(_, let data):
+            case .image(_, let data), .geogebra(_, let data):
                 guard let img = UIImage(data: data), img.size.width > 0, img.size.height > 0 else { continue }
                 let scale = min(rect.width / img.size.width, rect.height / img.size.height)
                 let drawSize = CGSize(width: img.size.width * scale, height: img.size.height * scale)

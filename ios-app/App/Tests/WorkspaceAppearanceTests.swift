@@ -1245,6 +1245,87 @@ final class WorkspaceAppearanceTests: XCTestCase {
         hud.setVisible(false)
     }
 
+    func testGeoGebraCardCodableValidationAndClone() throws {
+        let pngData = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { ctx in
+                UIColor.systemBlue.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+        )
+        let card = SFGeoGebraCard(
+            id: "ggb-test-1",
+            worldRect: CGRect(x: 120, y: 240, width: 400, height: 300),
+            title: "抛物线演示",
+            mode: "geometry",
+            ggbBase64: "UEsDBAoAAAAAA"
+        )
+        var overlayCard: OverlayCard = .geogebra(card, pngData)
+        XCTAssertEqual(overlayCard.rect, card.worldRect)
+        XCTAssertEqual(overlayCard.content, "抛物线演示")
+
+        let movedRect = CGRect(x: 200, y: 300, width: 420, height: 315)
+        overlayCard.rect = movedRect
+        overlayCard.content = "二次函数"
+        XCTAssertEqual(overlayCard.rect, movedRect)
+        XCTAssertEqual(overlayCard.content, "二次函数")
+
+        let page = PageOverlay(cards: [overlayCard])
+        XCTAssertTrue(page.valid)
+        let encoded = try JSONEncoder().encode(page)
+        let decoded = try JSONDecoder().decode(PageOverlay.self, from: encoded)
+        XCTAssertEqual(decoded, page)
+
+        let emptyBase64 = SFGeoGebraCard(
+            id: "ggb-invalid",
+            worldRect: CGRect(x: 0, y: 0, width: 200, height: 150),
+            title: "空工程",
+            mode: "graphing",
+            ggbBase64: ""
+        )
+        XCTAssertFalse(PageOverlay(cards: [.geogebra(emptyBase64, pngData)]).valid)
+
+        let cloned = WorkspaceOverlayStore.cloneCard(overlayCard, offsetBy: 24)
+        guard case .geogebra(let clonedCard, let clonedData) = cloned else {
+            return XCTFail("Expected .geogebra after cloneCard")
+        }
+        XCTAssertNotEqual(clonedCard.id, card.id)
+        XCTAssertEqual(clonedCard.worldRect, movedRect.offsetBy(dx: 24, dy: 24))
+        XCTAssertEqual(clonedCard.title, "二次函数")
+        XCTAssertEqual(clonedCard.mode, "geometry")
+        XCTAssertEqual(clonedCard.ggbBase64, "UEsDBAoAAAAAA")
+        XCTAssertEqual(clonedData, pngData)
+    }
+
+    func testGeoGebraCardOverlayBadgeAndEditCallback() throws {
+        let pngData = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { ctx in
+                UIColor.systemTeal.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+        )
+        let card = SFGeoGebraCard(
+            id: "ggb-badge-1",
+            worldRect: CGRect(x: 40, y: 60, width: 320, height: 240),
+            title: "GeoGebra",
+            mode: "3d",
+            ggbBase64: "UEsDBAoBBBBB"
+        )
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        var captured: (Int, SFGeoGebraCard)?
+        overlay.onEditGeoGebraCard = { index, item in
+            captured = (index, item)
+        }
+        overlay.display([.geogebra(card, pngData)])
+
+        let badge = try XCTUnwrap(descendants(overlay).first { $0 is GeoGebraBadgeButton } as? GeoGebraBadgeButton)
+        badge.sendActions(for: .touchUpInside)
+
+        XCTAssertEqual(captured?.0, 0)
+        XCTAssertEqual(captured?.1.id, card.id)
+        XCTAssertEqual(captured?.1.mode, "3d")
+        XCTAssertEqual(captured?.1.ggbBase64, "UEsDBAoBBBBB")
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

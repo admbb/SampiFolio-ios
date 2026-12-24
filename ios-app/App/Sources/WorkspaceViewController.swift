@@ -525,6 +525,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.store(next)
         }
         overlayView.onEdit = { [weak self] in self?.editCard($0) }
+        overlayView.onEditGeoGebraCard = { [weak self] _, item in
+            self?.openGeoGebraCardForEditing(item)
+        }
         overlayView.onDuplicate = { [weak self] in self?.duplicateCard($0) }
         overlayView.onScale = { [weak self] i, factor in self?.scaleCard(i, factor: factor) }
         overlayView.onDelete = { [weak self] i in
@@ -639,6 +642,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard pageOverlay.cards.indices.contains(index) else { return }
         let revision = overlayRevision
         let card = pageOverlay.cards[index]
+        if case .geogebra(let item, _) = card {
+            openGeoGebraCardForEditing(item)
+            return
+        }
         let alert = SFGlassDialog(title: "编辑卡片", message: "拖动可移动，双指捏合可缩放。多条函数用英文分号分隔。", preferredStyle: .alert)
         alert.addTextField { $0.text = card.content }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
@@ -2987,6 +2994,109 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func optimizeGeoGebraPreviewData(_ image: UIImage, pngData: Data) -> Data {
+        if pngData.count <= 450_000 {
+            return pngData
+        }
+        let maxSide: CGFloat = 1200
+        let size = image.size
+        let longest = max(size.width, size.height)
+        let targetSize: CGSize
+        if longest > maxSide && longest > 0 {
+            let ratio = maxSide / longest
+            targetSize = CGSize(width: max(1, (size.width * ratio).rounded()), height: max(1, (size.height * ratio).rounded()))
+        } else {
+            targetSize = size
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        let scaled = UIGraphicsImageRenderer(size: targetSize, format: fmt).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        if let scaledPNG = scaled.pngData(), scaledPNG.count <= 450_000 {
+            return scaledPNG
+        }
+        return scaled.jpegData(compressionQuality: 0.88) ?? pngData
+    }
+
+    private func openGeoGebraCardForEditing(_ item: SFGeoGebraCard) {
+        openOfflineGeoGebraWindow(initialCommands: nil)
+        geoWindowView?.loadCardForEditing(cardID: item.id, ggbBase64: item.ggbBase64, mode: item.mode)
+    }
+
+    private func handleGeoGebraCardExport(
+        editingCardID: String?,
+        image: UIImage,
+        pngData: Data,
+        ggbBase64: String,
+        mode: String
+    ) {
+        let previewData = optimizeGeoGebraPreviewData(image, pngData: pngData)
+        if let targetID = editingCardID {
+            // 1. Try current page in-place update
+            if let idx = pageOverlay.cards.firstIndex(where: {
+                if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
+                return false
+            }), case .geogebra(var existing, _) = pageOverlay.cards[idx] {
+                existing.mode = mode
+                existing.ggbBase64 = ggbBase64
+                var next = pageOverlay
+                next.cards[idx] = .geogebra(existing, previewData)
+                store(next)
+                showToast("已更新 GeoGebra 卡片")
+                return
+            }
+            // 2. Search other pages in the active notebook
+            if let eng = engine {
+                let currentIdx = Int(canvasView?.currentPageIndex ?? 0)
+                for p in 0..<currentPageCount where p != currentIdx {
+                    let res = sf_engine_page_overlay(eng, UInt32(p))
+                    guard res.ok, let ptr = res.ptr else {
+                        if let ptr = res.ptr { sf_string_free(ptr) }
+                        continue
+                    }
+                    let raw = String(cString: ptr)
+                    sf_string_free(ptr)
+                    guard raw != "{}",
+                          var otherOverlay = try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)),
+                          let idx = otherOverlay.cards.firstIndex(where: {
+                              if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
+                              return false
+                          }),
+                          case .geogebra(var existing, _) = otherOverlay.cards[idx] else {
+                        continue
+                    }
+                    existing.mode = mode
+                    existing.ggbBase64 = ggbBase64
+                    otherOverlay.cards[idx] = .geogebra(existing, previewData)
+                    store(otherOverlay, at: UInt32(p))
+                    showToast("已更新第 \(p + 1) 页 GeoGebra 卡片")
+                    return
+                }
+            }
+            // 3. Original card deleted -> fall back to inserting a new card
+            geoWindowView?.clearEditingCard()
+            insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode)
+            showToast("原卡片已删除，已插入新 GeoGebra 卡片")
+            return
+        }
+        insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode)
+        showToast("已插入 GeoGebra 卡片")
+    }
+
+    private func insertNewGeoGebraCard(image: UIImage, previewData: Data, ggbBase64: String, mode: String) {
+        let width: CGFloat = 420
+        let ratio = (image.size.width > 0 && image.size.height > 0) ? (image.size.height / image.size.width) : (280.0 / 380.0)
+        let height = max(180, min(520, (width * ratio).rounded()))
+        let card = SFGeoGebraCard(
+            worldRect: CGRect(x: 140, y: 220, width: width, height: height),
+            title: "GeoGebra",
+            mode: mode,
+            ggbBase64: ggbBase64
+        )
+        insert(.geogebra(card, previewData))
+    }
+
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let initial = CGRect(x: safe.minX + 32, y: safe.minY + 72,
@@ -3009,6 +3119,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             gv.onRequestImportGgb = { [weak self] in
                 self?.picking = .ggb
                 self?.openFilePicker(types: [UTType(filenameExtension: "ggb") ?? .data, .data])
+            }
+            gv.onCardExported = { [weak self] editingCardID, image, pngData, ggbBase64, mode in
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleGeoGebraCardExport(
+                        editingCardID: editingCardID,
+                        image: image,
+                        pngData: pngData,
+                        ggbBase64: ggbBase64,
+                        mode: mode
+                    )
+                }
             }
             gv.onSnapshotExported = { [weak self] _, pngData in
                 let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot-\(UUID().uuidString.prefix(6)).png", caption: "GeoGebra")

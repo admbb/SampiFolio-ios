@@ -138,6 +138,16 @@ final class WorkspaceOverlayStore {
             return .text(SFTextCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), text: v.text, colorARGB: v.colorARGB, fontSize: v.fontSize, bgColorARGB: v.bgColorARGB))
         case .image(let v, let data):
             return .image(SFImageCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), fileName: v.fileName, caption: v.caption), data)
+        case .geogebra(let v, let data):
+            return .geogebra(
+                SFGeoGebraCard(
+                    worldRect: v.worldRect.offsetBy(dx: delta, dy: delta),
+                    title: v.title,
+                    mode: v.mode,
+                    ggbBase64: v.ggbBase64
+                ),
+                data
+            )
         case .graph(let v):
             return .graph(SFGraphCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), title: v.title, expressions: v.expressions))
         case .tape(let v):
