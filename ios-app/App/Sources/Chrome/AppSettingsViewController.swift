@@ -24,6 +24,7 @@ final class AppSettingsViewController: UIViewController {
         var autoCollapseTopLeftPill: Bool = SFTopLeftPillPreferences.autoCollapseEnabled()
         var pencilOnlyMode: Bool
         var showPerfHUD: Bool
+        var showResizeHUD: Bool = SFDesignTokens.isResizeHUDEnabled
     }
 
     static let hideStatusBarKey = "sf.ui.hideStatusBar"
@@ -309,6 +310,13 @@ final class AppSettingsViewController: UIViewController {
                    hint: "在画布显示帧率、内存与瓦片数量") { [weak self] on in
                 self?.state.showPerfHUD = on
                 self?.onPerfHUDChanged?(on)
+            },
+            toggle("悬浮窗尺寸提示", icon: "ruler",
+                   subtitle: "缩放悬浮窗或调整构图比例时显示实时宽高",
+                   value: state.showResizeHUD,
+                   hint: "开启后缩放悬浮窗时显示实时宽高胶囊") { [weak self] on in
+                self?.state.showResizeHUD = on
+                SFDesignTokens.isResizeHUDEnabled = on
             }
         ])
         refreshQuickToolsSummary()

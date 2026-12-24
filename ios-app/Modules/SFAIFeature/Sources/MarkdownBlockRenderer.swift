@@ -500,6 +500,18 @@ public final class MarkdownBlockStackView: UIView {
     }
 }
 
+private final class WeakMarkdownScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: MarkdownKaTeXPreviewView?
+    init(target: MarkdownKaTeXPreviewView) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "sfInsertFormula", let latex = message.body as? String, !latex.isEmpty {
+            DispatchQueue.main.async { [weak target = self.target] in
+                target?.onInsertFormula?(latex)
+            }
+        }
+    }
+}
+
 /// Single shared offline KaTeX WebView previewing parsed Markdown blocks + inline/display LaTeX.
 /// Reuses bundled `katex/index.html` via `loadFileURL` so relative fonts load reliably with zero CDN access.
 public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
@@ -509,12 +521,14 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
     private var heightConstraint: NSLayoutConstraint?
 
     public var onFallbackNeeded: (() -> Void)?
+    public var onInsertFormula: ((String) -> Void)?
 
     public override init(frame: CGRect) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
+        config.userContentController.add(WeakMarkdownScriptHandler(target: self), name: "sfInsertFormula")
         SFDesignTokens.styleContentSurface(self)
         clipsToBounds = true
 
@@ -532,6 +546,7 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
             webView.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
         let h = heightAnchor.constraint(equalToConstant: 240)
+        h.priority = .defaultLow
         h.isActive = true
         heightConstraint = h
 
@@ -544,6 +559,11 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfInsertFormula")
+        webView.navigationDelegate = nil
+    }
 
     public func render(markdown: String) {
         pendingMarkdown = markdown
@@ -694,11 +714,25 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
               pre.textContent = b.code || '';
               root.appendChild(pre);
             } else if (b.t === 'math') {
+              var wrap = document.createElement('div');
+              wrap.style.cssText = 'position:relative;padding:10px 10px 30px 10px;border-radius:10px;border:0.5px solid ' + border + ';background:' + card + ';overflow-x:auto;';
               var m = document.createElement('div');
-              m.style.cssText = 'padding:10px;border-radius:8px;border:0.5px solid ' + border + ';background:' + card + ';overflow-x:auto;text-align:center;';
+              m.style.cssText = 'text-align:center;';
               try { katex.render(b.latex || '', m, {displayMode:true,throwOnError:false,strict:'ignore',trust:false}); }
               catch (e) { m.textContent = b.latex || ''; }
-              root.appendChild(m);
+              wrap.appendChild(m);
+              var ins = document.createElement('button');
+              ins.textContent = '+ 插公式';
+              var pillBg = dark ? 'rgba(64,156,255,0.22)' : '#e8effa';
+              var pillFg = dark ? '#80beff' : '#0059c7';
+              ins.style.cssText = 'position:absolute;right:8px;bottom:6px;border:none;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:600;background:' + pillBg + ';color:' + pillFg + ';cursor:pointer;';
+              ins.onclick = function() {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sfInsertFormula) {
+                  window.webkit.messageHandlers.sfInsertFormula.postMessage(b.latex || '');
+                }
+              };
+              wrap.appendChild(ins);
+              root.appendChild(wrap);
             } else if (b.t === 'hr') {
               var hr = document.createElement('hr');
               hr.style.cssText = 'border:none;border-top:1px solid ' + border + ';margin:4px 0;';

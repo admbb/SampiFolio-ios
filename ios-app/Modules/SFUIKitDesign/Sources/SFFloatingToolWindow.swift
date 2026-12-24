@@ -1,5 +1,30 @@
 import UIKit
 
+public extension Notification.Name {
+    static let sfResizeHUDPreferenceDidChange = Notification.Name("sf.floatingWindow.resizeHUDPreferenceDidChange")
+}
+
+public extension SFDesignTokens {
+    static let showResizeHUDKey = "sf.floatingWindow.showResizeHUD"
+
+    static var isResizeHUDEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: showResizeHUDKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: showResizeHUDKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: showResizeHUDKey)
+            if Thread.isMainThread {
+                NotificationCenter.default.post(name: .sfResizeHUDPreferenceDidChange, object: nil)
+            } else {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .sfResizeHUDPreferenceDidChange, object: nil)
+                }
+            }
+        }
+    }
+}
+
 /// Single ultra-thin bottom corner arc resize indicator (V9 §9 / enhanced).
 /// Pure visual hint (`isUserInteractionEnabled = false`) using one `CAShapeLayer` without recreation.
 @MainActor
@@ -141,6 +166,7 @@ public final class SFFloatingToolWindow: UIView {
     private var activeResizeRegion: ResizeRegion?
     private var hoveredResizeRegions = Set<ObjectIdentifier>()
     private var isResizing = false
+    nonisolated(unsafe) private var resizeHUDObserver: NSObjectProtocol?
 
     public private(set) var record: SFFloatingWindowRecord
     public var minSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
@@ -336,18 +362,36 @@ public final class SFFloatingToolWindow: UIView {
         leftResizeBadge.translatesAutoresizingMaskIntoConstraints = false
 
         resizeSizePill.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        resizeSizePill.textColor = .label
+        resizeSizePill.textColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(white: 0.96, alpha: 1.0) : .white
+        }
         resizeSizePill.textAlignment = .center
-        resizeSizePill.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.92)
+        resizeSizePill.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.18, alpha: 0.92)
+                : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 0.88)
+        }
         resizeSizePill.layer.cornerRadius = 12
         resizeSizePill.layer.cornerCurve = .continuous
-        resizeSizePill.layer.borderWidth = 1
-        resizeSizePill.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        resizeSizePill.layer.borderWidth = 0.5
+        resizeSizePill.layer.borderColor = UIColor.clear.cgColor
         resizeSizePill.clipsToBounds = true
         resizeSizePill.isUserInteractionEnabled = false
         resizeSizePill.alpha = 0
         resizeSizePill.isHidden = true
         resizeSizePill.translatesAutoresizingMaskIntoConstraints = false
+        updateResizeSizePillAppearance()
+        resizeHUDObserver = NotificationCenter.default.addObserver(
+            forName: .sfResizeHUDPreferenceDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if !SFDesignTokens.isResizeHUDEnabled {
+                    self?.hideResizeSizePill(immediate: true)
+                }
+            }
+        }
 
         glass.contentView.addSubview(leftEdgeHandle)
         glass.contentView.addSubview(rightEdgeHandle)
@@ -458,6 +502,19 @@ public final class SFFloatingToolWindow: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        if let obs = resizeHUDObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            updateResizeSizePillAppearance()
+        }
+    }
 
     /// Installs a single-row custom header inside the 52pt shell titleBar (V9 §8.1, §14.2).
     /// Removes default icon, default title, separator hairline, and the 22pt bottom mask on `contentContainer`.
@@ -617,17 +674,32 @@ public final class SFFloatingToolWindow: UIView {
             || hovering
     }
 
+    private func updateResizeSizePillAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        resizeSizePill.layer.borderColor = isDark
+            ? UIColor.white.withAlphaComponent(0.18).cgColor
+            : UIColor.clear.cgColor
+    }
+
     private func showResizeSizePill(_ size: CGSize) {
+        guard SFDesignTokens.isResizeHUDEnabled else {
+            hideResizeSizePill(immediate: true)
+            return
+        }
         resizeSizePill.text = "  \(Int(size.width.rounded())) × \(Int(size.height.rounded()))  "
-        resizeSizePill.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        updateResizeSizePillAppearance()
         resizeSizePill.isHidden = false
         resizeSizePill.alpha = 1
         glass.contentView.bringSubviewToFront(resizeSizePill)
     }
 
-    private func hideResizeSizePill() {
-        let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.3
-        UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+    private func hideResizeSizePill(immediate: Bool = false) {
+        if immediate || UIAccessibility.isReduceMotionEnabled {
+            resizeSizePill.alpha = 0
+            resizeSizePill.isHidden = true
+            return
+        }
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
             self.resizeSizePill.alpha = 0
         } completion: { finished in
             if finished && !self.isResizing {
@@ -782,7 +854,7 @@ public final class SFFloatingToolWindow: UIView {
             isResizing = false
             activeResizeRegion = nil
             updateResizeBadgeHighlights()
-            hideResizeSizePill()
+            hideResizeSizePill(immediate: true)
             updateRecord(record, animated: true)
         }
     }

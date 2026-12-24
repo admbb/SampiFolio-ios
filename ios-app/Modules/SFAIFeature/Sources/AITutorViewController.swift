@@ -11,9 +11,290 @@ private final class AIHeaderLayoutView: UIView {
     }
 }
 
-/// Answer-first single-row glass AI Math Tutor floating window (V9 §14).
-/// Hosts a 52pt custom header inside `SFFloatingToolWindow` (preserving maximize button),
-/// 44pt answer toolbar + shared card, 28pt single-row quick prompts, and bottom-docked input card.
+/// Pure-UIKit empty-state backdrop featuring micro-grid, radial brand glow,
+/// subtle math watermarks, centered badge/title, and 2×2 quick scene cards.
+final class AIEmptyStateView: UIView {
+    struct Scene {
+        let title: String
+        let subtitle: String
+        let symbol: String
+        let prompt: String
+    }
+
+    static let scenes: [Scene] = [
+        Scene(title: "分步讲解画布", subtitle: "拆解思路与关键变形", symbol: "square.and.pencil", prompt: "请分步讲解这道题的思路、关键变形与易错点。"),
+        Scene(title: "一题多解对比", subtitle: "提供多种解法与场景", symbol: "arrow.up.arrow.down", prompt: "请提供至少两种不同思路解法，并对比各自适用场景。"),
+        Scene(title: "提炼易错点", subtitle: "标出隐含条件与陷阱", symbol: "exclamationmark.triangle", prompt: "分析这道题最容易出错的 3 个步骤并给出防错检查。"),
+        Scene(title: "生成变式题", subtitle: "按同考点出 2 道巩固题", symbol: "rectangle.stack", prompt: "基于此题考点出 2 道难度递进的同类巩固题，答案另列。")
+    ]
+
+    var onSelectScene: ((Scene) -> Void)?
+
+    private let gridLayer = CAShapeLayer()
+    private let glowLayer = CAGradientLayer()
+    private let axisWatermarkLayer = CAShapeLayer()
+    private let wmTopLeft = UILabel()
+    private let wmBottomRight = UILabel()
+    private let badgeView = UIView()
+    private let badgeIcon = UIImageView()
+    private var sceneCards: [UIControl] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        backgroundColor = .clear
+
+        // Micro-grid layer
+        gridLayer.fillColor = UIColor.clear.cgColor
+        gridLayer.lineWidth = 0.5
+        layer.addSublayer(gridLayer)
+
+        // Subtle top-center radial glow
+        glowLayer.type = .radial
+        glowLayer.startPoint = CGPoint(x: 0.5, y: 0.16)
+        glowLayer.endPoint = CGPoint(x: 1.0, y: 0.72)
+        layer.addSublayer(glowLayer)
+
+        // Subtle coordinate corner watermark
+        axisWatermarkLayer.fillColor = UIColor.clear.cgColor
+        axisWatermarkLayer.lineWidth = 1.0
+        layer.addSublayer(axisWatermarkLayer)
+
+        for (lbl, txt) in [(wmTopLeft, "∫ f(x)"), (wmBottomRight, "∑")] {
+            lbl.text = txt
+            lbl.font = .systemFont(ofSize: 30, weight: .light)
+            lbl.isUserInteractionEnabled = false
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(lbl)
+        }
+
+        // Foreground centered guidance
+        badgeView.layer.cornerRadius = 15
+        badgeView.layer.cornerCurve = .continuous
+        badgeView.layer.shadowColor = SFDesignTokens.brandAccent.cgColor
+        badgeView.layer.shadowOpacity = 0.16
+        badgeView.layer.shadowRadius = 10
+        badgeView.layer.shadowOffset = CGSize(width: 0, height: 3)
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        badgeView.heightAnchor.constraint(equalToConstant: 52).isActive = true
+
+        badgeIcon.image = UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))
+        badgeIcon.tintColor = SFDesignTokens.brandAccent
+        badgeIcon.contentMode = .scaleAspectFit
+        badgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.addSubview(badgeIcon)
+
+        let titleLbl = UILabel()
+        titleLbl.text = "有什么数学题需要一起梳理？"
+        titleLbl.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleLbl.textColor = .label
+        titleLbl.textAlignment = .center
+        titleLbl.numberOfLines = 0
+
+        let subLbl = UILabel()
+        subLbl.text = "可直接读取当前画布手写题，或点选下方快捷场景"
+        subLbl.font = .systemFont(ofSize: 12.5, weight: .regular)
+        subLbl.textColor = .secondaryLabel
+        subLbl.textAlignment = .center
+        subLbl.numberOfLines = 0
+
+        // 2×2 scene cards
+        let grid = UIStackView()
+        grid.axis = .vertical
+        grid.spacing = 8
+        for rowIdx in 0..<2 {
+            let h = UIStackView()
+            h.axis = .horizontal
+            h.distribution = .fillEqually
+            h.spacing = 8
+            for colIdx in 0..<2 {
+                let scene = Self.scenes[rowIdx * 2 + colIdx]
+                let card = makeSceneCard(scene)
+                sceneCards.append(card)
+                h.addArrangedSubview(card)
+            }
+            grid.addArrangedSubview(h)
+        }
+
+        let contentStack = UIStackView(arrangedSubviews: [badgeView, titleLbl, subLbl, grid])
+        contentStack.axis = .vertical
+        contentStack.alignment = .center
+        contentStack.spacing = 8
+        contentStack.setCustomSpacing(16, after: subLbl)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            wmTopLeft.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            wmTopLeft.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            wmBottomRight.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            wmBottomRight.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+
+            badgeIcon.centerXAnchor.constraint(equalTo: badgeView.centerXAnchor),
+            badgeIcon.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
+
+            grid.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 12),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12)
+        ])
+
+        updateThemeColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    private func makeSceneCard(_ scene: Scene) -> UIControl {
+        let card = UIControl()
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 0.5
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.04
+        card.layer.shadowRadius = 4
+        card.layer.shadowOffset = CGSize(width: 0, height: 1)
+        card.accessibilityLabel = "\(scene.title)，\(scene.subtitle)"
+
+        let iconWrap = UIView()
+        iconWrap.layer.cornerRadius = 11
+        iconWrap.isUserInteractionEnabled = false
+        iconWrap.translatesAutoresizingMaskIntoConstraints = false
+        let iv = UIImageView(image: UIImage(systemName: scene.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        iv.tintColor = SFDesignTokens.brandAccent
+        iv.contentMode = .scaleAspectFit
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iconWrap.addSubview(iv)
+        iconWrap.tag = 701
+
+        let tLbl = UILabel()
+        tLbl.text = scene.title
+        tLbl.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        tLbl.textColor = .label
+        tLbl.numberOfLines = 1
+        tLbl.adjustsFontSizeToFitWidth = true
+        tLbl.minimumScaleFactor = 0.85
+        tLbl.isUserInteractionEnabled = false
+
+        let topRow = UIStackView(arrangedSubviews: [iconWrap, tLbl])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.spacing = 6
+        topRow.isUserInteractionEnabled = false
+
+        let dLbl = UILabel()
+        dLbl.text = scene.subtitle
+        dLbl.font = .systemFont(ofSize: 11, weight: .regular)
+        dLbl.textColor = .secondaryLabel
+        dLbl.numberOfLines = 1
+        dLbl.adjustsFontSizeToFitWidth = true
+        dLbl.minimumScaleFactor = 0.85
+        dLbl.isUserInteractionEnabled = false
+
+        let v = UIStackView(arrangedSubviews: [topRow, dLbl])
+        v.axis = .vertical
+        v.spacing = 4
+        v.isUserInteractionEnabled = false
+        v.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(v)
+
+        NSLayoutConstraint.activate([
+            iconWrap.widthAnchor.constraint(equalToConstant: 22),
+            iconWrap.heightAnchor.constraint(equalToConstant: 22),
+            iv.centerXAnchor.constraint(equalTo: iconWrap.centerXAnchor),
+            iv.centerYAnchor.constraint(equalTo: iconWrap.centerYAnchor),
+
+            v.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            v.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
+            v.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            v.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10)
+        ])
+
+        card.addAction(UIAction { [weak self] _ in self?.onSelectScene?(scene) }, for: .touchUpInside)
+        return card
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateThemeColors()
+    }
+
+    private func updateThemeColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let accent = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+
+        gridLayer.strokeColor = (isDark ? UIColor.white : UIColor.label)
+            .resolvedColor(with: traitCollection)
+            .withAlphaComponent(isDark ? 0.07 : 0.05)
+            .cgColor
+
+        glowLayer.colors = [
+            accent.withAlphaComponent(isDark ? 0.12 : 0.08).cgColor,
+            UIColor.clear.cgColor
+        ]
+
+        let wmColor = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(isDark ? 0.055 : 0.048)
+        wmTopLeft.textColor = wmColor
+        wmBottomRight.textColor = wmColor
+        axisWatermarkLayer.strokeColor = wmColor.cgColor
+
+        let softBlue = isDark
+            ? accent.withAlphaComponent(0.22)
+            : UIColor(red: 0xE8 / 255.0, green: 0xEF / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+        badgeView.backgroundColor = softBlue
+
+        let cardBorder = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        let cardBG = isDark ? SFDesignTokens.surfaceElevated.resolvedColor(with: traitCollection) : UIColor.white
+        for card in sceneCards {
+            card.backgroundColor = cardBG
+            card.layer.borderColor = cardBorder
+            card.viewWithTag(701)?.backgroundColor = softBlue
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glowLayer.frame = bounds
+        gridLayer.frame = bounds
+        axisWatermarkLayer.frame = bounds
+
+        let gridPath = UIBezierPath()
+        let step: CGFloat = 12
+        var x: CGFloat = step
+        while x < bounds.width {
+            gridPath.move(to: CGPoint(x: x, y: 0))
+            gridPath.addLine(to: CGPoint(x: x, y: bounds.height))
+            x += step
+        }
+        var y: CGFloat = step
+        while y < bounds.height {
+            gridPath.move(to: CGPoint(x: 0, y: y))
+            gridPath.addLine(to: CGPoint(x: bounds.width, y: y))
+            y += step
+        }
+        gridLayer.path = gridPath.cgPath
+
+        // Small coordinate axes watermark at bottom-left
+        let ax = UIBezierPath()
+        let ox: CGFloat = 18
+        let oy = max(40, bounds.height - 18)
+        ax.move(to: CGPoint(x: ox, y: oy - 34))
+        ax.addLine(to: CGPoint(x: ox, y: oy))
+        ax.addLine(to: CGPoint(x: ox + 38, y: oy))
+        ax.move(to: CGPoint(x: ox + 4, y: oy - 8))
+        ax.addQuadCurve(to: CGPoint(x: ox + 32, y: oy - 28), controlPoint: CGPoint(x: ox + 16, y: oy - 2))
+        axisWatermarkLayer.path = ax.cgPath
+        updateThemeColors()
+    }
+}
+
+/// Answer-first AI Math Tutor floating window (Module 11 refactor, 100% pure UIKit).
+/// Slim 4-button header, integrated answer toolbar (公式排版 | 原文), pure-UIKit empty state
+/// with 2×2 scene cards, follow-up strip, left-aligned attachment chip, custom stage dropdown,
+/// and keyboard-aware bottom input card.
 public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private let sseClient = AITutorSSEClient()
 
@@ -23,40 +304,46 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private let headerIcon = UIImageView()
     private let headerTitle = UILabel()
     private let newChatBtn = UIButton(type: .system)
-    private let templateBtn = UIButton(type: .system)
-    private let settingsBtn = UIButton(type: .system)
     private let headerOverflowBtn = UIButton(type: .system)
     private let headerDivider = UIView()
 
-    // Answer toolbar (44pt)
+    // Answer card with embedded header toolbar (auto-hidden in empty state)
+    private let answerCard = UIView()
     private let answerToolbar = UIView()
-    private let responseModeSeg = UISegmentedControl(items: ["原文", "分块", "公式预览"])
-    private let responseModeMenuBtn = UIButton(type: .system)
+    private let answerToolbarSep = UIView()
+    private let responseModeSeg = UISegmentedControl(items: ["公式排版", "原文"])
     private let copyBtn = UIButton(type: .system)
     private let insertBtn = UIButton(type: .system)
-
-    // Shared Answer card (fills remaining vertical height)
-    private let answerCard = UIView()
+    private let answerBodyContainer = UIView()
     private let responseView = UITextView()
     private let markdownView = MarkdownBlockStackView()
     private let katexPreviewView = MarkdownKaTeXPreviewView()
-    private let emptyStateLabel = UILabel()
+    private let emptyStateView = AIEmptyStateView()
     private let cardBanner = UIView()
     private let cardBannerLabel = UILabel()
+    private var answerToolbarHeightConstraint: NSLayoutConstraint!
 
-    // Single-row quick prompts (28pt visual pills inside 44pt touch band)
+    // Follow-up strip (visible ONLY when an answer exists)
     private let quickPromptScroll = UIScrollView()
     private let quickPromptStack = UIStackView()
+    private var promptRowHeightConstraint: NSLayoutConstraint!
 
-    // Bottom-docked input card
+    // Bottom-docked Input Card
     private let inputCard = UIView()
+    private let attachChip = UIView()
+    private let attachThumb = UIImageView()
+    private let attachChipLabel = UILabel()
+    private let attachRemoveBtn = UIButton(type: .system)
+    private var attachChipHeightConstraint: NSLayoutConstraint!
+
     private let promptField = UITextView()
     private let promptPlaceholder = UILabel()
-    private let attachBtn = UIButton(type: .system)
-    private let modelBtn = UIButton(type: .system)
-    private let sendStopBtn = UIButton(type: .system)
     private var inputHeightConstraint: NSLayoutConstraint!
-    private var promptRowHeightConstraint: NSLayoutConstraint!
+
+    private let stageBtn = UIButton(type: .system)
+    private let modelBtn = UIButton(type: .system)
+    private let cameraBtn = UIButton(type: .system)
+    private let sendStopBtn = UIButton(type: .system)
 
     // State
     public var workspaceID: String = "default"
@@ -64,15 +351,15 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     public var attachedSnapshot: UIImage? {
         didSet {
             if attachedSourceLabel == nil && attachedSnapshot != nil {
-                attachedSourceLabel = "画布"
+                attachedSourceLabel = "当前画布"
             }
-            refreshAttachmentCapsule()
+            refreshAttachmentUI()
         }
     }
     private var attachedSourceLabel: String?
     private var userWantsAttachment = true
     private var katexAvailable = true
-    private var selectedStage: SFTeachingStage = .example
+    private var selectedStage: SFTeachingStage = .free
     private var lastAutoFilledPrompt: String?
     private var streamTask: Task<Void, Never>?
     private var requestID = UUID()
@@ -82,12 +369,18 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private var lastSubmittedPrompt = ""
     private var lastProviderKey = ""
     private var hideBannerWorkItem: DispatchWorkItem?
-    private var headerBreakpoint: Int = -1
     private var shellWidthProvider: (() -> CGFloat)?
     private var userScrolledUp = false
 
     public var onInsertAnswerCard: ((SFTextCard) -> Void)?
     public var onInsertFormula: ((String) -> Void)?
+
+    public var emptyStateViewForTesting: UIView { emptyStateView }
+    public var responseModeControlForTesting: UISegmentedControl { responseModeSeg }
+    public var stageButtonForTesting: UIButton { stageBtn }
+    public var headerButtonCountForTesting: Int {
+        [newChatBtn, headerOverflowBtn].filter { !$0.isHidden }.count
+    }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -98,8 +391,9 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         buildBody()
         restoreLatestConversation()
         rebuildQuickPrompts()
+        refreshStageMenu()
         refreshModelMenu()
-        refreshAttachmentCapsule()
+        refreshAttachmentUI()
         updateAnswerActions()
         updateSendStopButton()
         applyResponseDisplayMode()
@@ -131,8 +425,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     /// Always updates attachment source on the live controller (handles open AND recall, V9 §14.7).
     public func updateAttachmentSource(image: UIImage?, label: String?) {
         attachedSnapshot = image
-        attachedSourceLabel = (image != nil) ? (label ?? "画布") : nil
-        refreshAttachmentCapsule()
+        attachedSourceLabel = (image != nil) ? (label ?? "当前画布") : nil
+        refreshAttachmentUI()
     }
 
     /// Cancels any active streaming request cleanly on window close.
@@ -148,9 +442,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let w = boundsWidth()
+        let w = view.bounds.width > 0 ? view.bounds.width : 460
         layoutHeader(shellWidth: shellWidthProvider?() ?? w)
-        updateResponsiveToolbar(width: w)
         updatePromptInputHeight()
     }
 
@@ -161,22 +454,27 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        updateCardBordersAndColors()
+        refreshStageMenu()
+        refreshAttachmentUI()
+        updateSendStopButton()
+    }
+
+    private func updateCardBordersAndColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
         let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
-        [newChatBtn, templateBtn, settingsBtn, headerOverflowBtn].forEach { $0.backgroundColor = fill }
+        [newChatBtn, headerOverflowBtn].forEach { $0.backgroundColor = fill }
         headerDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
-        let cardBG = UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor.secondarySystemBackground : UIColor.white
-        }
+        let cardBG = isDark ? SFDesignTokens.surfaceElevated : UIColor(red: 0.969, green: 0.973, blue: 0.965, alpha: 1.0)
         answerCard.backgroundColor = cardBG
-        inputCard.backgroundColor = cardBG
-        refreshAttachmentCapsule()
+        inputCard.backgroundColor = isDark ? SFDesignTokens.surfaceElevated : .white
+        let border = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        answerCard.layer.borderColor = border
+        inputCard.layer.borderColor = border
+        attachChip.layer.borderColor = border
     }
 
-    private func boundsWidth() -> CGFloat {
-        view.bounds.width > 0 ? view.bounds.width : 460
-    }
-
-    // MARK: - Header Construction
+    // MARK: - Slim 4-Control Header
 
     private func buildHeader() {
         headerView.backgroundColor = .clear
@@ -196,24 +494,21 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         styleCircleHeaderBtn(newChatBtn, symbol: "arrow.counterclockwise", label: "新对话") { [weak self] in
             self?.confirmNewConversation()
         }
-        styleCircleHeaderBtn(templateBtn, symbol: "square.and.pencil", label: "提示词模板") { [weak self] in
-            self?.presentPromptSettings()
-        }
-        styleCircleHeaderBtn(settingsBtn, symbol: "slider.horizontal.3", label: "服务设置") { [weak self] in
-            self?.presentServiceSettings()
-        }
-        styleCircleHeaderBtn(headerOverflowBtn, symbol: "ellipsis", label: "更多助教操作") {}
+        styleCircleHeaderBtn(headerOverflowBtn, symbol: "ellipsis", label: "更多助教设置") {}
         headerOverflowBtn.showsMenuAsPrimaryAction = true
         headerOverflowBtn.menu = UIMenu(children: [
-            UIAction(title: "新对话", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in self?.confirmNewConversation() },
-            UIAction(title: "提示词模板", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.presentPromptSettings() },
-            UIAction(title: "服务设置", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.presentServiceSettings() }
+            UIAction(title: "提示词与阶段设置", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+                self?.presentPromptSettings()
+            },
+            UIAction(title: "AI 服务与模型设置", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                self?.presentServiceSettings()
+            }
         ])
 
         headerDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
         headerDivider.isUserInteractionEnabled = false
 
-        [headerIcon, headerTitle, newChatBtn, templateBtn, settingsBtn, headerOverflowBtn, headerDivider].forEach {
+        [headerIcon, headerTitle, newChatBtn, headerOverflowBtn, headerDivider].forEach {
             headerView.addSubview($0)
         }
     }
@@ -232,49 +527,39 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         let hw = headerView.bounds.width
         guard hw > 10 else { return }
         let rowY: CGFloat = 30
-        let bp = w >= 400 ? 2 : (w >= 352 ? 1 : 0)
-        if headerBreakpoint != bp {
-            headerBreakpoint = bp
-            headerTitle.text = bp == 1 ? "AI 助教" : "AI 数学助教"
-        }
-
-        let compactActions = (bp == 0)
-        newChatBtn.isHidden = compactActions
-        templateBtn.isHidden = compactActions
-        settingsBtn.isHidden = compactActions
-        headerOverflowBtn.isHidden = !compactActions
+        headerTitle.text = w < 380 ? "AI 助教" : "AI 数学助教"
 
         var rx = hw - 6
         headerDivider.frame = CGRect(x: rx - 1, y: rowY - 8, width: 1, height: 16)
         rx -= 8
-        if compactActions {
+        for b in [headerOverflowBtn, newChatBtn] {
             rx -= 32
-            headerOverflowBtn.frame = CGRect(x: rx, y: rowY - 16, width: 32, height: 32)
+            b.frame = CGRect(x: rx, y: rowY - 16, width: 32, height: 32)
             rx -= 6
-        } else {
-            for b in [settingsBtn, templateBtn, newChatBtn] {
-                rx -= 32
-                b.frame = CGRect(x: rx, y: rowY - 16, width: 32, height: 32)
-                rx -= 6
-            }
         }
 
-        let lx: CGFloat = bp == 0 ? 10 : 12
+        let lx: CGFloat = 12
         headerIcon.frame = CGRect(x: lx, y: rowY - 10, width: 20, height: 20)
         let titleX = lx + 26
         let titleW = max(24, rx - titleX - 4)
         headerTitle.frame = CGRect(x: titleX, y: rowY - 12, width: titleW, height: 24)
     }
 
-    // MARK: - Main Body Construction
+    // MARK: - Body Construction
 
     private func buildBody() {
-        let cardBG = UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor.secondarySystemBackground : UIColor.white
-        }
+        // Shared Answer Card (integrated toolbar + content + pure-UIKit empty state)
+        answerCard.translatesAutoresizingMaskIntoConstraints = false
+        answerCard.layer.cornerRadius = 16
+        answerCard.layer.cornerCurve = .continuous
+        answerCard.layer.borderWidth = 0.5
+        answerCard.clipsToBounds = true
 
-        // Answer toolbar (44pt)
         answerToolbar.translatesAutoresizingMaskIntoConstraints = false
+        answerToolbar.clipsToBounds = true
+        answerToolbarHeightConstraint = answerToolbar.heightAnchor.constraint(equalToConstant: 0)
+        answerToolbarHeightConstraint.isActive = true
+
         responseModeSeg.selectedSegmentIndex = 0
         responseModeSeg.setTitleTextAttributes([
             .font: UIFont.systemFont(ofSize: 12, weight: .medium),
@@ -287,21 +572,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         responseModeSeg.addAction(UIAction { [weak self] _ in self?.applyResponseDisplayMode() }, for: .valueChanged)
         responseModeSeg.translatesAutoresizingMaskIntoConstraints = false
 
-        var modeMenuCfg = UIButton.Configuration.gray()
-        modeMenuCfg.title = "原文"
-        modeMenuCfg.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
-        modeMenuCfg.imagePlacement = .trailing
-        modeMenuCfg.imagePadding = 4
-        modeMenuCfg.cornerStyle = .capsule
-        modeMenuCfg.baseForegroundColor = .label
-        responseModeMenuBtn.configuration = modeMenuCfg
-        responseModeMenuBtn.showsMenuAsPrimaryAction = true
-        responseModeMenuBtn.isHidden = true
-        responseModeMenuBtn.translatesAutoresizingMaskIntoConstraints = false
-        refreshResponseModeMenu()
-
         var copyCfg = UIButton.Configuration.plain()
-        copyCfg.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        copyCfg.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .medium))
         copyCfg.baseForegroundColor = .secondaryLabel
         copyCfg.contentInsets = .init(top: 6, leading: 6, bottom: 6, trailing: 6)
         copyBtn.configuration = copyCfg
@@ -309,18 +581,33 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         copyBtn.addAction(UIAction { [weak self] _ in self?.copyAnswer() }, for: .touchUpInside)
         copyBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        configureInsertButton(iconOnly: false)
+        var insCfg = UIButton.Configuration.filled()
+        insCfg.title = "插入画布"
+        insCfg.image = UIImage(systemName: "plus.square.on.square", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        insCfg.imagePadding = 4
+        insCfg.cornerStyle = .capsule
+        insCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.22)
+                : UIColor(red: 0xE8 / 255.0, green: 0xEF / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+        }
+        insCfg.baseForegroundColor = SFDesignTokens.brandAccent
+        insCfg.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
+        insCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        insertBtn.configuration = insCfg
+        insertBtn.accessibilityLabel = "插入画布"
         insertBtn.addAction(UIAction { [weak self] _ in self?.insertAnswerCard() }, for: .touchUpInside)
         insertBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        [responseModeSeg, responseModeMenuBtn, copyBtn, insertBtn].forEach { answerToolbar.addSubview($0) }
+        answerToolbarSep.backgroundColor = SFDesignTokens.hairlineBorder
+        answerToolbarSep.translatesAutoresizingMaskIntoConstraints = false
+        [responseModeSeg, copyBtn, insertBtn, answerToolbarSep].forEach { answerToolbar.addSubview($0) }
 
-        // Shared Answer Card (continuous R=16)
-        answerCard.translatesAutoresizingMaskIntoConstraints = false
-        answerCard.backgroundColor = cardBG
-        answerCard.layer.cornerRadius = 16
-        answerCard.layer.cornerCurve = .continuous
-        answerCard.clipsToBounds = true
+        answerBodyContainer.translatesAutoresizingMaskIntoConstraints = false
 
         responseView.translatesAutoresizingMaskIntoConstraints = false
         responseView.backgroundColor = .clear
@@ -328,7 +615,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         responseView.font = .preferredFont(forTextStyle: .body)
         responseView.adjustsFontForContentSizeCategory = true
         responseView.textColor = .label
-        responseView.textContainerInset = UIEdgeInsets(top: 14, left: 15, bottom: 14, right: 15)
+        responseView.textContainerInset = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
         responseView.delegate = self
         responseView.accessibilityLabel = "助教回答"
 
@@ -336,35 +623,31 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         markdownView.isHidden = true
         markdownView.onCopyLatex = { [weak self] _ in self?.showTransientBanner("已复制公式 LaTeX") }
         markdownView.onInsertFormula = { [weak self] latex in
-            guard let self else { return }
-            guard let handler = self.onInsertFormula else {
-                self.showTransientBanner("当前视图暂不支持插入公式", isError: true)
-                return
-            }
-            handler(latex)
-            self.showTransientBanner("已插入公式到画布")
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            self?.handleSingleFormulaInsert(latex)
         }
 
         katexPreviewView.translatesAutoresizingMaskIntoConstraints = false
-        katexPreviewView.isHidden = true
+        katexPreviewView.onInsertFormula = { [weak self] latex in
+            self?.handleSingleFormulaInsert(latex)
+        }
         katexPreviewView.onFallbackNeeded = { [weak self] in
             guard let self else { return }
             self.katexAvailable = false
-            if self.responseModeSeg.selectedSegmentIndex == 2 {
-                self.responseModeSeg.selectedSegmentIndex = 1
+            if self.responseModeSeg.selectedSegmentIndex == 0 {
                 self.applyResponseDisplayMode()
-                self.showTransientBanner("未加载离线 KaTeX，已切换到分块排版")
             }
         }
 
-        emptyStateLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyStateLabel.text = "输入题目，或附带画布提问"
-        emptyStateLabel.font = .preferredFont(forTextStyle: .subheadline)
-        emptyStateLabel.adjustsFontForContentSizeCategory = true
-        emptyStateLabel.textColor = .tertiaryLabel
-        emptyStateLabel.textAlignment = .center
-        emptyStateLabel.numberOfLines = 0
+        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.onSelectScene = { [weak self] scene in
+            guard let self else { return }
+            self.promptField.text = scene.prompt
+            self.lastAutoFilledPrompt = scene.prompt
+            self.textViewDidChange(self.promptField)
+            if SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true {
+                self.sendPrompt()
+            }
+        }
 
         cardBanner.translatesAutoresizingMaskIntoConstraints = false
         cardBanner.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.95)
@@ -372,37 +655,70 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         cardBanner.layer.cornerCurve = .continuous
         cardBanner.isHidden = true
         cardBannerLabel.translatesAutoresizingMaskIntoConstraints = false
-        cardBannerLabel.font = .preferredFont(forTextStyle: .caption1)
-        cardBannerLabel.adjustsFontForContentSizeCategory = true
+        cardBannerLabel.font = .systemFont(ofSize: 12, weight: .medium)
         cardBannerLabel.textColor = .secondaryLabel
         cardBannerLabel.numberOfLines = 2
         cardBanner.addSubview(cardBannerLabel)
 
-        [responseView, markdownView, katexPreviewView, emptyStateLabel, cardBanner].forEach { answerCard.addSubview($0) }
+        [responseView, markdownView, katexPreviewView, emptyStateView, cardBanner].forEach { answerBodyContainer.addSubview($0) }
+        [answerToolbar, answerBodyContainer].forEach { answerCard.addSubview($0) }
 
-        // Single-row quick prompts (28pt pills inside 44pt touch band)
+        // Follow-up strip (ONLY shown when an answer exists)
         quickPromptScroll.translatesAutoresizingMaskIntoConstraints = false
         quickPromptScroll.showsHorizontalScrollIndicator = false
         quickPromptScroll.showsVerticalScrollIndicator = false
+        quickPromptScroll.clipsToBounds = true
         quickPromptStack.axis = .horizontal
         quickPromptStack.alignment = .center
-        quickPromptStack.spacing = 7
+        quickPromptStack.spacing = 6
         quickPromptStack.translatesAutoresizingMaskIntoConstraints = false
         quickPromptScroll.addSubview(quickPromptStack)
+        promptRowHeightConstraint = quickPromptScroll.heightAnchor.constraint(equalToConstant: 0)
 
-        // Bottom-docked Input Card (continuous R=16)
+        // Bottom-docked Input Card
         inputCard.translatesAutoresizingMaskIntoConstraints = false
-        inputCard.backgroundColor = cardBG
         inputCard.layer.cornerRadius = 16
         inputCard.layer.cornerCurve = .continuous
+        inputCard.layer.borderWidth = 0.5
         inputCard.clipsToBounds = true
+
+        // Left-aligned compact canvas attachment chip (36 pt tall)
+        attachChip.translatesAutoresizingMaskIntoConstraints = false
+        attachChip.backgroundColor = SFDesignTokens.surfaceSecondary
+        attachChip.layer.cornerRadius = 10
+        attachChip.layer.cornerCurve = .continuous
+        attachChip.layer.borderWidth = 0.5
+        attachChip.clipsToBounds = true
+        attachChipHeightConstraint = attachChip.heightAnchor.constraint(equalToConstant: 0)
+
+        attachThumb.translatesAutoresizingMaskIntoConstraints = false
+        attachThumb.contentMode = .scaleAspectFill
+        attachThumb.layer.cornerRadius = 6
+        attachThumb.clipsToBounds = true
+
+        attachChipLabel.translatesAutoresizingMaskIntoConstraints = false
+        attachChipLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        attachChipLabel.textColor = .label
+        attachChipLabel.lineBreakMode = .byTruncatingTail
+
+        attachRemoveBtn.translatesAutoresizingMaskIntoConstraints = false
+        attachRemoveBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)), for: .normal)
+        attachRemoveBtn.tintColor = .secondaryLabel
+        attachRemoveBtn.accessibilityLabel = "移除画布截图"
+        attachRemoveBtn.addAction(UIAction { [weak self] _ in
+            guard let self, !self.isStreaming else { return }
+            self.userWantsAttachment = false
+            self.refreshAttachmentUI()
+        }, for: .touchUpInside)
+
+        [attachThumb, attachChipLabel, attachRemoveBtn].forEach { attachChip.addSubview($0) }
 
         promptField.translatesAutoresizingMaskIntoConstraints = false
         promptField.backgroundColor = .clear
         promptField.font = .preferredFont(forTextStyle: .body)
         promptField.adjustsFontForContentSizeCategory = true
         promptField.textColor = .label
-        promptField.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 6, right: 10)
+        promptField.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 4, right: 10)
         promptField.delegate = self
         promptField.accessibilityLabel = "输入问题"
 
@@ -420,76 +736,90 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         ]
         promptField.inputAccessoryView = toolbar
 
-        attachBtn.translatesAutoresizingMaskIntoConstraints = false
-        attachBtn.addAction(UIAction { [weak self] _ in self?.handleAttachButtonTapped() }, for: .touchUpInside)
+        stageBtn.translatesAutoresizingMaskIntoConstraints = false
+        stageBtn.showsMenuAsPrimaryAction = true
 
         modelBtn.translatesAutoresizingMaskIntoConstraints = false
         modelBtn.showsMenuAsPrimaryAction = true
 
+        cameraBtn.translatesAutoresizingMaskIntoConstraints = false
+        cameraBtn.setImage(UIImage(systemName: "camera", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)), for: .normal)
+        cameraBtn.tintColor = .secondaryLabel
+        cameraBtn.backgroundColor = SFDesignTokens.surfaceSecondary
+        cameraBtn.layer.cornerRadius = 15
+        cameraBtn.layer.cornerCurve = .continuous
+        cameraBtn.accessibilityLabel = "附带画布截图"
+        cameraBtn.addAction(UIAction { [weak self] _ in self?.handleCameraTapped() }, for: .touchUpInside)
+
         sendStopBtn.translatesAutoresizingMaskIntoConstraints = false
-        sendStopBtn.layer.cornerRadius = 19
+        sendStopBtn.layer.cornerRadius = 18
         sendStopBtn.layer.cornerCurve = .continuous
         sendStopBtn.accessibilityIdentifier = "ai.sendStop"
         sendStopBtn.addAction(UIAction { [weak self] _ in self?.handleSendOrStop() }, for: .touchUpInside)
 
-        [promptField, promptPlaceholder, attachBtn, modelBtn, sendStopBtn].forEach { inputCard.addSubview($0) }
-        [answerToolbar, answerCard, quickPromptScroll, inputCard].forEach { view.addSubview($0) }
+        [attachChip, promptField, promptPlaceholder, stageBtn, modelBtn, cameraBtn, sendStopBtn].forEach { inputCard.addSubview($0) }
+        [answerCard, quickPromptScroll, inputCard].forEach { view.addSubview($0) }
 
-        inputHeightConstraint = promptField.heightAnchor.constraint(equalToConstant: 46)
-        promptRowHeightConstraint = quickPromptScroll.heightAnchor.constraint(equalToConstant: 36)
+        inputHeightConstraint = promptField.heightAnchor.constraint(equalToConstant: 42)
 
         NSLayoutConstraint.activate([
-            answerToolbar.topAnchor.constraint(equalTo: view.topAnchor),
-            answerToolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            answerToolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            answerToolbar.heightAnchor.constraint(equalToConstant: 44),
-
-            responseModeSeg.leadingAnchor.constraint(equalTo: answerToolbar.leadingAnchor),
-            responseModeSeg.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
-            responseModeSeg.heightAnchor.constraint(equalToConstant: 30),
-
-            responseModeMenuBtn.leadingAnchor.constraint(equalTo: answerToolbar.leadingAnchor),
-            responseModeMenuBtn.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
-            responseModeMenuBtn.heightAnchor.constraint(equalToConstant: 32),
-
-            insertBtn.trailingAnchor.constraint(equalTo: answerToolbar.trailingAnchor),
-            insertBtn.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
-            insertBtn.heightAnchor.constraint(equalToConstant: 32),
-
-            copyBtn.trailingAnchor.constraint(equalTo: insertBtn.leadingAnchor, constant: -4),
-            copyBtn.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
-            copyBtn.widthAnchor.constraint(equalToConstant: 36),
-            copyBtn.heightAnchor.constraint(equalToConstant: 36),
-
-            answerCard.topAnchor.constraint(equalTo: answerToolbar.bottomAnchor),
+            answerCard.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
             answerCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             answerCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
             answerCard.bottomAnchor.constraint(equalTo: quickPromptScroll.topAnchor, constant: -6),
 
-            responseView.topAnchor.constraint(equalTo: answerCard.topAnchor),
-            responseView.bottomAnchor.constraint(equalTo: answerCard.bottomAnchor),
-            responseView.leadingAnchor.constraint(equalTo: answerCard.leadingAnchor),
-            responseView.trailingAnchor.constraint(equalTo: answerCard.trailingAnchor),
+            answerToolbar.topAnchor.constraint(equalTo: answerCard.topAnchor),
+            answerToolbar.leadingAnchor.constraint(equalTo: answerCard.leadingAnchor),
+            answerToolbar.trailingAnchor.constraint(equalTo: answerCard.trailingAnchor),
+            answerToolbarHeightConstraint,
 
-            markdownView.topAnchor.constraint(equalTo: answerCard.topAnchor),
-            markdownView.bottomAnchor.constraint(equalTo: answerCard.bottomAnchor),
-            markdownView.leadingAnchor.constraint(equalTo: answerCard.leadingAnchor),
-            markdownView.trailingAnchor.constraint(equalTo: answerCard.trailingAnchor),
+            responseModeSeg.leadingAnchor.constraint(equalTo: answerToolbar.leadingAnchor, constant: 10),
+            responseModeSeg.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
+            responseModeSeg.heightAnchor.constraint(equalToConstant: 28),
 
-            katexPreviewView.topAnchor.constraint(equalTo: answerCard.topAnchor),
-            katexPreviewView.bottomAnchor.constraint(equalTo: answerCard.bottomAnchor),
-            katexPreviewView.leadingAnchor.constraint(equalTo: answerCard.leadingAnchor),
-            katexPreviewView.trailingAnchor.constraint(equalTo: answerCard.trailingAnchor),
+            insertBtn.trailingAnchor.constraint(equalTo: answerToolbar.trailingAnchor, constant: -10),
+            insertBtn.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
+            insertBtn.heightAnchor.constraint(equalToConstant: 28),
 
-            emptyStateLabel.centerXAnchor.constraint(equalTo: answerCard.centerXAnchor),
-            emptyStateLabel.centerYAnchor.constraint(equalTo: answerCard.centerYAnchor),
-            emptyStateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: answerCard.leadingAnchor, constant: 20),
-            emptyStateLabel.trailingAnchor.constraint(lessThanOrEqualTo: answerCard.trailingAnchor, constant: -20),
+            copyBtn.trailingAnchor.constraint(equalTo: insertBtn.leadingAnchor, constant: -4),
+            copyBtn.centerYAnchor.constraint(equalTo: answerToolbar.centerYAnchor),
+            copyBtn.widthAnchor.constraint(equalToConstant: 32),
+            copyBtn.heightAnchor.constraint(equalToConstant: 32),
 
-            cardBanner.topAnchor.constraint(equalTo: answerCard.topAnchor, constant: 8),
-            cardBanner.centerXAnchor.constraint(equalTo: answerCard.centerXAnchor),
-            cardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: answerCard.leadingAnchor, constant: 12),
-            cardBanner.trailingAnchor.constraint(lessThanOrEqualTo: answerCard.trailingAnchor, constant: -12),
+            answerToolbarSep.leadingAnchor.constraint(equalTo: answerToolbar.leadingAnchor),
+            answerToolbarSep.trailingAnchor.constraint(equalTo: answerToolbar.trailingAnchor),
+            answerToolbarSep.bottomAnchor.constraint(equalTo: answerToolbar.bottomAnchor),
+            answerToolbarSep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            answerBodyContainer.topAnchor.constraint(equalTo: answerToolbar.bottomAnchor),
+            answerBodyContainer.leadingAnchor.constraint(equalTo: answerCard.leadingAnchor),
+            answerBodyContainer.trailingAnchor.constraint(equalTo: answerCard.trailingAnchor),
+            answerBodyContainer.bottomAnchor.constraint(equalTo: answerCard.bottomAnchor),
+
+            responseView.topAnchor.constraint(equalTo: answerBodyContainer.topAnchor),
+            responseView.bottomAnchor.constraint(equalTo: answerBodyContainer.bottomAnchor),
+            responseView.leadingAnchor.constraint(equalTo: answerBodyContainer.leadingAnchor),
+            responseView.trailingAnchor.constraint(equalTo: answerBodyContainer.trailingAnchor),
+
+            markdownView.topAnchor.constraint(equalTo: answerBodyContainer.topAnchor),
+            markdownView.bottomAnchor.constraint(equalTo: answerBodyContainer.bottomAnchor),
+            markdownView.leadingAnchor.constraint(equalTo: answerBodyContainer.leadingAnchor),
+            markdownView.trailingAnchor.constraint(equalTo: answerBodyContainer.trailingAnchor),
+
+            katexPreviewView.topAnchor.constraint(equalTo: answerBodyContainer.topAnchor),
+            katexPreviewView.bottomAnchor.constraint(equalTo: answerBodyContainer.bottomAnchor),
+            katexPreviewView.leadingAnchor.constraint(equalTo: answerBodyContainer.leadingAnchor),
+            katexPreviewView.trailingAnchor.constraint(equalTo: answerBodyContainer.trailingAnchor),
+
+            emptyStateView.topAnchor.constraint(equalTo: answerBodyContainer.topAnchor),
+            emptyStateView.bottomAnchor.constraint(equalTo: answerBodyContainer.bottomAnchor),
+            emptyStateView.leadingAnchor.constraint(equalTo: answerBodyContainer.leadingAnchor),
+            emptyStateView.trailingAnchor.constraint(equalTo: answerBodyContainer.trailingAnchor),
+
+            cardBanner.topAnchor.constraint(equalTo: answerBodyContainer.topAnchor, constant: 8),
+            cardBanner.centerXAnchor.constraint(equalTo: answerBodyContainer.centerXAnchor),
+            cardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: answerBodyContainer.leadingAnchor, constant: 12),
+            cardBanner.trailingAnchor.constraint(lessThanOrEqualTo: answerBodyContainer.trailingAnchor, constant: -12),
             cardBannerLabel.topAnchor.constraint(equalTo: cardBanner.topAnchor, constant: 6),
             cardBannerLabel.bottomAnchor.constraint(equalTo: cardBanner.bottomAnchor, constant: -6),
             cardBannerLabel.leadingAnchor.constraint(equalTo: cardBanner.leadingAnchor, constant: 10),
@@ -508,82 +838,60 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
             inputCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             inputCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            inputCard.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+            inputCard.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
 
-            promptField.topAnchor.constraint(equalTo: inputCard.topAnchor, constant: 2),
+            attachChip.topAnchor.constraint(equalTo: inputCard.topAnchor, constant: 8),
+            attachChip.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 10),
+            attachChip.widthAnchor.constraint(lessThanOrEqualToConstant: 180),
+            attachChipHeightConstraint,
+
+            attachThumb.leadingAnchor.constraint(equalTo: attachChip.leadingAnchor, constant: 4),
+            attachThumb.centerYAnchor.constraint(equalTo: attachChip.centerYAnchor),
+            attachThumb.widthAnchor.constraint(equalToConstant: 28),
+            attachThumb.heightAnchor.constraint(equalToConstant: 28),
+
+            attachChipLabel.leadingAnchor.constraint(equalTo: attachThumb.trailingAnchor, constant: 6),
+            attachChipLabel.centerYAnchor.constraint(equalTo: attachChip.centerYAnchor),
+
+            attachRemoveBtn.leadingAnchor.constraint(equalTo: attachChipLabel.trailingAnchor, constant: 4),
+            attachRemoveBtn.trailingAnchor.constraint(equalTo: attachChip.trailingAnchor, constant: -4),
+            attachRemoveBtn.centerYAnchor.constraint(equalTo: attachChip.centerYAnchor),
+            attachRemoveBtn.widthAnchor.constraint(equalToConstant: 24),
+            attachRemoveBtn.heightAnchor.constraint(equalToConstant: 24),
+
+            promptField.topAnchor.constraint(equalTo: attachChip.bottomAnchor, constant: 2),
             promptField.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 4),
             promptField.trailingAnchor.constraint(equalTo: inputCard.trailingAnchor, constant: -4),
             inputHeightConstraint,
 
-            promptPlaceholder.topAnchor.constraint(equalTo: promptField.topAnchor, constant: 10),
+            promptPlaceholder.topAnchor.constraint(equalTo: promptField.topAnchor, constant: 8),
             promptPlaceholder.leadingAnchor.constraint(equalTo: promptField.leadingAnchor, constant: 15),
 
-            attachBtn.topAnchor.constraint(equalTo: promptField.bottomAnchor, constant: 4),
-            attachBtn.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 10),
-            attachBtn.bottomAnchor.constraint(equalTo: inputCard.bottomAnchor, constant: -10),
-            attachBtn.heightAnchor.constraint(equalToConstant: 32),
+            stageBtn.topAnchor.constraint(equalTo: promptField.bottomAnchor, constant: 4),
+            stageBtn.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 10),
+            stageBtn.bottomAnchor.constraint(equalTo: inputCard.bottomAnchor, constant: -8),
+            stageBtn.heightAnchor.constraint(equalToConstant: 30),
 
-            modelBtn.centerYAnchor.constraint(equalTo: attachBtn.centerYAnchor),
-            modelBtn.leadingAnchor.constraint(equalTo: attachBtn.trailingAnchor, constant: 8),
-            modelBtn.trailingAnchor.constraint(lessThanOrEqualTo: sendStopBtn.leadingAnchor, constant: -8),
-            modelBtn.heightAnchor.constraint(equalToConstant: 32),
+            modelBtn.centerYAnchor.constraint(equalTo: stageBtn.centerYAnchor),
+            modelBtn.leadingAnchor.constraint(equalTo: stageBtn.trailingAnchor, constant: 6),
+            modelBtn.trailingAnchor.constraint(lessThanOrEqualTo: cameraBtn.leadingAnchor, constant: -6),
+            modelBtn.heightAnchor.constraint(equalToConstant: 30),
 
-            sendStopBtn.trailingAnchor.constraint(equalTo: inputCard.trailingAnchor, constant: -12),
-            sendStopBtn.centerYAnchor.constraint(equalTo: attachBtn.centerYAnchor),
-            sendStopBtn.widthAnchor.constraint(equalToConstant: 38),
-            sendStopBtn.heightAnchor.constraint(equalToConstant: 38)
+            cameraBtn.centerYAnchor.constraint(equalTo: stageBtn.centerYAnchor),
+            cameraBtn.trailingAnchor.constraint(lessThanOrEqualTo: sendStopBtn.leadingAnchor, constant: -8),
+            cameraBtn.widthAnchor.constraint(equalToConstant: 30),
+            cameraBtn.heightAnchor.constraint(equalToConstant: 30),
+
+            sendStopBtn.trailingAnchor.constraint(equalTo: inputCard.trailingAnchor, constant: -10),
+            sendStopBtn.centerYAnchor.constraint(equalTo: stageBtn.centerYAnchor),
+            sendStopBtn.widthAnchor.constraint(equalToConstant: 36),
+            sendStopBtn.heightAnchor.constraint(equalToConstant: 36)
         ])
+
+        updateCardBordersAndColors()
     }
 
-    private func configureInsertButton(iconOnly: Bool) {
-        var cfg = UIButton.Configuration.tinted()
-        cfg.cornerStyle = .capsule
-        cfg.baseForegroundColor = SFDesignTokens.brandText
-        cfg.baseBackgroundColor = SFDesignTokens.selectionFill
-        if iconOnly {
-            cfg.image = UIImage(systemName: "plus.square.on.square", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-            cfg.title = nil
-            cfg.contentInsets = .init(top: 6, leading: 8, bottom: 6, trailing: 8)
-        } else {
-            cfg.title = "插入画布"
-            cfg.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
-            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = .systemFont(ofSize: 13, weight: .semibold)
-                return out
-            }
-        }
-        insertBtn.configuration = cfg
-        insertBtn.accessibilityLabel = "插入画布"
-    }
-
-    private func updateResponsiveToolbar(width w: CGFloat) {
-        let ultraNarrow = w < 352
-        let narrow = w < 400
-        responseModeSeg.isHidden = ultraNarrow
-        responseModeMenuBtn.isHidden = !ultraNarrow
-        configureInsertButton(iconOnly: narrow)
-        let tightH = view.bounds.height > 0 && view.bounds.height < 280
-        promptRowHeightConstraint.constant = tightH ? 0 : 36
-        quickPromptScroll.isHidden = tightH
-    }
-
-    private func refreshResponseModeMenu() {
-        let titles = ["原文", "分块", "公式预览"]
-        let idx = max(0, min(2, responseModeSeg.selectedSegmentIndex))
-        if var cfg = responseModeMenuBtn.configuration {
-            cfg.title = titles[idx]
-            responseModeMenuBtn.configuration = cfg
-        }
-        responseModeMenuBtn.menu = UIMenu(children: titles.enumerated().map { i, name in
-            UIAction(title: name, state: i == idx ? .on : .off) { [weak self] _ in
-                self?.responseModeSeg.selectedSegmentIndex = i
-                self?.applyResponseDisplayMode()
-            }
-        })
-    }
-
-    // MARK: - Quick Prompts (single-row mixed stages & templates)
+    // MARK: - Follow-up Strip & Stage Dropdown
 
     private func rebuildQuickPrompts() {
         quickPromptStack.arrangedSubviews.forEach {
@@ -591,58 +899,66 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             $0.removeFromSuperview()
         }
         let customs = SFAIPromptSettingsStore.loadQuickPrompts()
-        // Default visible order: 例题, 分步讲解, 一题多解, 易错点, 概念, 总结 (+ remaining stages + customs)
-        let stageItems: [(String, SFTeachingStage)] = [
-            ("例题", .example),
-            ("易错点", .mistake),
-            ("概念", .concept),
-            ("总结", .summary),
-            ("导入", .intro),
-            ("练习", .practice)
+        let defaults: [(String, String)] = [
+            ("一题多解", "请提供至少两种不同思路解法，并对比各自适用场景。"),
+            ("再讲通俗点", "请用更通俗直观的语言再解释一遍关键步骤。"),
+            ("出 2 道变式题", "基于此题考点出 2 道难度递进的同类巩固题，答案另列。")
         ]
-        let templateItems: [(String, String)] = [
-            ("分步讲解", "请分步讲解这道题的思路、关键变形与易错点。"),
-            ("一题多解", "请提供至少两种不同思路解法，并对比各自适用场景。")
-        ] + customs.map { ($0.title, $0.prompt) }
-
-        func addChip(title: String, selected: Bool, action: @escaping () -> Void) {
+        for (title, prompt) in defaults + customs.map({ ($0.title, $0.prompt) }) {
             let b = UIButton(type: .system)
             var cfg = UIButton.Configuration.filled()
             cfg.title = title
             cfg.cornerStyle = .capsule
-            cfg.baseForegroundColor = selected ? SFDesignTokens.brandText : .secondaryLabel
-            cfg.baseBackgroundColor = selected ? SFDesignTokens.selectionFill : UIColor.label.withAlphaComponent(0.05)
+            cfg.baseForegroundColor = .secondaryLabel
+            cfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
             cfg.contentInsets = .init(top: 5, leading: 11, bottom: 5, trailing: 11)
             cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming
-                out.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .medium)
+                out.font = .systemFont(ofSize: 12, weight: .medium)
                 return out
             }
             b.configuration = cfg
             b.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+            b.setContentCompressionResistancePriority(.required, for: .horizontal)
+            b.addAction(UIAction { [weak self] _ in self?.applyTemplatePrompt(prompt) }, for: .touchUpInside)
             quickPromptStack.addArrangedSubview(b)
         }
-
-        // First: 例题, 分步讲解, 一题多解, 易错点, 概念, 总结
-        addChip(title: "例题", selected: selectedStage == .example) { [weak self] in self?.selectStage(.example) }
-        for (title, prompt) in templateItems.prefix(2) {
-            addChip(title: title, selected: false) { [weak self] in self?.applyTemplatePrompt(prompt) }
-        }
-        for (title, stage) in stageItems.dropFirst() {
-            addChip(title: title, selected: selectedStage == stage) { [weak self] in self?.selectStage(stage) }
-        }
-        for (title, prompt) in templateItems.dropFirst(2) {
-            addChip(title: title, selected: false) { [weak self] in self?.applyTemplatePrompt(prompt) }
-        }
     }
 
-    private func selectStage(_ stage: SFTeachingStage) {
-        selectedStage = stage
-        rebuildQuickPrompts()
+    private func refreshStageMenu() {
+        let name = SFAIPromptSettingsStore.displayName(for: selectedStage)
+        var cfg = UIButton.Configuration.filled()
+        cfg.cornerStyle = .capsule
+        cfg.title = name
+        cfg.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
+        cfg.imagePlacement = .trailing
+        cfg.imagePadding = 4
+        cfg.baseForegroundColor = SFDesignTokens.brandAccent
+        cfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.22)
+                : UIColor(red: 0xE8 / 255.0, green: 0xEF / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+        }
+        cfg.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 9)
+        cfg.titleLineBreakMode = .byTruncatingTail
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        stageBtn.configuration = cfg
+        stageBtn.accessibilityLabel = "当前阶段：\(name)"
+        stageBtn.menu = UIMenu(title: "选择教学阶段", children: SFTeachingStage.allCases.map { stage in
+            UIAction(
+                title: SFAIPromptSettingsStore.displayName(for: stage),
+                state: stage == selectedStage ? .on : .off
+            ) { [weak self] _ in
+                self?.selectedStage = stage
+                self?.refreshStageMenu()
+            }
+        })
     }
 
-    /// Protects IME marked text and user-typed drafts when inserting a prompt template (V9 §14.4).
     private func applyTemplatePrompt(_ prompt: String) {
         guard promptField.markedTextRange == nil else { return }
         let current = promptField.text ?? ""
@@ -662,7 +978,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         textViewDidChange(promptField)
     }
 
-    // MARK: - Model Menu & Attachment Logic
+    // MARK: - Model Menu & Attachment Chip
 
     private func refreshModelMenu() {
         let profiles = SFAIModelCatalogStore.loadProfiles()
@@ -672,7 +988,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         cfg.image = UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
         cfg.imagePadding = 4
         cfg.baseForegroundColor = current == nil ? .secondaryLabel : .label
-        cfg.baseBackgroundColor = UIColor.label.withAlphaComponent(0.06)
+        cfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
         cfg.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
         cfg.titleLineBreakMode = .byTruncatingTail
         cfg.title = current?.model.displayName ?? "配置服务"
@@ -699,75 +1015,41 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                     }
                     SFAIModelCatalogStore.saveSelection(SFAISelection(profileID: profile.id, modelEntryID: entry.id))
                     self.refreshModelMenu()
-                    self.refreshAttachmentCapsule()
+                    self.refreshAttachmentUI()
                     self.updateSendStopButton()
                 }
             }
             menuSections.append(UIMenu(title: profile.alias, options: .displayInline, children: actions))
         }
         menuSections.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: "服务设置…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+            UIAction(title: "AI 服务与模型设置…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
                 self?.presentServiceSettings()
             }
         ]))
         modelBtn.menu = UIMenu(title: "切换模型", children: menuSections)
     }
 
-    private func refreshAttachmentCapsule() {
-        let current = SFAIModelCatalogStore.resolveCurrent()
-        let vision = current?.model.vision ?? .unknown
-        let hasImage = attachedSnapshot != nil
-        let label = attachedSourceLabel ?? "画布"
-
-        var cfg = UIButton.Configuration.filled()
-        cfg.cornerStyle = .capsule
-        cfg.image = UIImage(systemName: "camera", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
-        cfg.imagePadding = 4
-        cfg.contentInsets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .systemFont(ofSize: 12, weight: .medium)
-            return out
+    private func refreshAttachmentUI() {
+        let vision = SFAIModelCatalogStore.resolveCurrent()?.model.vision ?? .unknown
+        let showChip = (attachedSnapshot != nil && userWantsAttachment && vision == .supported)
+        attachChip.isHidden = !showChip
+        attachChipHeightConstraint.constant = showChip ? 36 : 0
+        if showChip {
+            attachThumb.image = attachedSnapshot
+            attachChipLabel.text = attachedSourceLabel ?? "当前画布"
         }
-
-        if vision == .supported && hasImage && userWantsAttachment {
-            cfg.title = "附带\(label)"
-            cfg.baseForegroundColor = SFDesignTokens.brandText
-            cfg.baseBackgroundColor = SFDesignTokens.selectionFill
-            attachBtn.accessibilityValue = "已开启，来源：\(label)"
-        } else if vision == .supported && hasImage && !userWantsAttachment {
-            cfg.title = "不附图"
-            cfg.baseForegroundColor = .secondaryLabel
-            cfg.baseBackgroundColor = UIColor.label.withAlphaComponent(0.06)
-            attachBtn.accessibilityValue = "已关闭"
-        } else if vision == .textOnly {
-            cfg.title = "纯文本"
-            cfg.baseForegroundColor = .tertiaryLabel
-            cfg.baseBackgroundColor = UIColor.label.withAlphaComponent(0.04)
-            attachBtn.accessibilityValue = "当前模型不支持识图"
-        } else if vision == .unknown {
-            cfg.title = "未确认识图"
-            cfg.baseForegroundColor = .tertiaryLabel
-            cfg.baseBackgroundColor = UIColor.label.withAlphaComponent(0.04)
-            attachBtn.accessibilityValue = "请先在服务设置中确认模型识图能力"
-        } else {
-            cfg.title = "无截图"
-            cfg.baseForegroundColor = .tertiaryLabel
-            cfg.baseBackgroundColor = UIColor.label.withAlphaComponent(0.04)
-            attachBtn.accessibilityValue = "当前无可用截图"
-        }
-        attachBtn.configuration = cfg
-        attachBtn.accessibilityLabel = "附带画布截图"
+        cameraBtn.isHidden = showChip
+        cameraBtn.tintColor = (vision == .supported && attachedSnapshot != nil) ? .label : .tertiaryLabel
     }
 
-    private func handleAttachButtonTapped() {
+    private func handleCameraTapped() {
         guard !isStreaming else {
             showTransientBanner("生成中不可变更附件，请先停止", isError: true)
             return
         }
         let vision = SFAIModelCatalogStore.resolveCurrent()?.model.vision ?? .unknown
         if vision == .textOnly {
-            showTransientBanner("当前模型不支持识图，可在服务设置切换支持识图的模型")
+            showTransientBanner("当前模型不支持识图，可切换豆包 Vision 等模型")
             return
         }
         if vision == .unknown {
@@ -778,8 +1060,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             showTransientBanner("当前无可用截图，请从画布、选区或草稿打开")
             return
         }
-        userWantsAttachment.toggle()
-        refreshAttachmentCapsule()
+        userWantsAttachment = true
+        refreshAttachmentUI()
     }
 
     // MARK: - Send / Stop & Streaming
@@ -787,18 +1069,28 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func updateSendStopButton() {
         let hasText = !(promptField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasService = SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let primaryBg = isDark
+            ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+            : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+
         if isStreaming {
-            sendStopBtn.backgroundColor = SFDesignTokens.brandAccent
-            sendStopBtn.setImage(UIImage(systemName: "stop.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
+            sendStopBtn.backgroundColor = primaryBg
+            sendStopBtn.setImage(UIImage(systemName: "stop.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
             sendStopBtn.tintColor = .white
             sendStopBtn.accessibilityLabel = "停止生成"
-            sendStopBtn.alpha = 1.0
-        } else {
-            sendStopBtn.backgroundColor = SFDesignTokens.brandAccent
-            sendStopBtn.setImage(UIImage(systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
+        } else if hasText && hasService {
+            sendStopBtn.backgroundColor = primaryBg
+            sendStopBtn.setImage(UIImage(systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
             sendStopBtn.tintColor = .white
             sendStopBtn.accessibilityLabel = "发送提问"
-            sendStopBtn.alpha = (hasText && hasService) ? 1.0 : 0.42
+        } else {
+            sendStopBtn.backgroundColor = isDark
+                ? SFDesignTokens.surfaceSecondary
+                : UIColor(red: 0xEF / 255.0, green: 0xF1 / 255.0, blue: 0xF3 / 255.0, alpha: 1.0)
+            sendStopBtn.setImage(UIImage(systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
+            sendStopBtn.tintColor = .tertiaryLabel
+            sendStopBtn.accessibilityLabel = "发送提问"
         }
     }
 
@@ -819,7 +1111,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         }
         guard let current = SFAIModelCatalogStore.resolveCurrent(), current.profile.hasValidEndpoint,
               let url = URL(string: current.profile.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            showTransientBanner("请先配置有效的 HTTPS AI 服务", isError: true)
+            showTransientBanner("请先配置有效的 AI 服务与密钥", isError: true)
             presentServiceSettings()
             return
         }
@@ -859,7 +1151,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         answerText = ""
         responseView.text = ""
         userScrolledUp = false
-        responseModeSeg.selectedSegmentIndex = 0
+        responseModeSeg.selectedSegmentIndex = 1 // stream smoothly in plain text
         applyResponseDisplayMode()
         isStreaming = true
         lastStreamRenderTime = 0
@@ -903,10 +1195,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                         }
                         AssistantConversation.shared.onUpdated?()
                         self.hideBanner()
-                        if self.responseModeSeg.selectedSegmentIndex == 0 {
-                            self.responseModeSeg.selectedSegmentIndex = self.katexAvailable ? 2 : 1
-                            self.applyResponseDisplayMode()
-                        }
+                        self.responseModeSeg.selectedSegmentIndex = 0 // switch to 公式排版 after completion
+                        self.applyResponseDisplayMode()
                     } else {
                         self.showTransientBanner("未收到有效回答，请检查服务配置", isError: true)
                     }
@@ -931,7 +1221,6 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func renderStreamingText() {
         responseView.text = answerText
-        emptyStateLabel.isHidden = !answerText.isEmpty
         if !userScrolledUp {
             let len = responseView.text.utf16.count
             if len > 0 {
@@ -941,6 +1230,16 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     // MARK: - Actions & Dialogs
+
+    private func handleSingleFormulaInsert(_ latex: String) {
+        guard let handler = onInsertFormula else {
+            showTransientBanner("当前视图暂不支持插入公式", isError: true)
+            return
+        }
+        handler(latex)
+        showTransientBanner("已插入公式到画布")
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
 
     private func copyAnswer() {
         let txt = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -954,7 +1253,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         guard !txt.isEmpty, let handler = onInsertAnswerCard else { return }
         let bg = SFAIPromptSettingsStore.noteBackgroundARGB()
         handler(SFTextCard(worldRect: CGRect(x: 120, y: 260, width: 420, height: 180), text: txt, bgColorARGB: bg))
-        showTransientBanner("已插入回答卡片到画布")
+        showTransientBanner("已插入解答卡片到画布")
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
@@ -985,7 +1284,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         attachedSourceLabel = nil
         responseModeSeg.selectedSegmentIndex = 0
         applyResponseDisplayMode()
-        refreshAttachmentCapsule()
+        refreshAttachmentUI()
         updateAnswerActions()
         updateSendStopButton()
         updatePromptInputHeight()
@@ -993,7 +1292,10 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func presentPromptSettings() {
         let vc = AIPromptSettingsViewController()
-        vc.onChanged = { [weak self] in self?.rebuildQuickPrompts() }
+        vc.onChanged = { [weak self] in
+            self?.rebuildQuickPrompts()
+            self?.refreshStageMenu()
+        }
         present(SFGlassPanelController(root: vc), animated: true)
     }
 
@@ -1001,7 +1303,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         let vc = AIServiceSettingsViewController()
         vc.onChanged = { [weak self] in
             self?.refreshModelMenu()
-            self?.refreshAttachmentCapsule()
+            self?.refreshAttachmentUI()
             self?.updateSendStopButton()
         }
         present(SFGlassPanelController(root: vc), animated: true)
@@ -1015,30 +1317,41 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func applyResponseDisplayMode() {
+        let hasAnswer = !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let idx = responseModeSeg.selectedSegmentIndex
-        responseView.isHidden = idx != 0
-        markdownView.isHidden = idx != 1
-        katexPreviewView.isHidden = idx != 2
-        emptyStateLabel.isHidden = !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if idx == 1 {
-            markdownView.render(markdown: answerText)
-        } else if idx == 2 {
-            if katexAvailable {
-                katexPreviewView.render(markdown: answerText)
-            } else {
-                responseModeSeg.selectedSegmentIndex = 1
-                responseView.isHidden = true
-                markdownView.isHidden = false
-                katexPreviewView.isHidden = true
-                markdownView.render(markdown: answerText)
-            }
+        emptyStateView.isHidden = hasAnswer
+
+        if !hasAnswer {
+            responseView.isHidden = true
+            markdownView.isHidden = true
+            katexPreviewView.isHidden = true
+            return
         }
-        refreshResponseModeMenu()
+
+        if idx == 1 {
+            responseView.isHidden = false
+            markdownView.isHidden = true
+            katexPreviewView.isHidden = true
+        } else if katexAvailable {
+            responseView.isHidden = true
+            markdownView.isHidden = true
+            katexPreviewView.isHidden = false
+            katexPreviewView.render(markdown: answerText)
+        } else {
+            responseView.isHidden = true
+            markdownView.isHidden = false
+            katexPreviewView.isHidden = true
+            markdownView.render(markdown: answerText)
+        }
     }
 
     private func updateAnswerActions() {
         let hasAnswer = !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        emptyStateLabel.isHidden = hasAnswer
+        emptyStateView.isHidden = hasAnswer
+        answerToolbarHeightConstraint.constant = hasAnswer ? 42 : 0
+        answerToolbar.isHidden = !hasAnswer
+        promptRowHeightConstraint.constant = hasAnswer ? 32 : 0
+        quickPromptScroll.isHidden = !hasAnswer
         copyBtn.isEnabled = hasAnswer
         insertBtn.isEnabled = hasAnswer && onInsertAnswerCard != nil
     }
@@ -1048,6 +1361,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         cardBannerLabel.text = text
         cardBannerLabel.textColor = isError ? .systemRed : .secondaryLabel
         cardBanner.isHidden = false
+        answerBodyContainer.bringSubviewToFront(cardBanner)
         if autoHide {
             let work = DispatchWorkItem { [weak self] in self?.hideBanner() }
             hideBannerWorkItem = work
@@ -1063,7 +1377,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func updatePromptInputHeight() {
         let width = max(120, promptField.bounds.width)
         let fitting = promptField.sizeThatFits(CGSize(width: width, height: 200)).height
-        let clamped = max(46, min(96, ceil(fitting)))
+        let clamped = max(42, min(92, ceil(fitting)))
         if inputHeightConstraint.constant != clamped {
             inputHeightConstraint.constant = clamped
         }

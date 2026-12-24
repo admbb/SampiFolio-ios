@@ -123,12 +123,13 @@ public enum SFCanvasMode: UInt8, CaseIterable, Codable {
 }
 
 public enum SFTeachingStage: String, CaseIterable, Codable {
-    case intro = "导入"
-    case concept = "概念"
+    case free = "自由对话"
     case example = "例题"
-    case practice = "随堂练习"
-    case summary = "总结"
     case mistake = "易错点"
+    case concept = "概念"
+    case summary = "总结"
+    case intro = "导入"
+    case practice = "随堂练习"
 }
 
 public enum SFPaperStyle: UInt8, CaseIterable, Codable {

@@ -1560,6 +1560,64 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(buttons.contains { $0.configuration?.title == "插入公式" })
     }
 
+    func testAIStageCustomNamesDefaultTransparentBgAndPresets() throws {
+        defer { SFAIPromptSettingsStore.resetAll() }
+        SFAIPromptSettingsStore.resetAll()
+
+        XCTAssertEqual(SFTeachingStage.allCases.first, .free)
+        XCTAssertEqual(SFAIPromptSettingsStore.aiNoteBackground, "none")
+        XCTAssertEqual(SFAIPromptSettingsStore.noteBackgroundARGB(), 0x00000000)
+        XCTAssertEqual(SFAIPromptSettingsStore.displayName(for: .example), "例题")
+
+        SFAIPromptSettingsStore.setCustomStageName("高中压轴", for: .example)
+        XCTAssertEqual(SFAIPromptSettingsStore.displayName(for: .example), "高中压轴")
+        SFAIPromptSettingsStore.setCustomStageName("   ", for: .example)
+        XCTAssertEqual(SFAIPromptSettingsStore.displayName(for: .example), "例题")
+
+        var list: [SFAIServiceProfile] = []
+        let ds = SFAIModelCatalogStore.upsertPreset(SFAIModelCatalogStore.deepSeekPreset(), into: &list)
+        XCTAssertEqual(ds.endpoint, "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertTrue(ds.models.contains { $0.modelID == "deepseek-reasoner" && $0.vision == .textOnly })
+
+        let db = SFAIModelCatalogStore.upsertPreset(SFAIModelCatalogStore.doubaoPreset(), into: &list)
+        XCTAssertEqual(db.endpoint, "https://ark.cn-beijing.volces.com/api/v3/chat/completions")
+        XCTAssertTrue(db.models.contains { $0.modelID == "doubao-1-5-vision-pro-32k-250115" && $0.vision == .supported })
+    }
+
+    func testAITutorEmptyStateSlimHeaderAndStageDropdown() throws {
+        AssistantConversation.shared.clear()
+        let vc = AITutorViewController()
+        vc.isEmbedded = true
+        vc.loadViewIfNeeded()
+
+        XCTAssertEqual(vc.headerButtonCountForTesting, 2) // newChat + overflow only
+        XCTAssertEqual(vc.responseModeControlForTesting.numberOfSegments, 2)
+        XCTAssertEqual(vc.responseModeControlForTesting.selectedSegmentIndex, 0) // 公式排版
+        XCTAssertFalse(vc.emptyStateViewForTesting.isHidden)
+        XCTAssertEqual(vc.stageButtonForTesting.configuration?.title, "自由对话")
+    }
+
+    func testFloatingWindowResizeHUDPreferenceAndSettingsToggle() throws {
+        let orig = UserDefaults.standard.object(forKey: SFDesignTokens.showResizeHUDKey)
+        defer { UserDefaults.standard.set(orig, forKey: SFDesignTokens.showResizeHUDKey) }
+        UserDefaults.standard.removeObject(forKey: SFDesignTokens.showResizeHUDKey)
+        XCTAssertTrue(SFDesignTokens.isResizeHUDEnabled)
+
+        SFDesignTokens.isResizeHUDEnabled = false
+        XCTAssertFalse(SFDesignTokens.isResizeHUDEnabled)
+
+        let settings = AppSettingsViewController(state: .init(
+            brushWheelPinned: true,
+            quickWheelPinned: false,
+            quickWheelLabels: true,
+            pencilOnlyMode: true,
+            showPerfHUD: false
+        ))
+        settings.loadViewIfNeeded()
+        let labels = descendants(settings.view).compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(labels.contains("悬浮窗尺寸提示"))
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

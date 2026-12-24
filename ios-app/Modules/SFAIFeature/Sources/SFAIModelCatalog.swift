@@ -156,24 +156,71 @@ public enum SFAIModelCatalogStore {
         }
     }
 
+    public static func deepSeekPreset() -> SFAIServiceProfile {
+        SFAIServiceProfile(
+            id: "preset-deepseek",
+            alias: "DeepSeek",
+            endpoint: "https://api.deepseek.com/v1/chat/completions",
+            models: [
+                SFAIModelEntry(id: "deepseek-r1", modelID: "deepseek-reasoner", displayName: "DeepSeek-R1", vision: .textOnly),
+                SFAIModelEntry(id: "deepseek-v3", modelID: "deepseek-chat", displayName: "DeepSeek-V3", vision: .textOnly)
+            ]
+        )
+    }
+
+    public static func doubaoPreset() -> SFAIServiceProfile {
+        SFAIServiceProfile(
+            id: "preset-doubao",
+            alias: "豆包（火山方舟）",
+            endpoint: "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+            models: [
+                SFAIModelEntry(id: "doubao-15-vision-pro", modelID: "doubao-1-5-vision-pro-32k-250115", displayName: "豆包 1.5 Vision Pro", vision: .supported),
+                SFAIModelEntry(id: "doubao-seed-16", modelID: "doubao-seed-1-6-250615", displayName: "豆包 Seed 1.6", vision: .supported),
+                SFAIModelEntry(id: "doubao-15-pro", modelID: "doubao-1-5-pro-32k-250115", displayName: "豆包 1.5 Pro", vision: .textOnly)
+            ]
+        )
+    }
+
+    public static func openAIPreset() -> SFAIServiceProfile {
+        SFAIServiceProfile(
+            id: "preset-openai",
+            alias: "OpenAI",
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            models: [
+                SFAIModelEntry(id: "openai-gpt4o-mini", modelID: "gpt-4o-mini", displayName: "gpt-4o-mini", vision: .supported)
+            ]
+        )
+    }
+
+    public static func geminiPreset() -> SFAIServiceProfile {
+        SFAIServiceProfile(
+            id: "preset-gemini",
+            alias: "Gemini",
+            endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            models: [
+                SFAIModelEntry(id: "gemini-25-flash", modelID: "gemini-2.5-flash", displayName: "gemini-2.5-flash", vision: .supported)
+            ]
+        )
+    }
+
+    @discardableResult
+    public static func upsertPreset(_ preset: SFAIServiceProfile, into profiles: inout [SFAIServiceProfile]) -> SFAIServiceProfile {
+        if let idx = profiles.firstIndex(where: { $0.id == preset.id || $0.endpoint == preset.endpoint }) {
+            for model in preset.models where !profiles[idx].models.contains(where: { $0.modelID == model.modelID }) {
+                profiles[idx].models.append(model)
+            }
+            return profiles[idx]
+        }
+        profiles.insert(preset, at: 0)
+        return preset
+    }
+
     private static func migrateLegacyProfiles(defaults: UserDefaults) -> [SFAIServiceProfile] {
         var profiles: [SFAIServiceProfile] = [
-            SFAIServiceProfile(
-                id: "preset-openai",
-                alias: "OpenAI",
-                endpoint: "https://api.openai.com/v1/chat/completions",
-                models: [
-                    SFAIModelEntry(id: "openai-gpt4o-mini", modelID: "gpt-4o-mini", displayName: "gpt-4o-mini", vision: .supported)
-                ]
-            ),
-            SFAIServiceProfile(
-                id: "preset-gemini",
-                alias: "Gemini",
-                endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                models: [
-                    SFAIModelEntry(id: "gemini-25-flash", modelID: "gemini-2.5-flash", displayName: "gemini-2.5-flash", vision: .supported)
-                ]
-            ),
+            openAIPreset(),
+            geminiPreset(),
+            deepSeekPreset(),
+            doubaoPreset(),
             SFAIServiceProfile(
                 id: "preset-orca",
                 alias: "Orca 局域网",
@@ -256,6 +303,68 @@ public final class AIServiceSettingsViewController: UIViewController {
             self?.promptEditProfile(nil)
         }
 
+        // Quick-add preset capsule strip (DeepSeek / 豆包 / OpenAI / Gemini)
+        let presetScroll = UIScrollView()
+        presetScroll.showsHorizontalScrollIndicator = false
+        presetScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        let presetRow = UIStackView()
+        presetRow.axis = .horizontal
+        presetRow.spacing = 8
+        presetRow.alignment = .center
+        presetRow.translatesAutoresizingMaskIntoConstraints = false
+        let presets: [(String, () -> SFAIServiceProfile)] = [
+            ("DeepSeek", SFAIModelCatalogStore.deepSeekPreset),
+            ("豆包（火山方舟）", SFAIModelCatalogStore.doubaoPreset),
+            ("OpenAI", SFAIModelCatalogStore.openAIPreset),
+            ("Gemini", SFAIModelCatalogStore.geminiPreset)
+        ]
+        for (label, factory) in presets {
+            let chip = UIButton(type: .system)
+            var ccfg = UIButton.Configuration.filled()
+            ccfg.title = label
+            ccfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))
+            ccfg.imagePadding = 4
+            ccfg.cornerStyle = .capsule
+            ccfg.baseBackgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? SFDesignTokens.brandAccent.withAlphaComponent(0.22)
+                    : UIColor(red: 0xE8 / 255.0, green: 0xEF / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+            }
+            ccfg.baseForegroundColor = SFDesignTokens.brandAccent
+            ccfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+            ccfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 12, weight: .semibold)
+                return out
+            }
+            chip.configuration = ccfg
+            chip.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            chip.setContentCompressionResistancePriority(.required, for: .horizontal)
+            chip.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let added = SFAIModelCatalogStore.upsertPreset(factory(), into: &self.profiles)
+                SFAIModelCatalogStore.saveProfiles(self.profiles)
+                if let first = added.models.first {
+                    self.selection = SFAISelection(profileID: added.id, modelEntryID: first.id)
+                    SFAIModelCatalogStore.saveSelection(self.selection)
+                }
+                self.reload()
+                self.onChanged?()
+                if SFAIModelCatalogStore.apiKey(for: added.endpoint).isEmpty {
+                    self.promptEditProfile(added)
+                }
+            }, for: .touchUpInside)
+            presetRow.addArrangedSubview(chip)
+        }
+        presetScroll.addSubview(presetRow)
+        NSLayoutConstraint.activate([
+            presetRow.topAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.topAnchor),
+            presetRow.bottomAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.bottomAnchor),
+            presetRow.leadingAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.leadingAnchor),
+            presetRow.trailingAnchor.constraint(equalTo: presetScroll.contentLayoutGuide.trailingAnchor),
+            presetRow.heightAnchor.constraint(equalTo: presetScroll.frameLayoutGuide.heightAnchor)
+        ])
+
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
@@ -265,7 +374,13 @@ public final class AIServiceSettingsViewController: UIViewController {
         listStack.translatesAutoresizingMaskIntoConstraints = false
 
         let hint = SFGlassComponents.label("密钥按端点隔离存储在 Keychain 中；未知识图能力的模型默认不发送图片。", .caption1, color: .secondaryLabel)
-        let root = UIStackView(arrangedSubviews: [SFDesignTokens.sectionLabel("AI 服务与模型"), hint, listStack, addBtn])
+        let root = UIStackView(arrangedSubviews: [
+            SFDesignTokens.sectionLabel("快速添加服务预设"),
+            presetScroll,
+            hint,
+            listStack,
+            addBtn
+        ])
         root.axis = .vertical
         root.spacing = 12
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -312,11 +427,21 @@ public final class AIServiceSettingsViewController: UIViewController {
                 bcfg.baseBackgroundColor = model.vision == .supported ? SFDesignTokens.selectionFill : SFDesignTokens.subtleFill
                 badge.configuration = bcfg
                 badge.showsMenuAsPrimaryAction = true
-                badge.menu = UIMenu(title: "识图能力", children: SFAIVisionCapability.allCases.map { cap in
+                var menuChildren: [UIMenuElement] = SFAIVisionCapability.allCases.map { cap in
                     UIAction(title: cap.displayName, state: model.vision == cap ? .on : .off) { [weak self] _ in
                         self?.updateModelVision(profileID: profile.id, modelID: model.id, vision: cap)
                     }
-                })
+                }
+                menuChildren.append(UIMenu(options: .displayInline, children: [
+                    UIAction(title: "删除此模型", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                        guard let self, let pIdx = self.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+                        self.profiles[pIdx].models.removeAll { $0.id == model.id }
+                        SFAIModelCatalogStore.saveProfiles(self.profiles)
+                        self.reload()
+                        self.onChanged?()
+                    }
+                ]))
+                badge.menu = UIMenu(title: "识图能力与操作", children: menuChildren)
                 let selectBtn = UIButton(type: .system)
                 selectBtn.setImage(UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"), for: .normal)
                 selectBtn.tintColor = isSelected ? SFDesignTokens.brandAccent : .tertiaryLabel
@@ -384,7 +509,8 @@ public final class AIServiceSettingsViewController: UIViewController {
             let alias = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let endpoint = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let key = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !alias.isEmpty, let url = URL(string: endpoint), url.scheme?.lowercased() == "https", url.host != nil else {
+            let candidate = SFAIServiceProfile(alias: alias, endpoint: endpoint)
+            guard !alias.isEmpty, candidate.hasValidEndpoint else {
                 return
             }
             if let existing, let idx = self.profiles.firstIndex(where: { $0.id == existing.id }) {
@@ -402,7 +528,11 @@ public final class AIServiceSettingsViewController: UIViewController {
     }
 
     private func promptAddModel(to profile: SFAIServiceProfile) {
-        let alert = SFGlassDialog(title: "添加模型 · \(profile.alias)", message: "新模型默认标记为「未确认」，可随时调整识图能力", preferredStyle: .alert)
+        let alert = SFGlassDialog(
+            title: "添加模型 · \(profile.alias)",
+            message: "支持直接填官方模型 ID 或火山方舟推理接入点（ep-...）",
+            preferredStyle: .alert
+        )
         alert.addTextField { $0.placeholder = "模型标识（如 gpt-4o-mini）"; $0.autocapitalizationType = .none }
         alert.addTextField { $0.placeholder = "显示名称（可选）" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
