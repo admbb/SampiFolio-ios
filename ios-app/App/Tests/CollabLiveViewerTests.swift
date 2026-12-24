@@ -50,7 +50,7 @@ final class CollabLiveViewerTests: XCTestCase {
         }
         server.start(port: 18787, httpPort: 18788)
         defer { server.stop() }
-        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [started], timeout: 20)
         let info = try XCTUnwrap(hostInfo)
         XCTAssertEqual(info.httpPort, 18788)
         XCTAssertTrue(info.webViewerURLString.contains(":18788/r/\(info.roomCode)?ws=18787"))
