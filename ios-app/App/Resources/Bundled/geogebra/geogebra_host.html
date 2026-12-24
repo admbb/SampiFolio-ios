@@ -427,9 +427,16 @@
       }
     }
 
-    function exportCardPng(targetApi) {
+    function clampExportScale(v) {
+      const n = Number(v);
+      if (!isFinite(n)) return 3.0;
+      return Math.min(4.0, Math.max(1.5, n));
+    }
+
+    function exportCardPng(targetApi, scale) {
       try {
-        const hi = targetApi.getPNGBase64(2.5, false, 300);
+        const s = clampExportScale(scale);
+        const hi = targetApi.getPNGBase64(s, false, 300);
         if (hi && hi.length > 0) return hi;
       } catch (_) {}
       return targetApi.getPNGBase64(1.5, false, 200);
@@ -525,11 +532,12 @@
           notify("toast", "已加载 .ggb 构造文件");
         });
       },
-      exportPngToCanvas: function (tag) {
+      exportPngToCanvas: function (tag, scale) {
         if (!api) { notify("error", "GeoGebra 尚未加载完成"); return; }
         try {
           if (typeof api.getPNGBase64 === "function") {
-            const b64 = api.getPNGBase64(2.0, false, 300);
+            const s = clampExportScale(scale);
+            const b64 = api.getPNGBase64(s, false, 300);
             if (b64 && b64.length > 50) {
               notify(tag || "png", b64);
             } else {

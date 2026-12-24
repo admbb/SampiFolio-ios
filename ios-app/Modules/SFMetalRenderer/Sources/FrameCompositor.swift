@@ -15,6 +15,7 @@ public final class FrameCompositor {
     public let bakeScheduler: ComputeBakeScheduler
     public let pdfRasterizer: PDFTileRasterizer
     public let formulaBridge: FormulaAtlasBridge
+    public let underInkCardCache: UnderInkCardTextureCache
 
     private let frameSemaphore = DispatchSemaphore(value: UnifiedBufferPool.inFlightFrames)
     private var frameIndex = 0
@@ -22,6 +23,7 @@ public final class FrameCompositor {
     private let renderPassDescriptor = MTLRenderPassDescriptor()
     private let offscreenRenderPassDescriptor = MTLRenderPassDescriptor()
     public var formulas: [SFFormulaItem] = []
+    public var underInkCards: [SFUnderInkCard] = []
     public var hasPDF = false
     public var paperStyle: SFPaperStyle = .grid
     public var paperDensityScale: Float = 1.0
@@ -40,19 +42,23 @@ public final class FrameCompositor {
         self.bakeScheduler = ComputeBakeScheduler(context: context, buffers: buffers, tilePool: tilePool)
         self.pdfRasterizer = PDFTileRasterizer(tilePool: tilePool)
         self.formulaBridge = FormulaAtlasBridge(device: context.device)
+        self.underInkCardCache = UnderInkCardTextureCache(device: context.device)
     }
 
     public func resetDocument() {
         bakeScheduler.invalidatePending()
         pdfRasterizer.closePDF()
         formulaBridge.clear()
+        underInkCardCache.clear()
         formulas.removeAll()
+        underInkCards.removeAll()
         hasPDF = false
     }
 
     public func clearCaches() {
         pdfRasterizer.clearCache()
         formulaBridge.clear()
+        underInkCardCache.clear()
     }
 
     public func renderFrame(
@@ -196,6 +202,11 @@ public final class FrameCompositor {
             }
         }
 
+        // 2b. Under-ink raster cards (.geogebra / .image) — above paper/PDF, below baked ink.
+        let cardViewport = CGRect(x: CGFloat(minX), y: CGFloat(minY),
+                                  width: CGFloat(maxX - minX), height: CGFloat(maxY - minY))
+        drawUnderInkCards(enc, viewport: cardViewport, onReady: onAsyncTileReady, sync: false)
+
         let tileCount = collectVisibleTiles(
             engine: engine,
             pageIndex: pageIndex,
@@ -337,6 +348,7 @@ public final class FrameCompositor {
         densityScale: Float,
         theme: SFPaperTheme,
         pageFormulas: [SFFormulaItem],
+        pageUnderInkCards: [SFUnderInkCard] = [],
         maxWaitSec: TimeInterval = 3.0,
         darkMode: Bool? = nil,
         followSystemDark: Bool? = nil,
@@ -384,18 +396,21 @@ public final class FrameCompositor {
             let prevOpacity = self.paperOpacity
             let prevDensity = self.paperDensityScale
             let prevFormulas = self.formulas
+            let prevUnderInk = self.underInkCards
             let prevMode = self.canvasMode
             defer {
                 self.paperStyle = prevStyle
                 self.paperOpacity = prevOpacity
                 self.paperDensityScale = prevDensity
                 self.formulas = prevFormulas
+                self.underInkCards = prevUnderInk
                 self.canvasMode = prevMode
             }
             self.paperStyle = style
             self.paperOpacity = opacity
             self.paperDensityScale = densityScale
             self.formulas = pageFormulas
+            self.underInkCards = pageUnderInkCards
             self.canvasMode = 0
 
             guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
@@ -483,6 +498,9 @@ public final class FrameCompositor {
                     }
                 }
             }
+
+            // 2b. Under-ink raster cards — synchronous decode so exported pages never show blank cards.
+            self.drawUnderInkCards(enc, viewport: CGRect(origin: .zero, size: pageSize), onReady: nil, sync: true)
 
             let tileCount = self.collectVisibleTiles(
                 engine: engine,
@@ -869,6 +887,40 @@ public final class FrameCompositor {
         }
 
         waitForBake()
+    }
+
+    /// Draws under-ink raster cards (`.geogebra` / `.image`) with the active `tileQuadPipeline`.
+    /// `sync == true` (export / thumbnail path) decodes on the calling thread; `sync == false`
+    /// (live path) requests async decode and skips the card until `onReady` fires.
+    private func drawUnderInkCards(
+        _ enc: MTLRenderCommandEncoder,
+        viewport: CGRect,
+        onReady: (() -> Void)?,
+        sync: Bool
+    ) {
+        for card in underInkCards where card.worldRect.intersects(viewport) {
+            let entry: UnderInkCardTextureCache.Entry?
+            if sync {
+                entry = underInkCardCache.entrySync(for: card)
+            } else {
+                entry = underInkCardCache.requestEntry(for: card, onReady: onReady ?? {})
+            }
+            guard let entry = entry else { continue }
+            let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: card.worldRect)
+            var q = SFGpuDrawQuad(
+                world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
+                                        z: Float(drawRect.width), w: Float(drawRect.height)),
+                uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
+                texture_id: 0,
+                kind: 3,
+                opacity: 1.0,
+                _pad: 0
+            )
+            enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
+            enc.setFragmentTexture(entry.texture, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
     }
 
     private func collectVisibleTiles(

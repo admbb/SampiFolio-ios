@@ -1,5 +1,6 @@
 import UIKit
 import SFModel
+import SFMetalRenderer
 
 /// The page's sfOverlay payload. Images travel with the page in WAL and MathNote.
 struct PageOverlay: Codable, Equatable {
@@ -84,6 +85,20 @@ enum OverlayCard: Codable, Equatable {
             case .tape(var v): v.label = newValue; self = .tape(v)
             case .formula(var v): v.latex = newValue; self = .formula(v)
             }
+        }
+    }
+
+    /// Maps a raster card (`.geogebra` / `.image`) to its Pass 2b render input.
+    /// `.geogebra` gets an opaque white backdrop so its transparent edges never halo over
+    /// paper/PDF; `.image` keeps its PNG alpha channel.
+    var underInkCard: SFUnderInkCard? {
+        switch self {
+        case .geogebra(let v, let data):
+            return SFUnderInkCard(id: v.id, worldRect: v.worldRect, imageData: data, opaqueBackdrop: true)
+        case .image(let v, let data):
+            return SFUnderInkCard(id: v.id, worldRect: v.worldRect, imageData: data, opaqueBackdrop: false)
+        default:
+            return nil
         }
     }
 }

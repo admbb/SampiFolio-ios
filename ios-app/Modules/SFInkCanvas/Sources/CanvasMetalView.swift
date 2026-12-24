@@ -427,6 +427,13 @@ public final class CanvasMetalView: UIView {
         wakeDisplayLink()
     }
 
+    /// Forwards `.geogebra` / `.image` card raster inputs to the compositor's Pass 2b and
+    /// wakes the display link so any newly decoded card texture draws on the next frame.
+    public func applyUnderInkCards(_ cards: [SFUnderInkCard]) {
+        compositor.underInkCards = cards
+        wakeDisplayLink()
+    }
+
     /// Pure A4 in-paper writing helpers (V16 §VI.2) exposed for unit testing.
     public static func allowsStartOutsidePage(tool: SFToolType) -> Bool {
         if tool == .pen || tool == .pencil || tool == .highlighter || tool == .text || tool.isGeometry {

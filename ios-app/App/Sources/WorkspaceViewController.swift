@@ -610,6 +610,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             next.cards[i] = card
             self.store(next)
         }
+        overlayView.onLiveChange = { [weak self] i, card in
+            guard let self, self.pageOverlay.cards.indices.contains(i) else { return }
+            // Transient render-state update only — no WAL write. The model is committed by
+            // onChange on gesture end; this keeps Metal Pass 2b / formulas frame-locked.
+            var cards = self.pageOverlay.cards
+            cards[i] = card
+            self.canvasView?.compositor.formulas = cards.compactMap {
+                if case .formula(let item) = $0 { return item }
+                return nil
+            }
+            self.canvasView?.applyUnderInkCards(cards.compactMap { $0.underInkCard })
+        }
         overlayView.onEdit = { [weak self] in self?.editCard($0) }
         overlayView.onEditGeoGebraCard = { [weak self] _, item in
             self?.openGeoGebraCardForEditing(item)
@@ -667,6 +679,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if case .formula(let item) = $0 { return item }
             return nil
         }
+        canvasView?.applyUnderInkCards(page.cards.compactMap { $0.underInkCard })
         overlayView.display(page.cards)
         topRightPill.updateBookmark(page.bookmarked)
         syncOverlayCards()
@@ -3315,6 +3328,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 if case .formula(let f) = card { return f }
                 return nil
             }
+            let pageUnderInkCards = self.pageOverlay.cards.compactMap { $0.underInkCard }
             canvas.compositor.renderOffscreenPageImageAsync(
                 engine: eng,
                 pageIndex: UInt32(pageIdx),
@@ -3324,7 +3338,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 opacity: Float(self.paperOpacity) / 100.0,
                 densityScale: self.density,
                 theme: self.paperTheme,
-                pageFormulas: pageFormulas
+                pageFormulas: pageFormulas,
+                pageUnderInkCards: pageUnderInkCards
             ) { [weak self] cgImage in
                 guard let self, let cgImage else { return }
                 DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -3526,29 +3541,40 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func optimizeGeoGebraPreviewData(_ image: UIImage, pngData: Data) -> Data {
-        if pngData.count <= 450_000 {
+    static func optimizeGeoGebraPreviewData(_ image: UIImage, pngData: Data) -> Data {
+        let quality = SFGeoGebraExportQuality.loadPreferred()
+        let maxLongEdge = CGFloat(quality.maxLongEdgePx)
+        let budget = min(quality.maxByteBudget, 4_000_000)
+
+        // Pixel dimensions (authoritative from the CGImage; `size` is in points).
+        let pxW = CGFloat(image.cgImage?.width ?? Int(image.size.width * image.scale))
+        let pxH = CGFloat(image.cgImage?.height ?? Int(image.size.height * image.scale))
+        let longestPx = max(pxW, pxH)
+
+        // 1. Within the size + byte budget: keep the original PNG untouched (no re-draw).
+        if longestPx <= maxLongEdge && pngData.count <= budget {
             return pngData
         }
-        let maxSide: CGFloat = 1200
-        let size = image.size
-        let longest = max(size.width, size.height)
-        let targetSize: CGSize
-        if longest > maxSide && longest > 0 {
-            let ratio = maxSide / longest
-            targetSize = CGSize(width: max(1, (size.width * ratio).rounded()), height: max(1, (size.height * ratio).rounded()))
-        } else {
-            targetSize = size
+
+        // 2. Progressively downsample to a lossless PNG, stepping 0.85× until it fits both the
+        //    byte budget and the 4 MB PageOverlay red line. JPEG fallback is removed entirely.
+        var scale: CGFloat = (longestPx > maxLongEdge && longestPx > 0) ? maxLongEdge / longestPx : 1.0
+        while true {
+            let targetSize = CGSize(
+                width: max(1, (pxW * scale).rounded()),
+                height: max(1, (pxH * scale).rounded())
+            )
+            if let rendered = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: false, draw: { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }), let outPNG = rendered.pngData(), outPNG.count <= budget {
+                return outPNG
+            }
+            if targetSize.width <= 1 && targetSize.height <= 1 {
+                break
+            }
+            scale *= 0.85
         }
-        guard let scaled = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: false, draw: { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }) else {
-            return pngData
-        }
-        if let scaledPNG = scaled.pngData(), scaledPNG.count <= 450_000 {
-            return scaledPNG
-        }
-        return scaled.jpegData(compressionQuality: 0.88) ?? pngData
+        return pngData
     }
 
     private func recordOverlayUndo(pageIndex: UInt32, before: PageOverlay, after: PageOverlay) {
@@ -3599,7 +3625,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         mode: String,
         aspectPreset: String
     ) {
-        let previewData = optimizeGeoGebraPreviewData(image, pngData: pngData)
+        let previewData = Self.optimizeGeoGebraPreviewData(image, pngData: pngData)
         if let targetID = editingCardID {
             // 1. Try current page in-place update
             if let idx = pageOverlay.cards.firstIndex(where: {
@@ -3767,7 +3793,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             bv.onRequestPresenter = { [weak self] in self }
             bv.onCaptureToCanvas = { [weak self] image, pngData, title in
                 guard let self else { return }
-                let payload = self.optimizeGeoGebraPreviewData(image, pngData: pngData)
+                let payload = Self.optimizeGeoGebraPreviewData(image, pngData: pngData)
                 let w = max(1, image.size.width)
                 let h = max(1, image.size.height)
                 let longEdge: CGFloat = 460
@@ -4202,7 +4228,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 browser.onRequestPresenter = { [weak self] in self }
                 browser.onCaptureToCanvas = { [weak self] image, pngData, title in
                     guard let self else { return }
-                    let payload = self.optimizeGeoGebraPreviewData(image, pngData: pngData)
+                    let payload = Self.optimizeGeoGebraPreviewData(image, pngData: pngData)
                     let w = max(1, image.size.width)
                     let h = max(1, image.size.height)
                     let longEdge: CGFloat = 460

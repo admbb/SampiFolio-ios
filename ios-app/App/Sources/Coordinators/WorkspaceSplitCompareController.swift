@@ -258,6 +258,7 @@ final class WorkspaceSplitCompareController {
                     if case .formula(let item) = $0 { return item }
                     return nil
                 }
+                self.compareCanvasView?.applyUnderInkCards(decoded.cards.compactMap { $0.underInkCard })
                 self.compareOverlayView.display(decoded.cards)
                 if let c = self.compareCanvasView {
                     self.compareOverlayView.position(worldToScreen: c.physics.worldToScreen, scale: c.physics.scale)

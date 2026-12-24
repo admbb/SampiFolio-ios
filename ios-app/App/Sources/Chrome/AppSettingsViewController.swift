@@ -2,6 +2,7 @@ import UIKit
 import SFModel
 import SFUIKitDesign
 import SFOCRFeature
+import SFMediaWindowFeature
 
 extension Notification.Name {
     static let sfStatusBarPreferenceDidChange = Notification.Name("sf.ui.statusBarPreferenceDidChange")
@@ -378,7 +379,27 @@ final class AppSettingsViewController: UIViewController {
         ]))
         right.setCustomSpacing(20, after: right.arrangedSubviews.last!)
         right.addArrangedSubview(section("书写与显示", icon: "slider.horizontal.3"))
+
+        let geoQualitySeg = UISegmentedControl(items: SFGeoGebraExportQuality.allCases.map(\.displayName))
+        geoQualitySeg.selectedSegmentIndex = SFGeoGebraExportQuality.loadPreferred().rawValue
+        geoQualitySeg.selectedSegmentTintColor = SFDesignTokens.brandAccent
+        geoQualitySeg.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        geoQualitySeg.accessibilityLabel = "GeoGebra 卡片清晰度"
+        geoQualitySeg.accessibilityHint = "仅对新插入或重新编辑保存的卡片生效；超清模式会增加单页体积"
+        geoQualitySeg.addAction(UIAction { [weak geoQualitySeg] _ in
+            guard let geoQualitySeg,
+                  let quality = SFGeoGebraExportQuality(rawValue: geoQualitySeg.selectedSegmentIndex) else { return }
+            quality.savePreferred()
+        }, for: .valueChanged)
+        let geoQualityTitle = label("GeoGebra 卡片清晰度", .body)
+        let geoQualitySubtitle = label("仅对新插入或重新编辑保存的卡片生效；超清模式会增加单页体积。", .footnote, color: .secondaryLabel)
+        let geoQualityHead = UIStackView(arrangedSubviews: [symbol("function"), vertical([geoQualityTitle, geoQualitySubtitle], gap: 2)])
+        geoQualityHead.alignment = .center
+        geoQualityHead.spacing = 12
+        let geoQualityBlock = padded(vertical([geoQualityHead, geoQualitySeg], gap: 10), inset: 10)
+
         right.addArrangedSubview(card([
+            geoQualityBlock,
             toggle("关闭玻璃折射", icon: "rectangle.fill",
                    subtitle: "关闭液态玻璃边缘折射，改用简洁磨砂材质",
                    value: SFDesignTokens.isGlassRefractionDisabled,

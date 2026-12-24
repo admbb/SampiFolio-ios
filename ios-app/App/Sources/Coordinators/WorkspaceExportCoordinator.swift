@@ -254,6 +254,7 @@ final class WorkspaceExportCoordinator {
                 if case .formula(let item) = card { return item }
                 return nil
             }
+            let pageUnderInkCards = decoded.cards.compactMap { $0.underInkCard }
 
             canvas.compositor.renderOffscreenPageImageAsync(
                 engine: eng,
@@ -265,6 +266,7 @@ final class WorkspaceExportCoordinator {
                 densityScale: density,
                 theme: paperTheme,
                 pageFormulas: pageFormulas,
+                pageUnderInkCards: pageUnderInkCards,
                 darkMode: isDarkAppearance,
                 followSystemDark: followSystemDark
             ) { cgImage in
@@ -308,17 +310,9 @@ final class WorkspaceExportCoordinator {
                     .foregroundColor: SFDesignTokens.uiColor(argb: t.colorARGB)
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)
-            case .image(_, let data), .geogebra(_, let data):
-                guard let img = UIImage(data: data), img.size.width > 0, img.size.height > 0 else { continue }
-                let scale = min(rect.width / img.size.width, rect.height / img.size.height)
-                let drawSize = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-                let drawRect = CGRect(
-                    x: rect.midX - drawSize.width * 0.5,
-                    y: rect.midY - drawSize.height * 0.5,
-                    width: drawSize.width,
-                    height: drawSize.height
-                )
-                img.draw(in: drawRect)
+            case .image, .geogebra:
+                // Rendered under ink by FrameCompositor Pass 2b; skip to avoid double-draw.
+                continue
             case .graph(let g):
                 let gv = GraphViewportView(frame: CGRect(origin: .zero, size: rect.size))
                 gv.expressions = g.expressions

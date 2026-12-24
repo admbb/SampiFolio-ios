@@ -1518,7 +1518,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             timeoutWork: timeout
         )
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: timeout)
-        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportPngToCanvas('\(pngTag)');", completionHandler: nil)
+        let drawWidth = webView.bounds.width > 0 ? webView.bounds.width : (shellWidthProvider?() ?? 500)
+        let exportScale = SFGeoGebraExportQuality.loadPreferred().exportScale(forDrawWidth: drawWidth)
+        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportPngToCanvas('\(pngTag)', \(exportScale));", completionHandler: nil)
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('\(ggbTag)');", completionHandler: nil)
     }
 

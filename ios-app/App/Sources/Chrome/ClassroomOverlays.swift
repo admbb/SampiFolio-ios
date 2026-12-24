@@ -18,13 +18,16 @@ final class GeoGebraCardView: UIView {
     let badgeButton = GeoGebraBadgeButton(type: .system)
     var allowBodyHit = false
 
-    init(image: UIImage?, title: String) {
+    init(title: String) {
         super.init(frame: .zero)
-        backgroundColor = SFDesignTokens.surfaceElevated
+        // The card is composited under ink by Metal Pass 2b; this view is only a transparent
+        // interaction hot region (hairline border + badge button). It never retains the decoded
+        // UIImage and lets Apple Pencil write straight through the body.
+        backgroundColor = .clear
         layer.borderWidth = 1
         layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
 
-        imageView.image = image
+        imageView.isHidden = true
         imageView.contentMode = .scaleAspectFit
         imageView.accessibilityLabel = title.isEmpty ? "GeoGebra 卡片" : title
         imageView.translatesAutoresizingMaskIntoConstraints = false
@@ -108,6 +111,10 @@ final class CanvasOverlayLayerView: UIView {
     var onScale: ((Int, CGFloat) -> Void)?
     var onDelete: ((Int) -> Void)?
     var onChange: ((Int, OverlayCard) -> Void)?
+    /// Fired continuously during a drag/pinch so Metal-rendered cards (`.geogebra` / `.image`
+    /// Pass 2b and formulas) track the gesture frame-locked. Unlike `onChange`, this must NOT
+    /// write to WAL — the model is committed once by `onChange` on gesture end.
+    var onLiveChange: ((Int, OverlayCard) -> Void)?
     var editingCards = false {
         didSet {
             updateInteractions()
@@ -625,13 +632,14 @@ final class CanvasOverlayLayerView: UIView {
                     label.layer.borderColor = UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.08).cgColor
                 }
                 v = label
-            case .image(let item, let data):
-                let image = UIImageView(image: UIImage(data: data))
+            case .image(let item, _):
+                // Composited under ink by Metal Pass 2b; this view is only a transparent hot region.
+                let image = UIView()
+                image.backgroundColor = .clear
                 image.accessibilityLabel = item.caption
-                image.contentMode = .scaleAspectFit
                 v = image
-            case .geogebra(let item, let data):
-                let geoCard = GeoGebraCardView(image: UIImage(data: data), title: item.title)
+            case .geogebra(let item, _):
+                let geoCard = GeoGebraCardView(title: item.title)
                 geoCard.badgeButton.addAction(UIAction { [weak self] _ in
                     self?.onEditGeoGebraCard?(index, item)
                 }, for: .touchUpInside)
@@ -804,6 +812,14 @@ final class CanvasOverlayLayerView: UIView {
             let factor = max(0.1, min(8, pinch.scale))
             r = original.insetBy(dx: original.width * (1 - factor) / 2, dy: original.height * (1 - factor) / 2)
         }
+        // World-space rect from the live screen rect (same math as the `.ended` commit path).
+        let oldRect = card.rect
+        let liveWorldRect = CGRect(
+            x: oldRect.minX + (r.minX - original.minX) / lastScale,
+            y: oldRect.minY + (r.minY - original.minY) / lastScale,
+            width: r.width / lastScale,
+            height: r.height / lastScale
+        )
         switch gesture.state {
         case .began, .changed:
             v.center = CGPoint(x: r.midX, y: r.midY)
@@ -816,11 +832,12 @@ final class CanvasOverlayLayerView: UIView {
             } else {
                 v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
             }
+            if gesture.state == .changed {
+                card.rect = liveWorldRect
+                onLiveChange?(v.tag, card)
+            }
         case .ended:
-            let old = card.rect
-            card.rect = CGRect(x: old.minX + (r.minX - original.minX) / lastScale,
-                               y: old.minY + (r.minY - original.minY) / lastScale,
-                               width: r.width / lastScale, height: r.height / lastScale)
+            card.rect = liveWorldRect
             onChange?(v.tag, card)
         default:
             v.layer.borderWidth = 0
@@ -836,6 +853,8 @@ final class CanvasOverlayLayerView: UIView {
                 v.bounds.size = card.rect.size
             }
             v.center = CGPoint(x: original.midX, y: original.midY)
+            // Gesture cancelled/failed: restore the transient Metal render state to the model.
+            onLiveChange?(v.tag, card)
         }
     }
 
