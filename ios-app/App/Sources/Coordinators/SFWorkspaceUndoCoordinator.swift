@@ -28,7 +28,6 @@ struct SFWorkspaceUndoBackend {
     var onStateChanged: () -> Void
 }
 
-@MainActor
 final class SFWorkspaceUndoCoordinator {
     private let backend: SFWorkspaceUndoBackend
     private let maxHistoryDepth: Int

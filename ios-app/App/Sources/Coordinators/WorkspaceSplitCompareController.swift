@@ -7,7 +7,6 @@ import CSampiFolioCore
 
 /// Owns the single-window secondary engine, canvas, overlay, divider, and header bar
 /// for side-by-side Split Compare mode, preserving strict teardown order (C2/H4).
-@MainActor
 final class WorkspaceSplitCompareController {
     let compareContainer = UIView()
     let compareDivider = CompareDividerView()
