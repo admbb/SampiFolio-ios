@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 sf-protocol = { path = "../sf-protocol" }
 sf-scene = { path = "../sf-scene" }
+kurbo = { version = "0.13", default-features = false, features = ["std"] }

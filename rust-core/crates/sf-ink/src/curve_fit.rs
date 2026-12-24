@@ -3,6 +3,10 @@
 
 use sf_protocol::model::StrokePoint;
 
+use kurbo::{
+    fit_to_bezpath_opt, flatten, BezPath, CurveFitSample, ParamCurveFit, PathEl, Point, Vec2,
+};
+
 use crate::ring_buffer::RawInputSample;
 
 #[derive(Clone, Copy, Debug)]
@@ -145,11 +149,7 @@ impl ActiveStrokeBuffer {
         }
         let base_r = (brush.base_width * 0.5).max(0.4);
         smooth_widths_distance_clamped(&mut points, base_r);
-        let refined = if points.len() >= 3 {
-            subdivide_catmull_rom(&points)
-        } else {
-            points
-        };
+        let refined = refine_with_kurbo(&points);
         self.clear();
         refined
     }
@@ -261,6 +261,158 @@ pub fn subdivide_catmull_rom(points: &[StrokePoint]) -> Vec<StrokePoint> {
     out
 }
 
+/// Cumulative arc lengths (index-aligned) and total length of a point polyline.
+fn cumulative_arc(pts: &[Point]) -> (Vec<f64>, f64) {
+    let mut cum = Vec::with_capacity(pts.len());
+    let mut total = 0.0_f64;
+    cum.push(0.0);
+    for w in pts.windows(2) {
+        total += (w[1] - w[0]).hypot();
+        cum.push(total);
+    }
+    (cum, total)
+}
+
+/// Polyline-backed [`ParamCurveFit`] used to Bézier-fit a raw point sequence.
+struct PolylineFitter<'a> {
+    pts: &'a [Point],
+    cum: &'a [f64],
+    total: f64,
+}
+
+impl ParamCurveFit for PolylineFitter<'_> {
+    fn sample_pt_deriv(&self, t: f64) -> (Point, Vec2) {
+        let s = t.clamp(0.0, 1.0) * self.total;
+        let idx = self.cum.partition_point(|&c| c < s);
+        let i = idx.saturating_sub(1).min(self.pts.len().saturating_sub(2));
+        let seg_len = self.cum[i + 1] - self.cum[i];
+        let u = if seg_len > 1e-9 {
+            (s - self.cum[i]) / seg_len
+        } else {
+            0.0
+        };
+        let a = self.pts[i];
+        let b = self.pts[i + 1];
+        let p = a + (b - a) * u;
+        let d = if seg_len > 1e-9 {
+            (b - a) / seg_len
+        } else {
+            Vec2::new(1.0, 0.0)
+        };
+        (p, d)
+    }
+
+    fn sample_pt_tangent(&self, t: f64, _sign: f64) -> CurveFitSample {
+        let (p, d) = self.sample_pt_deriv(t);
+        CurveFitSample { p, tangent: d }
+    }
+
+    fn break_cusp(&self, range: std::ops::Range<f64>) -> Option<f64> {
+        // Only report vertices with a sharp direction change as cusps; straight-line
+        // vertices must not split the fit (which would defeat point compression).
+        for i in 1..self.pts.len().saturating_sub(1) {
+            let t = self.cum[i] / self.total;
+            if t <= range.start || t >= range.end {
+                continue;
+            }
+            let d1 = self.pts[i] - self.pts[i - 1];
+            let d2 = self.pts[i + 1] - self.pts[i];
+            let l1 = d1.hypot();
+            let l2 = d2.hypot();
+            if l1 < 1e-6 || l2 < 1e-6 {
+                continue;
+            }
+            let cos_a = (d1.dot(d2) / (l1 * l2)).clamp(-1.0, 1.0);
+            // Direction change above ~20° (cos < 0.94) is treated as a corner.
+            if cos_a < 0.94 {
+                return Some(t);
+            }
+        }
+        None
+    }
+}
+
+/// Flattens a Bézier path into a dense polyline via curvature-adaptive subdivision.
+fn flatten_points(path: &BezPath, tolerance: f64) -> Vec<Point> {
+    let mut pts: Vec<Point> = Vec::new();
+    flatten(path.clone(), tolerance, |el| match el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => pts.push(p),
+        _ => {}
+    });
+    pts
+}
+
+/// Resamples flattened points back to [`StrokePoint`], interpolating `pressure` / `tilt` /
+/// `half_width` from the raw samples by normalized arc length.
+fn resample_attributes(
+    raw: &[StrokePoint],
+    cum_raw: &[f64],
+    total_raw: f64,
+    flat: &[Point],
+) -> Vec<StrokePoint> {
+    let (cum_flat, total_flat) = cumulative_arc(flat);
+    if total_flat < 1e-6 || raw.len() < 2 {
+        return raw.to_vec();
+    }
+    let mut out = Vec::with_capacity(flat.len());
+    for (j, p) in flat.iter().enumerate() {
+        let u = cum_flat[j] / total_flat;
+        let s = u * total_raw;
+        let idx = cum_raw.partition_point(|&c| c < s);
+        let i = idx.saturating_sub(1).min(raw.len() - 2);
+        let seg_len = cum_raw[i + 1] - cum_raw[i];
+        let t = if seg_len > 1e-9 {
+            (s - cum_raw[i]) / seg_len
+        } else {
+            0.0
+        };
+        let a = raw[i];
+        let b = raw[i + 1];
+        let mut sp = StrokePoint::new(
+            p.x as f32,
+            p.y as f32,
+            a.pressure + (b.pressure - a.pressure) * t as f32,
+            a.tilt + (b.tilt - a.tilt) * t as f32,
+        );
+        sp.half_width = a.half_width + (b.half_width - a.half_width) * t as f32;
+        out.push(sp);
+    }
+    out
+}
+
+/// Curvature-adaptive Bézier fit + arc-length resampling for committed strokes.
+/// Falls back to the original fast path for tiny strokes, and to Catmull-Rom when
+/// fitting produces too few points.
+pub fn refine_with_kurbo(points: &[StrokePoint]) -> Vec<StrokePoint> {
+    if points.len() <= 3 {
+        return points.to_vec();
+    }
+    let raw_pts: Vec<Point> = points
+        .iter()
+        .map(|p| Point::new(p.x as f64, p.y as f64))
+        .collect();
+    let (cum_raw, total_raw) = cumulative_arc(&raw_pts);
+    if total_raw < 2.0 {
+        return points.to_vec();
+    }
+    let fitter = PolylineFitter {
+        pts: &raw_pts,
+        cum: &cum_raw,
+        total: total_raw,
+    };
+    let path = fit_to_bezpath_opt(&fitter, 0.35);
+    let flat = flatten_points(&path, 0.2);
+    if flat.len() < 2 {
+        return subdivide_catmull_rom(points);
+    }
+    let out = resample_attributes(points, &cum_raw, total_raw, &flat);
+    if out.len() < 2 {
+        points.to_vec()
+    } else {
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +496,37 @@ mod tests {
 
         let final_pts = buf.finalize_points();
         assert_eq!(final_pts.len(), 2);
+    }
+
+    #[test]
+    fn refine_with_kurbo_compresses_straight_line() {
+        let pts: Vec<StrokePoint> = (0..=100)
+            .map(|i| StrokePoint::new(i as f32, 0.0, 0.5, 1.0))
+            .collect();
+        let refined = refine_with_kurbo(&pts);
+        assert!(
+            refined.len() < pts.len() / 2,
+            "straight line should compress: {} -> {}",
+            pts.len(),
+            refined.len()
+        );
+        assert!(refined.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    #[test]
+    fn refine_with_kurbo_tiny_strokes_do_not_panic() {
+        let one = vec![StrokePoint::new(0.0, 0.0, 0.5, 1.0)];
+        assert_eq!(refine_with_kurbo(&one).len(), 1);
+        let two = vec![
+            StrokePoint::new(0.0, 0.0, 0.5, 1.0),
+            StrokePoint::new(5.0, 5.0, 0.5, 1.0),
+        ];
+        assert_eq!(refine_with_kurbo(&two).len(), 2);
+        let three = vec![
+            StrokePoint::new(0.0, 0.0, 0.5, 1.0),
+            StrokePoint::new(1.0, 0.0, 0.5, 1.0),
+            StrokePoint::new(2.0, 0.0, 0.5, 1.0),
+        ];
+        assert_eq!(refine_with_kurbo(&three).len(), 3);
     }
 }

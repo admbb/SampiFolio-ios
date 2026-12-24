@@ -2,31 +2,69 @@
 
 use sf_protocol::model::{InkStroke, StrokePoint};
 
-#[inline]
-pub fn dist_point_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let abx = bx - ax;
-    let aby = by - ay;
-    let len2 = abx * abx + aby * aby;
-    if len2 <= 1e-6 {
-        return (px - ax).hypot(py - ay);
+use kurbo::{Line, ParamCurveNearest, Point, Rect};
+
+/// Axis-aligned bounding box of a stroke's points (raw extents, no padding).
+fn stroke_aabb(stroke: &InkStroke) -> (f32, f32, f32, f32) {
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    for p in &stroke.points {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
     }
-    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
-    let cx = ax + t * abx;
-    let cy = ay + t * aby;
-    (px - cx).hypot(py - cy)
+    (min_x, min_y, max_x, max_y)
+}
+
+/// Dynamic erase threshold for a segment: base radius plus the larger of the two
+/// endpoints' resolved `half_width`, falling back to `stroke.width * 0.5`.
+#[inline]
+fn segment_threshold(stroke: &InkStroke, a: &StrokePoint, b: &StrokePoint, radius: f32) -> f32 {
+    let width = stroke.width * 0.5;
+    radius + a.half_width.max(b.half_width).max(width)
 }
 
 pub fn stroke_hits_circle(stroke: &InkStroke, cx: f32, cy: f32, radius: f32) -> bool {
     if stroke.is_deleted || stroke.points.is_empty() {
         return false;
     }
-    let thresh = radius + stroke.width * 0.5;
     if stroke.points.len() == 1 {
         let p = stroke.points[0];
+        let thresh = segment_threshold(stroke, &p, &p, radius);
         return (cx - p.x).hypot(cy - p.y) <= thresh;
     }
+    // O(1) AABB rejection using the widest resolved point.
+    let max_hw = stroke
+        .points
+        .iter()
+        .map(|p| p.half_width)
+        .fold(stroke.width * 0.5, f32::max);
+    let (min_x, min_y, max_x, max_y) = stroke_aabb(stroke);
+    let pad = max_hw + radius;
+    let bounds = Rect::new(
+        (min_x - pad) as f64,
+        (min_y - pad) as f64,
+        (max_x + pad) as f64,
+        (max_y + pad) as f64,
+    );
+    if !bounds.contains(Point::new(cx as f64, cy as f64)) {
+        return false;
+    }
+    // Per-segment dynamic threshold with kurbo nearest-point distance.
+    let center = Point::new(cx as f64, cy as f64);
     for win in stroke.points.windows(2) {
-        if dist_point_to_segment(cx, cy, win[0].x, win[0].y, win[1].x, win[1].y) <= thresh {
+        let a = win[0];
+        let b = win[1];
+        let line = Line::new(
+            Point::new(a.x as f64, a.y as f64),
+            Point::new(b.x as f64, b.y as f64),
+        );
+        let nearest = line.nearest(center, 0.1);
+        let thresh = segment_threshold(stroke, &a, &b, radius) as f64;
+        if nearest.distance_sq <= thresh * thresh {
             return true;
         }
     }
@@ -45,7 +83,6 @@ pub fn split_stroke_by_circle(
     if !stroke_hits_circle(stroke, cx, cy, radius) {
         return None;
     }
-    let thresh = radius + stroke.width * 0.5;
     let mut runs: Vec<Vec<StrokePoint>> = Vec::new();
     let mut current: Vec<StrokePoint> = Vec::new();
     let interp = |a: StrokePoint, b: StrokePoint, t: f32| {
@@ -61,6 +98,7 @@ pub fn split_stroke_by_circle(
     for pair in stroke.points.windows(2) {
         let a = pair[0];
         let b = pair[1];
+        let thresh = segment_threshold(stroke, &a, &b, radius);
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let fx = a.x - cx;
@@ -134,5 +172,62 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert!(runs[0].last().unwrap().x < 50.0);
         assert!(runs[1].first().unwrap().x > 50.0);
+    }
+
+    #[test]
+    fn thick_pen_hits_by_resolved_half_width() {
+        let mut p = StrokePoint::new(0.0, 0.0, 0.5, 1.0);
+        p.half_width = 10.0;
+        let st = InkStroke {
+            id: "thick".into(),
+            tool: ToolType::Pen,
+            color_argb: 0xFF000000,
+            width: 2.0,
+            alpha: 255,
+            points: vec![p],
+            nib_style: PenNibStyle::Fountain,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 1,
+            version_nonce: 1,
+            is_deleted: false,
+            layer_id: 0,
+        };
+        // threshold = radius(2) + half_width(10) = 12
+        assert!(stroke_hits_circle(&st, 11.0, 0.0, 2.0));
+        assert!(!stroke_hits_circle(&st, 13.0, 0.0, 2.0));
+    }
+
+    #[test]
+    fn split_produces_finite_points_only() {
+        let pts = (0..=20)
+            .map(|i| StrokePoint::new(i as f32 * 5.0, 30.0, 0.6, 1.0))
+            .collect();
+        let st = InkStroke {
+            id: "s2".into(),
+            tool: ToolType::Pen,
+            color_argb: 0xFF000000,
+            width: 4.0,
+            alpha: 255,
+            points: pts,
+            nib_style: PenNibStyle::Fountain,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 1,
+            version_nonce: 1,
+            is_deleted: false,
+            layer_id: 0,
+        };
+        if let Some(runs) = split_stroke_by_circle(&st, 50.0, 30.0, 6.0) {
+            for run in &runs {
+                assert!(run.len() >= 2, "no degenerate fragments");
+                assert!(
+                    run.iter()
+                        .all(|p| p.x.is_finite() && p.y.is_finite() && p.half_width.is_finite())
+                );
+            }
+        }
     }
 }

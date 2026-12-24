@@ -3,6 +3,8 @@
 
 use sf_protocol::model::{StrokePoint, ToolType};
 
+use kurbo::{flatten, Ellipse, PathEl, Point, Shape};
+
 fn append_segment(out: &mut Vec<StrokePoint>, x0: f32, y0: f32, x1: f32, y1: f32, step: f32) {
     let dist = (x1 - x0).hypot(y1 - y0);
     let n = ((dist / step.max(2.0)).ceil() as usize).clamp(1, 128);
@@ -43,6 +45,37 @@ fn append_arrow_head(out: &mut Vec<StrokePoint>, tip_x: f32, tip_y: f32, from_x:
     out.push(StrokePoint::new(tip_x, tip_y, 0.72, 1.0));
     out.push(StrokePoint::new(p2x, p2y, 0.72, 1.0));
     out.push(StrokePoint::new(tip_x, tip_y, 0.72, 1.0));
+}
+
+/// Radius-adaptive ellipse discretization via `kurbo`: large ellipses stay smooth,
+/// small circles keep a compact point count. Capped at 256 points to bound memory.
+fn append_ellipse(out: &mut Vec<StrokePoint>, cx: f32, cy: f32, rx: f32, ry: f32) {
+    if !rx.is_finite() || !ry.is_finite() || rx <= 0.0 || ry <= 0.0 {
+        return;
+    }
+    let ellipse = Ellipse::new((cx as f64, cy as f64), (rx as f64, ry as f64), 0.0);
+    let path = ellipse.to_path(0.1);
+    let mut pts: Vec<Point> = Vec::new();
+    flatten(path, 0.25, |el| match el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => pts.push(p),
+        _ => {}
+    });
+    if pts.len() < 2 {
+        return;
+    }
+    let max_pts = 256usize;
+    let n = pts.len();
+    let step = if n > max_pts { n.div_ceil(max_pts) } else { 1 };
+    for (i, p) in pts.iter().enumerate() {
+        if i % step == 0 {
+            out.push(StrokePoint::new(p.x as f32, p.y as f32, 0.72, 1.0));
+        }
+    }
+    // Ensure the closing endpoint is present even when down-sampled.
+    if n > 1 && !(n - 1).is_multiple_of(step) {
+        let p = pts[n - 1];
+        out.push(StrokePoint::new(p.x as f32, p.y as f32, 0.72, 1.0));
+    }
 }
 
 /// The two axes are disconnected paths. Retain the lower endpoint and never retrace
@@ -108,16 +141,7 @@ pub fn synthesize_geometry(
             let cy = (y0 + y1) * 0.5;
             let rx = (x1 - x0).abs() * 0.5;
             let ry = (y1 - y0).abs() * 0.5;
-            let segs = 48usize;
-            for i in 0..=segs {
-                let a = (i as f32) * core::f32::consts::TAU / (segs as f32);
-                out.push(StrokePoint::new(
-                    cx + rx * a.cos(),
-                    cy + ry * a.sin(),
-                    0.72,
-                    1.0,
-                ));
-            }
+            append_ellipse(&mut out, cx, cy, rx, ry);
         }
         ToolType::Triangle => {
             let min_x = x0.min(x1);
@@ -176,5 +200,14 @@ mod tests {
             assert!(pts.len() >= 2, "tool {tool:?} should synthesize points");
             assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
         }
+    }
+
+    #[test]
+    fn large_ellipse_has_more_points_than_small_circle() {
+        let big = synthesize_geometry(ToolType::Oval, 0.0, 0.0, 2000.0, 2000.0, false);
+        let small = synthesize_geometry(ToolType::Oval, 0.0, 0.0, 40.0, 40.0, false);
+        assert!(big.len() > small.len());
+        assert!(big.len() <= 258, "ellipse point count capped: {}", big.len());
+        assert!(big.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     }
 }
