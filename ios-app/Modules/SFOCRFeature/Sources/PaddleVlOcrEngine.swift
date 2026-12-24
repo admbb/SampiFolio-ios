@@ -13,6 +13,17 @@ public final class PaddleVlOcrEngine {
     private static let stateLock = NSLock()
     private static var residentCount: Int = 0
 
+    /// `true` only when the build links `llama.cpp` (`mtmd` + Metal).
+    public static var isRuntimeLinked: Bool {
+        #if canImport(llama)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public static let runtimeUnavailableMessage = "当前构建尚未链接 llama.cpp 多模态推理库（mtmd/Metal），仅预下载并校验权重；识别时将自动回退 Apple Vision。"
+
     public static var isAnySessionLoaded: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -66,7 +77,7 @@ public final class PaddleVlOcrEngine {
             #else
             let _ = (cgImage, start)
             DispatchQueue.main.async {
-                completion(.failure(.inferenceFailed("当前构建未链接 llama.cpp 多模态推理库，已保留下载权重并自动回退 Apple Vision。")))
+                completion(.failure(.inferenceFailed(Self.runtimeUnavailableMessage)))
             }
             #endif
         }

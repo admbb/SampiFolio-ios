@@ -109,6 +109,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var quickToolsObserver: NSObjectProtocol?
     private var statusBarObserver: NSObjectProtocol?
     private var bgObserver: NSObjectProtocol?
+    private var viewerQualityObserver: NSObjectProtocol?
     private let quickWheel = QuickActionWheelView()
     private lazy var quickBar = QuickToolsBarView(workspaceId: floatingWindows.workspaceId)
     private let quickCollapsedTab = SFQuickToolsCollapsedTabView()
@@ -177,6 +178,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         setupEngineAndCanvas()
         setupFloatingChrome()
         configureAutoBackupTimer()
+        viewerQualityObserver = NotificationCenter.default.addObserver(
+            forName: .sfCollabViewerQualityDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.roomSync.hosting, self.roomSync.webViewerCount > 0 else { return }
+            self.scheduleWebPageSnapshot(delay: 0.02)
+        }
         view.addInteraction(UIDropInteraction(delegate: self))
         switchPage(to: 0)
     }
@@ -191,6 +200,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if let quickToolsObserver { NotificationCenter.default.removeObserver(quickToolsObserver) }
         if let statusBarObserver { NotificationCenter.default.removeObserver(statusBarObserver) }
         if let bgObserver { NotificationCenter.default.removeObserver(bgObserver) }
+        if let viewerQualityObserver { NotificationCenter.default.removeObserver(viewerQualityObserver) }
         splitCompare.tearDown()
         canvasView?.tearDown()
         if let engine = engine {
@@ -1882,6 +1892,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.onDeleteNotebook = { [weak self] _ in
                 self?.bookshelfDrawer.reloadList()
             }
+            vc.onUpdateNotebookMeta = { [weak self] _ in
+                self?.bookshelfDrawer.reloadList()
+            }
             vc.onDropImportURL = { [weak self] url in
                 guard let self else { return }
                 let ext = url.pathExtension.lowercased()
@@ -2631,14 +2644,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         roomSync.onWebViewerCountChanged = { [weak self] count in
             self?.updateWebStreamingState(viewerCount: count)
-        }
-        NotificationCenter.default.addObserver(
-            forName: .sfCollabViewerQualityDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.roomSync.hosting, self.roomSync.webViewerCount > 0 else { return }
-            self.scheduleWebPageSnapshot(delay: 0.02)
         }
         presentSheet(collaboration)
     }

@@ -46,6 +46,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
     var onSelectNotebook: ((SFNotebookMeta) -> Void)?
     var onCreateNotebook: (() -> Void)?
     var onDeleteNotebook: ((SFNotebookMeta) -> Void)?
+    var onUpdateNotebookMeta: ((SFNotebookMeta) -> Void)?
     var onDropImportURL: ((URL) -> Void)?
     var onOpenProblemBank: (() -> Void)?
     var onOpenSlidev: (() -> Void)?
@@ -387,6 +388,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         let next = !isBookFavorite(meta)
         updated.isFavorite = next
         _ = library.updateNotebook(updated)
+        onUpdateNotebookMeta?(updated)
         if next {
             legacyFavorites.insert(meta.id)
         } else {

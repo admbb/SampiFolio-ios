@@ -415,7 +415,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             summaryLabel
         ]
         if modelID == .paddleOCRVL09B {
-            let tierSeg = UISegmentedControl(items: ["Q4 约 620MB", "Q8 约 1.1GB"])
+            let tierSeg = UISegmentedControl(items: ["Q4 约 856MB", "Q8 约 1.29GB"])
             tierSeg.selectedSegmentIndex = PaddleVlModelSpec.useQ8 ? 1 : 0
             tierSeg.heightAnchor.constraint(equalToConstant: 28).isActive = true
             tierSeg.addAction(UIAction { [weak self] _ in
@@ -989,6 +989,24 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             return
         }
         let targetModel = selectedModelID
+        if targetModel == .paddleOCRVL09B && !PaddleVlOcrEngine.isRuntimeLinked {
+            let sizeText = Self.formatBytes(targetModel.totalExpectedBytes)
+            let dialog = SFGlassDialog(
+                title: "仅预下载权重",
+                message: "\(PaddleVlOcrEngine.runtimeUnavailableMessage)\n\n当前档位约 \(sizeText)，确认现在预下载并校验吗？",
+                preferredStyle: .alert
+            )
+            dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
+            dialog.addAction(SFDialogAction(title: "仍要预下载", style: .default) { [weak self] _ in
+                self?.performDownload(source, targetModel: targetModel)
+            })
+            present(dialog, animated: true)
+            return
+        }
+        performDownload(source, targetModel: targetModel)
+    }
+
+    private func performDownload(_ source: FormulaModelSource, targetModel: FormulaModelID) {
         let targetStore = service.store(for: targetModel)
         lastDownloadSources[targetModel] = source
         activeOperationModelID = targetModel
@@ -1311,6 +1329,10 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             card.residencyDetailLabel.text = state.detailHint
             card.residencyDetailLabel.isHidden = (state.detailHint == nil)
 
+            if modelID == .paddleOCRVL09B {
+                card.summaryLabel.text = PaddleVlModelSpec.statusNote
+            }
+
             // Real file count & expected size from FormulaModelSpec / Pix2TextModelSpec
             card.filesValueLabel.text = "\(modelID.allFiles.count) 个文件 · \(Self.formatBytes(modelID.totalExpectedBytes))"
 
@@ -1470,13 +1492,18 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             词表 SHA-256：\(Pix2TextModelSpec.tokenizerFile.expectedSHA256.prefix(24))…
             """
         case .paddleOCRVL09B:
+            let runtimeNote = PaddleVlOcrEngine.isRuntimeLinked
+                ? "本地推理：已链接 llama.cpp mtmd/Metal。"
+                : "本地推理：未链接 llama.cpp（仅预下载权重，识别回退 Apple Vision）。"
             specLabel.text = """
             仓库：\(PaddleVlModelSpec.repositoryID)
             主权重：\(PaddleVlModelSpec.mainGGUFFile.fileName)（\(Self.formatBytes(PaddleVlModelSpec.mainGGUFFile.expectedSize))）
             视觉投影：\(PaddleVlModelSpec.mmprojFile.fileName)（\(Self.formatBytes(PaddleVlModelSpec.mmprojFile.expectedSize))）
-            档位：\(PaddleVlModelSpec.useQ8 ? "Q8_0（约 1.1 GB）" : "Q4_K_M（约 620 MB）")
+            档位：\(PaddleVlModelSpec.useQ8 ? "Q8_0（约 1.29 GB）" : "Q4_K_M（约 856 MB）")
+            主权重 SHA-256：\(PaddleVlModelSpec.mainGGUFFile.expectedSHA256.prefix(24))…
+            投影 SHA-256：\(PaddleVlModelSpec.mmprojFile.expectedSHA256.prefix(24))…
             存储：Application Support/SampiFolioModels/\(model.rawValue)（排除 iCloud 备份）
-            说明：支持 ModelScope / HF-Mirror / Hugging Face 断点续传下载；本地推理依赖 llama.cpp mtmd/Metal。
+            \(runtimeNote)
             """
         }
     }

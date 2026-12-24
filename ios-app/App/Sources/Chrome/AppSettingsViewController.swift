@@ -85,41 +85,52 @@ final class AppSettingsViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "应用设置"
-        view.accessibilityViewIsModal = true
-        let backdrop = UIControl()
-        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.16)
-        backdrop.frame = view.bounds
-        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backdrop.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
-        view.addSubview(backdrop)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(panel)
-        let heading = label("应用设置", .title1, weight: .bold)
-        heading.accessibilityTraits = .header
-        heading.numberOfLines = 1
-        heading.adjustsFontSizeToFitWidth = true
-        heading.minimumScaleFactor = 0.5
-        let subtitle = label("App Settings · 系统配置", .subheadline, color: .secondaryLabel)
-        subtitle.numberOfLines = 1
-        let titles = vertical([heading, subtitle], gap: 3)
-        let close = UIButton(type: .close)
-        close.accessibilityLabel = "关闭设置"
-        close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [titles, close])
-        header.alignment = .top
-        header.spacing = 12
-        header.translatesAutoresizingMaskIntoConstraints = false
-        panel.contentView.addSubview(header)
-
+        let isInNavSheet = (navigationController != nil)
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.contentInsetAdjustmentBehavior = .never
-        panel.contentView.addSubview(scroll)
         columns.accessibilityIdentifier = "settings.columns"
         columns.axis = .vertical
         columns.spacing = 20
         columns.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(columns)
+
+        var standaloneHeader: UIStackView?
+        var standaloneClose: UIButton?
+        if isInNavSheet {
+            SFDesignTokens.styleForm(view)
+            scroll.contentInsetAdjustmentBehavior = .automatic
+            view.addSubview(scroll)
+        } else {
+            view.accessibilityViewIsModal = true
+            let backdrop = UIControl()
+            backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.16)
+            backdrop.frame = view.bounds
+            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            backdrop.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+            view.addSubview(backdrop)
+            panel.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(panel)
+            let heading = label("应用设置", .title1, weight: .bold)
+            heading.accessibilityTraits = .header
+            heading.numberOfLines = 1
+            heading.adjustsFontSizeToFitWidth = true
+            heading.minimumScaleFactor = 0.5
+            let subtitle = label("App Settings · 系统配置", .subheadline, color: .secondaryLabel)
+            subtitle.numberOfLines = 1
+            let titles = vertical([heading, subtitle], gap: 3)
+            let close = UIButton(type: .close)
+            close.accessibilityLabel = "关闭设置"
+            close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+            let header = UIStackView(arrangedSubviews: [titles, close])
+            header.alignment = .top
+            header.spacing = 12
+            header.translatesAutoresizingMaskIntoConstraints = false
+            panel.contentView.addSubview(header)
+            scroll.contentInsetAdjustmentBehavior = .never
+            panel.contentView.addSubview(scroll)
+            standaloneHeader = header
+            standaloneClose = close
+        }
         let left = vertical([], gap: 10)
         let right = vertical([], gap: 10)
         columns.addArrangedSubview(left)
@@ -379,37 +390,52 @@ final class AppSettingsViewController: UIViewController {
         left.addArrangedSubview(footer)
 
         let safe = view.safeAreaLayoutGuide
-        let width = panel.widthAnchor.constraint(equalToConstant: 808)
-        let height = panel.heightAnchor.constraint(equalToConstant: 598)
-        width.priority = UILayoutPriority(999)
-        height.priority = UILayoutPriority(999)
-        let body = panel.contentView
-        NSLayoutConstraint.activate([
-            width, height,
-            panel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
-            panel.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
-            panel.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -24),
-            close.widthAnchor.constraint(equalToConstant: 44),
-            close.heightAnchor.constraint(equalToConstant: 44),
-            header.topAnchor.constraint(equalTo: body.topAnchor, constant: 22),
-            header.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
-            header.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
-            scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -16),
-            scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 16),
-            scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -16),
-            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 10),
-            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
-            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
-            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
-            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -16)
-        ])
+        if isInNavSheet {
+            NSLayoutConstraint.activate([
+                scroll.topAnchor.constraint(equalTo: safe.topAnchor),
+                scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+                scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+                scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+                columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
+                columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+                columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+                columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+                columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+            ])
+        } else if let header = standaloneHeader, let close = standaloneClose {
+            let width = panel.widthAnchor.constraint(equalToConstant: 808)
+            let height = panel.heightAnchor.constraint(equalToConstant: 598)
+            width.priority = UILayoutPriority(999)
+            height.priority = UILayoutPriority(999)
+            let body = panel.contentView
+            NSLayoutConstraint.activate([
+                width, height,
+                panel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+                panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+                panel.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
+                panel.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -24),
+                close.widthAnchor.constraint(equalToConstant: 44),
+                close.heightAnchor.constraint(equalToConstant: 44),
+                header.topAnchor.constraint(equalTo: body.topAnchor, constant: 22),
+                header.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
+                header.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+                scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+                scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -16),
+                scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 16),
+                scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -16),
+                columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 10),
+                columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
+                columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
+                columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
+                columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -16)
+            ])
+        }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let wide = panel.bounds.width >= 710 && traitCollection.preferredContentSizeCategory <= .extraLarge
+        let hostWidth = (navigationController != nil) ? view.bounds.width : panel.bounds.width
+        let wide = hostWidth >= 710 && traitCollection.preferredContentSizeCategory <= .extraLarge
         let axis: NSLayoutConstraint.Axis = wide ? .horizontal : .vertical
         if columns.axis != axis {
             columns.axis = axis
