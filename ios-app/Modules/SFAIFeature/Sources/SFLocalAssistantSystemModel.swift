@@ -74,11 +74,10 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         }
     }
 
-    /// Image input is reported independently and conservatively. The "analyzing images with
-    /// multimodal prompting" guide documents `Attachment(CGImage)` on iOS 26+, but the exact
-    /// device/SDK matrix must be confirmed on a real device (acceptance V31-10 / V31-11).
+    /// The current iOS 26 SDK does not expose the multimodal Attachment API.
+    /// Report this explicitly until a compatible SDK and device are validated.
     private var supportsImageInput: Bool {
-        true
+        false
     }
 
     private func supportsCurrentLanguage() -> Bool {
@@ -94,8 +93,7 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         guard !input.isEmpty else {
             throw LocalAssistantError.invalidInput("题干与图片均为空，无法生成分类。")
         }
-        // If the caller attached an image but the device can't take images, only proceed when text
-        // is present; otherwise guide the user to local OCR / manual input (never upload).
+        // Never silently claim to have analyzed an image when the SDK cannot accept it.
         if input.hasImage && !supportsImageInput && !input.hasText {
             throw LocalAssistantError.imageInputUnavailable
         }
@@ -165,17 +163,9 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
     // MARK: - Generation
 
     private func generate(prompt: String, cgImage: CGImage?) async throws -> String {
+        guard cgImage == nil else { throw LocalAssistantError.imageInputUnavailable }
         let session = LanguageModelSession()
         do {
-            if let cgImage {
-                // [SDK-CHECK] Trailing-closure `respond(options:prompt:)` with a Prompt result
-                // builder, per the multimodal guide. Verify overload resolution on the target SDK.
-                let response = try await session.respond {
-                    prompt
-                    Attachment(cgImage)
-                }
-                return response.content
-            }
             let response = try await session.respond(to: prompt)
             return response.content
         } catch is CancellationError {
