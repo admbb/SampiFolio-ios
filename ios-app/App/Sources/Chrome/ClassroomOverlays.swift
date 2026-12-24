@@ -34,6 +34,9 @@ final class CanvasOverlayLayerView: UIView {
     var onDeleteSelection: (() -> Void)?
     var onMoveSelection: ((CGFloat, CGFloat) -> Void)?
     var onScaleSelection: ((CGFloat) -> Void)?
+    var onBeginTransformSelection: (() -> Void)?
+    var onPreviewTransformSelection: ((_ dxWorld: CGFloat, _ dyWorld: CGFloat, _ scale: CGFloat, _ anchorWorld: CGPoint) -> Void)?
+    var onCommitTransformSelection: ((_ cancel: Bool) -> Void)?
     var onDuplicateSelection: (() -> Void)?
     var onClearSelection: (() -> Void)?
     var onOcrTextSelection: (() -> Void)?
@@ -41,11 +44,21 @@ final class CanvasOverlayLayerView: UIView {
     var onAskAISelection: (() -> Void)?
     var onMaskSelection: (() -> Void)?
 
+    private enum LassoCorner: Int, CaseIterable {
+        case topLeft = 0
+        case topRight = 1
+        case bottomLeft = 2
+        case bottomRight = 3
+    }
+
     private let lassoBox = UIView()
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
     private let lassoRow = UIStackView()
-    private let lassoResizeHandle = UIView()
+    private var lassoCornerHandles: [LassoCorner: UIView] = [:]
     private var lassoResizeStartFrame = CGRect.zero
+    private var lassoMoveStartFrame = CGRect.zero
+    private var lassoTransformAnchorWorld = CGPoint.zero
+    private var isDraggingLasso = false
     private let cardBar = SFFloatingPillView(axis: .horizontal)
     private let cTapeToggle = UIButton(type: .system)
     private var selectedCardIndex: Int? {
@@ -53,6 +66,7 @@ final class CanvasOverlayLayerView: UIView {
     }
     private var original = CGRect.zero
     private var lastScale: CGFloat = 1.0
+    private var lastWorldOrigin: CGPoint = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -69,25 +83,35 @@ final class CanvasOverlayLayerView: UIView {
         lassoBar.translatesAutoresizingMaskIntoConstraints = true
         addSubview(lassoBox)
 
-        lassoResizeHandle.backgroundColor = .clear
-        lassoResizeHandle.isHidden = true
-        lassoResizeHandle.accessibilityLabel = "拖动缩放选区"
-        lassoResizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(resizeLasso(_:))))
-        let handleDot = UIView()
-        handleDot.backgroundColor = SFDesignTokens.surfaceElevated
-        handleDot.layer.cornerRadius = 11
-        handleDot.layer.borderWidth = 2.5
-        handleDot.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
-        handleDot.isUserInteractionEnabled = false
-        handleDot.translatesAutoresizingMaskIntoConstraints = false
-        lassoResizeHandle.addSubview(handleDot)
-        NSLayoutConstraint.activate([
-            handleDot.centerXAnchor.constraint(equalTo: lassoResizeHandle.centerXAnchor),
-            handleDot.centerYAnchor.constraint(equalTo: lassoResizeHandle.centerYAnchor),
-            handleDot.widthAnchor.constraint(equalToConstant: 22),
-            handleDot.heightAnchor.constraint(equalToConstant: 22)
-        ])
-        addSubview(lassoResizeHandle)
+        for corner in LassoCorner.allCases {
+            let handle = UIView()
+            handle.backgroundColor = .clear
+            handle.isHidden = true
+            handle.tag = corner.rawValue
+            handle.accessibilityLabel = "拖动等比缩放选区"
+            handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(resizeLasso(_:))))
+
+            let dot = UIView()
+            dot.backgroundColor = SFDesignTokens.surfaceElevated
+            dot.layer.cornerRadius = 5
+            dot.layer.borderWidth = 1.5
+            dot.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
+            dot.layer.shadowColor = UIColor.black.cgColor
+            dot.layer.shadowOpacity = 0.2
+            dot.layer.shadowRadius = 2.5
+            dot.layer.shadowOffset = CGSize(width: 0, height: 1)
+            dot.isUserInteractionEnabled = false
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            handle.addSubview(dot)
+            NSLayoutConstraint.activate([
+                dot.centerXAnchor.constraint(equalTo: handle.centerXAnchor),
+                dot.centerYAnchor.constraint(equalTo: handle.centerYAnchor),
+                dot.widthAnchor.constraint(equalToConstant: 10),
+                dot.heightAnchor.constraint(equalToConstant: 10)
+            ])
+            addSubview(handle)
+            lassoCornerHandles[corner] = handle
+        }
 
         // Minimal 3-group, 8-icon-only lassoBar (V16 §V): ZERO text titles, ZERO scroll, single pill.
         let iconCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
@@ -278,8 +302,10 @@ final class CanvasOverlayLayerView: UIView {
         let hit = super.hitTest(point, with: event)
         guard hit !== self else { return nil }
         if let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
-            let isActionChrome = hit.map {
-                $0.isDescendant(of: cardBar) || $0.isDescendant(of: lassoBar) || $0.isDescendant(of: lassoResizeHandle)
+            let isActionChrome = hit.map { v in
+                v.isDescendant(of: cardBar)
+                    || v.isDescendant(of: lassoBar)
+                    || lassoCornerHandles.values.contains(where: { v.isDescendant(of: $0) })
             } ?? false
             if !isActionChrome { return nil }
         }
@@ -290,49 +316,134 @@ final class CanvasOverlayLayerView: UIView {
         selectedCardIndex = nil
     }
 
+    private func screenToWorld(_ p: CGPoint) -> CGPoint {
+        let s = max(0.001, lastScale)
+        return CGPoint(x: (p.x - lastWorldOrigin.x) / s, y: (p.y - lastWorldOrigin.y) / s)
+    }
+
+    private func layoutCornerHandles(around rect: CGRect, hidden: Bool) {
+        let pts: [LassoCorner: CGPoint] = [
+            .topLeft: CGPoint(x: rect.minX, y: rect.minY),
+            .topRight: CGPoint(x: rect.maxX, y: rect.minY),
+            .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY),
+            .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
+        ]
+        for (corner, handle) in lassoCornerHandles {
+            handle.isHidden = hidden
+            handle.bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
+            if let pt = pts[corner] {
+                handle.center = pt
+            }
+        }
+    }
+
     @objc private func moveLasso(_ gesture: UIPanGestureRecognizer) {
         guard let rect = lassoScreenRect else { return }
         let t = gesture.translation(in: self)
-        if gesture.state == .changed {
-            lassoBox.frame = rect.offsetBy(dx: t.x, dy: t.y)
-            lassoResizeHandle.center = CGPoint(x: lassoBox.frame.maxX, y: lassoBox.frame.maxY)
-        } else if gesture.state == .ended {
-            onMoveSelection?(t.x / lastScale, t.y / lastScale)
-        } else {
-            lassoBox.frame = rect
-            lassoResizeHandle.center = CGPoint(x: rect.maxX, y: rect.maxY)
+        let s = max(0.001, lastScale)
+        switch gesture.state {
+        case .began:
+            isDraggingLasso = true
+            lassoMoveStartFrame = rect
+            lassoBar.isHidden = true
+            onBeginTransformSelection?()
+        case .changed:
+            let moved = lassoMoveStartFrame.offsetBy(dx: t.x, dy: t.y)
+            lassoBox.frame = moved
+            layoutCornerHandles(around: moved, hidden: false)
+            onPreviewTransformSelection?(t.x / s, t.y / s, 1.0, screenToWorld(CGPoint(x: lassoMoveStartFrame.midX, y: lassoMoveStartFrame.midY)))
+        case .ended:
+            isDraggingLasso = false
+            if onCommitTransformSelection != nil {
+                onCommitTransformSelection?(false)
+            } else {
+                onMoveSelection?(t.x / s, t.y / s)
+            }
+        default:
+            isDraggingLasso = false
+            if onCommitTransformSelection != nil {
+                onCommitTransformSelection?(true)
+            }
+            updateLassoBar()
         }
     }
 
     @objc private func resizeLasso(_ gesture: UIPanGestureRecognizer) {
-        guard let rect = lassoScreenRect else { return }
+        guard let rect = lassoScreenRect,
+              let cornerRaw = gesture.view?.tag,
+              let corner = LassoCorner(rawValue: cornerRaw) else { return }
         switch gesture.state {
         case .began:
+            isDraggingLasso = true
             lassoResizeStartFrame = rect
+            lassoBar.isHidden = true
+            let anchorScreen: CGPoint
+            switch corner {
+            case .topLeft: anchorScreen = CGPoint(x: rect.maxX, y: rect.maxY)
+            case .topRight: anchorScreen = CGPoint(x: rect.minX, y: rect.maxY)
+            case .bottomLeft: anchorScreen = CGPoint(x: rect.maxX, y: rect.minY)
+            case .bottomRight: anchorScreen = CGPoint(x: rect.minX, y: rect.minY)
+            }
+            lassoTransformAnchorWorld = screenToWorld(anchorScreen)
+            onBeginTransformSelection?()
         case .changed:
             let p = gesture.location(in: self)
-            let w = max(24, p.x - lassoResizeStartFrame.minX)
-            let h = max(24, p.y - lassoResizeStartFrame.minY)
-            let scaleX = w / max(1, lassoResizeStartFrame.width)
-            let scaleY = h / max(1, lassoResizeStartFrame.height)
-            let factor = max(0.25, min(4.0, (scaleX + scaleY) * 0.5))
-            let nw = lassoResizeStartFrame.width * factor
-            let nh = lassoResizeStartFrame.height * factor
-            lassoBox.frame = CGRect(
-                x: lassoResizeStartFrame.midX - nw * 0.5,
-                y: lassoResizeStartFrame.midY - nh * 0.5,
-                width: nw,
-                height: nh
-            )
-            lassoResizeHandle.center = CGPoint(x: lassoBox.frame.maxX, y: lassoBox.frame.maxY)
+            let start = lassoResizeStartFrame
+            let anchor: CGPoint
+            let rawW: CGFloat
+            let rawH: CGFloat
+            switch corner {
+            case .topLeft:
+                anchor = CGPoint(x: start.maxX, y: start.maxY)
+                rawW = anchor.x - p.x
+                rawH = anchor.y - p.y
+            case .topRight:
+                anchor = CGPoint(x: start.minX, y: start.maxY)
+                rawW = p.x - anchor.x
+                rawH = anchor.y - p.y
+            case .bottomLeft:
+                anchor = CGPoint(x: start.maxX, y: start.minY)
+                rawW = anchor.x - p.x
+                rawH = p.y - anchor.y
+            case .bottomRight:
+                anchor = CGPoint(x: start.minX, y: start.minY)
+                rawW = p.x - anchor.x
+                rawH = p.y - anchor.y
+            }
+            let minDim = min(start.width, start.height)
+            let minFactor = max(0.25, minDim > 0 ? 24.0 / minDim : 0.25)
+            let sx = max(24, rawW) / max(1, start.width)
+            let sy = max(24, rawH) / max(1, start.height)
+            let factor = max(minFactor, min(4.0, (sx + sy) * 0.5))
+            let nw = start.width * factor
+            let nh = start.height * factor
+            let newFrame: CGRect
+            switch corner {
+            case .topLeft: newFrame = CGRect(x: anchor.x - nw, y: anchor.y - nh, width: nw, height: nh)
+            case .topRight: newFrame = CGRect(x: anchor.x, y: anchor.y - nh, width: nw, height: nh)
+            case .bottomLeft: newFrame = CGRect(x: anchor.x - nw, y: anchor.y, width: nw, height: nh)
+            case .bottomRight: newFrame = CGRect(x: anchor.x, y: anchor.y, width: nw, height: nh)
+            }
+            lassoBox.frame = newFrame
+            layoutCornerHandles(around: newFrame, hidden: false)
+            onPreviewTransformSelection?(0, 0, factor, lassoTransformAnchorWorld)
         case .ended:
-            let factor = max(0.25, min(4.0, lassoBox.frame.width / max(1, lassoResizeStartFrame.width)))
-            if abs(factor - 1.0) > 0.02 {
-                onScaleSelection?(factor)
+            isDraggingLasso = false
+            if onCommitTransformSelection != nil {
+                onCommitTransformSelection?(false)
             } else {
-                updateLassoBar()
+                let factor = max(0.25, min(4.0, lassoBox.frame.width / max(1, lassoResizeStartFrame.width)))
+                if abs(factor - 1.0) > 0.02 {
+                    onScaleSelection?(factor)
+                } else {
+                    updateLassoBar()
+                }
             }
         default:
+            isDraggingLasso = false
+            if onCommitTransformSelection != nil {
+                onCommitTransformSelection?(true)
+            }
             updateLassoBar()
         }
     }
@@ -407,7 +518,9 @@ final class CanvasOverlayLayerView: UIView {
         }
         updateInteractions()
         bringSubviewToFront(lassoBox)
-        bringSubviewToFront(lassoResizeHandle)
+        for handle in lassoCornerHandles.values {
+            bringSubviewToFront(handle)
+        }
         bringSubviewToFront(lassoBar)
         bringSubviewToFront(cardBar)
         if let idx = selectedCardIndex, !cards.indices.contains(idx) {
@@ -419,6 +532,7 @@ final class CanvasOverlayLayerView: UIView {
 
     func position(worldToScreen: (CGPoint) -> CGPoint, scale: CGFloat) {
         lastScale = scale
+        lastWorldOrigin = worldToScreen(.zero)
         for (index, v) in cardViews.enumerated() {
             let r = cards[index].rect
             v.bounds = CGRect(origin: .zero, size: r.size)
@@ -506,20 +620,20 @@ final class CanvasOverlayLayerView: UIView {
         }
     }
 
-    /// Temporarily hides selection chrome (`lassoBox`, `lassoResizeHandle`, `lassoBar`, `cardBar`)
+    /// Temporarily hides selection chrome (`lassoBox`, corner handles, `lassoBar`, `cardBar`)
     /// while executing a snapshot closure so exported or OCR/AI images never capture UI borders.
     func withChromeHidden<T>(_ body: () -> T) -> T {
         let wasLassoBoxHidden = lassoBox.isHidden
-        let wasResizeHidden = lassoResizeHandle.isHidden
+        let wasHandleHidden = lassoCornerHandles.mapValues(\.isHidden)
         let wasLassoBarHidden = lassoBar.isHidden
         let wasCardBarHidden = cardBar.isHidden
         lassoBox.isHidden = true
-        lassoResizeHandle.isHidden = true
+        for handle in lassoCornerHandles.values { handle.isHidden = true }
         lassoBar.isHidden = true
         cardBar.isHidden = true
         defer {
             lassoBox.isHidden = wasLassoBoxHidden
-            lassoResizeHandle.isHidden = wasResizeHidden
+            for (corner, hidden) in wasHandleHidden { lassoCornerHandles[corner]?.isHidden = hidden }
             lassoBar.isHidden = wasLassoBarHidden
             cardBar.isHidden = wasCardBarHidden
         }
@@ -529,16 +643,15 @@ final class CanvasOverlayLayerView: UIView {
     private func updateLassoBar() {
         guard let rect = lassoScreenRect else {
             lassoBox.isHidden = true
-            lassoResizeHandle.isHidden = true
+            layoutCornerHandles(around: .zero, hidden: true)
             lassoBar.isHidden = true
             return
         }
         lassoBox.isHidden = false
         lassoBox.frame = rect
-        lassoResizeHandle.isHidden = false
-        lassoResizeHandle.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
-        lassoResizeHandle.center = CGPoint(x: rect.maxX, y: rect.maxY)
-        lassoBar.isHidden = false
+        layoutCornerHandles(around: rect, hidden: false)
+        lassoBar.isHidden = isDraggingLasso
+        guard !isDraggingLasso else { return }
         let fitted = lassoBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let width = min(max(260, bounds.width - 24), max(315, fitted.width))
         let height: CGFloat = 44

@@ -168,5 +168,37 @@ final class SFCompatibilityTests: XCTestCase {
         let meta = try JSONDecoder().decode(SFNotebookMeta.self, from: minimal)
         XCTAssertEqual(meta.id, "nb-1")
         XCTAssertEqual(meta.title, "Legacy")
+        XCTAssertNil(meta.customCoverImageName)
+        XCTAssertFalse(meta.isFavorite)
+        XCTAssertEqual(SFBookCover.allCases.count, 8)
+    }
+
+    func testNotebookCoverPersistencePathSafetyAndCascadeDelete() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("sf-cover-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = NotebookLibraryStore(rootURL: tmp)
+
+        XCTAssertNil(store.coverImageURL(fileName: "../evil.jpg"))
+        XCTAssertNil(store.coverImageURL(fileName: "sub/cover.jpg"))
+        XCTAssertNil(store.coverImageURL(fileName: "a\\b.jpg"))
+
+        var nb = store.createNotebook(title: "封面测试", subject: "高等数学", cover: .indigo, style: .grid, theme: .warmIvory)
+        let fakeJPEG = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        let fileName = store.saveCoverImageData(fakeJPEG, for: nb.id)
+        XCTAssertNotNil(fileName)
+        let url = store.coverImageURL(fileName: fileName)
+        XCTAssertNotNil(url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url!.path))
+
+        nb.customCoverImageName = fileName
+        nb.isFavorite = true
+        XCTAssertTrue(store.updateNotebook(nb))
+        let reloaded = store.loadNotebooks().first(where: { $0.id == nb.id })
+        XCTAssertEqual(reloaded?.cover, .indigo)
+        XCTAssertEqual(reloaded?.customCoverImageName, fileName)
+        XCTAssertEqual(reloaded?.isFavorite, true)
+
+        store.deleteNotebook(id: nb.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url!.path))
     }
 }

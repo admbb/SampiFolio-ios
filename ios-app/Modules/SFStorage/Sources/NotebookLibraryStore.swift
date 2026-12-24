@@ -4,6 +4,7 @@ import SFModel
 /// Persistent multi-notebook library catalog backed by JSON inside Documents/SampiFolioNotebooks.
 public final class NotebookLibraryStore {
     public let rootURL: URL
+    public let coversRootURL: URL
     public let problemImagesRootURL: URL
     private let catalogURL: URL
     private let problemsURL: URL
@@ -15,6 +16,7 @@ public final class NotebookLibraryStore {
             let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
             self.rootURL = base.appendingPathComponent("SampiFolioNotebooks", isDirectory: true)
         }
+        self.coversRootURL = self.rootURL.appendingPathComponent("covers", isDirectory: true)
         if let customImages = problemImagesURL {
             self.problemImagesRootURL = customImages
         } else if let r = rootURL {
@@ -24,6 +26,7 @@ public final class NotebookLibraryStore {
             self.problemImagesRootURL = appSupport.appendingPathComponent("SampiFolioProblems/images", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.rootURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.coversRootURL, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: self.problemImagesRootURL, withIntermediateDirectories: true)
         self.catalogURL = self.rootURL.appendingPathComponent("catalog.json")
         self.problemsURL = self.rootURL.appendingPathComponent("problems.json")
@@ -77,18 +80,80 @@ public final class NotebookLibraryStore {
     }
 
     @discardableResult
-    public func createNotebook(title: String, subject: String = "数学", cover: SFBookCover = .navy, style: SFPaperStyle = .grid, theme: SFPaperTheme = .warmIvory) -> SFNotebookMeta {
+    public func createNotebook(
+        title: String,
+        subject: String = "数学",
+        cover: SFBookCover = .navy,
+        style: SFPaperStyle = .grid,
+        theme: SFPaperTheme = .warmIvory,
+        customCoverImageName: String? = nil,
+        isFavorite: Bool = false
+    ) -> SFNotebookMeta {
         var list = loadNotebooks()
         let safeId = "nb-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
-        let meta = SFNotebookMeta(id: safeId, title: title.isEmpty ? "新建笔记" : title, subject: subject, cover: cover, pageCount: 1, updatedAt: Date(), paperTheme: theme, paperStyle: style)
+        let meta = SFNotebookMeta(
+            id: safeId,
+            title: title.isEmpty ? "新建笔记" : title,
+            subject: subject,
+            cover: cover,
+            pageCount: 1,
+            updatedAt: Date(),
+            paperTheme: theme,
+            paperStyle: style,
+            customCoverImageName: customCoverImageName,
+            isFavorite: isFavorite
+        )
         list.insert(meta, at: 0)
         saveNotebooks(list)
         return meta
     }
 
+    @discardableResult
+    public func updateNotebook(_ meta: SFNotebookMeta) -> Bool {
+        guard WALNotebookStore.isSafeIdentifier(meta.id) else { return false }
+        var list = loadNotebooks()
+        guard let idx = list.firstIndex(where: { $0.id == meta.id }) else { return false }
+        list[idx] = meta
+        return saveNotebooks(list)
+    }
+
+    @discardableResult
+    public func saveCoverImageData(_ jpegData: Data, for notebookId: String) -> String? {
+        guard !jpegData.isEmpty, WALNotebookStore.isSafeIdentifier(notebookId) else { return nil }
+        let fileName = "cover-\(notebookId).jpg"
+        guard let url = coverImageURL(fileName: fileName) else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: coversRootURL, withIntermediateDirectories: true)
+            try jpegData.write(to: url, options: [.atomic])
+            return fileName
+        } catch {
+            NSLog("NotebookLibraryStore: failed to save cover image %@: %@", fileName, error.localizedDescription)
+            return nil
+        }
+    }
+
+    public func coverImageURL(fileName: String?) -> URL? {
+        guard let fileName, Self.isSafeImageFileName(fileName) else { return nil }
+        let root = coversRootURL.standardizedFileURL
+        let candidate = root.appendingPathComponent(fileName).standardizedFileURL
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
+        return candidate
+    }
+
+    public func deleteCoverImage(fileName: String?) {
+        guard let url = coverImageURL(fileName: fileName) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
     public func deleteNotebook(id: String) {
         guard WALNotebookStore.isSafeIdentifier(id) else { return }
         var list = loadNotebooks()
+        let removed = list.filter { $0.id == id }
+        for item in removed {
+            deleteCoverImage(fileName: item.customCoverImageName)
+        }
+        deleteCoverImage(fileName: "cover-\(id).jpg")
         list.removeAll { $0.id == id }
         if list.isEmpty {
             list.append(SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义"))

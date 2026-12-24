@@ -1113,6 +1113,32 @@ final class WorkspaceAppearanceTests: XCTestCase {
         }
     }
 
+    func testToolOptionsBubbleViewPreviewPresetsAndEraserOpacity() {
+        var penBrush = SFBrushState()
+        penBrush.tool = .pen
+        penBrush.width = 2.5
+        penBrush.alpha = 0.8
+        let penBubble = ToolOptionsBubbleView(tool: .pen, brush: penBrush)
+        let penAll = descendants(penBubble)
+        XCTAssertTrue(penAll.contains { $0 is BrushStrokePreviewView })
+        XCTAssertEqual(penAll.compactMap { $0 as? UIButton }.filter { ($0.accessibilityLabel ?? "").hasPrefix("预设粗细") }.count, 4)
+        XCTAssertTrue(penAll.contains { $0 is OpacityGradientSlider })
+
+        var updatedWidth: Float = 0
+        penBubble.onBrushChanged = { updatedWidth = $0.width }
+        let presetBtns = penAll.compactMap { $0 as? UIButton }.filter { ($0.accessibilityLabel ?? "").hasPrefix("预设粗细") }
+        presetBtns.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(updatedWidth, 6.5, accuracy: 0.01)
+
+        var eraserBrush = SFBrushState()
+        eraserBrush.tool = .eraser
+        eraserBrush.width = 16
+        let eraserBubble = ToolOptionsBubbleView(tool: .eraser, brush: eraserBrush)
+        let eraserAll = descendants(eraserBubble)
+        XCTAssertTrue(eraserAll.contains { $0 is BrushStrokePreviewView })
+        XCTAssertFalse(eraserAll.contains { $0 is OpacityGradientSlider })
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

@@ -374,6 +374,38 @@
     {
       "name": "xmark.circle.fill",
       "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "circle.grid.2x2",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "doc",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "magnifyingglass",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "rectangle.dashed",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "ruler",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "squareshape.split.2x2",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
+      "name": "star.slash",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "text.alignleft",
+      "sf_symbols_version": "SF Symbols 1.0"
     }
   ]
 }

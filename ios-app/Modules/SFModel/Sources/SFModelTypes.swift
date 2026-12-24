@@ -507,6 +507,9 @@ public enum SFBookCover: String, CaseIterable, Codable {
     case burgundy = "酒红"
     case amber = "琥珀金"
     case slate = "石板灰"
+    case indigo = "靛青"
+    case sage = "鼠尾草"
+    case terracotta = "赤陶"
 }
 
 public struct SFNotebookMeta: Identifiable, Codable, Equatable {
@@ -519,6 +522,8 @@ public struct SFNotebookMeta: Identifiable, Codable, Equatable {
     public var paperTheme: SFPaperTheme
     public var paperStyle: SFPaperStyle
     public var canvasMode: SFCanvasMode
+    public var customCoverImageName: String?
+    public var isFavorite: Bool
 
     public init(
         id: String,
@@ -529,7 +534,9 @@ public struct SFNotebookMeta: Identifiable, Codable, Equatable {
         updatedAt: Date = Date(),
         paperTheme: SFPaperTheme = .warmIvory,
         paperStyle: SFPaperStyle = .grid,
-        canvasMode: SFCanvasMode = .a4Paged
+        canvasMode: SFCanvasMode = .a4Paged,
+        customCoverImageName: String? = nil,
+        isFavorite: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -540,10 +547,12 @@ public struct SFNotebookMeta: Identifiable, Codable, Equatable {
         self.paperTheme = paperTheme
         self.paperStyle = paperStyle
         self.canvasMode = canvasMode
+        self.customCoverImageName = customCoverImageName
+        self.isFavorite = isFavorite
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, subject, cover, pageCount, updatedAt, paperTheme, paperStyle, canvasMode
+        case id, title, subject, cover, pageCount, updatedAt, paperTheme, paperStyle, canvasMode, customCoverImageName, isFavorite
     }
 
     public init(from decoder: Decoder) throws {
@@ -557,6 +566,8 @@ public struct SFNotebookMeta: Identifiable, Codable, Equatable {
         self.paperTheme = (try? container.decodeIfPresent(SFPaperTheme.self, forKey: .paperTheme)) ?? .warmIvory
         self.paperStyle = (try? container.decodeIfPresent(SFPaperStyle.self, forKey: .paperStyle)) ?? .grid
         self.canvasMode = (try? container.decodeIfPresent(SFCanvasMode.self, forKey: .canvasMode)) ?? .a4Paged
+        self.customCoverImageName = try? container.decodeIfPresent(String.self, forKey: .customCoverImageName)
+        self.isFavorite = (try? container.decodeIfPresent(Bool.self, forKey: .isFavorite)) ?? false
     }
 }
 

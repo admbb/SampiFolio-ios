@@ -202,8 +202,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        bookshelfDrawer.updatePresentation(canDock: safe.width >= 1000 && !splitCompare.isOpen)
-        let isCompact = safe.width - sidebarWidth < 800
+        let isCompact = safe.width < 800
         topLeftPill.updateCompact(isCompact: isCompact)
         topRightPill.updateCompact(isCompact: isCompact)
 
@@ -215,27 +214,25 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             ? ((topLeftPill.isCollapsedToCircle ? 50 : topLeftPill.bounds.width) + 12)
             : 0
         let topRightReserve: CGFloat = !focusMode ? topRightPill.bounds.width + 12 : 0
-        let availableWidth = safe.width - sidebarWidth
+        let availableWidth = safe.width
         let pillWidth = pagePill.bounds.width > 0 ? pagePill.bounds.width : WorkspacePagePill.collapsedMinWidth
         let pillHeight = pagePill.bounds.height > 0 ? pagePill.bounds.height : WorkspacePagePill.standardHeight
         brushWheel.updateScale(maxAvailableSize: CGSize(width: max(120, availableWidth - pillWidth - 16), height: max(120, safe.height - 64)))
         quickWheel.updateScale(maxAvailableSize: CGSize(width: max(100, availableWidth - 48), height: max(200, safe.height - 96)))
         let brushRadius = brushWheel.effectiveRadius
-        let liftBrush = showWheel && brushWheel.isExpanded && availableWidth < brushRadius + pillWidth + 12
         let shortWindow = safe.height < 420
         if shortWindow {
             if brushWheel.isExpanded { brushWheel.setExpanded(false) }
             if quickWheel.isExpanded { quickWheel.setExpanded(false) }
         }
-        let lift = (liftBrush && !shortWindow) ? view.safeAreaInsets.bottom + 70 : 0
-        if brushBottomConstraint?.constant != -lift { brushBottomConstraint?.constant = -lift }
+        if brushBottomConstraint?.constant != 0 { brushBottomConstraint?.constant = 0 }
         let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? brushRadius : 68) : 0
         let bottomRightReserve: CGFloat = !focusMode ? (pillWidth + 24) : 0
         let topBarHidden = AppSettingsViewController.isStatusBarHiddenPreferred()
         let dockTopY = topBarHidden ? view.bounds.minY : safe.minY - 6
         let topClearance: CGFloat = 58
         if showBar {
-            let barArea = CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height)
+            let barArea = CGRect(x: safe.minX, y: safe.minY, width: max(0, safe.width), height: safe.height)
             brushBar.fit(in: barArea)
         }
         let rightLayout = SFQuickToolsPreferences.layout()
@@ -243,7 +240,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         var effectiveRightClearance: CGFloat = 0
         if rightLayout == .bar && !temporarilySuppressed && !quickToolsManuallyCollapsed {
             let fits = quickBar.fit(
-                in: CGRect(x: safe.minX + sidebarWidth, y: safe.minY, width: max(0, safe.width - sidebarWidth), height: safe.height),
+                in: CGRect(x: safe.minX, y: safe.minY, width: max(0, safe.width), height: safe.height),
                 avoidTop: topClearance,
                 avoidBottom: max(56, pillHeight + 24)
             )
@@ -254,17 +251,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             effectiveRightClearance = 42
         }
         dock.fit(
-            in: CGRect(x: safe.minX + sidebarWidth, y: dockTopY, width: max(0, safe.width - sidebarWidth), height: max(0, view.bounds.maxY - dockTopY - view.safeAreaInsets.bottom)),
+            in: CGRect(x: safe.minX, y: dockTopY, width: max(0, safe.width), height: max(0, view.bounds.maxY - dockTopY - view.safeAreaInsets.bottom)),
             avoidTopLeft: topLeftReserve,
             avoidTopRight: topRightReserve,
-            avoidBottomLeft: bottomLeftReserve + lift,
+            avoidBottomLeft: bottomLeftReserve,
             avoidBottomRight: bottomRightReserve,
             topOffset: topClearance,
             rightClearance: effectiveRightClearance,
-            rightPanelOpen: sidePanel.isShowing || (!quickWheel.isHidden && quickWheel.isExpanded)
+            rightPanelOpen: false
         )
         if !perfHUD.isHidden {
-            let anchor = CGPoint(x: view.bounds.minX + sidebarWidth + 10, y: topLeftPill.frame.maxY + 6)
+            let anchor = CGPoint(x: view.bounds.minX + 10, y: topLeftPill.frame.maxY + 6)
             perfHUD.position(from: anchor, within: view.bounds, avoiding: dock.isHidden ? .null : dock.frame)
         }
 
@@ -315,6 +312,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 DispatchQueue.main.async { [weak self] in self?.report("无法打开笔记") }
                 return
             }
+            sf_engine_set_lasso_mode(eng, SFDockPreferences.lassoMode())
         }
 
         guard let ctx = MetalContext(),
@@ -465,6 +463,24 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.syncUndoRedoState()
                 self.canvasView?.wakeDisplayLink()
             }
+        }
+        overlayView.onBeginTransformSelection = { [weak self] in
+            guard let self, let eng = self.engine else { return }
+            _ = sf_engine_begin_selection_transform(eng)
+        }
+        overlayView.onPreviewTransformSelection = { [weak self] dx, dy, scale, anchor in
+            guard let self, let eng = self.engine else { return }
+            _ = sf_engine_preview_selection_transform(eng, Float(dx), Float(dy), Float(scale), Float(anchor.x), Float(anchor.y))
+            self.canvasView?.wakeDisplayLink()
+        }
+        overlayView.onCommitTransformSelection = { [weak self] cancel in
+            guard let self, let eng = self.engine else { return }
+            _ = sf_engine_commit_selection_transform(eng, cancel)
+            self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
+            if !cancel {
+                self.syncUndoRedoState()
+            }
+            self.canvasView?.wakeDisplayLink()
         }
         overlayView.onDuplicateSelection = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
@@ -637,6 +653,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self = self else { return }
             if self.bookshelfDrawer.isOpen { self.bookshelfDrawer.dismissDrawer(); return }
             self.bookshelfDrawer.activeNotebookId = self.activeNotebookId
+            self.bookshelfDrawer.currentPaperStyle = self.paperStyle
             self.bookshelfDrawer.isOpenInWorkspace = Self.isOpen
             self.bookshelfDrawer.presentDrawer()
         }
@@ -923,6 +940,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         dock.onAction = { [weak self] action in
             self?.handleDockAction(action)
         }
+        dock.onLassoModeChanged = { [weak self] mode in
+            guard let self, let eng = self.engine else { return }
+            sf_engine_set_lasso_mode(eng, mode)
+            self.showToast(mode == 1 ? "已切换为矩形框选" : "已切换为自由套索")
+        }
         view.addSubview(dock)
 
         dock.windowManagerMenuProvider = { [weak self] in
@@ -992,12 +1014,39 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         // Left-sliding bookshelf drawer (sits above floating bars)
         bookshelfDrawer.activeNotebookId = activeNotebookId
+        bookshelfDrawer.currentPaperStyle = paperStyle
         bookshelfDrawer.isOpenInWorkspace = Self.isOpen
         bookshelfDrawer.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
-        bookshelfDrawer.onCreateNotebook = { [weak self] title, subject in
-            guard let self = self else { return }
-            let meta = self.library.createNotebook(title: title, subject: subject, style: self.paperStyle, theme: self.paperTheme)
+        bookshelfDrawer.onCreateNotebook = { [weak self] title, subject, cover, customCoverJPEG, style in
+            guard let self else { return }
+            var meta = self.library.createNotebook(title: title, subject: subject, cover: cover, style: style, theme: self.paperTheme)
+            if let jpeg = customCoverJPEG, let savedName = self.library.saveCoverImageData(jpeg, for: meta.id) {
+                meta.customCoverImageName = savedName
+                _ = self.library.updateNotebook(meta)
+            }
             self.switchNotebook(to: meta)
+        }
+        bookshelfDrawer.onUpdateNotebookMeta = { [weak self] _ in
+            self?.syncTopChrome()
+        }
+        bookshelfDrawer.onPresentPanel = { [weak self] vc in
+            self?.present(vc, animated: true)
+        }
+        bookshelfDrawer.onDropImportURL = { [weak self] url in
+            guard let self else { return }
+            let ext = url.pathExtension.lowercased()
+            if ext == "pdf", let canvas = self.canvasView {
+                let pages = canvas.compositor.pdfRasterizer.loadPDF(url: url)
+                if pages > 0 {
+                    canvas.compositor.hasPDF = true
+                    canvas.wakeDisplayLink()
+                    self.showToast("已导入 PDF（\(pages) 页）")
+                } else {
+                    self.report("无法加载该 PDF 文件，请检查文件是否损坏或受密码保护。")
+                }
+            } else {
+                self.importDocument(url)
+            }
         }
         bookshelfDrawer.onRenameNotebook = { [weak self] meta in self?.promptRenameNotebook(meta) }
         bookshelfDrawer.onDeleteNotebook = { [weak self] meta in self?.library.deleteNotebook(id: meta.id) }
@@ -1010,15 +1059,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         bookshelfDrawer.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         bookshelfDrawer.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         bookshelfDrawer.onRequestAlert = { [weak self] alert in self?.present(alert, animated: true) }
-        bookshelfDrawer.onDockedWidthChanged = { [weak self] width in
-            guard let self = self, self.sidebarWidth != width else { return }
-            self.sidebarWidth = width
-            self.canvasLeadingConstraint?.constant = width
-            self.overlayLeadingConstraint?.constant = width
-            self.chromeLeadingConstraint?.constant = width + 12
-            self.hudLeadingConstraint?.constant = width + 12
-            self.brushLeadingConstraint?.constant = width
-            self.view.setNeedsLayout()
+        bookshelfDrawer.onDockedWidthChanged = { [weak self] _ in
+            guard let self else { return }
+            self.sidebarWidth = 0
+            self.canvasLeadingConstraint?.constant = 0
+            self.overlayLeadingConstraint?.constant = 0
+            self.chromeLeadingConstraint?.constant = 12
+            self.hudLeadingConstraint?.constant = 12
+            self.brushLeadingConstraint?.constant = 0
         }
         view.addSubview(bookshelfDrawer)
 

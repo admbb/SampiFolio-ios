@@ -24,13 +24,15 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      min-height: 100vh;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
     }
     body.preview #formula {
-      white-space: normal;
-      max-width: 100%;
-      overflow-x: auto;
+      white-space: nowrap;
+      overflow: visible;
       text-align: center;
+      transform-origin: center center;
     }
     .katex-display {
       margin: 0 !important;
@@ -50,6 +52,7 @@
       const el = document.getElementById('formula');
       el.style.fontSize = fontSizePx + 'px';
       el.style.color = color;
+      el.style.transform = '';
       el.innerHTML = '';
 
       if (typeof katex === 'undefined') {
@@ -110,6 +113,15 @@
       const rect = el.getBoundingClientRect();
       const width = Math.ceil(Math.max(el.scrollWidth, rect.width));
       const height = Math.ceil(Math.max(el.scrollHeight, rect.height));
+      if (document.body.classList.contains('preview')) {
+        const scale = Math.min(
+          1,
+          (window.innerWidth - 24) / Math.max(1, width),
+          (window.innerHeight - 16) / Math.max(1, height)
+        );
+        el.style.transformOrigin = 'center center';
+        el.style.transform = scale < 1 ? 'scale(' + scale.toFixed(4) + ')' : '';
+      }
       return {
         ok: errorMsg.length === 0,
         width: width,

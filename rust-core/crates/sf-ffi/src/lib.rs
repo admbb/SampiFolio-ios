@@ -149,6 +149,17 @@ struct PendingBakeStroke {
     created_ns: u64,
 }
 
+struct SelectionTransformPreview {
+    page_index: usize,
+    originals: Vec<(usize, InkStroke)>,
+    ids: HashSet<String>,
+    dx: f32,
+    dy: f32,
+    scale: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+}
+
 pub struct SFEngine {
     input_ring: LockFreeInputRing,
     drain_scratch: Vec<RawInputSample>,
@@ -187,8 +198,11 @@ pub struct SFEngine {
     // Eraser per-gesture dedup
     eraser_touched_ids: HashSet<String>,
     // Lasso selection state
+    lasso_mode: u8, // 0 = freehand lasso, 1 = rectangle marquee
+    lasso_rect_origin: Option<(f32, f32)>,
     lasso_polygon: Vec<(f32, f32)>,
     selected_stroke_ids: HashSet<String>,
+    selection_preview: Option<SelectionTransformPreview>,
     // Ephemeral Laser pointer trail (timestamp_ns, x, y)
     laser_trail: Vec<(u64, f32, f32)>,
     last_frame_ns: u64,
@@ -242,8 +256,11 @@ impl SFEngine {
             drag_start: None,
             drag_current: None,
             eraser_touched_ids: HashSet::new(),
+            lasso_mode: 0,
+            lasso_rect_origin: None,
             lasso_polygon: Vec::new(),
             selected_stroke_ids: HashSet::new(),
+            selection_preview: None,
             laser_trail: Vec::new(),
             last_frame_ns: 0,
         }
@@ -1593,10 +1610,226 @@ pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u3
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_set_lasso_mode(engine: *mut SFEngine, mode: u8) {
+    if let Some(eng) = engine.as_mut() {
+        eng.lasso_mode = if mode == 1 { 1 } else { 0 };
+        eng.lasso_rect_origin = None;
+        eng.lasso_polygon.clear();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_begin_selection_transform(engine: *mut SFEngine) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if let Some(ref existing) = eng.selection_preview {
+        return existing.originals.len() as u32;
+    }
+    if eng.selected_stroke_ids.is_empty() {
+        return 0;
+    }
+    let page_idx = eng.current_page_index;
+    let Some(page) = eng.doc.pages.get(page_idx) else {
+        return 0;
+    };
+    let mut originals = Vec::new();
+    let mut ids = HashSet::new();
+    let mut aabbs = Vec::new();
+    for (pos, st) in page.strokes.iter().enumerate() {
+        if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
+            continue;
+        }
+        ids.insert(st.id.clone());
+        if let Some(b) = st.aabb() {
+            aabbs.push(b);
+        }
+        originals.push((pos, st.clone()));
+    }
+    if originals.is_empty() {
+        return 0;
+    }
+    for b in aabbs {
+        eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+    }
+    let count = originals.len() as u32;
+    eng.selection_preview = Some(SelectionTransformPreview {
+        page_index: page_idx,
+        originals,
+        ids,
+        dx: 0.0,
+        dy: 0.0,
+        scale: 1.0,
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+    });
+    count
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_preview_selection_transform(
+    engine: *mut SFEngine,
+    dx: f32,
+    dy: f32,
+    scale: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    if !dx.is_finite()
+        || !dy.is_finite()
+        || !scale.is_finite()
+        || scale <= 0.0
+        || !anchor_x.is_finite()
+        || !anchor_y.is_finite()
+    {
+        return 0;
+    }
+    let Some(preview) = eng.selection_preview.as_mut() else {
+        return 0;
+    };
+    preview.dx = dx;
+    preview.dy = dy;
+    preview.scale = scale.clamp(0.1, 10.0);
+    preview.anchor_x = anchor_x;
+    preview.anchor_y = anchor_y;
+    preview.originals.len() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_commit_selection_transform(
+    engine: *mut SFEngine,
+    cancel: bool,
+) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    let Some(preview) = eng.selection_preview.take() else {
+        return 0;
+    };
+    let page_idx = preview.page_index;
+    let dx = preview.dx;
+    let dy = preview.dy;
+    let scale = preview.scale.clamp(0.1, 10.0);
+    let ax = preview.anchor_x;
+    let ay = preview.anchor_y;
+
+    let is_noop = dx.abs() < 1e-4 && dy.abs() < 1e-4 && (scale - 1.0).abs() < 1e-4;
+    if cancel || is_noop {
+        for (_, orig) in &preview.originals {
+            if let Some(b) = orig.aabb() {
+                eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+            }
+        }
+        return if cancel {
+            preview.originals.len() as u32
+        } else {
+            0
+        };
+    }
+
+    let Some(page_id_str) = eng.doc.pages.get(page_idx).map(|p| p.id.clone()) else {
+        return 0;
+    };
+    let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
+    type CommittedStroke = (InkStroke, Option<[f32; 4]>, Option<[f32; 4]>);
+    let mut committed: Vec<CommittedStroke> = Vec::new();
+    for (pos, orig) in preview.originals {
+        let target = eng.doc.pages.get_mut(page_idx).and_then(|page| {
+            if page
+                .strokes
+                .get(pos)
+                .is_some_and(|st| st.id == orig.id && !st.is_deleted)
+            {
+                page.strokes.get_mut(pos)
+            } else {
+                page.strokes
+                    .iter_mut()
+                    .find(|st| st.id == orig.id && !st.is_deleted)
+            }
+        });
+        let Some(st) = target else {
+            continue;
+        };
+        let old_aabb = orig.aabb();
+        *st = orig;
+        for p in &mut st.points {
+            p.x = ax + (p.x - ax) * scale + dx;
+            p.y = ay + (p.y - ay) * scale + dy;
+            if p.half_width > 0.0 {
+                p.half_width = (p.half_width * scale).clamp(0.1, 200_000.0);
+            }
+        }
+        st.width = (st.width * scale).clamp(0.2, 200.0);
+        let new_aabb = st.aabb();
+        committed.push((st.clone(), old_aabb, new_aabb));
+    }
+    let count = committed.len() as u32;
+    let ids: Vec<String> = committed.iter().map(|(st, _, _)| st.id.clone()).collect();
+    for (mut st, old_aabb, new_aabb) in committed {
+        if let Some(b) = old_aabb {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        if let Some(b) = new_aabb {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        eng.record_stroke_op(&page_id_str, &mut st, ts_ms);
+    }
+    if count > 0 {
+        let did_scale = (scale - 1.0).abs() >= 1e-4;
+        let did_move = dx.abs() >= 1e-4 || dy.abs() >= 1e-4;
+        let entry = match (did_scale, did_move) {
+            (true, true) => UndoEntry::Batch(vec![
+                UndoEntry::Scale {
+                    page_id: page_id_str.clone(),
+                    ids: ids.clone(),
+                    cx_bits: ax.to_bits(),
+                    cy_bits: ay.to_bits(),
+                    factor_bits: scale.to_bits(),
+                },
+                UndoEntry::Translate {
+                    page_id: page_id_str,
+                    ids,
+                    dx_bits: dx.to_bits(),
+                    dy_bits: dy.to_bits(),
+                },
+            ]),
+            (true, false) => UndoEntry::Scale {
+                page_id: page_id_str,
+                ids,
+                cx_bits: ax.to_bits(),
+                cy_bits: ay.to_bits(),
+                factor_bits: scale.to_bits(),
+            },
+            _ => UndoEntry::Translate {
+                page_id: page_id_str,
+                ids,
+                dx_bits: dx.to_bits(),
+                dy_bits: dy.to_bits(),
+            },
+        };
+        eng.undo_stack.push(entry);
+        eng.rebuild_spatial_index();
+    }
+    count
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_clear_selection(engine: *mut SFEngine) {
     if let Some(eng) = engine.as_mut() {
+        if let Some(preview) = eng.selection_preview.take() {
+            for (_, orig) in &preview.originals {
+                if let Some(b) = orig.aabb() {
+                    eng.tile_manager
+                        .invalidate_world_rect(preview.page_index as u32, b);
+                }
+            }
+        }
         eng.selected_stroke_ids.clear();
         eng.lasso_polygon.clear();
+        eng.lasso_rect_origin = None;
     }
 }
 
@@ -2132,10 +2365,21 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                 match s.phase {
                     SAMPLE_PHASE_BEGAN => {
                         eng.lasso_polygon.clear();
-                        eng.lasso_polygon.push((s.x, s.y));
+                        if eng.lasso_mode == 1 {
+                            eng.lasso_rect_origin = Some((s.x, s.y));
+                            eng.lasso_polygon = vec![(s.x, s.y); 5];
+                        } else {
+                            eng.lasso_rect_origin = None;
+                            eng.lasso_polygon.push((s.x, s.y));
+                        }
                     }
                     SAMPLE_PHASE_MOVED => {
-                        if let Some(last) = eng.lasso_polygon.last() {
+                        if eng.lasso_mode == 1 {
+                            if let Some((ox, oy)) = eng.lasso_rect_origin {
+                                eng.lasso_polygon =
+                                    vec![(ox, oy), (s.x, oy), (s.x, s.y), (ox, s.y), (ox, oy)];
+                            }
+                        } else if let Some(last) = eng.lasso_polygon.last() {
                             if (s.x - last.0).hypot(s.y - last.1) >= 4.0 {
                                 eng.lasso_polygon.push((s.x, s.y));
                             }
@@ -2152,7 +2396,20 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                             for sid in hits {
                                 if let Some(&pos) = eng.stroke_index_map.get(&sid) {
                                     if let Some(st) = eng.doc.pages[page_idx].strokes.get(pos) {
-                                        if stroke_selected_by_lasso(st, &eng.lasso_polygon) {
+                                        if st.is_deleted {
+                                            continue;
+                                        }
+                                        let matched = if eng.lasso_mode == 1 {
+                                            st.aabb().is_some_and(|a| {
+                                                a[0] <= poly_aabb[2]
+                                                    && a[2] >= poly_aabb[0]
+                                                    && a[1] <= poly_aabb[3]
+                                                    && a[3] >= poly_aabb[1]
+                                            })
+                                        } else {
+                                            stroke_selected_by_lasso(st, &eng.lasso_polygon)
+                                        };
+                                        if matched {
                                             eng.selected_stroke_ids.insert(st.id.clone());
                                         }
                                     }
@@ -2160,8 +2417,12 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                             }
                         }
                         eng.lasso_polygon.clear();
+                        eng.lasso_rect_origin = None;
                     }
-                    SAMPLE_PHASE_CANCELLED => eng.lasso_polygon.clear(),
+                    SAMPLE_PHASE_CANCELLED => {
+                        eng.lasso_polygon.clear();
+                        eng.lasso_rect_origin = None;
+                    }
                     _ => {}
                 }
             }
@@ -2297,6 +2558,30 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         }
     }
 
+    let mut preview_transformed: Vec<InkStroke> = Vec::new();
+    if let Some(ref preview) = eng.selection_preview {
+        if preview.page_index == eng.current_page_index {
+            let s = preview.scale.clamp(0.1, 10.0);
+            let ax = preview.anchor_x;
+            let ay = preview.anchor_y;
+            for (_, orig) in &preview.originals {
+                let mut copy = orig.clone();
+                for p in &mut copy.points {
+                    p.x = ax + (p.x - ax) * s + preview.dx;
+                    p.y = ay + (p.y - ay) * s + preview.dy;
+                    if p.half_width > 0.0 {
+                        p.half_width = (p.half_width * s).clamp(0.1, 200_000.0);
+                    }
+                }
+                copy.width = (copy.width * s).clamp(0.2, 200.0);
+                preview_transformed.push(copy);
+            }
+        }
+    }
+    for st in &preview_transformed {
+        pending_refs.push(st);
+    }
+
     let geo_preview_pts = match (eng.drag_start, eng.drag_current) {
         (Some(a), Some(b)) if eng.brush.tool.is_geometry() => {
             geometry_paths(eng.brush.tool, a.x, a.y, b.x, b.y, eng.brush.double_arrow)
@@ -2427,6 +2712,7 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     let stroke_count = eng.live_stroke_count;
     let keep_laser = !eng.laser_trail.is_empty();
     let keep_pending_strokes = !eng.pending_bake_strokes.is_empty();
+    let keep_preview = eng.selection_preview.is_some();
     let has_pending_bake = eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty();
 
     SFFrameOutput {
@@ -2435,7 +2721,8 @@ pub unsafe extern "C" fn sf_engine_step_frame(
             eng.active_in_flight
                 || keep_laser
                 || !eng.lasso_polygon.is_empty()
-                || keep_pending_strokes,
+                || keep_pending_strokes
+                || keep_preview,
         ),
         hover_visible: u8::from(eng.hover_visible),
         has_pending_bake: u8::from(has_pending_bake),
@@ -2471,6 +2758,11 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
     let Some(page) = eng.doc.pages.get(key.page_index as usize) else {
         return SFBakeBatchOutput::default();
     };
+    let excluded_preview_ids = eng
+        .selection_preview
+        .as_ref()
+        .filter(|p| p.page_index == key.page_index as usize)
+        .map(|p| &p.ids);
     let strokes: Vec<&InkStroke> = if key.page_index as usize == eng.indexed_page_index {
         eng.spatial_index.query(bounds, &mut eng.bake_query_hits);
         eng.bake_index_scratch.clear();
@@ -2483,13 +2775,18 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         eng.bake_index_scratch.dedup();
         eng.bake_index_scratch
             .iter()
-            .filter_map(|&pos| page.strokes.get(pos).filter(|st| !st.is_deleted))
+            .filter_map(|&pos| {
+                page.strokes.get(pos).filter(|st| {
+                    !st.is_deleted && excluded_preview_ids.is_none_or(|ids| !ids.contains(&st.id))
+                })
+            })
             .collect()
     } else {
         page.strokes
             .iter()
             .filter(|st| {
                 !st.is_deleted
+                    && excluded_preview_ids.is_none_or(|ids| !ids.contains(&st.id))
                     && st.aabb().is_some_and(|a| {
                         a[0] <= bounds[2]
                             && a[2] >= bounds[0]
@@ -4653,6 +4950,160 @@ mod tests {
             assert_eq!(sf_engine_snap_active_stroke(eng, 2_000_000), 4);
             let st = &(&*eng).doc.pages[0].strokes[0];
             assert!(st.points.len() > 12, "expected subdivided triangle edges");
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn rect_lasso_hits_intersecting_stroke_and_skips_outside() {
+        let cfg = SFEngineConfig {
+            device_id: [31; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let mut inside = InkStroke {
+                id: "s-in".into(),
+                tool: ToolType::Pen,
+                color_argb: 0xFF000000,
+                width: 3.0,
+                alpha: 255,
+                points: vec![
+                    StrokePoint::new(10.0, 10.0, 0.5, 1.0),
+                    StrokePoint::new(120.0, 120.0, 0.5, 1.0),
+                ],
+                nib_style: PenNibStyle::Fountain,
+                dashed: false,
+                filled: false,
+                double_arrow: false,
+                version: 1,
+                version_nonce: 1,
+                is_deleted: false,
+                layer_id: 0,
+            };
+            let mut outside = inside.clone();
+            outside.id = "s-out".into();
+            outside.points = vec![
+                StrokePoint::new(300.0, 300.0, 0.5, 1.0),
+                StrokePoint::new(360.0, 360.0, 0.5, 1.0),
+            ];
+            let eng_ref = &mut *eng;
+            eng_ref.doc.pages[0].strokes.push(inside.clone());
+            eng_ref.doc.pages[0].strokes.push(outside.clone());
+            eng_ref.rebuild_spatial_index();
+
+            sf_engine_set_lasso_mode(eng, 1);
+            sf_engine_set_brush(eng, ToolType::Lasso as u8, 0, 0xFF000000, 2.0, 1.0);
+            let feed = |phase: u8, x: f32, y: f32, ts: u64| {
+                sf_input_push_sample(
+                    eng,
+                    RawInputSample {
+                        x,
+                        y,
+                        force: 0.5,
+                        phase,
+                        timestamp_ns: ts,
+                        ..Default::default()
+                    },
+                );
+            };
+            feed(SAMPLE_PHASE_BEGAN, 50.0, 50.0, 1_000_000);
+            feed(SAMPLE_PHASE_MOVED, 150.0, 150.0, 2_000_000);
+            feed(SAMPLE_PHASE_ENDED, 150.0, 150.0, 3_000_000);
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    content_scale: 2.0,
+                    camera_offset_x: 0.0,
+                    camera_offset_y: 0.0,
+                    camera_scale: 1.0,
+                    page_index: 0,
+                    timestamp_ns: 3_000_000,
+                },
+            );
+            assert!(eng_ref.selected_stroke_ids.contains("s-in"));
+            assert!(!eng_ref.selected_stroke_ids.contains("s-out"));
+            assert!(eng_ref.lasso_polygon.is_empty());
+            assert!(eng_ref.lasso_rect_origin.is_none());
+            // Keep unused mut clean
+            let _ = (&mut inside, &mut outside);
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn selection_preview_commit_is_single_atomic_undo_and_cancel_restores() {
+        let cfg = SFEngineConfig {
+            device_id: [32; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let st = InkStroke {
+                id: "s-prev".into(),
+                tool: ToolType::Pen,
+                color_argb: 0xFF000000,
+                width: 4.0,
+                alpha: 255,
+                points: vec![
+                    StrokePoint::new(100.0, 100.0, 0.5, 1.0),
+                    StrokePoint::new(200.0, 150.0, 0.5, 1.0),
+                ],
+                nib_style: PenNibStyle::Fountain,
+                dashed: false,
+                filled: false,
+                double_arrow: false,
+                version: 1,
+                version_nonce: 1,
+                is_deleted: false,
+                layer_id: 0,
+            };
+            let eng_ref = &mut *eng;
+            eng_ref.doc.pages[0].strokes.push(st);
+            eng_ref.rebuild_spatial_index();
+            eng_ref.selected_stroke_ids.insert("s-prev".into());
+
+            // Cancel path leaves data and undo stack untouched.
+            assert_eq!(sf_engine_begin_selection_transform(eng), 1);
+            assert_eq!(
+                sf_engine_preview_selection_transform(eng, 20.0, 30.0, 1.5, 100.0, 100.0),
+                1
+            );
+            assert_eq!(sf_engine_commit_selection_transform(eng, true), 1);
+            assert!(!sf_engine_can_undo(eng));
+            assert!((eng_ref.doc.pages[0].strokes[0].points[0].x - 100.0).abs() < 1e-3);
+
+            // Commit path after multiple previews pushes exactly ONE atomic undo entry.
+            assert_eq!(sf_engine_begin_selection_transform(eng), 1);
+            assert_eq!(
+                sf_engine_preview_selection_transform(eng, 10.0, 0.0, 1.2, 100.0, 100.0),
+                1
+            );
+            assert_eq!(
+                sf_engine_preview_selection_transform(eng, 40.0, -20.0, 2.0, 100.0, 100.0),
+                1
+            );
+            assert_eq!(sf_engine_commit_selection_transform(eng, false), 1);
+            let p0 = eng_ref.doc.pages[0].strokes[0].points[0];
+            let p1 = eng_ref.doc.pages[0].strokes[0].points[1];
+            assert!((p0.x - 140.0).abs() < 1e-3 && (p0.y - 80.0).abs() < 1e-3);
+            assert!((p1.x - 340.0).abs() < 1e-3 && (p1.y - 180.0).abs() < 1e-3);
+
+            assert!(sf_engine_undo(eng));
+            assert!(!sf_engine_can_undo(eng));
+            let u0 = eng_ref.doc.pages[0].strokes[0].points[0];
+            let u1 = eng_ref.doc.pages[0].strokes[0].points[1];
+            assert!((u0.x - 100.0).abs() < 1e-2 && (u0.y - 100.0).abs() < 1e-2);
+            assert!((u1.x - 200.0).abs() < 1e-2 && (u1.y - 150.0).abs() < 1e-2);
+
             sf_engine_destroy(eng);
         }
     }

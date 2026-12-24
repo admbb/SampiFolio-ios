@@ -215,6 +215,10 @@ uint32_t sf_engine_page_count(const SFEngine *engine);
 bool sf_engine_delete_page(SFEngine *engine, uint32_t page_index);
 bool sf_engine_page_paper_info(const SFEngine *engine, uint32_t page_index,
                                uint8_t *out_style, uint8_t *out_opacity);
+void sf_engine_set_lasso_mode(SFEngine *engine, uint8_t mode);
+uint32_t sf_engine_begin_selection_transform(SFEngine *engine);
+uint32_t sf_engine_preview_selection_transform(SFEngine *engine, float dx, float dy, float scale, float anchor_x, float anchor_y);
+uint32_t sf_engine_commit_selection_transform(SFEngine *engine, bool cancel);
 uint32_t sf_engine_selection_bounds(const SFEngine *engine, float out_bounds[4]);
 uint32_t sf_engine_translate_selection(SFEngine *engine, float dx, float dy);
 uint32_t sf_engine_scale_selection(SFEngine *engine, float factor);

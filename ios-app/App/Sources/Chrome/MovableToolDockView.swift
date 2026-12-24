@@ -14,6 +14,7 @@ public enum SFDockEdge: Int {
 enum SFDockPreferences {
     static let edgeKey = "sf.dock.edge"
     static let hideInkColorsKey = "sf.dock.hideInkColors"
+    static let lassoModeKey = "sf.tool.lassoMode"
 
     static func hideInkColors(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: hideInkColorsKey)
@@ -22,6 +23,14 @@ enum SFDockPreferences {
     static func setHideInkColors(_ hide: Bool, defaults: UserDefaults = .standard) {
         defaults.set(hide, forKey: hideInkColorsKey)
         NotificationCenter.default.post(name: .sfDockInkColorsVisibilityDidChange, object: nil)
+    }
+
+    static func lassoMode(defaults: UserDefaults = .standard) -> UInt8 {
+        defaults.integer(forKey: lassoModeKey) == 1 ? 1 : 0
+    }
+
+    static func setLassoMode(_ mode: UInt8, defaults: UserDefaults = .standard) {
+        defaults.set(mode == 1 ? 1 : 0, forKey: lassoModeKey)
     }
 }
 
@@ -50,6 +59,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     public var onSelectTool: ((SFToolType) -> Void)?
     public var onBrushChanged: ((SFBrushState) -> Void)?
     public var onAction: ((DockAction) -> Void)?
+    public var onLassoModeChanged: ((UInt8) -> Void)?
     public var windowManagerMenuProvider: (() -> UIMenu)? {
         didSet { refreshWindowManagerButton(openCount: openWindowCount) }
     }
@@ -72,8 +82,8 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private var undoBtn: UIButton!
     private var redoBtn: UIButton!
     private var paperBtn: UIButton!
-    private var moreBtn: UIButton!
     private var geometryBtn: UIButton!
+    private var lassoMode: UInt8 = SFDockPreferences.lassoMode()
     private let windowsBtn = UIButton(type: .system)
     private let primaryDivider = UIView()
     private var primaryDivW: NSLayoutConstraint!
@@ -271,7 +281,6 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         guard hideInkColors != next else { return }
         hideInkColors = next
         applyInkColorsVisibility()
-        refreshMoreMenu()
         updateActiveHighlight()
         superview?.setNeedsLayout()
     }
@@ -495,6 +504,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             if tool == .pen { btn.menu = makeNibMenu() }
             else if tool == .pencil { btn.menu = makePencilGradeMenu() }
             else if tool == .eraser { btn.menu = makeEraserMenu() }
+            else if tool == .lasso { btn.menu = makeLassoModeMenu() }
             if btn.menu != nil { btn.accessibilityHint = "长按选择选项" }
             toolButtons[tool] = btn
             p0.append(btn)
@@ -522,16 +532,6 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         paperBtn = makeIconBtn(symbol: "slider.horizontal.3", tint: .label, label: "纸张与常用色") { [weak self] in
             self?.onAction?(.paperSettings)
         }
-
-        moreBtn = UIButton(type: .system)
-        moreBtn.setImage(UIImage(systemName: "ellipsis"), for: .normal)
-        moreBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
-        moreBtn.tintColor = .label
-        SFDesignTokens.applyIconInteraction(to: moreBtn, tooltip: "更多书写工具")
-        moreBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        moreBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        moreBtn.showsMenuAsPrimaryAction = true
-        refreshMoreMenu()
 
         windowsBtn.setImage(UIImage(systemName: "rectangle.stack", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
         windowsBtn.tintColor = SFDesignTokens.brandAccent
@@ -605,7 +605,6 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             for v in base {
                 self.stack.addArrangedSubview(v)
             }
-            self.stack.addArrangedSubview(self.moreBtn)
             self.stack.addArrangedSubview(self.windowsBtn)
             self.applyInkColorsVisibility()
         }
@@ -669,6 +668,8 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         toolButtons[.pen]?.menu = makeNibMenu()
         toolButtons[.pencil]?.menu = makePencilGradeMenu()
         toolButtons[.eraser]?.menu = makeEraserMenu()
+        toolButtons[.lasso]?.menu = makeLassoModeMenu()
+        toolButtons[.lasso]?.setImage(UIImage(systemName: lassoMode == 1 ? "rectangle.dashed" : "lasso"), for: .normal)
         geometryBtn?.menu = makeGeometryMenu()
 
         for (tool, btn) in toolButtons {
@@ -706,9 +707,6 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             primaryDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.6)
             primaryDivider.layer.borderWidth = 0
         }
-
-        moreBtn?.viewWithTag(2027)?.backgroundColor = .clear
-        moreBtn?.tintColor = (currentPage == .primary && geoActive) ? SFDesignTokens.accent : .label
     }
 
     // MARK: - Gestures: Long-press Drag (0.28s) & Swipe-to-Page (36pt)
@@ -716,8 +714,8 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private func isProtectedMenuView(_ view: UIView?) -> Bool {
         var cur = view
         while let v = cur, v !== self {
-            if v === moreBtn || v === windowsBtn || v === geometryBtn { return true }
-            if v === toolButtons[.pen] || v === toolButtons[.pencil] || v === toolButtons[.eraser] { return true }
+            if v === windowsBtn || v === geometryBtn { return true }
+            if v === toolButtons[.pen] || v === toolButtons[.pencil] || v === toolButtons[.eraser] || v === toolButtons[.lasso] { return true }
             cur = v.superview
         }
         return false
@@ -861,6 +859,10 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
 
     private func selectTool(_ tool: SFToolType) {
         let reTapped = (tool == brush.tool) || (tool.isGeometry && brush.tool.isGeometry)
+        if tool == .lasso && reTapped {
+            setLassoMode(lassoMode == 0 ? 1 : 0)
+            return
+        }
         let hasOptions = [.pen, .pencil, .highlighter, .eraser].contains(tool) || tool.isGeometry
         if reTapped && hasOptions {
             toggleOptionsBubble(for: tool)
@@ -873,11 +875,35 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         onBrushChanged?(brush)
     }
 
+    private func setLassoMode(_ mode: UInt8) {
+        lassoMode = mode == 1 ? 1 : 0
+        SFDockPreferences.setLassoMode(lassoMode)
+        brush.tool = .lasso
+        updateActiveHighlight()
+        onLassoModeChanged?(lassoMode)
+        onSelectTool?(.lasso)
+        onBrushChanged?(brush)
+    }
+
+    private func makeLassoModeMenu() -> UIMenu {
+        UIMenu(title: "选区模式", children: [
+            UIAction(title: "自由套索", image: UIImage(systemName: "lasso"), state: lassoMode == 0 ? .on : .off) { [weak self] _ in
+                self?.setLassoMode(0)
+            },
+            UIAction(title: "矩形框选", image: UIImage(systemName: "rectangle.dashed"), state: lassoMode == 1 ? .on : .off) { [weak self] _ in
+                self?.setLassoMode(1)
+            }
+        ])
+    }
+
     private func toggleOptionsBubble(for tool: SFToolType) {
         var responder: UIResponder? = self
         while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+        if tool.isGeometry && currentPage != .secondary {
+            setToolPage(.secondary, animated: false)
+        }
         guard let presenter = responder as? UIViewController,
-              let anchor = tool.isGeometry ? (currentPage == .secondary ? geometryBtn : moreBtn) : toolButtons[tool] else { return }
+              let anchor = tool.isGeometry ? geometryBtn : toolButtons[tool] else { return }
         if optionsAnchorTool == tool, optionsBubble != nil {
             dismissOptionsBubble()
             return
@@ -896,33 +922,12 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             self.onBrushChanged?(updated)
         }
         let title = tool.isGeometry ? "几何图形选项" : "\(tool.displayName)设置"
-        let controller = SFGlassPanelController(title: title, content: bubble, width: 384, source: anchor)
+        let bubbleWidth: CGFloat = tool.isGeometry ? 364 : 308
+        let controller = SFGlassPanelController(title: title, content: bubble, width: bubbleWidth, source: anchor)
         optionsBubble = bubble
         optionsController = controller
         optionsAnchorTool = tool
         presenter.present(controller, animated: true)
-    }
-
-    private func refreshMoreMenu() {
-        moreBtn?.menu = UIMenu(children: [
-            makeGeometryMenu()
-        ] + [SFToolType.laser, .pointer, .hand, .text].map { tool in
-            UIAction(title: tool.displayName, image: UIImage(systemName: tool.sfSymbolName)) { [weak self] _ in
-                self?.selectTool(tool)
-            }
-        } + [
-            UIAction(
-                title: "隐藏工具坞色点",
-                image: UIImage(systemName: "circle"),
-                state: hideInkColors ? .on : .off
-            ) { [weak self] _ in
-                guard let self else { return }
-                SFDockPreferences.setHideInkColors(!self.hideInkColors)
-            },
-            UIAction(title: "纸张与常用色", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
-                self?.onAction?(.paperSettings)
-            }
-        ])
     }
 
     private func makeNibMenu() -> UIMenu {
@@ -1016,28 +1021,56 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
-/// Controls inside the shared glass palette.
+/// Refined pure-UIKit brush options bubble with recessed micro-grid S-curve preview,
+/// custom track sliders, 4-step dot presets, and checkerboard opacity gradient slider.
 final class ToolOptionsBubbleView: UIView {
     var onBrushChanged: ((SFBrushState) -> Void)?
 
     private var brush: SFBrushState
     private let tool: SFToolType
-    private let widthLabel = UILabel()
-    private let alphaLabel = UILabel()
+    private let previewView = BrushStrokePreviewView()
+    private let widthBadge = UILabel()
+    private let widthSlider = BrushTrackSlider()
+    private let alphaBadge = UILabel()
+    private let alphaSlider = OpacityGradientSlider()
+    private var presetButtons: [(value: Float, button: UIButton)] = []
     private var chipButtons: [UIButton] = []
 
     init(tool: SFToolType, brush: SFBrushState) {
         self.tool = tool
         self.brush = brush
         super.init(frame: .zero)
-
         backgroundColor = .clear
 
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+
+        // Subtle tool identity badge row
+        let iconView = UIImageView(image: UIImage(
+            systemName: tool.sfSymbolName,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        ))
+        iconView.tintColor = SFDesignTokens.brandAccent
+        iconView.contentMode = .scaleAspectFit
+        let toolSubtitle = UILabel()
+        toolSubtitle.text = tool.isGeometry ? "几何图形与线型" : "\(tool.displayName)参数"
+        toolSubtitle.font = .systemFont(ofSize: 13, weight: .medium)
+        toolSubtitle.textColor = .secondaryLabel
+        let idRow = UIStackView(arrangedSubviews: [iconView, toolSubtitle, UIView()])
+        idRow.axis = .horizontal
+        idRow.alignment = .center
+        idRow.spacing = 6
+        stack.addArrangedSubview(idRow)
+
+        // Recessed micro-grid S-curve live preview slot (handwriting/eraser only)
+        if [.pen, .pencil, .highlighter, .eraser].contains(tool) {
+            previewView.heightAnchor.constraint(equalToConstant: 52).isActive = true
+            previewView.update(brush: brush)
+            stack.addArrangedSubview(previewView)
+        }
 
         if tool == .pen {
             let seg = UISegmentedControl(items: SFPenNibStyle.allCases.map(\.displayName))
@@ -1045,6 +1078,7 @@ final class ToolOptionsBubbleView: UIView {
             seg.addAction(UIAction { [weak self] _ in
                 guard let self, let nib = SFPenNibStyle(rawValue: UInt8(seg.selectedSegmentIndex)) else { return }
                 self.brush.nibStyle = nib
+                self.previewView.update(brush: self.brush)
                 self.onBrushChanged?(self.brush)
             }, for: .valueChanged)
             stack.addArrangedSubview(seg)
@@ -1054,6 +1088,7 @@ final class ToolOptionsBubbleView: UIView {
             seg.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.brush.pencilGrade = UInt8(seg.selectedSegmentIndex)
+                self.previewView.update(brush: self.brush)
                 self.onBrushChanged?(self.brush)
             }, for: .valueChanged)
             stack.addArrangedSubview(seg)
@@ -1063,6 +1098,7 @@ final class ToolOptionsBubbleView: UIView {
             seg.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.brush.eraserMode = UInt8(seg.selectedSegmentIndex)
+                self.previewView.update(brush: self.brush)
                 self.onBrushChanged?(self.brush)
             }, for: .valueChanged)
             stack.addArrangedSubview(seg)
@@ -1075,7 +1111,8 @@ final class ToolOptionsBubbleView: UIView {
                 let b = UIButton(type: .system)
                 b.setImage(UIImage(systemName: shape.sfSymbolName), for: .normal)
                 b.accessibilityLabel = shape.displayName
-                b.layer.cornerRadius = 8
+                b.layer.cornerRadius = 10
+                b.layer.cornerCurve = .continuous
                 b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 b.tag = Int(shape.rawValue)
                 b.addAction(UIAction { [weak self] _ in
@@ -1115,64 +1152,160 @@ final class ToolOptionsBubbleView: UIView {
             stack.addArrangedSubview(toggles)
         }
 
-        widthLabel.font = .preferredFont(forTextStyle: .footnote)
-        widthLabel.adjustsFontForContentSizeCategory = true
-        widthLabel.textColor = .secondaryLabel
-        let widthSlider = UISlider()
+        // Width section: header + monospaced badge + custom track slider + 4 dot presets
+        let inkColor = Self.uiColor(argb: brush.colorARGB)
+        let widthTitle = UILabel()
+        widthTitle.text = "粗细"
+        widthTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        widthTitle.textColor = .label
+        configureBadge(widthBadge)
+        let widthHeader = UIStackView(arrangedSubviews: [widthTitle, UIView(), widthBadge])
+        widthHeader.alignment = .center
+
+        let (minW, maxW): (Float, Float) = {
+            if tool == .eraser { return (6, 48) }
+            if tool == .highlighter { return (8, 36) }
+            return (1, 20)
+        }()
+        widthSlider.minimumValue = minW
+        widthSlider.maximumValue = maxW
+        widthSlider.value = max(minW, min(maxW, brush.width))
+        widthSlider.activeTrackColor = tool == .eraser ? SFDesignTokens.brandAccent : inkColor
         widthSlider.accessibilityLabel = "粗细"
-        if tool == .eraser {
-            widthSlider.minimumValue = 6; widthSlider.maximumValue = 48
-        } else if tool == .highlighter {
-            widthSlider.minimumValue = 8; widthSlider.maximumValue = 36
-        } else {
-            widthSlider.minimumValue = 1; widthSlider.maximumValue = 20
-        }
-        widthSlider.value = max(widthSlider.minimumValue, min(widthSlider.maximumValue, brush.width))
-        widthLabel.text = String(format: "粗细：%.1f", widthSlider.value)
+        widthSlider.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        widthBadge.text = String(format: "%.1f pt", widthSlider.value)
         widthSlider.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.brush.width = widthSlider.value
-            self.widthLabel.text = String(format: "粗细：%.1f", widthSlider.value)
+            self.brush.width = self.widthSlider.value
+            self.widthBadge.text = String(format: "%.1f pt", self.brush.width)
+            self.refreshPresetSelection()
+            self.previewView.update(brush: self.brush)
             self.onBrushChanged?(self.brush)
         }, for: .valueChanged)
-        stack.addArrangedSubview(widthLabel)
-        stack.addArrangedSubview(widthSlider)
 
+        let widthGroup = UIStackView(arrangedSubviews: [widthHeader, widthSlider])
+        widthGroup.axis = .vertical
+        widthGroup.spacing = 2
+        stack.addArrangedSubview(widthGroup)
+
+        let presets: [Float] = {
+            switch tool {
+            case .highlighter: return [10, 16, 24, 32]
+            case .pencil: return [1.5, 2.5, 4.5, 7.5]
+            case .eraser: return [8, 16, 28, 42]
+            default: return [1.5, 2.5, 4.0, 6.5]
+            }
+        }()
+        let dotSizes: [CGFloat] = [5, 8, 11, 14]
+        let presetRow = UIStackView()
+        presetRow.axis = .horizontal
+        presetRow.spacing = 8
+        presetRow.distribution = .fillEqually
+        for (idx, val) in presets.enumerated() {
+            let b = UIButton(type: .system)
+            b.layer.cornerRadius = 10
+            b.layer.cornerCurve = .continuous
+            b.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            b.accessibilityLabel = String(format: "预设粗细 %.1f 点", val)
+            let dot = UIView()
+            dot.isUserInteractionEnabled = false
+            let d = dotSizes[idx]
+            dot.backgroundColor = tool == .eraser ? .label : inkColor
+            dot.layer.cornerRadius = d * 0.5
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(dot)
+            NSLayoutConstraint.activate([
+                dot.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                dot.centerYAnchor.constraint(equalTo: b.centerYAnchor),
+                dot.widthAnchor.constraint(equalToConstant: d),
+                dot.heightAnchor.constraint(equalToConstant: d)
+            ])
+            b.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.brush.width = val
+                self.widthSlider.value = val
+                self.widthBadge.text = String(format: "%.1f pt", val)
+                self.refreshPresetSelection()
+                self.previewView.update(brush: self.brush)
+                self.onBrushChanged?(self.brush)
+            }, for: .touchUpInside)
+            presetButtons.append((val, b))
+            presetRow.addArrangedSubview(b)
+        }
+        refreshPresetSelection()
+        stack.addArrangedSubview(presetRow)
+
+        // Opacity section (non-eraser only)
         if tool != .eraser {
-            alphaLabel.font = .preferredFont(forTextStyle: .footnote)
-            alphaLabel.adjustsFontForContentSizeCategory = true
-            alphaLabel.textColor = .secondaryLabel
-            let alphaSlider = UISlider()
-            alphaSlider.accessibilityLabel = "不透明度"
+            let alphaTitle = UILabel()
+            alphaTitle.text = "不透明度"
+            alphaTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+            alphaTitle.textColor = .label
+            configureBadge(alphaBadge)
+            let alphaHeader = UIStackView(arrangedSubviews: [alphaTitle, UIView(), alphaBadge])
+            alphaHeader.alignment = .center
+
             alphaSlider.minimumValue = 0.15
             alphaSlider.maximumValue = 1.0
             alphaSlider.value = max(0.15, min(1.0, brush.alpha))
-            alphaLabel.text = "不透明度：\(Int((alphaSlider.value * 100).rounded()))%"
+            alphaSlider.tintColorForGradient = inkColor
+            alphaSlider.accessibilityLabel = "不透明度"
+            alphaSlider.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            alphaBadge.text = "\(Int((alphaSlider.value * 100).rounded()))%"
             alphaSlider.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                self.brush.alpha = alphaSlider.value
-                self.alphaLabel.text = "不透明度：\(Int((alphaSlider.value * 100).rounded()))%"
+                self.brush.alpha = self.alphaSlider.value
+                self.alphaBadge.text = "\(Int((self.brush.alpha * 100).rounded()))%"
+                self.previewView.update(brush: self.brush)
                 self.onBrushChanged?(self.brush)
             }, for: .valueChanged)
-            stack.addArrangedSubview(alphaLabel)
-            stack.addArrangedSubview(alphaSlider)
+
+            let alphaGroup = UIStackView(arrangedSubviews: [alphaHeader, alphaSlider])
+            alphaGroup.axis = .vertical
+            alphaGroup.spacing = 2
+            stack.addArrangedSubview(alphaGroup)
         }
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor)
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private func configureBadge(_ label: UILabel) {
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabel
+        label.backgroundColor = SFDesignTokens.surfaceSecondary
+        label.textAlignment = .center
+        label.layer.cornerRadius = 7
+        label.layer.cornerCurve = .continuous
+        label.clipsToBounds = true
+        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+        label.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    }
+
+    private func refreshPresetSelection() {
+        for (val, b) in presetButtons {
+            let selected = abs(val - brush.width) < 0.35
+            b.backgroundColor = selected
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.14)
+                : SFDesignTokens.surfaceSecondary
+            b.layer.borderWidth = selected ? 1 : 0
+            b.layer.borderColor = selected
+                ? SFDesignTokens.brandAccent.withAlphaComponent(0.45).cgColor
+                : nil
+        }
+    }
+
     private func refreshShapeButtons() {
         for b in chipButtons {
             let active = UInt8(b.tag) == brush.tool.rawValue
-            b.backgroundColor = active ? SFDesignTokens.accent.withAlphaComponent(0.18) : .tertiarySystemGroupedBackground
+            b.backgroundColor = active ? SFDesignTokens.accent.withAlphaComponent(0.18) : SFDesignTokens.surfaceSecondary
             b.tintColor = active ? SFDesignTokens.accent : .label
         }
     }
@@ -1181,7 +1314,8 @@ final class ToolOptionsBubbleView: UIView {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        b.layer.cornerRadius = 8
+        b.layer.cornerRadius = 10
+        b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         styleToggleChip(b, active: active)
         b.addAction(UIAction { _ in onTap(b) }, for: .touchUpInside)
@@ -1189,7 +1323,268 @@ final class ToolOptionsBubbleView: UIView {
     }
 
     private func styleToggleChip(_ b: UIButton, active: Bool) {
-        b.backgroundColor = active ? SFDesignTokens.accent.withAlphaComponent(0.18) : .tertiarySystemGroupedBackground
+        b.backgroundColor = active ? SFDesignTokens.accent.withAlphaComponent(0.18) : SFDesignTokens.surfaceSecondary
         b.setTitleColor(active ? SFDesignTokens.accent : .label, for: .normal)
+    }
+
+    fileprivate static func uiColor(argb: UInt32) -> UIColor {
+        let t = SFColorUtil.rgbaTuple(argb: argb)
+        return UIColor(red: CGFloat(t.0), green: CGFloat(t.1), blue: CGFloat(t.2), alpha: 1.0)
+    }
+}
+
+/// Recessed warm-white / dark micro-grid S-curve live stroke preview slot.
+final class BrushStrokePreviewView: UIView {
+    private let gridLayer = CAShapeLayer()
+    private let strokeLayer = CAShapeLayer()
+    private let eraserRingLayer = CAShapeLayer()
+    private var currentBrush = SFBrushState()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+
+        gridLayer.fillColor = UIColor.clear.cgColor
+        gridLayer.lineWidth = 0.5
+        layer.addSublayer(gridLayer)
+
+        strokeLayer.fillColor = UIColor.clear.cgColor
+        strokeLayer.lineCap = .round
+        strokeLayer.lineJoin = .round
+        layer.addSublayer(strokeLayer)
+
+        eraserRingLayer.fillColor = UIColor.clear.cgColor
+        eraserRingLayer.lineWidth = 1.5
+        eraserRingLayer.lineDashPattern = [3, 3]
+        eraserRingLayer.isHidden = true
+        layer.addSublayer(eraserRingLayer)
+
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func update(brush: SFBrushState) {
+        currentBrush = brush
+        updateColors()
+        setNeedsLayout()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateColors()
+    }
+
+    private func updateColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        backgroundColor = isDark
+            ? UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
+            : UIColor(red: 0.98, green: 0.984, blue: 0.976, alpha: 1.0)
+        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        gridLayer.strokeColor = (isDark ? UIColor.white : UIColor(red: 0.847, green: 0.867, blue: 0.886, alpha: 1.0))
+            .withAlphaComponent(isDark ? 0.08 : 0.45).cgColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let gridPath = UIBezierPath()
+        let step: CGFloat = 10
+        var x: CGFloat = step
+        while x < bounds.width {
+            gridPath.move(to: CGPoint(x: x, y: 0))
+            gridPath.addLine(to: CGPoint(x: x, y: bounds.height))
+            x += step
+        }
+        var y: CGFloat = step
+        while y < bounds.height {
+            gridPath.move(to: CGPoint(x: 0, y: y))
+            gridPath.addLine(to: CGPoint(x: bounds.width, y: y))
+            y += step
+        }
+        gridLayer.path = gridPath.cgPath
+
+        if currentBrush.tool == .eraser {
+            strokeLayer.isHidden = true
+            eraserRingLayer.isHidden = false
+            let d = min(38, max(10, CGFloat(currentBrush.width) * 0.78))
+            let rect = CGRect(x: bounds.midX - d * 0.5, y: bounds.midY - d * 0.5, width: d, height: d)
+            eraserRingLayer.path = UIBezierPath(ovalIn: rect).cgPath
+            eraserRingLayer.strokeColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+        } else {
+            eraserRingLayer.isHidden = true
+            strokeLayer.isHidden = false
+            let padX: CGFloat = 18
+            let midY = bounds.midY
+            let start = CGPoint(x: padX, y: midY + 4)
+            let end = CGPoint(x: max(padX + 20, bounds.width - padX), y: midY - 4)
+            let c1 = CGPoint(x: start.x + (end.x - start.x) * 0.34, y: midY - 14)
+            let c2 = CGPoint(x: start.x + (end.x - start.x) * 0.66, y: midY + 14)
+            let curve = UIBezierPath()
+            curve.move(to: start)
+            curve.addCurve(to: end, controlPoint1: c1, controlPoint2: c2)
+            strokeLayer.path = curve.cgPath
+            strokeLayer.strokeColor = ToolOptionsBubbleView.uiColor(argb: currentBrush.colorARGB)
+                .withAlphaComponent(CGFloat(currentBrush.alpha)).cgColor
+            strokeLayer.lineWidth = min(24, max(1, CGFloat(currentBrush.width)))
+        }
+    }
+}
+
+/// Custom 5pt rounded track slider with 20×20 shadowed white thumb.
+final class BrushTrackSlider: UIControl {
+    var minimumValue: Float = 1
+    var maximumValue: Float = 20
+    var value: Float = 3 { didSet { setNeedsLayout() } }
+    var activeTrackColor: UIColor = SFDesignTokens.brandAccent { didSet { setNeedsLayout() } }
+
+    private let bgTrack = UIView()
+    private let activeTrack = UIView()
+    private let thumb = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        bgTrack.isUserInteractionEnabled = false
+        bgTrack.backgroundColor = SFDesignTokens.surfaceSecondary
+        bgTrack.layer.cornerRadius = 2.5
+        addSubview(bgTrack)
+
+        activeTrack.isUserInteractionEnabled = false
+        activeTrack.layer.cornerRadius = 2.5
+        addSubview(activeTrack)
+
+        thumb.isUserInteractionEnabled = false
+        thumb.backgroundColor = .white
+        thumb.layer.cornerRadius = 10
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.18
+        thumb.layer.shadowRadius = 3
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        addSubview(thumb)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let pad: CGFloat = 10
+        let trackW = max(1, bounds.width - pad * 2)
+        let frac = CGFloat((value - minimumValue) / max(0.0001, maximumValue - minimumValue))
+        let clamped = max(0, min(1, frac))
+        bgTrack.frame = CGRect(x: pad, y: bounds.midY - 2.5, width: trackW, height: 5)
+        activeTrack.backgroundColor = activeTrackColor
+        activeTrack.frame = CGRect(x: pad, y: bounds.midY - 2.5, width: trackW * clamped, height: 5)
+        thumb.frame = CGRect(x: pad + trackW * clamped - 10, y: bounds.midY - 10, width: 20, height: 20)
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        updateValue(for: touch.location(in: self))
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        updateValue(for: touch.location(in: self))
+        return true
+    }
+
+    private func updateValue(for pt: CGPoint) {
+        let pad: CGFloat = 10
+        let trackW = max(1, bounds.width - pad * 2)
+        let frac = Float(max(0, min(1, (pt.x - pad) / trackW)))
+        value = minimumValue + frac * (maximumValue - minimumValue)
+        sendActions(for: .valueChanged)
+    }
+}
+
+/// Custom 5pt track slider with 3×3 checkerboard background + ink alpha gradient.
+final class OpacityGradientSlider: UIControl {
+    var minimumValue: Float = 0.15
+    var maximumValue: Float = 1.0
+    var value: Float = 1.0 { didSet { setNeedsLayout() } }
+    var tintColorForGradient: UIColor = SFDesignTokens.brandAccent {
+        didSet { updateGradient() }
+    }
+
+    private let trackContainer = UIView()
+    private let gradientLayer = CAGradientLayer()
+    private let thumb = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        trackContainer.isUserInteractionEnabled = false
+        trackContainer.clipsToBounds = true
+        trackContainer.layer.cornerRadius = 2.5
+        trackContainer.backgroundColor = UIColor(patternImage: Self.makeCheckerImage())
+        addSubview(trackContainer)
+
+        gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        trackContainer.layer.addSublayer(gradientLayer)
+
+        thumb.isUserInteractionEnabled = false
+        thumb.backgroundColor = .white
+        thumb.layer.cornerRadius = 10
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.18
+        thumb.layer.shadowRadius = 3
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        addSubview(thumb)
+        updateGradient()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    private func updateGradient() {
+        gradientLayer.colors = [
+            tintColorForGradient.withAlphaComponent(0.10).cgColor,
+            tintColorForGradient.withAlphaComponent(1.0).cgColor
+        ]
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let pad: CGFloat = 10
+        let trackW = max(1, bounds.width - pad * 2)
+        let frac = CGFloat((value - minimumValue) / max(0.0001, maximumValue - minimumValue))
+        let clamped = max(0, min(1, frac))
+        trackContainer.frame = CGRect(x: pad, y: bounds.midY - 2.5, width: trackW, height: 5)
+        gradientLayer.frame = trackContainer.bounds
+        thumb.frame = CGRect(x: pad + trackW * clamped - 10, y: bounds.midY - 10, width: 20, height: 20)
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        updateValue(for: touch.location(in: self))
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        updateValue(for: touch.location(in: self))
+        return true
+    }
+
+    private func updateValue(for pt: CGPoint) {
+        let pad: CGFloat = 10
+        let trackW = max(1, bounds.width - pad * 2)
+        let frac = Float(max(0, min(1, (pt.x - pad) / trackW)))
+        value = minimumValue + frac * (maximumValue - minimumValue)
+        sendActions(for: .valueChanged)
+    }
+
+    private static func makeCheckerImage() -> UIImage {
+        let size = CGSize(width: 6, height: 6)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.80, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 3, height: 3))
+            ctx.fill(CGRect(x: 3, y: 3, width: 3, height: 3))
+        }
     }
 }

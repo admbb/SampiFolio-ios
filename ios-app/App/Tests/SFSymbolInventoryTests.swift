@@ -97,6 +97,14 @@ final class SFSymbolInventoryTests: XCTestCase {
         "triangle",
         "xmark",
         "xmark.circle.fill",
+        "circle.grid.2x2",
+        "doc",
+        "magnifyingglass",
+        "rectangle.dashed",
+        "ruler",
+        "squareshape.split.2x2",
+        "star.slash",
+        "text.alignleft",
     ]
 
     func testSymbolsResolveOnCurrentSystem() {
