@@ -1683,7 +1683,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
             ("wheel", wheel.toggleButtonForTesting, wheel.toggleGlassForTesting, wheel.toggleDotViewForTesting, wheel.toggleEraserIconForTesting, { wheel.syncBrush($0) }, { wheel.setExpanded($0, animated: false) })
         ]
 
-        let defaultColors = SFInkPaletteStore.loadSlots().map { $0.argb }
+        let defaultColors = SFInkPaletteStore.loadSlots().map { $0.colorARGB }
         XCTAssertEqual(defaultColors.count, 6)
 
         let refView = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
