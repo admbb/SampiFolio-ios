@@ -1352,6 +1352,25 @@ final class WorkspaceAppearanceTests: XCTestCase {
         }
     }
 
+    func testTrashRowButtonMatchesUtilTileStyle() throws {
+        let drawer = BookshelfDrawerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        drawer.presentDrawer()
+        drawer.layoutIfNeeded()
+
+        let buttons = descendants(drawer).compactMap { $0 as? UIButton }
+        let trashBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "回收站" })
+
+        // 任务 C：必须改用 UIButton.Configuration，并消除发灰底色。
+        XCTAssertNotNil(trashBtn.configuration, "trashRowBtn 必须使用 UIButton.Configuration")
+        XCTAssertEqual(trashBtn.backgroundColor, SFDesignTokens.surfaceElevated.withAlphaComponent(0.75))
+        XCTAssertEqual(trashBtn.layer.cornerRadius, 12, accuracy: 0.001)
+        XCTAssertEqual(trashBtn.layer.cornerCurve, .continuous)
+        XCTAssertEqual(trashBtn.layer.borderWidth, 0.5, accuracy: 0.001)
+
+        let expectedBorder = SFDesignTokens.hairlineBorder.resolvedColor(with: drawer.traitCollection).cgColor
+        XCTAssertTrue(CFEqual(trashBtn.layer.borderColor, expectedBorder), "边框色应与 makeUtilTile 一致")
+    }
+
     func testFloatingWindowDualCornerResizeAndPencilSupport() throws {
         let win = SFFloatingToolWindow(
             id: SFFloatingWindowID(workspaceId: "resize-test", kind: .calculator),

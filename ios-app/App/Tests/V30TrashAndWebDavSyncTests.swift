@@ -146,6 +146,10 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    private func allDescendants(_ v: UIView) -> [UIView] {
+        [v] + v.subviews.flatMap { allDescendants($0) }
+    }
+
     // MARK: - T01–T04, T09: Soft Delete Deduplication, Visibility, Full Restore & Conflict Non-Overwrite
 
     func testV30SoftDeleteDedupVisibilityFullRestoreAndConflicts() throws {
@@ -428,5 +432,23 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         let webdavVC = WebDavSettingsViewController()
         webdavVC.loadViewIfNeeded()
         XCTAssertEqual(webdavVC.title, "WebDAV 云同步")
+    }
+
+    func testTrashViewControllerInNavigationSheetUsesSystemNavBarAndHidesHeader() {
+        let lib = NotebookLibraryStore(rootURL: tempRoot)
+        let wal = WALNotebookStore(documentsRoot: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let vc = TrashViewController(trashStore: trash, library: lib, walStore: wal)
+        let nav = UINavigationController(rootViewController: vc)
+        vc.loadViewIfNeeded()
+
+        XCTAssertTrue(vc.navigationController === nav, "嵌入导航控制器后 navigationController 应指向 nav")
+        XCTAssertEqual(vc.title, "回收站")
+        XCTAssertNotNil(vc.navigationItem.rightBarButtonItem, "导航表单应提供关闭 ×")
+        XCTAssertNotNil(vc.navigationItem.leftBarButtonItem, "导航表单应提供选择/完成按钮")
+
+        // 导航表单分支必须隐藏自绘 header（其标题 label 带 .header trait，不应出现在视图层级中）。
+        let headerLabels = allDescendants(vc.view).compactMap { $0 as? UILabel }.filter { $0.accessibilityTraits.contains(.header) }
+        XCTAssertTrue(headerLabels.isEmpty, "导航表单分支必须隐藏自绘 header")
     }
 }

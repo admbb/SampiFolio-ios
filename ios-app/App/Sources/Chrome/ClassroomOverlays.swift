@@ -1231,6 +1231,12 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
     private var didFireClose = false
     private var isCompactBar = false
 
+    // GPU 渲染图层（替代全屏 CPU draw；均插入 controlBar.layer 下方）
+    private let maskLayer = CAShapeLayer()
+    private let softEdgeLayers: [CAShapeLayer] = (0..<3).map { _ in CAShapeLayer() }
+    private let borderLayer = CAShapeLayer()
+    private let handleLayer = CAShapeLayer()
+
     var onClose: (() -> Void)?
 
     // Testing accessors
@@ -1238,6 +1244,11 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
     var apertureRectForTesting: CGRect {
         SFSpotlightGeometry.apertureRect(center: centerPt, radius: holeRadius, rectSize: rectSize, isCircle: shape == .circle)
     }
+    var circleButtonForTesting: UIButton { circleBtn }
+    var rectButtonForTesting: UIButton { rectBtn }
+    var moreButtonForTesting: UIButton { moreBtn }
+    var exitButtonForTesting: UIButton { exitBtn }
+    var spotlightMaskLayerForTesting: CAShapeLayer { maskLayer }
 
     init(frame: CGRect = .zero, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -1247,6 +1258,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         loadPreferences()
 
         buildControlBar()
+        installLayers()
         installGestures()
         refreshControlBar()
     }
@@ -1290,7 +1302,10 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         stack.alignment = .center
         stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
-        controlGlass.contentView.addSubview(stack)
+        // 将按钮栈直接挂到 controlBar（叠在 controlGlass 之上），controlGlass 仅作背景材质。
+        // 修复根因：controlGlass.isUserInteractionEnabled = false 会让其 contentView 下的按钮
+        // 全部 hitTest 失败，进而被 controlBar.hitTest 兜底吞掉所有点击。
+        controlBar.addSubview(stack)
         addSubview(controlBar)
 
         NSLayoutConstraint.activate([
@@ -1303,10 +1318,10 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             controlGlass.leadingAnchor.constraint(equalTo: controlBar.leadingAnchor),
             controlGlass.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
 
-            stack.topAnchor.constraint(equalTo: controlGlass.contentView.topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: controlGlass.contentView.bottomAnchor, constant: -3),
-            stack.leadingAnchor.constraint(equalTo: controlGlass.contentView.leadingAnchor, constant: 6),
-            stack.trailingAnchor.constraint(equalTo: controlGlass.contentView.trailingAnchor, constant: -6)
+            stack.topAnchor.constraint(equalTo: controlBar.topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: -3),
+            stack.leadingAnchor.constraint(equalTo: controlBar.leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor, constant: -6)
         ])
 
         accessibilityCustomActions = [
@@ -1326,6 +1341,16 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         b.accessibilityLabel = label
         b.widthAnchor.constraint(equalToConstant: 36).isActive = true
         b.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    }
+
+    /// Inserts all GPU layers below `controlBar.layer` so the top bar stays interactive and on top.
+    private func installLayers() {
+        let ordered: [CAShapeLayer] = [maskLayer] + softEdgeLayers + [borderLayer, handleLayer]
+        for (i, l) in ordered.enumerated() {
+            l.frame = bounds
+            l.contentsScale = UIScreen.main.scale
+            layer.insertSublayer(l, at: UInt32(i))
+        }
     }
 
     private func installGestures() {
@@ -1377,7 +1402,8 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         let halfH = shape == .circle ? rDisplay : sDisplay.height * 0.5
         centerPt = SFSpotlightGeometry.clampedCenter(centerPt, halfWidth: halfW, halfHeight: halfH, in: avail)
         if dragMode != .none { cancelActiveGestures() }
-        setNeedsDisplay()
+        syncLayerFrames()
+        updateSpotlightLayers()
     }
 
     func presentSpotlight() {
@@ -1385,7 +1411,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         isHidden = false
         superview?.bringSubviewToFront(self)
         refreshControlBar()
-        setNeedsDisplay()
+        updateSpotlightLayers()
     }
 
     func closeSpotlight() {
@@ -1411,7 +1437,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             in: avail
         )
         refreshControlBar()
-        setNeedsDisplay()
+        updateSpotlightLayers()
     }
 
     func setPinned(_ pinned: Bool) {
@@ -1421,7 +1447,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             cancelActiveGestures()
         }
         refreshControlBar()
-        setNeedsDisplay()
+        updateSpotlightLayers()
     }
 
     func setFollowPencil(_ follow: Bool) {
@@ -1430,7 +1456,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             isPinnedState = false
         }
         refreshControlBar()
-        setNeedsDisplay()
+        updateSpotlightLayers()
     }
 
     private func refreshControlBar() {
@@ -1462,9 +1488,9 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
 
         var sections: [UIMenuElement] = [
             UIMenu(title: "遮罩强度", options: .displayInline, children: [
-                UIAction(title: "柔和 55%", state: abs(maskAlpha - 0.55) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.55; self?.setNeedsDisplay() },
-                UIAction(title: "标准 72%", state: abs(maskAlpha - 0.72) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.72; self?.setNeedsDisplay() },
-                UIAction(title: "深邃 88%", state: abs(maskAlpha - 0.88) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.88; self?.setNeedsDisplay() }
+                UIAction(title: "柔和 55%", state: abs(maskAlpha - 0.55) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.55; self?.updateSpotlightLayers() },
+                UIAction(title: "标准 72%", state: abs(maskAlpha - 0.72) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.72; self?.updateSpotlightLayers() },
+                UIAction(title: "深邃 88%", state: abs(maskAlpha - 0.88) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.88; self?.updateSpotlightLayers() }
             ])
         ]
         if shape == .circle {
@@ -1475,7 +1501,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             ]))
         }
         sections.append(UIMenu(title: "控制模式", options: .displayInline, children: [
-            UIAction(title: "柔边过渡", state: softEdge ? .on : .off) { [weak self] _ in self?.softEdge.toggle(); self?.setNeedsDisplay() },
+            UIAction(title: "柔边过渡", state: softEdge ? .on : .off) { [weak self] _ in self?.softEdge.toggle(); self?.updateSpotlightLayers() },
             UIAction(title: "固定位置", state: isPinnedState ? .on : .off) { [weak self] _ in guard let self else { return }; self.setPinned(!self.isPinnedState) },
             UIAction(title: "跟随笔尖", state: isFollowingPencil ? .on : .off) { [weak self] _ in guard let self else { return }; self.setFollowPencil(!self.isFollowingPencil) },
             UIAction(title: "允许 Pencil 穿透书写", state: allowWritingThrough ? .on : .off) { [weak self] _ in self?.allowWritingThrough.toggle() },
@@ -1488,7 +1514,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         guard !isPinnedState else { return }
         holeRadius = SFSpotlightGeometry.clampedRadius(r, in: currentAvailableRect)
         defaults.set(Double(holeRadius), forKey: SFSpotlightGeometry.radiusDefaultsKey)
-        setNeedsDisplay()
+        updateSpotlightLayers()
     }
 
     private func accessibilityAdjustSize(delta: CGFloat) -> Bool {
@@ -1502,7 +1528,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             defaults.set(Double(rectSize.width), forKey: SFSpotlightGeometry.rectWidthDefaultsKey)
             defaults.set(Double(rectSize.height), forKey: SFSpotlightGeometry.rectHeightDefaultsKey)
         }
-        setNeedsDisplay()
+        updateSpotlightLayers()
         return true
     }
 
@@ -1517,7 +1543,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             halfHeight: shape == .circle ? rDisplay : sDisplay.height * 0.5,
             in: avail
         )
-        setNeedsDisplay()
+        updateSpotlightLayers()
     }
 
     private func cancelActiveGestures() {
@@ -1551,58 +1577,109 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         return true
     }
 
-    // MARK: - Drawing (Unified Aperture + Handles)
+    // MARK: - GPU Layer Rendering (CAShapeLayer, replaces full-screen CPU draw)
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10, bounds.height > 10 else { return }
+    /// Keeps every spotlight layer's frame/scale glued to the current bounds.
+    private func syncLayerFrames() {
+        let all: [CAShapeLayer] = [maskLayer] + softEdgeLayers + [borderLayer, handleLayer]
+        for l in all {
+            l.frame = bounds
+            l.contentsScale = UIScreen.main.scale
+        }
+    }
+
+    /// Rebuilds all spotlight layer paths. Wrapped in a transaction so the
+    /// discrete path swaps never animate (no flicker during drag/pinch).
+    private func updateSpotlightLayers() {
+        let all: [CAShapeLayer] = [maskLayer] + softEdgeLayers + [borderLayer, handleLayer]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        guard bounds.width > 10, bounds.height > 10 else {
+            for l in all { l.path = nil }
+            CATransaction.commit()
+            return
+        }
+
         let avail = currentAvailableRect
         let rDisplay = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
         let sDisplay = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
         let aperture = SFSpotlightGeometry.apertureRect(center: centerPt, radius: rDisplay, rectSize: sDisplay, isCircle: shape == .circle)
 
-        ctx.setFillColor(UIColor.black.withAlphaComponent(maskAlpha).cgColor)
-        ctx.fill(bounds)
+        // 1) Mask: full-screen black with a punched aperture (even-odd).
+        //    When soft edge is on, the hole opens up to the outermost ring so the
+        //    rings can paint their own gradient without double-blending.
+        let maskPath = UIBezierPath(rect: bounds)
+        maskPath.append(apertureBezier(for: aperture, expand: softEdge ? 18 : 0))
+        maskPath.usesEvenOddFillRule = true
+        maskLayer.path = maskPath.cgPath
+        maskLayer.fillRule = .evenOdd
+        maskLayer.fillColor = UIColor.black.withAlphaComponent(maskAlpha).cgColor
+        maskLayer.strokeColor = nil
 
-        if softEdge {
-            for (expand, alphaScale) in [(CGFloat(18), CGFloat(0.28)), (CGFloat(10), CGFloat(0.55)), (CGFloat(4), CGFloat(0.80))] {
-                let path = aperturePath(for: aperture, expand: expand)
-                ctx.setBlendMode(.clear)
-                ctx.addPath(path.cgPath); ctx.fillPath()
-                ctx.setBlendMode(.normal)
-                ctx.setFillColor(UIColor.black.withAlphaComponent(maskAlpha * (1.0 - alphaScale)).cgColor)
-                ctx.addPath(path.cgPath); ctx.fillPath()
+        // 2) Soft-edge rings, each a donut (outer hole punched out of inner) via even-odd.
+        let rings: [(outer: CGFloat, inner: CGFloat, scale: CGFloat)] = [
+            (outer: 18, inner: 10, scale: 0.28),
+            (outer: 10, inner: 4, scale: 0.55),
+            (outer: 4, inner: 0, scale: 0.80)
+        ]
+        for (i, ring) in rings.enumerated() {
+            let layer = softEdgeLayers[i]
+            if softEdge {
+                let ringPath = apertureBezier(for: aperture, expand: ring.outer)
+                ringPath.append(apertureBezier(for: aperture, expand: ring.inner))
+                ringPath.usesEvenOddFillRule = true
+                layer.path = ringPath.cgPath
+                layer.fillRule = .evenOdd
+                layer.fillColor = UIColor.black.withAlphaComponent(maskAlpha * (1.0 - ring.scale)).cgColor
+                layer.strokeColor = nil
+            } else {
+                layer.path = nil
             }
         }
 
-        let mainPath = aperturePath(for: aperture, expand: 0)
-        ctx.setBlendMode(.clear)
-        ctx.addPath(mainPath.cgPath); ctx.fillPath()
-        ctx.setBlendMode(.normal)
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.78).cgColor)
-        ctx.setLineWidth(1.5)
-        ctx.addPath(mainPath.cgPath); ctx.strokePath()
+        // 3) Border stroke on the main aperture.
+        borderLayer.path = apertureBezier(for: aperture, expand: 0).cgPath
+        borderLayer.fillColor = nil
+        borderLayer.strokeColor = UIColor.white.withAlphaComponent(0.78).cgColor
+        borderLayer.lineWidth = 1.5
 
-        guard !isPinnedState else { return }
-        // Handles (temporary UI only; never saved or exported)
-        ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.35).cgColor)
-        ctx.setFillColor(UIColor.white.withAlphaComponent(0.92).cgColor)
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.22).cgColor)
-        ctx.setLineWidth(0.75)
+        // 4) Handles (temporary UI only; never saved or exported).
+        if isPinnedState {
+            handleLayer.path = nil
+        } else {
+            handleLayer.path = handlesBezier(for: aperture).cgPath
+            handleLayer.fillColor = UIColor.white.withAlphaComponent(0.92).cgColor
+            handleLayer.strokeColor = UIColor.black.withAlphaComponent(0.22).cgColor
+            handleLayer.lineWidth = 0.75
+            // 去除逐帧高斯模糊阴影：GPU 层不再走 CPU 的 ctx.setShadow(blur:3)，避免每帧模糊开销。
+        }
+
+        CATransaction.commit()
+    }
+
+    /// Aperture outline (oval or rounded rect) expanded outward by `expand`.
+    private func apertureBezier(for aperture: CGRect, expand: CGFloat) -> UIBezierPath {
+        let r = aperture.insetBy(dx: -expand, dy: -expand)
+        if shape == .circle {
+            return UIBezierPath(ovalIn: r)
+        }
+        return UIBezierPath(roundedRect: r, cornerRadius: SFSpotlightGeometry.rectCornerRadius + expand)
+    }
+
+    /// All resize handles as a single fillable/strokable path.
+    private func handlesBezier(for aperture: CGRect) -> UIBezierPath {
+        let path = UIBezierPath()
         if shape == .circle {
             for (_, pt) in SFSpotlightGeometry.handleCenters(for: aperture, isCircle: true) {
                 let d: CGFloat = 8
-                let dotRect = CGRect(x: pt.x - d * 0.5, y: pt.y - d * 0.5, width: d, height: d)
-                ctx.fillEllipse(in: dotRect)
-                ctx.strokeEllipse(in: dotRect)
+                path.append(UIBezierPath(ovalIn: CGRect(x: pt.x - d * 0.5, y: pt.y - d * 0.5, width: d, height: d)))
             }
         } else {
             for (mode, pt) in SFSpotlightGeometry.handleCenters(for: aperture, isCircle: false) {
                 if mode.isCorner {
                     let d: CGFloat = 10
-                    let dotRect = CGRect(x: pt.x - d * 0.5, y: pt.y - d * 0.5, width: d, height: d)
-                    ctx.fillEllipse(in: dotRect)
-                    ctx.strokeEllipse(in: dotRect)
+                    path.append(UIBezierPath(ovalIn: CGRect(x: pt.x - d * 0.5, y: pt.y - d * 0.5, width: d, height: d)))
                 } else {
                     let isVert = (mode == .leftEdge || mode == .rightEdge)
                     let pill = CGRect(
@@ -1611,20 +1688,11 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
                         width: isVert ? 4 : 26,
                         height: isVert ? 26 : 4
                     )
-                    let p = UIBezierPath(roundedRect: pill, cornerRadius: 2)
-                    ctx.addPath(p.cgPath); ctx.fillPath()
+                    path.append(UIBezierPath(roundedRect: pill, cornerRadius: 2))
                 }
             }
         }
-        ctx.restoreGState()
-    }
-
-    private func aperturePath(for aperture: CGRect, expand: CGFloat) -> UIBezierPath {
-        let r = aperture.insetBy(dx: -expand, dy: -expand)
-        if shape == .circle {
-            return UIBezierPath(ovalIn: r)
-        }
-        return UIBezierPath(roundedRect: r, cornerRadius: SFSpotlightGeometry.rectCornerRadius + expand)
+        return path
     }
 
     // MARK: - Relative Gesture State Machine (§46.2)
@@ -1664,7 +1732,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
                 centerPt = CGPoint(x: next.midX, y: next.midY)
                 rectSize = next.size
             }
-            setNeedsDisplay()
+            updateSpotlightLayers()
         case .ended:
             if shape == .circle {
                 defaults.set(Double(holeRadius), forKey: SFSpotlightGeometry.radiusDefaultsKey)
@@ -1678,7 +1746,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             holeRadius = dragStartRadius
             rectSize = dragStartRect.size
             dragMode = .none
-            setNeedsDisplay()
+            updateSpotlightLayers()
         default:
             break
         }
@@ -1700,7 +1768,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             } else {
                 rectSize = SFSpotlightGeometry.solveUniformRectPinch(startSize: pinchStartSize, center: centerPt, scale: gr.scale, bounds: bounds, avail: avail)
             }
-            setNeedsDisplay()
+            updateSpotlightLayers()
         case .ended:
             isPinching = false
             if shape == .circle {
@@ -1713,7 +1781,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
             isPinching = false
             holeRadius = pinchStartRadius
             rectSize = pinchStartSize
-            setNeedsDisplay()
+            updateSpotlightLayers()
         default:
             break
         }

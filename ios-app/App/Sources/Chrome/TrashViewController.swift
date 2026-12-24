@@ -33,6 +33,7 @@ final class TrashViewController: UIViewController {
     private var selectedIDs = Set<String>()
     private var visibleItems: [SFTrashItem] = []
     private var trashObserver: NSObjectProtocol?
+    private var selectBarItem: UIBarButtonItem?
 
     init(trashStore: TrashStore, library: NotebookLibraryStore, walStore: WALNotebookStore) {
         self.trashStore = trashStore
@@ -52,6 +53,7 @@ final class TrashViewController: UIViewController {
         super.viewDidLoad()
         title = "回收站"
         SFDesignTokens.styleForm(view)
+        let isInNavSheet = (navigationController != nil)
 
         titleLabel.text = "回收站"
         titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
@@ -148,18 +150,38 @@ final class TrashViewController: UIViewController {
         footerStack.translatesAutoresizingMaskIntoConstraints = false
         footerBar.addSubview(footerStack)
 
-        view.addSubview(header)
+        if isInNavSheet {
+            // 导航栏分支：标题 + 右侧关闭 × + 左侧"选择/完成"，隐藏自绘 header。
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+                style: .plain,
+                target: self,
+                action: #selector(closeTrashModal)
+            )
+            selectBarItem = UIBarButtonItem(title: "选择", style: .plain, target: self, action: #selector(selectTapped))
+            navigationItem.leftBarButtonItem = selectBarItem
+            scrollView.contentInsetAdjustmentBehavior = .automatic
+        } else {
+            // 独立分支（无 UINavigationController，如单测直接实例化）：保留自绘 header。
+            view.addSubview(header)
+        }
         view.addSubview(controls)
         view.addSubview(scrollView)
         view.addSubview(emptyLabel)
         view.addSubview(footerBar)
 
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-
-            controls.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+        var constraints: [NSLayoutConstraint] = []
+        if isInNavSheet {
+            constraints.append(controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12))
+        } else {
+            constraints.append(contentsOf: [
+                header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+                header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+                header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+                controls.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10)
+            ])
+        }
+        constraints.append(contentsOf: [
             controls.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             controls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
 
@@ -191,6 +213,7 @@ final class TrashViewController: UIViewController {
             footerStack.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 20),
             footerStack.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20)
         ])
+        NSLayoutConstraint.activate(constraints)
 
         trashObserver = NotificationCenter.default.addObserver(forName: .sfTrashDidChange, object: trashStore, queue: .main) { [weak self] _ in
             self?.reloadItems()
@@ -212,8 +235,22 @@ final class TrashViewController: UIViewController {
     private func toggleSelectionMode() {
         isSelecting.toggle()
         if !isSelecting { selectedIDs.removeAll() }
-        selectBtn.setTitle(isSelecting ? "完成" : "选择", for: .normal)
+        updateSelectTitle()
         reloadItems()
+    }
+
+    @objc private func selectTapped() {
+        toggleSelectionMode()
+    }
+
+    @objc private func closeTrashModal() {
+        dismiss(animated: true)
+    }
+
+    private func updateSelectTitle() {
+        let title = isSelecting ? "完成" : "选择"
+        selectBtn.setTitle(title, for: .normal)
+        selectBarItem?.title = title
     }
 
     func reloadItems() {
@@ -417,7 +454,7 @@ final class TrashViewController: UIViewController {
         }
         selectedIDs.removeAll()
         isSelecting = false
-        selectBtn.setTitle("选择", for: .normal)
+        updateSelectTitle()
         reloadItems()
     }
 
@@ -439,7 +476,7 @@ final class TrashViewController: UIViewController {
             }
             self.selectedIDs.removeAll()
             self.isSelecting = false
-            self.selectBtn.setTitle("选择", for: .normal)
+            self.updateSelectTitle()
             self.reloadItems()
             if failed > 0 {
                 let warn = SFGlassDialog(title: "部分项目删除失败", message: "有 \(failed) 项未能删除，已保留在回收站供重试。", preferredStyle: .alert)

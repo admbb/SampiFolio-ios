@@ -2611,7 +2611,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let vc = TrashViewController(trashStore: trashStore, library: library, walStore: walStore)
         vc.onRestoreNotebook = { [weak self] item in self?.restoreTrashedNotebook(item) }
         vc.onRestorePage = { [weak self] item in self?.restoreTrashedPage(item) }
-        present(SFGlassPanelController(root: vc, width: 620, keepBackground: true), animated: true)
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 760, height: 620)
+        if let sheet = nav.sheetPresentationController {
+            sheet.prefersGrabberVisible = false
+            sheet.preferredCornerRadius = 22
+        }
+        present(nav, animated: true)
     }
 
     private func showUndoToast(message: String, onUndo: @escaping () -> Void) {
@@ -3386,8 +3393,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.syncTopChrome()
         })
         sheet.addAction(SFDialogAction(title: "聚光灯演示", style: .default) { [weak self] _ in
-            self?.spotlight.isHidden.toggle()
-            self?.syncTopChrome()
+            guard let self else { return }
+            if self.spotlight.isHidden {
+                self.spotlight.presentSpotlight()
+            } else {
+                self.spotlight.closeSpotlight()
+            }
+            self.syncTopChrome()
         })
         sheet.addAction(SFDialogAction(title: "放置记忆遮挡胶带", style: .default) { [weak self] _ in
             self?.insert(.tape(SFTapeMask(worldRect: CGRect(x: 0, y: 0, width: 220, height: 56))))

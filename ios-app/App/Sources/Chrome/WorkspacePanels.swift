@@ -230,16 +230,26 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         utilGrid.axis = .vertical
         utilGrid.spacing = 8
 
-        trashRowBtn.setImage(UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)), for: .normal)
-        trashRowBtn.tintColor = .secondaryLabel
-        trashRowBtn.setTitleColor(.label, for: .normal)
-        trashRowBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        trashRowBtn.contentHorizontalAlignment = .leading
-        trashRowBtn.backgroundColor = SFDesignTokens.surfaceSecondary.withAlphaComponent(0.6)
-        trashRowBtn.layer.cornerRadius = 10
+        trashRowBtn.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75)
+        trashRowBtn.layer.cornerRadius = 12
         trashRowBtn.layer.cornerCurve = .continuous
-        trashRowBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        trashRowBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        trashRowBtn.layer.borderWidth = 0.5
+        trashRowBtn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        trashRowBtn.contentHorizontalAlignment = .leading
+        trashRowBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
+
+        var trashCfg = UIButton.Configuration.plain()
+        trashCfg.image = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        trashCfg.imagePadding = 6
+        trashCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        trashCfg.titleLineBreakMode = .byTruncatingTail
+        trashCfg.baseForegroundColor = .label
+        trashCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+            var copy = attr
+            copy.font = .systemFont(ofSize: 12, weight: .medium)
+            return copy
+        }
+        trashRowBtn.configuration = trashCfg
         trashRowBtn.addAction(UIAction { [weak self] _ in
             self?.dismissDrawer()
             self?.onOpenTrash?()
@@ -338,8 +348,16 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     }
 
     private func updateTrashRowTitle() {
-        trashRowBtn.setTitle(trashCount > 0 ? "  回收站（\(trashCount)）" : "  回收站", for: .normal)
+        var cfg = trashRowBtn.configuration
+        cfg?.title = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
+        trashRowBtn.configuration = cfg
         trashRowBtn.accessibilityLabel = trashCount > 0 ? "回收站，共 \(trashCount) 项" : "回收站"
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        // 浅/深色切换时同步刷新回收站按钮的 hairline 边框色（CGColor 不随动态色自动更新）。
+        trashRowBtn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
     }
 
     func reloadList() {

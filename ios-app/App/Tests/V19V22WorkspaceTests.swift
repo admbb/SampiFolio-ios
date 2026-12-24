@@ -364,4 +364,80 @@ final class V19V22WorkspaceTests: XCTestCase {
         XCTAssertTrue(view.isHidden)
         XCTAssertEqual(closeCount, 1, "onClose must fire exactly once per presentation")
     }
+
+    func testV22SpotlightTopBarHitTestAndShapeToggle() throws {
+        let suite = "org.sampifolio.tests.v22.topbar.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let view = SpotlightOverlayView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), defaults: defaults)
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        host.addSubview(view)
+        view.frame = host.bounds
+        view.layoutIfNeeded()
+        view.presentSpotlight()
+
+        // 1) Each top-bar button's center must hitTest to the button itself.
+        let buttons: [UIButton] = [view.circleButtonForTesting, view.rectButtonForTesting, view.moreButtonForTesting, view.exitButtonForTesting]
+        for btn in buttons {
+            let p = view.convert(btn.center, from: btn.superview)
+            let hit = view.hitTest(p, with: nil)
+            XCTAssertTrue(hit === btn, "\(btn.accessibilityLabel ?? "button") center must hit itself")
+        }
+
+        // 2) Toggling shape updates shapeForTesting; pinning locks the shape.
+        XCTAssertEqual(view.shapeForTesting, .circle)
+        view.rectButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertEqual(view.shapeForTesting, .rectangle)
+        view.circleButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertEqual(view.shapeForTesting, .circle)
+
+        view.setPinned(true)
+        view.rectButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertEqual(view.shapeForTesting, .circle, "Pinned spotlight must not change shape")
+    }
+
+    func testV22SpotlightExitButtonFiresOnCloseExactlyOncePerPresent() throws {
+        let suite = "org.sampifolio.tests.v22.exit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let view = SpotlightOverlayView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), defaults: defaults)
+        var closeCount = 0
+        view.onClose = { closeCount += 1 }
+
+        view.presentSpotlight()
+        XCTAssertFalse(view.isHidden)
+        view.exitButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(closeCount, 1)
+
+        view.presentSpotlight()
+        XCTAssertFalse(view.isHidden)
+        view.exitButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(closeCount, 2, "Each presentation must re-arm the close latch")
+    }
+
+    func testV22SpotlightGPUMaskLayerUpdatesWithAperture() throws {
+        let suite = "org.sampifolio.tests.v22.gpu.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let view = SpotlightOverlayView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), defaults: defaults)
+        view.presentSpotlight()
+
+        let mask = view.spotlightMaskLayerForTesting
+        XCTAssertNotNil(mask.path, "Spotlight must install a CAShapeLayer mask with a path")
+        let pathBefore = mask.path
+        let rectBefore = view.apertureRectForTesting
+
+        view.setShape(.rectangle)
+        let pathAfter = mask.path
+        let rectAfter = view.apertureRectForTesting
+
+        XCTAssertNotNil(pathAfter)
+        XCTAssertFalse(pathBefore === pathAfter, "Mask path must regenerate when the aperture changes")
+        XCTAssertNotEqual(rectBefore, rectAfter, "Aperture rect must reflect the shape change")
+    }
 }
