@@ -108,6 +108,9 @@ impl SparseTileManager {
         while self.entries.len() > target_count {
             if let Some(oldest) = self.lru.pop_front() {
                 if let Some(slot) = self.entries.remove(&oldest) {
+                    if self.dirty_set.remove(&oldest) {
+                        self.dirty_queue.retain(|k| *k != oldest);
+                    }
                     self.free_slots.push(slot.slot_index);
                     evicted.push(oldest);
                 }
@@ -138,6 +141,9 @@ impl SparseTileManager {
             let mut evicted = None;
             while let Some(evict_key) = self.lru.pop_front() {
                 if let Some(old) = self.entries.remove(&evict_key) {
+                    if self.dirty_set.remove(&evict_key) {
+                        self.dirty_queue.retain(|k| *k != evict_key);
+                    }
                     evicted = Some(old.slot_index);
                     break;
                 }
@@ -187,25 +193,35 @@ impl SparseTileManager {
         {
             return Some((key, slot));
         }
-        let mut lod = key.lod_level - 1;
+        let mut lod = key.lod_level.checked_sub(1)?;
         while lod >= MIN_LOD {
-            let factor = 2_i32.pow((key.lod_level - lod) as u32);
-            let parent = TileKey {
-                page_index: key.page_index,
-                layer_kind: key.layer_kind,
-                lod_level: lod,
-                tile_x: key.tile_x.div_euclid(factor),
-                tile_y: key.tile_y.div_euclid(factor),
-            };
-            if let Some(slot) = self
-                .entries
-                .get(&parent)
-                .copied()
-                .filter(|s| s.has_baked_content)
+            if let Some(shift) = key
+                .lod_level
+                .checked_sub(lod)
+                .and_then(|d| u32::try_from(d).ok())
             {
-                return Some((parent, slot));
+                if let Some(factor) = 1_i32.checked_shl(shift).filter(|&f| f > 0) {
+                    let parent = TileKey {
+                        page_index: key.page_index,
+                        layer_kind: key.layer_kind,
+                        lod_level: lod,
+                        tile_x: key.tile_x.div_euclid(factor),
+                        tile_y: key.tile_y.div_euclid(factor),
+                    };
+                    if let Some(slot) = self
+                        .entries
+                        .get(&parent)
+                        .copied()
+                        .filter(|s| s.has_baked_content)
+                    {
+                        return Some((parent, slot));
+                    }
+                }
             }
-            lod -= 1;
+            match lod.checked_sub(1) {
+                Some(prev) => lod = prev,
+                None => break,
+            }
         }
         None
     }
@@ -318,13 +334,16 @@ impl SparseTileManager {
     }
 
     pub fn has_dirty(&self) -> bool {
-        !self.dirty_queue.is_empty()
+        !self.dirty_set.is_empty()
     }
 
     pub fn pop_dirty(&mut self) -> Option<TileKey> {
-        let key = self.dirty_queue.pop_front()?;
-        self.dirty_set.remove(&key);
-        Some(key)
+        while let Some(key) = self.dirty_queue.pop_front() {
+            if self.dirty_set.remove(&key) {
+                return Some(key);
+            }
+        }
+        None
     }
 
     pub fn clear_dirty(&mut self) {
@@ -497,5 +516,43 @@ mod tests {
             mgr.fill_visible_tiles(0, LAYER_STATIC_INK, rect_large, 0, &mut out);
             assert_eq!(out.capacity(), cap_after_large);
         }
+    }
+
+    #[test]
+    fn resolve_with_fallback_handles_extreme_lod_without_panic() {
+        let mgr = SparseTileManager::new(16);
+        let key = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 40,
+            tile_x: 12,
+            tile_y: -7,
+        };
+        assert!(mgr.resolve_with_fallback(key).is_none());
+
+        let min_key = TileKey {
+            lod_level: i32::MIN,
+            ..key
+        };
+        assert!(mgr.resolve_with_fallback(min_key).is_none());
+    }
+
+    #[test]
+    fn trim_to_zero_clears_dirty_set_and_queue() {
+        let mut mgr = SparseTileManager::new(16);
+        let k = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 0,
+            tile_x: 1,
+            tile_y: 2,
+        };
+        mgr.acquire_slot(k);
+        mgr.enqueue_dirty(k);
+        assert!(mgr.has_dirty());
+        mgr.trim_to(0);
+        assert!(mgr.dirty_set.is_empty());
+        assert!(!mgr.has_dirty());
+        assert!(mgr.pop_dirty().is_none());
     }
 }

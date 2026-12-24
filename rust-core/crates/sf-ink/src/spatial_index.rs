@@ -16,6 +16,7 @@ fn aabb_overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 pub struct SpatialIndex {
     bounds: HashMap<u64, [f32; 4]>,
     cells: HashMap<(i32, i32), Vec<u64>>,
+    oversized: HashSet<u64>,
 }
 
 impl SpatialIndex {
@@ -26,6 +27,7 @@ impl SpatialIndex {
     pub fn clear(&mut self) {
         self.bounds.clear();
         self.cells.clear();
+        self.oversized.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -36,8 +38,8 @@ impl SpatialIndex {
         self.bounds.is_empty()
     }
 
-    /// Clamps finite AABBs to safe world bounds and caps per-axis cell span (N3 fix).
-    fn cell_range(aabb: [f32; 4]) -> Option<(i32, i32, i32, i32)> {
+    /// Clamps finite AABBs to safe world bounds and detects spans exceeding `MAX_CELL_SPAN_PER_AXIS`.
+    fn cell_bounds_checked(aabb: [f32; 4]) -> Option<(i32, i32, i32, i32, bool)> {
         if !aabb.iter().all(|v| v.is_finite()) || aabb[2] < aabb[0] || aabb[3] < aabb[1] {
             return None;
         }
@@ -48,15 +50,17 @@ impl SpatialIndex {
 
         let x0 = (min_x / CELL_SIZE).floor() as i32;
         let y0 = (min_y / CELL_SIZE).floor() as i32;
-        let x1 =
-            ((max_x / CELL_SIZE).floor() as i32).min(x0.saturating_add(MAX_CELL_SPAN_PER_AXIS));
-        let y1 =
-            ((max_y / CELL_SIZE).floor() as i32).min(y0.saturating_add(MAX_CELL_SPAN_PER_AXIS));
-        Some((x0, y0, x1, y1))
+        let x1 = (max_x / CELL_SIZE).floor() as i32;
+        let y1 = (max_y / CELL_SIZE).floor() as i32;
+        let span_x = i64::from(x1) - i64::from(x0);
+        let span_y = i64::from(y1) - i64::from(y0);
+        let oversized = span_x > i64::from(MAX_CELL_SPAN_PER_AXIS)
+            || span_y > i64::from(MAX_CELL_SPAN_PER_AXIS);
+        Some((x0, y0, x1, y1, oversized))
     }
 
     pub fn insert(&mut self, id: u64, aabb: [f32; 4]) {
-        let Some((x0, y0, x1, y1)) = Self::cell_range(aabb) else {
+        let Some((x0, y0, x1, y1, oversized)) = Self::cell_bounds_checked(aabb) else {
             return;
         };
         if self.bounds.contains_key(&id) {
@@ -69,6 +73,10 @@ impl SpatialIndex {
             aabb[3].clamp(-MAX_WORLD_COORD, MAX_WORLD_COORD),
         ];
         self.bounds.insert(id, clamped);
+        if oversized {
+            self.oversized.insert(id);
+            return;
+        }
         for cy in y0..=y1 {
             for cx in x0..=x1 {
                 self.cells.entry((cx, cy)).or_default().push(id);
@@ -78,11 +86,24 @@ impl SpatialIndex {
 
     pub fn remove(&mut self, id: u64) {
         if let Some(aabb) = self.bounds.remove(&id) {
-            if let Some((x0, y0, x1, y1)) = Self::cell_range(aabb) {
+            if self.oversized.remove(&id) {
+                return;
+            }
+            if let Some((x0, y0, x1, y1, oversized)) = Self::cell_bounds_checked(aabb) {
+                if oversized {
+                    return;
+                }
                 for cy in y0..=y1 {
                     for cx in x0..=x1 {
-                        if let Some(bucket) = self.cells.get_mut(&(cx, cy)) {
+                        let key = (cx, cy);
+                        let remove_bucket = if let Some(bucket) = self.cells.get_mut(&key) {
                             bucket.retain(|&item| item != id);
+                            bucket.is_empty()
+                        } else {
+                            false
+                        };
+                        if remove_bucket {
+                            self.cells.remove(&key);
                         }
                     }
                 }
@@ -99,7 +120,7 @@ impl SpatialIndex {
     ) {
         out.clear();
         seen.clear();
-        let Some((x0, y0, x1, y1)) = Self::cell_range(query_aabb) else {
+        let Some((x0, y0, x1, y1, oversized)) = Self::cell_bounds_checked(query_aabb) else {
             return;
         };
         let clamped = [
@@ -108,6 +129,14 @@ impl SpatialIndex {
             query_aabb[2].clamp(-MAX_WORLD_COORD, MAX_WORLD_COORD),
             query_aabb[3].clamp(-MAX_WORLD_COORD, MAX_WORLD_COORD),
         ];
+        if oversized {
+            for (&id, &b) in &self.bounds {
+                if aabb_overlaps(b, clamped) {
+                    out.push(id);
+                }
+            }
+            return;
+        }
         for cy in y0..=y1 {
             for cx in x0..=x1 {
                 if let Some(bucket) = self.cells.get(&(cx, cy)) {
@@ -119,6 +148,15 @@ impl SpatialIndex {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        for &id in &self.oversized {
+            if seen.insert(id) {
+                if let Some(&b) = self.bounds.get(&id) {
+                    if aabb_overlaps(b, clamped) {
+                        out.push(id);
                     }
                 }
             }
@@ -203,5 +241,31 @@ mod tests {
                 assert_eq!(seen_scratch.capacity(), stable_seen_cap);
             }
         }
+    }
+
+    #[test]
+    fn oversized_stroke_oversized_query_and_empty_bucket_cleanup() {
+        let mut idx = SpatialIndex::new();
+        let big = 600.0 * CELL_SIZE;
+        idx.insert(1, [0.0, 0.0, big, big]);
+        idx.insert(2, [big - 10.0, big - 10.0, big + 10.0, big + 10.0]);
+        idx.insert(3, [10.0, 10.0, 30.0, 30.0]);
+
+        let mut hits = Vec::new();
+        // Far corner query must still hit the oversized stroke.
+        idx.query([big - 50.0, big - 50.0, big, big], &mut hits);
+        hits.sort_unstable();
+        assert_eq!(hits, vec![1, 2]);
+
+        // Oversized viewport query must hit normal + oversized strokes without missing anything.
+        idx.query([-100.0, -100.0, big + 100.0, big + 100.0], &mut hits);
+        hits.sort_unstable();
+        assert_eq!(hits, vec![1, 2, 3]);
+
+        idx.remove(1);
+        idx.remove(2);
+        idx.remove(3);
+        assert!(idx.is_empty());
+        assert!(idx.cells.is_empty(), "empty buckets must be removed");
     }
 }

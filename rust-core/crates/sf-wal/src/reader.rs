@@ -115,10 +115,13 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
         backup
             .sync_all()
             .map_err(|e| format!("sync WAL backup failed: {e}"))?;
-        let _ = backup_path;
+        drop(backup);
+        drop(original);
+        prune_corrupt_backups(path, &backup_path, 3);
         file.set_len(offset)
             .map_err(|e| format!("truncate torn WAL tail failed: {e}"))?;
-        let _ = file.sync_data();
+        file.sync_data()
+            .map_err(|e| format!("sync truncated WAL failed: {e}"))?;
     }
 
     Ok(RecoveryReport {
@@ -164,6 +167,44 @@ fn open_unique_corrupt_backup(path: &Path) -> Result<(PathBuf, File), String> {
         }
     }
     Err("create WAL backup failed: too many backup name collisions".into())
+}
+
+fn prune_corrupt_backups(wal_path: &Path, keep_newest: &Path, max_keep: usize) {
+    let Some(parent) = wal_path.parent() else {
+        return;
+    };
+    let Some(file_name) = wal_path.file_name().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{file_name}.corrupt-backup");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let mut others: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if candidate == keep_newest {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        others.push((mtime, name, candidate));
+    }
+    let keep_others = max_keep.saturating_sub(1);
+    if others.len() <= keep_others {
+        return;
+    }
+    // Sort newest first; always preserve `keep_newest` regardless of filesystem mtime granularity.
+    others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, old_path) in others.into_iter().skip(keep_others) {
+        let _ = std::fs::remove_file(old_path);
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +291,33 @@ mod tests {
             })
             .collect();
         assert_eq!(backups.len(), 2);
+
+        // Recover 3 more times (5 total) -> backup count must stay capped at 3.
+        for extra in 0..3u8 {
+            OpenOptions::new()
+                .append(true)
+                .open(&wal_path)
+                .unwrap()
+                .write_all(&[1, 2, extra])
+                .unwrap();
+            let r = recover_wal(&wal_path, true).unwrap();
+            assert_eq!(r.truncated_tail_bytes, 3);
+            assert_eq!(wal_path.metadata().unwrap().len(), valid_len);
+        }
+        let backups_after: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("data.wal.corrupt-backup")
+            })
+            .collect();
+        assert!(
+            backups_after.len() <= 3,
+            "expected <= 3 backups, got {}",
+            backups_after.len()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

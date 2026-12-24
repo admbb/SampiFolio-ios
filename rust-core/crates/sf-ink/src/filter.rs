@@ -77,6 +77,13 @@ impl OneEuroFilter2D {
     }
 
     pub fn filter(&mut self, x: f32, y: f32, timestamp_ns: u64) -> (f32, f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return if self.initialized {
+                (self.prev_x, self.prev_y)
+            } else {
+                (0.0, 0.0)
+            };
+        }
         let t = (timestamp_ns as f64) * 1e-9;
         if !self.initialized {
             self.initialized = true;
@@ -110,5 +117,27 @@ impl Default for OneEuroFilter2D {
     fn default() -> Self {
         // Tuned for Apple Pencil 240Hz coalesced sampling: lower phase lag, crisp corners.
         Self::new(12.0, 0.15, 1.5)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_finite_inputs_do_not_poison_filter_state() {
+        let mut f = OneEuroFilter2D::default();
+        assert_eq!(f.filter(f32::NAN, 10.0, 0), (0.0, 0.0));
+        assert_eq!(f.filter(f32::INFINITY, 10.0, 1_000_000), (0.0, 0.0));
+
+        let (x0, y0) = f.filter(100.0, 200.0, 10_000_000);
+        assert_eq!((x0, y0), (100.0, 200.0));
+
+        let (xn, yn) = f.filter(f32::NAN, 10.0, 18_000_000);
+        assert!(xn.is_finite() && yn.is_finite());
+        assert_eq!((xn, yn), (100.0, 200.0));
+
+        let (x1, y1) = f.filter(105.0, 205.0, 26_000_000);
+        assert!(x1.is_finite() && y1.is_finite());
     }
 }

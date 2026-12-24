@@ -260,6 +260,9 @@ uint32_t sf_engine_collect_visible_tiles(const SFEngine *engine,
 
 bool sf_wal_open(SFEngine *engine, const char *path, const char *notebook_id_utf8);
 bool sf_wal_flush(SFEngine *engine);
+uint64_t sf_engine_wal_error_count(const SFEngine *engine);
+SFStringResult sf_engine_wal_last_error(const SFEngine *engine);
+bool sf_engine_wal_recover_snapshot(SFEngine *engine, const char *snapshot_path, const char *new_wal_path);
 uint64_t sf_wal_revision(const SFEngine *engine);
 size_t sf_wal_export_bytes(const SFEngine *engine, uint8_t *out, size_t capacity);
 SFBytesResult sf_wal_export_local_delta_bytes(const SFEngine *engine,

@@ -189,12 +189,25 @@ fn zigzag_decode(z: u64) -> i64 {
     ((z >> 1) as i64) ^ -((z & 1) as i64)
 }
 
+const MAX_WAL_COORD_PT: f64 = 1.0e12;
+
+#[inline]
+fn quantize_wal_coord(v: f32) -> Result<i64, String> {
+    let f = f64::from(v);
+    if !f.is_finite() {
+        return Err(String::from("non-finite stroke coordinate in WAL encode"));
+    }
+    Ok((f.clamp(-MAX_WAL_COORD_PT, MAX_WAL_COORD_PT) * 100.0).round() as i64)
+}
+
 /// Encodes an `InkStroke` payload using quantized ZigZag delta compression (0.01 world-unit precision).
-pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
+pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(64 + stroke.points.len() * 6);
     out.extend_from_slice(&timestamp_ms.to_le_bytes());
     let id_bytes = stroke.id.as_bytes();
-    out.extend_from_slice(&(id_bytes.len() as u16).to_le_bytes());
+    let id_len = u16::try_from(id_bytes.len())
+        .map_err(|_| String::from("stroke id exceeds u16::MAX bytes"))?;
+    out.extend_from_slice(&id_len.to_le_bytes());
     out.extend_from_slice(id_bytes);
     out.push(stroke.tool as u8);
     out.push(stroke.nib_style as u8);
@@ -222,16 +235,8 @@ pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
 
     let (mut px, mut py, mut pp, mut pt) = (0i64, 0i64, 0i64, 0i64);
     for p in &stroke.points {
-        let qx = if p.x.is_finite() {
-            (p.x * 100.0).round() as i64
-        } else {
-            0
-        };
-        let qy = if p.y.is_finite() {
-            (p.y * 100.0).round() as i64
-        } else {
-            0
-        };
+        let qx = quantize_wal_coord(p.x)?;
+        let qy = quantize_wal_coord(p.y)?;
         let qp = if p.pressure.is_finite() {
             (p.pressure * 1000.0).round().clamp(0.0, 1000.0) as i64
         } else {
@@ -242,10 +247,22 @@ pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
         } else {
             0
         };
-        write_varint_u64(zigzag_encode(qx - px), &mut out);
-        write_varint_u64(zigzag_encode(qy - py), &mut out);
-        write_varint_u64(zigzag_encode(qp - pp), &mut out);
-        write_varint_u64(zigzag_encode(qt - pt), &mut out);
+        let dx = qx
+            .checked_sub(px)
+            .ok_or_else(|| String::from("WAL x delta overflow"))?;
+        let dy = qy
+            .checked_sub(py)
+            .ok_or_else(|| String::from("WAL y delta overflow"))?;
+        let dp = qp
+            .checked_sub(pp)
+            .ok_or_else(|| String::from("WAL pressure delta overflow"))?;
+        let dt = qt
+            .checked_sub(pt)
+            .ok_or_else(|| String::from("WAL tilt delta overflow"))?;
+        write_varint_u64(zigzag_encode(dx), &mut out);
+        write_varint_u64(zigzag_encode(dy), &mut out);
+        write_varint_u64(zigzag_encode(dp), &mut out);
+        write_varint_u64(zigzag_encode(dt), &mut out);
         px = qx;
         py = qy;
         pp = qp;
@@ -256,7 +273,7 @@ pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Vec<u8> {
             out.extend_from_slice(&p.half_width.to_le_bytes());
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
@@ -482,13 +499,13 @@ mod radius_tests {
             is_deleted: false,
             layer_id: 0,
         };
-        let old = encode_stroke_payload(&stroke, 0);
+        let old = encode_stroke_payload(&stroke, 0).unwrap();
         assert_eq!(
             decode_stroke_payload(&old).unwrap().1.points[0].half_width,
             0.0
         );
         stroke.points[0].half_width = 1.234;
-        let mut raw = encode_stroke_payload(&stroke, 0);
+        let mut raw = encode_stroke_payload(&stroke, 0).unwrap();
         assert_eq!(raw.len(), old.len() + 4);
         assert_eq!(
             decode_stroke_payload(&raw).unwrap().1.points[0].half_width,
@@ -522,10 +539,55 @@ mod radius_tests {
             is_deleted: false,
             layer_id: 0,
         };
-        let encoded = encode_stroke_payload(&stroke, 0);
+        let encoded = encode_stroke_payload(&stroke, 0).unwrap();
         let (_, decoded) = decode_stroke_payload(&encoded).unwrap();
         assert!((decoded.points[0].pressure - 0.5).abs() < 1e-3);
         assert!((decoded.points[1].pressure - 0.0).abs() < 1e-3);
         assert!((decoded.points[2].pressure - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rejects_oversized_id_and_nan_and_clamps_extreme_coords() {
+        let mut long_id_stroke = InkStroke {
+            id: "a".repeat(70_000),
+            tool: ToolType::Pen,
+            color_argb: 0xff000000,
+            width: 3.0,
+            alpha: 255,
+            points: vec![StrokePoint::new(1.0, 2.0, 0.5, 0.0)],
+            nib_style: PenNibStyle::Fountain,
+            dashed: false,
+            filled: false,
+            double_arrow: false,
+            version: 0,
+            version_nonce: 0,
+            is_deleted: false,
+            layer_id: 0,
+        };
+        assert!(encode_stroke_payload(&long_id_stroke, 0).is_err());
+
+        long_id_stroke.id = "nan-coord".into();
+        long_id_stroke.points = vec![StrokePoint::new(f32::NAN, 1.0, 0.5, 0.0)];
+        assert!(encode_stroke_payload(&long_id_stroke, 0).is_err());
+
+        // Opposite huge finite coordinates must clamp without i64 overflow/panic.
+        long_id_stroke.id = "extreme".into();
+        long_id_stroke.points = vec![
+            StrokePoint::new(-1.0e30, 1.0e30, 0.5, 0.0),
+            StrokePoint::new(1.0e30, -1.0e30, 0.5, 0.0),
+        ];
+        let encoded_extreme = encode_stroke_payload(&long_id_stroke, 0).unwrap();
+        assert!(decode_stroke_payload(&encoded_extreme).is_err());
+
+        // Boundary coordinates within decoder range must round-trip cleanly.
+        long_id_stroke.points = vec![
+            StrokePoint::new(-999_999.0, 999_999.0, 0.5, 0.0),
+            StrokePoint::new(999_999.0, -999_999.0, 0.5, 0.0),
+        ];
+        let encoded_ok = encode_stroke_payload(&long_id_stroke, 0).unwrap();
+        let (_, decoded_ok) = decode_stroke_payload(&encoded_ok).unwrap();
+        assert_eq!(decoded_ok.points.len(), 2);
+        assert!((decoded_ok.points[0].x - (-999_999.0)).abs() < 0.02);
+        assert!((decoded_ok.points[1].y - (-999_999.0)).abs() < 0.02);
     }
 }

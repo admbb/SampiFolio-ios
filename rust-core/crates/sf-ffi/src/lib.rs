@@ -6,6 +6,7 @@
 //!   directly in place (zero copy, zero ARC, zero malloc on the 120Hz render path).
 
 #![allow(clippy::missing_safety_doc)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use core::ffi::{c_char, CStr};
 use core::mem::size_of;
@@ -43,6 +44,7 @@ use sf_scene::gpu_types::{
 };
 use sf_scene::paper_gen::{A4_LOGICAL_HEIGHT, A4_LOGICAL_WIDTH};
 use sf_scene::tile_manager::{select_lod, SparseTileManager, TileKey};
+use sf_wal::compactor::write_compacted_snapshot;
 use sf_wal::format::{
     decode_element_id_from_payload, decode_notebook_meta_payload, decode_page_payload,
     decode_stroke_payload, encode_notebook_meta_payload, encode_page_payload,
@@ -184,6 +186,9 @@ pub struct SFEngine {
     crdt_state: CrdtWalState,
     wal_writer: Option<AsyncWalWriter>,
     wal_path: Option<std::path::PathBuf>,
+    wal_error_count: u64,
+    last_wal_error: Option<String>,
+    owner_thread: std::thread::ThreadId,
     compact_retry_bytes: u64,
     shared: SFSharedBuffers,
     current_page_index: usize,
@@ -241,6 +246,9 @@ impl SFEngine {
             crdt_state: CrdtWalState::new(),
             wal_writer: None,
             wal_path: None,
+            wal_error_count: 0,
+            last_wal_error: None,
+            owner_thread: std::thread::current().id(),
             compact_retry_bytes: 8 * 1024 * 1024,
             shared: SFSharedBuffers {
                 live_vertex_ptr: ptr::null_mut(),
@@ -274,6 +282,28 @@ impl SFEngine {
             selection_preview: None,
             laser_trail: Vec::new(),
             last_frame_ns: 0,
+        }
+    }
+
+    #[inline]
+    fn assert_owner_thread(&self) {
+        debug_assert_eq!(
+            self.owner_thread,
+            std::thread::current().id(),
+            "SFEngine non-input FFI must run on owner thread"
+        );
+    }
+
+    fn record_wal_error(&mut self, err: String) {
+        self.wal_error_count = self.wal_error_count.saturating_add(1);
+        self.last_wal_error = Some(err);
+    }
+
+    fn append_wal_checked(&mut self, rec: WalRecord) {
+        if let Some(writer) = self.wal_writer.as_ref() {
+            if let Err(err) = writer.append_async(rec) {
+                self.record_wal_error(err);
+            }
         }
     }
 
@@ -532,9 +562,7 @@ impl SFEngine {
             payload: encode_page_payload(page_id_str, paper_style, opacity.min(100), ts_ms),
         };
         self.crdt_state.apply(rec.clone());
-        if let Some(writer) = &self.wal_writer {
-            let _ = writer.append_async(rec);
-        }
+        self.append_wal_checked(rec);
     }
 
     fn record_page_order(&mut self) {
@@ -560,9 +588,7 @@ impl SFEngine {
             payload,
         };
         self.crdt_state.apply(rec.clone());
-        if let Some(w) = &self.wal_writer {
-            let _ = w.append_async(rec);
-        }
+        self.append_wal_checked(rec);
     }
 
     fn record_overlay(&mut self, page_id: &str, raw: &str) {
@@ -580,9 +606,7 @@ impl SFEngine {
             payload,
         };
         self.crdt_state.apply(rec.clone());
-        if let Some(w) = &self.wal_writer {
-            let _ = w.append_async(rec);
-        }
+        self.append_wal_checked(rec);
     }
 
     fn record_stroke_op(
@@ -595,6 +619,13 @@ impl SFEngine {
         let (version, nonce) = op.to_collab_stamp();
         stroke.version = version;
         stroke.version_nonce = nonce;
+        let payload = match encode_stroke_payload(stroke, ts_ms) {
+            Ok(p) => p,
+            Err(err) => {
+                self.record_wal_error(err);
+                return (version, nonce);
+            }
+        };
         let rec = WalRecord {
             header: OpHeader {
                 op_id: op,
@@ -604,12 +635,10 @@ impl SFEngine {
                 payload_encoding: ENCODING_ZIGZAG_STROKE,
                 flags: 0,
             },
-            payload: encode_stroke_payload(stroke, ts_ms),
+            payload,
         };
         self.crdt_state.apply(rec.clone());
-        if let Some(writer) = &self.wal_writer {
-            let _ = writer.append_async(rec);
-        }
+        self.append_wal_checked(rec);
         (version, nonce)
     }
 
@@ -627,9 +656,7 @@ impl SFEngine {
             payload: encode_tombstone_payload(element_id, ts_ms),
         };
         self.crdt_state.apply(rec.clone());
-        if let Some(writer) = &self.wal_writer {
-            let _ = writer.append_async(rec);
-        }
+        self.append_wal_checked(rec);
     }
 
     fn persist_new_stroke(&mut self, pts: Vec<StrokePoint>, timestamp_ns: u64, push_undo: bool) {
@@ -673,6 +700,13 @@ impl SFEngine {
         let page_id_str = self.current_page_mut().id.clone();
         let page_idx = self.current_page_index;
         let ts_ms = (timestamp_ns / 1_000_000) as i64;
+        let payload = match encode_stroke_payload(&stroke, ts_ms) {
+            Ok(p) => p,
+            Err(err) => {
+                self.record_wal_error(err);
+                return;
+            }
+        };
         let rec = WalRecord {
             header: OpHeader {
                 op_id: op,
@@ -682,7 +716,7 @@ impl SFEngine {
                 payload_encoding: ENCODING_ZIGZAG_STROKE,
                 flags: 0,
             },
-            payload: encode_stroke_payload(&stroke, ts_ms),
+            payload,
         };
         let pos = {
             let p = self.current_page_mut();
@@ -713,9 +747,7 @@ impl SFEngine {
             });
         }
         self.crdt_state.apply(rec.clone());
-        if let Some(writer) = &self.wal_writer {
-            let _ = writer.append_async(rec);
-        }
+        self.append_wal_checked(rec);
     }
 
     fn apply_eraser_at(&mut self, x: f32, y: f32, timestamp_ns: u64) {
@@ -726,8 +758,8 @@ impl SFEngine {
         if hits.is_empty() {
             return;
         }
-        let page_idx = self.current_page_index;
         let page_id_str = self.current_page_mut().id.clone();
+        let page_idx = self.current_page_index;
         let ts_ms = (timestamp_ns / 1_000_000) as i64;
         let mode = self.brush.eraser_mode;
 
@@ -738,7 +770,12 @@ impl SFEngine {
             let Some(&pos) = self.stroke_index_map.get(&sid) else {
                 continue;
             };
-            let Some(st) = self.doc.pages[page_idx].strokes.get(pos) else {
+            let Some(st) = self
+                .doc
+                .pages
+                .get(page_idx)
+                .and_then(|p| p.strokes.get(pos))
+            else {
                 continue;
             };
             if st.is_deleted || self.eraser_touched_ids.contains(&st.id) {
@@ -763,10 +800,12 @@ impl SFEngine {
 
         for (stroke_id, aabb) in tombstones {
             self.eraser_touched_ids.insert(stroke_id.clone());
-            for s in &mut self.doc.pages[page_idx].strokes {
-                if s.id == stroke_id && !s.is_deleted {
-                    s.is_deleted = true;
-                    break;
+            if let Some(page) = self.doc.pages.get_mut(page_idx) {
+                for s in &mut page.strokes {
+                    if s.id == stroke_id && !s.is_deleted {
+                        s.is_deleted = true;
+                        break;
+                    }
                 }
             }
             self.live_stroke_count = self.live_stroke_count.saturating_sub(1);
@@ -804,6 +843,13 @@ impl SFEngine {
                 frag.version_nonce = nonce;
                 frag.is_deleted = false;
                 let aabb = frag.aabb();
+                let payload = match encode_stroke_payload(&frag, ts_ms) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        self.record_wal_error(err);
+                        continue;
+                    }
+                };
                 let rec = WalRecord {
                     header: OpHeader {
                         op_id: op,
@@ -813,10 +859,13 @@ impl SFEngine {
                         payload_encoding: ENCODING_ZIGZAG_STROKE,
                         flags: 0,
                     },
-                    payload: encode_stroke_payload(&frag, ts_ms),
+                    payload,
                 };
-                let pos = self.doc.pages[page_idx].strokes.len();
-                self.doc.pages[page_idx].strokes.push(frag);
+                let Some(page) = self.doc.pages.get_mut(page_idx) else {
+                    continue;
+                };
+                let pos = page.strokes.len();
+                page.strokes.push(frag);
                 self.live_stroke_count = self.live_stroke_count.saturating_add(1);
                 if let Some(b) = aabb {
                     let sid = self.next_spatial_id;
@@ -832,9 +881,7 @@ impl SFEngine {
                 });
                 self.eraser_touched_ids.insert(new_id);
                 self.crdt_state.apply(rec.clone());
-                if let Some(writer) = &self.wal_writer {
-                    let _ = writer.append_async(rec);
-                }
+                self.append_wal_checked(rec);
             }
         }
     }
@@ -896,12 +943,25 @@ pub unsafe extern "C" fn sf_engine_destroy(engine: *mut SFEngine) {
     }
 }
 
+#[inline]
+fn sanitize_buffer<T>(ptr: &mut *mut T, cap: &mut u32) {
+    let max_elems = (isize::MAX as usize) / core::mem::size_of::<T>().max(1);
+    if ptr.is_null() || !ptr.is_aligned() || (*cap as usize) > max_elems {
+        *ptr = core::ptr::null_mut();
+        *cap = 0;
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_bind_shared_buffers(
     engine: *mut SFEngine,
-    buffers: SFSharedBuffers,
+    mut buffers: SFSharedBuffers,
 ) {
     if let Some(eng) = engine.as_mut() {
+        eng.assert_owner_thread();
+        sanitize_buffer(&mut buffers.live_vertex_ptr, &mut buffers.live_vertex_cap);
+        sanitize_buffer(&mut buffers.cubic_ptr, &mut buffers.cubic_cap);
+        sanitize_buffer(&mut buffers.style_ptr, &mut buffers.style_cap);
         eng.shared = buffers;
     }
 }
@@ -916,7 +976,8 @@ pub unsafe extern "C" fn sf_input_push_sample(
     sample: RawInputSample,
 ) -> bool {
     match engine.as_ref() {
-        Some(eng) => eng.input_ring.try_push(sample),
+        // SAFETY: iOS UIKit touch callbacks act as the single producer for `input_ring`.
+        Some(eng) => eng.input_ring.try_push_spsc(sample),
         None => false,
     }
 }
@@ -1019,9 +1080,7 @@ pub unsafe extern "C" fn sf_engine_set_canvas_mode(engine: *mut SFEngine, canvas
             payload: encode_notebook_meta_payload(eng.doc.paper_theme as u8, eng.doc.mode as u8, 0),
         };
         eng.crdt_state.apply(meta_rec.clone());
-        if let Some(writer) = &eng.wal_writer {
-            let _ = writer.append_async(meta_rec);
-        }
+        eng.append_wal_checked(meta_rec);
     }
 }
 
@@ -1057,9 +1116,7 @@ pub unsafe extern "C" fn sf_engine_set_paper(
             payload: encode_notebook_meta_payload(paper_theme, eng.doc.mode as u8, 0),
         };
         eng.crdt_state.apply(meta_rec.clone());
-        if let Some(writer) = &eng.wal_writer {
-            let _ = writer.append_async(meta_rec);
-        }
+        eng.append_wal_checked(meta_rec);
         eng.tile_manager.invalidate_world_rect(
             page_idx as u32,
             [0.0, 0.0, A4_LOGICAL_WIDTH, A4_LOGICAL_HEIGHT],
@@ -1297,9 +1354,7 @@ pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index
         payload: encode_tombstone_payload("$page", 0),
     };
     eng.crdt_state.apply(rec.clone());
-    if let Some(w) = &eng.wal_writer {
-        let _ = w.append_async(rec);
-    }
+    eng.append_wal_checked(rec);
     eng.doc.pages.remove(idx);
     eng.record_page_order();
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
@@ -1676,11 +1731,15 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
     let Some(eng) = engine.as_mut() else {
         return 0;
     };
+    eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() || !dx.is_finite() || !dy.is_finite() {
         return 0;
     }
-    let page_idx = eng.current_page_index;
     let page_id_str = eng.current_page_mut().id.clone();
+    let page_idx = eng.current_page_index;
+    let Some(page) = eng.doc.pages.get_mut(page_idx) else {
+        return 0;
+    };
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
     struct MovedStroke {
         idx: usize,
@@ -1689,7 +1748,7 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
         new_aabb: Option<[f32; 4]>,
     }
     let mut moved: Vec<MovedStroke> = Vec::new();
-    for (idx, st) in eng.doc.pages[page_idx].strokes.iter_mut().enumerate() {
+    for (idx, st) in page.strokes.iter_mut().enumerate() {
         if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
             continue;
         }
@@ -1716,7 +1775,12 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
         let (ver, nonce) = eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
-        if let Some(mem) = eng.doc.pages[page_idx].strokes.get_mut(item.idx) {
+        if let Some(mem) = eng
+            .doc
+            .pages
+            .get_mut(page_idx)
+            .and_then(|p| p.strokes.get_mut(item.idx))
+        {
             mem.version = ver;
             mem.version_nonce = nonce;
         }
@@ -1738,6 +1802,7 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
     let Some(eng) = engine.as_mut() else {
         return 0;
     };
+    eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() || !factor.is_finite() || factor <= 0.0 {
         return 0;
     }
@@ -1745,12 +1810,16 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
     if (clamped - 1.0).abs() < 1e-4 {
         return 0;
     }
+    let page_id_str = eng.current_page_mut().id.clone();
     let page_idx = eng.current_page_index;
+    let Some(page) = eng.doc.pages.get(page_idx) else {
+        return 0;
+    };
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
-    for st in &eng.doc.pages[page_idx].strokes {
+    for st in &page.strokes {
         if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
             continue;
         }
@@ -1766,7 +1835,6 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
     }
     let cx = (min_x + max_x) * 0.5;
     let cy = (min_y + max_y) * 0.5;
-    let page_id_str = eng.current_page_mut().id.clone();
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
     struct ScaledStroke {
         idx: usize,
@@ -1775,7 +1843,10 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
         stroke: InkStroke,
     }
     let mut scaled: Vec<ScaledStroke> = Vec::new();
-    for (idx, st) in eng.doc.pages[page_idx].strokes.iter_mut().enumerate() {
+    let Some(page_mut) = eng.doc.pages.get_mut(page_idx) else {
+        return 0;
+    };
+    for (idx, st) in page_mut.strokes.iter_mut().enumerate() {
         if st.is_deleted || !eng.selected_stroke_ids.contains(&st.id) {
             continue;
         }
@@ -1802,7 +1873,12 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
         let (ver, nonce) = eng.record_stroke_op(&page_id_str, &mut item.stroke, ts_ms);
-        if let Some(mem) = eng.doc.pages[page_idx].strokes.get_mut(item.idx) {
+        if let Some(mem) = eng
+            .doc
+            .pages
+            .get_mut(page_idx)
+            .and_then(|p| p.strokes.get_mut(item.idx))
+        {
             mem.version = ver;
             mem.version_nonce = nonce;
         }
@@ -1829,13 +1905,17 @@ pub unsafe extern "C" fn sf_engine_duplicate_selection(
     let Some(eng) = engine.as_mut() else {
         return 0;
     };
+    eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() || !dx.is_finite() || !dy.is_finite() {
         return 0;
     }
-    let page_idx = eng.current_page_index;
     let page_id_str = eng.current_page_mut().id.clone();
+    let page_idx = eng.current_page_index;
+    let Some(page) = eng.doc.pages.get(page_idx) else {
+        return 0;
+    };
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
-    let originals: Vec<InkStroke> = eng.doc.pages[page_idx]
+    let originals: Vec<InkStroke> = page
         .strokes
         .iter()
         .filter(|st| !st.is_deleted && eng.selected_stroke_ids.contains(&st.id))
@@ -1867,7 +1947,9 @@ pub unsafe extern "C" fn sf_engine_duplicate_selection(
         }
         let aabb = st.aabb();
         eng.record_stroke_op(&page_id_str, &mut st, ts_ms);
-        eng.doc.pages[page_idx].strokes.push(st);
+        if let Some(page_mut) = eng.doc.pages.get_mut(page_idx) {
+            page_mut.strokes.push(st);
+        }
         eng.live_stroke_count = eng.live_stroke_count.saturating_add(1);
         if let Some(b) = aabb {
             eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
@@ -1890,23 +1972,26 @@ pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u3
     let Some(eng) = engine.as_mut() else {
         return 0;
     };
+    eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() {
         return 0;
     }
-    let page_idx = eng.current_page_index;
     let page_id_str = eng.current_page_mut().id.clone();
+    let page_idx = eng.current_page_index;
     let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
     let ids: Vec<String> = eng.selected_stroke_ids.drain().collect();
     let mut count = 0u32;
     eng.undo_stack.begin_group();
     for id in ids {
         let mut dirty = None;
-        for st in &mut eng.doc.pages[page_idx].strokes {
-            if st.id == id && !st.is_deleted {
-                st.is_deleted = true;
-                dirty = st.aabb();
-                count += 1;
-                break;
+        if let Some(page) = eng.doc.pages.get_mut(page_idx) {
+            for st in &mut page.strokes {
+                if st.id == id && !st.is_deleted {
+                    st.is_deleted = true;
+                    dirty = st.aabb();
+                    count += 1;
+                    break;
+                }
             }
         }
         if let Some(b) = dirty {
@@ -2399,6 +2484,7 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
     let Some(eng) = engine.as_mut() else {
         return false;
     };
+    eng.assert_owner_thread();
     let Some(entry) = eng.undo_stack.pop_undo() else {
         return false;
     };
@@ -2508,6 +2594,7 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
     let Some(eng) = engine.as_mut() else {
         return false;
     };
+    eng.assert_owner_thread();
     let Some(entry) = eng.undo_stack.pop_redo() else {
         return false;
     };
@@ -2642,6 +2729,7 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     let Some(eng) = engine.as_mut() else {
         return SFFrameOutput::default();
     };
+    eng.assert_owner_thread();
     eng.tile_manager.begin_frame();
     eng.last_frame_ns = req.timestamp_ns;
     let requested_page = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
@@ -2661,7 +2749,8 @@ pub unsafe extern "C" fn sf_engine_step_frame(
 
     // 1. Drain all samples from the lock-free SPSC ring buffer.
     eng.drain_scratch.clear();
-    eng.input_ring.drain_into(&mut eng.drain_scratch, 512);
+    // SAFETY: `sf_engine_step_frame` is the single consumer for `input_ring` on owner thread.
+    eng.input_ring.drain_into_spsc(&mut eng.drain_scratch, 512);
     let samples = core::mem::take(&mut eng.drain_scratch);
     let tool = eng.brush.tool;
     for s in &samples {
@@ -3448,11 +3537,14 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
     let Some(eng) = engine.as_mut() else {
         return false;
     };
+    eng.assert_owner_thread();
     if eng.wal_path.is_some() && eng.wal_writer.is_none() {
+        eng.record_wal_error(String::from("WAL writer unavailable"));
         return false;
     }
     if let Some(w) = &eng.wal_writer {
-        if w.flush().is_err() {
+        if let Err(err) = w.flush() {
+            eng.record_wal_error(err);
             return false;
         }
     }
@@ -3659,6 +3751,7 @@ pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
             len: 0,
         };
     };
+    eng.assert_owner_thread();
     let dev = core::slice::from_raw_parts(device_id, 16);
     let mut delta: Vec<&WalRecord> = eng
         .crdt_state
@@ -3668,14 +3761,14 @@ pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
                 && (r.header.op_id.clock, r.header.op_id.seq) > (after_clock, after_seq)
         })
         .collect();
-    if delta.is_empty() {
+    delta.sort_by_key(|r| (r.header.op_id.clock, r.header.op_id.seq));
+    let Some(last) = delta.last() else {
         return SFBytesResult {
             ptr: core::ptr::null_mut(),
             len: 0,
         };
-    }
-    delta.sort_by_key(|r| (r.header.op_id.clock, r.header.op_id.seq));
-    let last_op = delta.last().unwrap().header.op_id;
+    };
+    let last_op = last.header.op_id;
     let header = WalFileHeader {
         notebook_id: string_id_to_bytes16(&eng.doc.id),
         created_at_ms: 0,
@@ -3695,9 +3788,16 @@ pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
     if !out_record_count.is_null() {
         *out_record_count = delta.len() as u32;
     }
-    let len = bytes.len();
-    let ptr = bytes.as_mut_ptr();
-    core::mem::forget(bytes);
+    if bytes.is_empty() {
+        return SFBytesResult {
+            ptr: core::ptr::null_mut(),
+            len: 0,
+        };
+    }
+    let mut boxed = bytes.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = boxed.as_mut_ptr();
+    core::mem::forget(boxed);
     SFBytesResult { ptr, len }
 }
 
@@ -3712,6 +3812,7 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
     let Some(eng) = engine.as_mut() else {
         return 0;
     };
+    eng.assert_owner_thread();
     if input.is_null() || !(WAL_HEADER_SIZE..=64 * 1024 * 1024).contains(&len) {
         return 0;
     }
@@ -3731,8 +3832,14 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
         if len - pos < 8 {
             return 0;
         }
-        let n = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
-        let crc = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap());
+        let Ok(n_arr) = bytes[pos..pos + 4].try_into() else {
+            return 0;
+        };
+        let Ok(crc_arr) = bytes[pos + 4..pos + 8].try_into() else {
+            return 0;
+        };
+        let n = u32::from_le_bytes(n_arr) as usize;
+        let crc = u32::from_le_bytes(crc_arr);
         pos += 8;
         if !(OP_HEADER_SIZE..=MAX_FRAME_LEN).contains(&n) || n > len - pos {
             return 0;
@@ -3830,7 +3937,8 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
     let mut append_failed = false;
     for (_, rec) in winners {
         if let Some(w) = &eng.wal_writer {
-            if w.append_async(rec.clone()).is_err() {
+            if let Err(err) = w.append_async(rec.clone()) {
+                eng.record_wal_error(err);
                 append_failed = true;
                 break;
             }
@@ -3910,6 +4018,7 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
     let (Some(eng), Some(raw)) = (engine.as_mut(), cstr_to_str(json_utf8)) else {
         return false;
     };
+    eng.assert_owner_thread();
     let Ok(doc) = import_for_workspace(raw) else {
         return false;
     };
@@ -3930,9 +4039,7 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
             payload: encode_tombstone_payload("$page", 0),
         };
         eng.crdt_state.apply(rec.clone());
-        if let Some(w) = &eng.wal_writer {
-            let _ = w.append_async(rec);
-        }
+        eng.append_wal_checked(rec);
     }
     let mut doc = doc;
     // The open WAL owns notebook identity; imported content replaces its pages.
@@ -3963,9 +4070,7 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
         payload: encode_notebook_meta_payload(eng.doc.paper_theme as u8, eng.doc.mode as u8, 0),
     };
     eng.crdt_state.apply(rec.clone());
-    if let Some(w) = &eng.wal_writer {
-        let _ = w.append_async(rec);
-    }
+    eng.append_wal_checked(rec);
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
@@ -3974,7 +4079,10 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
     eng.lasso_polygon.clear();
     eng.lasso_rect_origin = None;
     eng.undo_stack = UndoStack::new();
-    eng.current_page_index = eng.doc.active_page_index;
+    eng.current_page_index = eng
+        .doc
+        .active_page_index
+        .min(eng.doc.pages.len().saturating_sub(1));
     eng.rebuild_spatial_index();
     eng.tile_manager.invalidate_world_rect(
         eng.current_page_index as u32,
@@ -4032,9 +4140,85 @@ pub unsafe extern "C" fn sf_string_free(ptr: *mut c_char) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_wal_error_count(engine: *const SFEngine) -> u64 {
+    let Some(eng) = engine.as_ref() else {
+        return 0;
+    };
+    eng.assert_owner_thread();
+    let writer_poisoned = eng.wal_writer.as_ref().is_some_and(|w| w.is_poisoned());
+    eng.wal_error_count.max(u64::from(writer_poisoned))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_wal_last_error(engine: *const SFEngine) -> SFStringResult {
+    let Some(eng) = engine.as_ref() else {
+        return SFStringResult {
+            ptr: ptr::null_mut(),
+            ok: false,
+        };
+    };
+    eng.assert_owner_thread();
+    let err = eng
+        .last_wal_error
+        .clone()
+        .or_else(|| eng.wal_writer.as_ref().and_then(|w| w.last_error()));
+    match err {
+        Some(msg) => ok_string(msg),
+        None => SFStringResult {
+            ptr: ptr::null_mut(),
+            ok: false,
+        },
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_wal_recover_snapshot(
+    engine: *mut SFEngine,
+    snapshot_path: *const c_char,
+    new_wal_path: *const c_char,
+) -> bool {
+    let (Some(eng), Some(snap_str), Some(wal_str)) = (
+        engine.as_mut(),
+        cstr_to_str(snapshot_path),
+        cstr_to_str(new_wal_path),
+    ) else {
+        return false;
+    };
+    eng.assert_owner_thread();
+    if snap_str.is_empty() || wal_str.is_empty() {
+        return false;
+    }
+    let notebook_id = string_id_to_bytes16(&eng.doc.id);
+    if let Err(err) = write_compacted_snapshot(Path::new(snap_str), notebook_id, 0, &eng.crdt_state)
+    {
+        eng.record_wal_error(err);
+        return false;
+    }
+    let header = WalFileHeader {
+        notebook_id,
+        created_at_ms: 0,
+        base_clock: eng.lamport.current_clock(),
+        flags: 0,
+    };
+    let new_writer = match AsyncWalWriter::open(Path::new(wal_str), header) {
+        Ok(w) => w,
+        Err(err) => {
+            eng.record_wal_error(err);
+            return false;
+        }
+    };
+    eng.wal_writer = Some(new_writer);
+    eng.wal_path = Some(std::path::PathBuf::from(wal_str));
+    eng.wal_error_count = 0;
+    eng.last_wal_error = None;
+    true
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_bytes_free(res: SFBytesResult) {
     if !res.ptr.is_null() && res.len > 0 {
-        drop(Vec::from_raw_parts(res.ptr, res.len, res.len));
+        let slice = core::ptr::slice_from_raw_parts_mut(res.ptr, res.len);
+        drop(Box::from_raw(slice));
     }
 }
 
@@ -5968,6 +6152,181 @@ mod tests {
             sf_bytes_free(second);
 
             sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_bytes_result_export_and_free_exact_layout() {
+        unsafe {
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [11; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 256,
+                max_compute_cubics: 256,
+                max_compute_styles: 16,
+            });
+            let eng_mut = &mut *eng;
+            for i in 0..20 {
+                eng_mut.record_page_op(&format!("p-{i}"), 2, 90, i as i64);
+            }
+            let dev = [11u8; 16];
+            for _ in 0..100 {
+                let mut lc = 0u64;
+                let mut ls = 0u64;
+                let mut rc = 0u32;
+                let res = sf_wal_export_local_delta_bytes(
+                    eng,
+                    dev.as_ptr(),
+                    0,
+                    0,
+                    &mut lc,
+                    &mut ls,
+                    &mut rc,
+                );
+                assert!(res.len > 0 && !res.ptr.is_null());
+                assert_eq!(rc, 20);
+                sf_bytes_free(res);
+            }
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_bind_shared_buffers_sanitizes_null_and_misaligned() {
+        unsafe {
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [12; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 256,
+                max_compute_cubics: 256,
+                max_compute_styles: 16,
+            });
+            let misaligned_ptr = core::ptr::without_provenance_mut::<GpuCubicSegment>(1);
+            sf_engine_bind_shared_buffers(
+                eng,
+                SFSharedBuffers {
+                    live_vertex_ptr: ptr::null_mut(),
+                    live_vertex_cap: 128,
+                    _pad0: 0,
+                    cubic_ptr: misaligned_ptr,
+                    cubic_cap: 64,
+                    _pad1: 0,
+                    style_ptr: ptr::null_mut(),
+                    style_cap: 16,
+                    _pad2: 0,
+                },
+            );
+            let eng_ref = &*eng;
+            assert_eq!(eng_ref.shared.live_vertex_cap, 0);
+            assert!(eng_ref.shared.live_vertex_ptr.is_null());
+            assert_eq!(eng_ref.shared.cubic_cap, 0);
+            assert!(eng_ref.shared.cubic_ptr.is_null());
+            assert_eq!(eng_ref.shared.style_cap, 0);
+            assert!(eng_ref.shared.style_ptr.is_null());
+
+            let _ = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 800.0,
+                    viewport_h: 600.0,
+                    camera_scale: 1.0,
+                    content_scale: 2.0,
+                    ..Default::default()
+                },
+            );
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_selection_ffi_out_of_bounds_page_index_no_panic() {
+        unsafe {
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [13; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 256,
+                max_compute_cubics: 256,
+                max_compute_styles: 16,
+            });
+            let eng_mut = &mut *eng;
+            eng_mut.selected_stroke_ids.insert("s1".into());
+            eng_mut.current_page_index = 999;
+
+            assert_eq!(sf_engine_translate_selection(eng, 10.0, 20.0), 0);
+            assert_eq!(sf_engine_scale_selection(eng, 1.5), 0);
+            assert_eq!(sf_engine_duplicate_selection(eng, 10.0, 20.0), 0);
+            assert_eq!(sf_engine_delete_selection(eng), 0);
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_import_mathnote_v2_clamps_active_page_index() {
+        unsafe {
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [14; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 256,
+                max_compute_cubics: 256,
+                max_compute_styles: 16,
+            });
+            let mut imported = NotebookDoc::new("nb-clamp", "T");
+            imported.pages = vec![
+                sf_protocol::model::NotePage::new("p1"),
+                sf_protocol::model::NotePage::new("p2"),
+            ];
+            imported.active_page_index = 999;
+            let json = CString::new(export_mathnote_v2(&imported)).unwrap();
+            assert!(sf_import_mathnote_v2(eng, json.as_ptr()));
+            assert_eq!((*eng).current_page_index, 1);
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_wal_error_reporting_and_recover_snapshot() {
+        unsafe {
+            let dir = std::env::temp_dir().join(format!(
+                "sf_ffi_wal_recover_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [15; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 256,
+                max_compute_cubics: 256,
+                max_compute_styles: 16,
+            });
+            assert_eq!(sf_engine_wal_error_count(eng), 0);
+            assert!(!sf_engine_wal_last_error(eng).ok);
+
+            (*eng).record_wal_error("simulated disk full".into());
+            assert_eq!(sf_engine_wal_error_count(eng), 1);
+            let err_res = sf_engine_wal_last_error(eng);
+            assert!(err_res.ok && !err_res.ptr.is_null());
+            sf_string_free(err_res.ptr);
+
+            let snap = CString::new(dir.join("recover.sfsnap").to_string_lossy().as_ref()).unwrap();
+            let wal = CString::new(dir.join("recover.sfwal").to_string_lossy().as_ref()).unwrap();
+            assert!(sf_engine_wal_recover_snapshot(
+                eng,
+                snap.as_ptr(),
+                wal.as_ptr()
+            ));
+            assert_eq!(sf_engine_wal_error_count(eng), 0);
+            assert!(!sf_engine_wal_last_error(eng).ok);
+            assert!(dir.join("recover.sfsnap").exists());
+            assert!(dir.join("recover.sfwal").exists());
+
+            sf_engine_destroy(eng);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

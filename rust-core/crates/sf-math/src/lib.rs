@@ -820,7 +820,9 @@ pub fn simplify_math(e: &Expr) -> Expr {
                     _ => Expr::Bin('*', Box::new(sl), Box::new(sr)),
                 },
                 '/' => match (&sl, &sr) {
-                    (Expr::Num(v), _) if *v == 0.0 => Expr::Num(0.0),
+                    (Expr::Num(v), Expr::Num(d)) if *v == 0.0 && *d != 0.0 && d.is_finite() => {
+                        Expr::Num(0.0)
+                    }
                     (_, Expr::Num(v)) if *v == 1.0 => sl,
                     _ => Expr::Bin('/', Box::new(sl), Box::new(sr)),
                 },
@@ -907,5 +909,24 @@ mod tests {
     fn polyline_hit_test_works() {
         assert!(hit_test_polyline(&[0.0, 0.0, 100.0, 0.0], 50.0, 3.0, 5.0));
         assert!(!hit_test_polyline(&[0.0, 0.0, 100.0, 0.0], 50.0, 12.0, 5.0));
+    }
+
+    #[test]
+    fn simplify_math_preserves_zero_over_zero_and_zero_over_var() {
+        let zero_over_zero = Expr::Bin('/', Box::new(Expr::Num(0.0)), Box::new(Expr::Num(0.0)));
+        assert!(matches!(
+            simplify_math(&zero_over_zero),
+            Expr::Bin('/', _, _)
+        ));
+
+        let zero_over_x = Expr::Bin(
+            '/',
+            Box::new(Expr::Num(0.0)),
+            Box::new(Expr::Var("x".into())),
+        );
+        assert!(matches!(simplify_math(&zero_over_x), Expr::Bin('/', _, _)));
+
+        let zero_over_five = Expr::Bin('/', Box::new(Expr::Num(0.0)), Box::new(Expr::Num(5.0)));
+        assert!(matches!(simplify_math(&zero_over_five), Expr::Num(v) if v == 0.0));
     }
 }

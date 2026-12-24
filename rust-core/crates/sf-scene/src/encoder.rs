@@ -483,6 +483,9 @@ pub unsafe fn write_scene_into_shared_buffers(
     style_dst: *mut GpuStyleRecord,
     style_cap: usize,
 ) -> (usize, usize) {
+    if cubic_dst.is_null() || style_dst.is_null() || cubic_cap == 0 || style_cap == 0 {
+        return (0, 0);
+    }
     let n_styles = scene.styles.len().min(style_cap);
     // The GPU indexes styles directly. Never emit a segment referencing a truncated style.
     let n_cubics = scene
@@ -491,10 +494,10 @@ pub unsafe fn write_scene_into_shared_buffers(
         .take(cubic_cap)
         .take_while(|segment| (segment.style_index as usize) < n_styles)
         .count();
-    if !cubic_dst.is_null() && n_cubics > 0 {
+    if n_cubics > 0 {
         core::ptr::copy_nonoverlapping(scene.cubics.as_ptr(), cubic_dst, n_cubics);
     }
-    if !style_dst.is_null() && n_styles > 0 {
+    if n_styles > 0 {
         core::ptr::copy_nonoverlapping(scene.styles.as_ptr(), style_dst, n_styles);
     }
     (n_cubics, n_styles)
@@ -611,5 +614,33 @@ mod fill_tests {
             .windows(2)
             .any(|w| (w[1].p0[0] - w[0].p3[0]).hypot(w[1].p0[1] - w[0].p3[1]) > 2.0);
         assert!(has_gap, "expected gaps between dashed freehand segments");
+    }
+
+    #[test]
+    fn write_scene_rejects_partial_null_buffers() {
+        let item = stroke(ToolType::Pen, false);
+        let scene = encode_tile_scene(
+            PaperStyle::Blank,
+            PaperOptions::default(),
+            PaperTheme::WarmIvory,
+            [0.0; 4],
+            &[&item],
+            128,
+        );
+        assert!(!scene.cubics.is_empty());
+        let mut cubics = vec![GpuCubicSegment::default(); 16];
+        let sentinel = 123.45_f32;
+        cubics[0].r0 = sentinel;
+        let written = unsafe {
+            write_scene_into_shared_buffers(
+                &scene,
+                cubics.as_mut_ptr(),
+                16,
+                core::ptr::null_mut(),
+                16,
+            )
+        };
+        assert_eq!(written, (0, 0));
+        assert_eq!(cubics[0].r0, sentinel);
     }
 }

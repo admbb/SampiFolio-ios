@@ -143,7 +143,7 @@ mod tests {
                 payload_encoding: ENCODING_ZIGZAG_STROKE,
                 flags: 0,
             },
-            payload: encode_stroke_payload(&s1, 1000),
+            payload: encode_stroke_payload(&s1, 1000).unwrap(),
         };
         let r2 = WalRecord {
             header: OpHeader {
@@ -201,7 +201,7 @@ mod tests {
                 payload_encoding: ENCODING_ZIGZAG_STROKE,
                 flags: 0,
             },
-            payload: encode_stroke_payload(&sample_stroke("stroke-2", 50.0), 1000),
+            payload: encode_stroke_payload(&sample_stroke("stroke-2", 50.0), 1000).unwrap(),
         };
 
         // Merge in two different orders -> identical live set!
@@ -224,11 +224,11 @@ mod tests {
     fn stroke_payload_rejects_extreme_values() {
         let mut stroke = sample_stroke("bad", 0.0);
         stroke.points = vec![StrokePoint::new(1_000_001.0, 0.0, 0.5, 0.0)];
-        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
+        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0).unwrap()).is_err());
 
         let mut stroke = sample_stroke("bad", 0.0);
         stroke.width = f32::NAN;
-        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0)).is_err());
+        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0).unwrap()).is_err());
 
         // Craft raw wire payloads with out-of-range quantized pressure (1100) and tilt (7000)
         // since `encode_stroke_payload` now clamps finite values to protect the WAL.

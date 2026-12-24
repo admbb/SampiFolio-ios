@@ -3,9 +3,11 @@
 //! Main Thread (UIKit `touches*`) is the sole producer; the Render Thread (`CADisplayLink`)
 //! is the sole consumer. Zero locks, zero heap allocations, zero ARC overhead on the hot path.
 
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
+use core::marker::PhantomData;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 pub const SAMPLE_PHASE_BEGAN: u8 = 0;
 pub const SAMPLE_PHASE_MOVED: u8 = 1;
@@ -51,10 +53,59 @@ pub struct LockFreeInputRing {
     dropped_count: CachePaddedAtomicUsize,
 }
 
-// Safety: SPSC contract enforces single producer modifying `head` and single consumer modifying `tail`.
-// Slots strictly between `tail` and `head` are immutable until consumed.
+// Safety: Slots strictly between `tail` and `head` are immutable until consumed.
+// Safe callers must split ownership via `split(self)` into `InputProducer` and `InputConsumer`
+// (`Send + !Sync`), or uphold the SPSC invariant when calling `unsafe fn *_spsc`.
 unsafe impl Send for LockFreeInputRing {}
 unsafe impl Sync for LockFreeInputRing {}
+
+/// Unique producer half (`Send`, `!Sync`, non-`Clone`) enforcing single-producer access.
+pub struct InputProducer {
+    ring: Arc<LockFreeInputRing>,
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+/// Unique consumer half (`Send`, `!Sync`, non-`Clone`) enforcing single-consumer access.
+pub struct InputConsumer {
+    ring: Arc<LockFreeInputRing>,
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+impl InputProducer {
+    /// Wait-free push. Returns `false` if the ring is full.
+    #[inline]
+    pub fn try_push(&mut self, sample: RawInputSample) -> bool {
+        // Safety: `self` is the unique producer handle and requires `&mut self`.
+        unsafe { self.ring.try_push_spsc(sample) }
+    }
+
+    pub fn dropped_samples(&self) -> usize {
+        self.ring.dropped_samples()
+    }
+}
+
+impl InputConsumer {
+    /// Wait-free pop.
+    #[inline]
+    pub fn try_pop(&mut self) -> Option<RawInputSample> {
+        // Safety: `self` is the unique consumer handle and requires `&mut self`.
+        unsafe { self.ring.try_pop_spsc() }
+    }
+
+    /// Drains up to `max_count` samples into `out` without allocating.
+    pub fn drain_into(&mut self, out: &mut Vec<RawInputSample>, max_count: usize) -> usize {
+        // Safety: `self` is the unique consumer handle and requires `&mut self`.
+        unsafe { self.ring.drain_into_spsc(out, max_count) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ring.is_empty()
+    }
+
+    pub fn dropped_samples(&self) -> usize {
+        self.ring.dropped_samples()
+    }
+}
 
 impl LockFreeInputRing {
     pub fn with_capacity_pow2(capacity: usize) -> Self {
@@ -76,6 +127,21 @@ impl LockFreeInputRing {
         Self::with_capacity_pow2(DEFAULT_RING_CAPACITY)
     }
 
+    /// Consumes the ring and splits it into unique `(InputProducer, InputConsumer)` handles.
+    pub fn split(self) -> (InputProducer, InputConsumer) {
+        let arc = Arc::new(self);
+        (
+            InputProducer {
+                ring: Arc::clone(&arc),
+                _not_sync: PhantomData,
+            },
+            InputConsumer {
+                ring: arc,
+                _not_sync: PhantomData,
+            },
+        )
+    }
+
     pub fn capacity(&self) -> usize {
         self.mask + 1
     }
@@ -84,9 +150,13 @@ impl LockFreeInputRing {
         self.dropped_count.0.load(Ordering::Relaxed)
     }
 
-    /// Wait-free push called by UIKit Main Thread. Returns `false` if ring is full.
+    /// Wait-free push for SPSC callers. Returns `false` if ring is full.
+    ///
+    /// # Safety
+    /// Caller must guarantee that at most one concurrent invocation of `try_push_spsc`
+    /// is active at any time across all threads (single-producer contract).
     #[inline]
-    pub fn try_push(&self, sample: RawInputSample) -> bool {
+    pub unsafe fn try_push_spsc(&self, sample: RawInputSample) -> bool {
         let head = self.head.0.load(Ordering::Relaxed);
         let tail = self.tail.0.load(Ordering::Acquire);
         if head.wrapping_sub(tail) >= self.capacity() {
@@ -94,32 +164,37 @@ impl LockFreeInputRing {
             return false;
         }
         // Safety: slot `head & mask` is owned exclusively by producer until `head` advances.
-        unsafe {
-            *self.buffer[head & self.mask].get() = sample;
-        }
+        *self.buffer[head & self.mask].get() = sample;
         self.head.0.store(head.wrapping_add(1), Ordering::Release);
         true
     }
 
-    /// Wait-free pop called by Render Thread.
+    /// Wait-free pop for SPSC callers.
+    ///
+    /// # Safety
+    /// Caller must guarantee that at most one concurrent invocation of `try_pop_spsc` /
+    /// `drain_into_spsc` is active at any time across all threads (single-consumer contract).
     #[inline]
-    pub fn try_pop(&self) -> Option<RawInputSample> {
+    pub unsafe fn try_pop_spsc(&self) -> Option<RawInputSample> {
         let tail = self.tail.0.load(Ordering::Relaxed);
         let head = self.head.0.load(Ordering::Acquire);
         if tail == head {
             return None;
         }
         // Safety: slot `tail & mask` was published by producer with Release ordering.
-        let sample = unsafe { *self.buffer[tail & self.mask].get() };
+        let sample = *self.buffer[tail & self.mask].get();
         self.tail.0.store(tail.wrapping_add(1), Ordering::Release);
         Some(sample)
     }
 
     /// Drains up to `max_count` samples into `out` without allocating.
-    pub fn drain_into(&self, out: &mut Vec<RawInputSample>, max_count: usize) -> usize {
+    ///
+    /// # Safety
+    /// Caller must guarantee the single-consumer contract (same as `try_pop_spsc`).
+    pub unsafe fn drain_into_spsc(&self, out: &mut Vec<RawInputSample>, max_count: usize) -> usize {
         let mut count = 0usize;
         while count < max_count {
-            match self.try_pop() {
+            match self.try_pop_spsc() {
                 Some(s) => {
                     out.push(s);
                     count += 1;
@@ -144,16 +219,14 @@ impl Default for LockFreeInputRing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::thread;
 
     #[test]
     fn spsc_high_throughput_100k_no_corruption() {
-        let ring = Arc::new(LockFreeInputRing::with_capacity_pow2(1024));
-        let producer_ring = Arc::clone(&ring);
+        let (mut producer, mut consumer) = LockFreeInputRing::with_capacity_pow2(1024).split();
         let total: usize = 100_000;
 
-        let producer = thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut full_retries = 0usize;
             for i in 0..total {
                 let sample = RawInputSample {
@@ -165,7 +238,7 @@ mod tests {
                     flags: SAMPLE_FLAG_IS_PENCIL,
                     ..Default::default()
                 };
-                while !producer_ring.try_push(sample) {
+                while !producer.try_push(sample) {
                     full_retries += 1;
                     core::hint::spin_loop();
                 }
@@ -175,7 +248,7 @@ mod tests {
 
         let mut received = 0usize;
         while received < total {
-            if let Some(s) = ring.try_pop() {
+            if let Some(s) = consumer.try_pop() {
                 assert_eq!(s.stroke_seq, received as u32);
                 assert_eq!(s.x, received as f32);
                 assert_eq!(s.y, (received * 2) as f32);
@@ -184,9 +257,9 @@ mod tests {
                 core::hint::spin_loop();
             }
         }
-        let retries = producer.join().unwrap();
+        let retries = handle.join().unwrap();
         assert_eq!(received, total);
-        assert_eq!(ring.dropped_samples(), retries);
-        assert!(ring.is_empty());
+        assert_eq!(consumer.dropped_samples(), retries);
+        assert!(consumer.is_empty());
     }
 }
