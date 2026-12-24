@@ -2009,7 +2009,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
                 self.present(SFGlassPanelController(root: sheet, width: 460, keepBackground: true), animated: true)
             }
-            vc.trashCount = self.trashStore.activeCount()
+            vc.trashCount = self?.trashStore.activeCount() ?? 0
             vc.onOpenTrash = { [weak self] in self?.presentTrash() }
             vc.onDeleteNotebook = { [weak self] meta in
                 self?.requestSoftDeleteNotebook(meta)

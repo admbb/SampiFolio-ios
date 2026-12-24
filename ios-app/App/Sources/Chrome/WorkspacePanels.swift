@@ -238,7 +238,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         trashRowBtn.backgroundColor = SFDesignTokens.surfaceSecondary.withAlphaComponent(0.6)
         trashRowBtn.layer.cornerRadius = 10
         trashRowBtn.layer.cornerCurve = .continuous
-        trashRowBtn.contentEdgeInsets = UIEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        trashRowBtn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         trashRowBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         trashRowBtn.addAction(UIAction { [weak self] _ in
             self?.dismissDrawer()
