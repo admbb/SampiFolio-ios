@@ -1577,14 +1577,12 @@ final class OpacityGradientSlider: UIControl {
 
     private static func makeCheckerImage() -> UIImage {
         let size = CGSize(width: 6, height: 6)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+        return SFDesignTokens.renderSRGBImage(size: size, scale: 1.0, opaque: true) { ctx in
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
             UIColor(white: 0.80, alpha: 1.0).setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 3, height: 3))
             ctx.fill(CGRect(x: 3, y: 3, width: 3, height: 3))
-        }
+        } ?? UIImage()
     }
 }

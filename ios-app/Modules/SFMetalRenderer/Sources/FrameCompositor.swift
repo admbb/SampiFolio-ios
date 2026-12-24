@@ -338,9 +338,14 @@ public final class FrameCompositor {
         theme: SFPaperTheme,
         pageFormulas: [SFFormulaItem],
         maxWaitSec: TimeInterval = 3.0,
+        darkMode: Bool? = nil,
+        followSystemDark: Bool? = nil,
         completion: @escaping (CGImage?) -> Void
     ) {
         assert(Thread.isMainThread, "renderOffscreenPageImageAsync must be called on the main thread")
+        let effectiveDark = darkMode ?? self.isDarkAppearance
+        let effectiveFollow = followSystemDark ?? SFPaperAppearance.followSystemDark()
+        let frozenThemeColors = theme.resolvedColors(darkMode: effectiveDark, followSystemDark: effectiveFollow)
         let deadline = Date().addingTimeInterval(maxWaitSec)
         let req = SFFrameRequest(
             viewport_w: Float(pageSize.width),
@@ -407,10 +412,9 @@ public final class FrameCompositor {
                 return
             }
 
-            let resolvedTheme = theme.resolvedColors(darkMode: self.isDarkAppearance)
-            let desk = SFColorUtil.rgbaTuple(argb: resolvedTheme.desk)
-            let page = SFColorUtil.rgbaTuple(argb: resolvedTheme.page)
-            let rule = SFColorUtil.rgbaTuple(argb: resolvedTheme.rule)
+            let desk = SFColorUtil.rgbaTuple(argb: frozenThemeColors.desk)
+            let page = SFColorUtil.rgbaTuple(argb: frozenThemeColors.page)
+            let rule = SFColorUtil.rgbaTuple(argb: frozenThemeColors.rule)
             let cameraScale = Float(renderScale)
             let invScale = Float(1.0 / max(renderScale, 0.001))
             var cam = SFGpuCameraUniform(
@@ -550,22 +554,13 @@ public final class FrameCompositor {
                     finish(nil)
                     return
                 }
-                let data = Data(bytes: readBuffer.contents(), count: bytesPerRow * pxH) as CFData
-                let cg = CGDataProvider(data: data).flatMap { provider in
-                    CGImage(
-                        width: pxW,
-                        height: pxH,
-                        bitsPerComponent: 8,
-                        bitsPerPixel: 32,
-                        bytesPerRow: bytesPerRow,
-                        space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-                        provider: provider,
-                        decode: nil,
-                        shouldInterpolate: false,
-                        intent: .defaultIntent
-                    )
-                }
+                let data = Data(bytes: readBuffer.contents(), count: bytesPerRow * pxH)
+                let cg = SFColorSpace.makeBGRA8Image(
+                    data: data,
+                    width: pxW,
+                    height: pxH,
+                    bytesPerRow: bytesPerRow
+                )
                 finish(cg)
             }
             cmdBuffer.commit()
@@ -843,22 +838,13 @@ public final class FrameCompositor {
                     finish(nil)
                     return
                 }
-                let data = Data(bytes: readBuffer.contents(), count: bytesPerRow * pxH) as CFData
-                let cg = CGDataProvider(data: data).flatMap { provider in
-                    CGImage(
-                        width: pxW,
-                        height: pxH,
-                        bitsPerComponent: 8,
-                        bitsPerPixel: 32,
-                        bytesPerRow: bytesPerRow,
-                        space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-                        provider: provider,
-                        decode: nil,
-                        shouldInterpolate: false,
-                        intent: .defaultIntent
-                    )
-                }
+                let data = Data(bytes: readBuffer.contents(), count: bytesPerRow * pxH)
+                let cg = SFColorSpace.makeBGRA8Image(
+                    data: data,
+                    width: pxW,
+                    height: pxH,
+                    bytesPerRow: bytesPerRow
+                )
                 finish(cg)
             }
             cmdBuffer.commit()

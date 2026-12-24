@@ -181,25 +181,11 @@ enum SFInkPaletteStore {
     }
 
     static func color(from argb: UInt32) -> UIColor {
-        let r = CGFloat((argb >> 16) & 0xFF) / 255.0
-        let g = CGFloat((argb >> 8) & 0xFF) / 255.0
-        let b = CGFloat(argb & 0xFF) / 255.0
-        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+        SFDesignTokens.uiColor(argb: argb, forceOpaque: true)
     }
 
-    static func argb(from color: UIColor) -> UInt32 {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
-           let converted = color.cgColor.converted(to: srgb, intent: .defaultIntent, options: nil),
-           let comps = converted.components, comps.count >= 3 {
-            r = comps[0]; g = comps[1]; b = comps[2]
-        } else if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
-            // fallback already populated
-        }
-        let ri = UInt32(max(0, min(255, Int((r * 255.0).rounded()))))
-        let gi = UInt32(max(0, min(255, Int((g * 255.0).rounded()))))
-        let bi = UInt32(max(0, min(255, Int((b * 255.0).rounded()))))
-        return 0xFF000000 | (ri << 16) | (gi << 8) | bi
+    static func argb(from color: UIColor, traitCollection: UITraitCollection = .current) -> UInt32? {
+        SFDesignTokens.argb(from: color, traitCollection: traitCollection, forceOpaque: true)
     }
 
     static func components(of argb: UInt32) -> (r: Int, g: Int, b: Int) {

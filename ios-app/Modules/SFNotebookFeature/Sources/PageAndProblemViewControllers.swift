@@ -2093,14 +2093,9 @@ public final class HandoutPreviewSheetViewController: UIViewController {
         let pageBox = page.getBoxRect(.mediaBox)
         let targetScale: CGFloat = 1.6
         let renderSize = CGSize(width: max(1, pageBox.width * targetScale), height: max(1, pageBox.height * targetScale))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
-        previewImageView.image = renderer.image { ctx in
+        previewImageView.image = SFDesignTokens.renderSRGBImage(size: renderSize, scale: 1.0, opaque: true) { cg in
             UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: renderSize))
-            let cg = ctx.cgContext
+            cg.fill(CGRect(origin: .zero, size: renderSize))
             cg.translateBy(x: 0, y: renderSize.height)
             cg.scaleBy(x: targetScale, y: -targetScale)
             cg.drawPDFPage(page)

@@ -674,3 +674,113 @@ public enum SFColorUtil {
         return (r, g, b, a)
     }
 }
+
+/// Shared named sRGB color space and strict conversion / bitmap helpers (V23 §49.1).
+/// Never silently falls back to `CGColorSpaceCreateDeviceRGB()`.
+public enum SFColorSpace {
+    public static let sRGB: CGColorSpace? = CGColorSpace(name: CGColorSpace.sRGB)
+
+    public static func isSRGB(_ space: CGColorSpace?) -> Bool {
+        space?.name == CGColorSpace.sRGB
+    }
+
+    public static func cgColor(argb: UInt32) -> CGColor? {
+        guard let srgb = sRGB else { return nil }
+        let t = SFColorUtil.rgbaTuple(argb: argb)
+        return CGColor(
+            colorSpace: srgb,
+            components: [CGFloat(t.0), CGFloat(t.1), CGFloat(t.2), CGFloat(t.3)]
+        )
+    }
+
+    public static func packSRGB8(r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat = 1.0) -> UInt32? {
+        guard r.isFinite, g.isFinite, b.isFinite, a.isFinite else { return nil }
+        let ai = UInt32((max(0, min(1, a)) * 255.0).rounded())
+        let ri = UInt32((max(0, min(1, r)) * 255.0).rounded())
+        let gi = UInt32((max(0, min(1, g)) * 255.0).rounded())
+        let bi = UInt32((max(0, min(1, b)) * 255.0).rounded())
+        return (ai << 24) | (ri << 16) | (gi << 8) | bi
+    }
+
+    public static func argb(from cgColor: CGColor) -> UInt32? {
+        if cgColor.colorSpace?.model == .pattern { return nil }
+        guard let srgb = sRGB,
+              let converted = cgColor.converted(to: srgb, intent: .defaultIntent, options: nil),
+              let comps = converted.components, comps.count >= 3 else {
+            return nil
+        }
+        return packSRGB8(r: comps[0], g: comps[1], b: comps[2], a: converted.alpha)
+    }
+
+    public static func makeSRGBContext(
+        data: UnsafeMutableRawPointer? = nil,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int? = nil,
+        alphaInfo: CGImageAlphaInfo = .premultipliedLast,
+        byteOrder32Little: Bool = false
+    ) -> CGContext? {
+        guard width > 0, height > 0, let srgb = sRGB else { return nil }
+        let bpr = bytesPerRow ?? (width * 4)
+        guard bpr >= width * 4 else { return nil }
+        let bitmapInfo = alphaInfo.rawValue | (byteOrder32Little ? CGBitmapInfo.byteOrder32Little.rawValue : 0)
+        return CGContext(
+            data: data,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bpr,
+            space: srgb,
+            bitmapInfo: bitmapInfo
+        )
+    }
+
+    public static func makeBGRA8Image(
+        data: Data,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        shouldInterpolate: Bool = false
+    ) -> CGImage? {
+        guard let srgb = sRGB, width > 0, height > 0, bytesPerRow >= width * 4,
+              data.count >= bytesPerRow * height,
+              let provider = CGDataProvider(data: data as CFData) else {
+            return nil
+        }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: srgb,
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: shouldInterpolate,
+            intent: .defaultIntent
+        )
+    }
+
+    public static func convertImageToSRGB8(_ cgImage: CGImage, opaque: Bool = false) -> CGImage? {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0,
+              let ctx = makeSRGBContext(
+                  width: w,
+                  height: h,
+                  alphaInfo: opaque ? .noneSkipLast : .premultipliedLast
+              ) else {
+            return nil
+        }
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+        if opaque {
+            ctx.setFillColor(cgColor(argb: 0xFFFFFFFF) ?? CGColor(gray: 1, alpha: 1))
+            ctx.fill(bounds)
+        }
+        ctx.draw(cgImage, in: bounds)
+        return ctx.makeImage()
+    }
+}

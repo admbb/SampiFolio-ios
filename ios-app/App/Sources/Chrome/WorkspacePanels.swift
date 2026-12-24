@@ -771,10 +771,13 @@ private final class DashedGuideButton: UIButton {
         super.init(frame: frame)
         backgroundColor = UIColor { traits in
             let base = traits.userInterfaceStyle == .dark ? UIColor.tertiarySystemFill : UIColor.secondarySystemFill
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            base.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
             let factor: CGFloat = traits.userInterfaceStyle == .dark ? 0.45 : 0.35
-            return UIColor(red: r, green: g, blue: b, alpha: max(0.04, a * factor))
+            guard let argb = SFDesignTokens.argb(from: base, traitCollection: traits) else {
+                return base.resolvedColor(with: traits).withAlphaComponent(0.08)
+            }
+            let a = CGFloat((argb >> 24) & 0xFF) / 255.0
+            let scaledAlpha = UInt32((max(0.04, min(1.0, a * factor)) * 255.0).rounded())
+            return SFDesignTokens.uiColor(argb: (scaledAlpha << 24) | (argb & 0x00FFFFFF))
         }
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous

@@ -607,12 +607,10 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
     }
 
     private func resolvedHex(_ color: UIColor) -> String {
-        let resolved = color.resolvedColor(with: traitCollection)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard resolved.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+        guard let argb = SFDesignTokens.argb(from: color, traitCollection: traitCollection) else {
             return traitCollection.userInterfaceStyle == .dark ? "#61dbda" : "#046e78"
         }
-        return String(format: "#%02x%02x%02x", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        return String(format: "#%06x", argb & 0x00FFFFFF)
     }
 
     private func pushBlocks(_ markdown: String) {

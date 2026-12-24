@@ -1233,12 +1233,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func captureCanvas() -> UIImage? {
         guard let canvas = canvasView, let image = canvas.captureSnapshotImage() else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = image.scale
         return overlayView.withChromeHidden {
-            UIGraphicsImageRenderer(bounds: canvas.bounds, format: format).image { context in
+            SFDesignTokens.renderSRGBImage(size: canvas.bounds.size, scale: image.scale, opaque: true) { context in
                 image.draw(in: canvas.bounds)
-                overlayView.layer.render(in: context.cgContext)
+                overlayView.layer.render(in: context)
             }
         }
     }
@@ -1320,10 +1318,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 let maxSide = max(img.size.width, img.size.height)
                 let scaleFactor = maxSide > 1200 ? 1200 / maxSide : 1.0
                 let targetSize = CGSize(width: max(1, img.size.width * scaleFactor), height: max(1, img.size.height * scaleFactor))
-                let resized = UIGraphicsImageRenderer(size: targetSize).image { _ in
+                guard let resized = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: true, draw: { _ in
                     img.draw(in: CGRect(origin: .zero, size: targetSize))
-                }
-                guard let data = resized.jpegData(compressionQuality: 0.78) else { return }
+                }), let data = resized.jpegData(compressionQuality: 0.78) else { return }
                 let dispScale = 400 / max(1, max(targetSize.width, targetSize.height))
                 let rect = CGRect(x: 0, y: 0, width: max(80, targetSize.width * dispScale), height: max(60, targetSize.height * dispScale))
                 DispatchQueue.main.async { [weak self] in
@@ -2183,7 +2180,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 cards: cards,
                 hasPDF: self.canvasView?.compositor.hasPDF == true,
                 targetSize: targetSize,
-                displayScale: self.view.traitCollection.displayScale
+                displayScale: self.view.traitCollection.displayScale,
+                isDarkAppearance: self.traitCollection.userInterfaceStyle == .dark,
+                followSystemDark: SFPaperAppearance.followSystemDark()
             )
             let rasterizer = self.canvasView?.compositor.pdfRasterizer
             let pdfProvider: ((Int, CGFloat, @escaping (UIImage?) -> Void) -> Void)? = rasterizer.map { r in
@@ -2541,6 +2540,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             fallbackStyle: paperStyle,
             fallbackOpacity: paperOpacity,
             density: density,
+            isDarkAppearance: traitCollection.userInterfaceStyle == .dark,
+            followSystemDark: SFPaperAppearance.followSystemDark(),
             isStillValid: { [weak self] in
                 guard let self = self else { return false }
                 return self.overlayRevision == bookRevision && self.engine != nil
@@ -3100,12 +3101,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         } else {
             targetSize = size
         }
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = 1
-        let scaled = UIGraphicsImageRenderer(size: targetSize, format: fmt).image { _ in
+        if let scaled = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: false, draw: { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        if let scaledPNG = scaled.pngData(), scaledPNG.count <= 450_000 {
+        }), let scaledPNG = scaled.pngData(), scaledPNG.count <= 450_000 {
             return scaledPNG
         }
         return scaled.jpegData(compressionQuality: 0.88) ?? pngData
@@ -4134,10 +4132,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                         let maxSide = max(img.size.width, img.size.height)
                         let scaleFactor = maxSide > 1200 ? 1200 / maxSide : 1.0
                         let targetSize = CGSize(width: max(1, img.size.width * scaleFactor), height: max(1, img.size.height * scaleFactor))
-                        let resized = UIGraphicsImageRenderer(size: targetSize).image { _ in
+                        guard let resized = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: true, draw: { _ in
                             img.draw(in: CGRect(origin: .zero, size: targetSize))
-                        }
-                        guard let data = resized.jpegData(compressionQuality: 0.78) else { continue }
+                        }), let data = resized.jpegData(compressionQuality: 0.78) else { continue }
                         let dispScale = 420 / max(1, max(targetSize.width, targetSize.height))
                         let rect = CGRect(
                             x: worldPt.x + CGFloat(idx) * 28,

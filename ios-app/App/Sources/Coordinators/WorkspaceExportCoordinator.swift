@@ -1,5 +1,6 @@
 import UIKit
 import SFModel
+import SFUIKitDesign
 import SFMetalRenderer
 import SFInkCanvas
 import SFStorage
@@ -32,10 +33,18 @@ final class WorkspaceExportCoordinator {
         let pageBounds = CGRect(origin: .zero, size: image.size)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
+                let srgbImage: UIImage
+                if let cg = image.cgImage, SFColorSpace.isSRGB(cg.colorSpace), cg.bitsPerComponent == 8 {
+                    srgbImage = image
+                } else if let cg = image.cgImage, let conv = SFColorSpace.convertImageToSRGB8(cg, opaque: false) {
+                    srgbImage = UIImage(cgImage: conv, scale: image.scale, orientation: .up)
+                } else {
+                    srgbImage = image
+                }
                 let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
                 let data = renderer.pdfData { ctx in
                     ctx.beginPage()
-                    image.draw(in: pageBounds)
+                    srgbImage.draw(in: pageBounds)
                 }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
                 try data.write(to: out, options: .atomic)
@@ -69,7 +78,16 @@ final class WorkspaceExportCoordinator {
         let out = directory.appendingPathComponent("\(notebookId)-p\(pageNumber).png")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                guard let png = image.pngData() else {
+                let srgbImage: UIImage
+                if let cg = image.cgImage, SFColorSpace.isSRGB(cg.colorSpace), cg.bitsPerComponent == 8 {
+                    srgbImage = image
+                } else if let cg = image.cgImage, let conv = SFColorSpace.convertImageToSRGB8(cg, opaque: false) {
+                    srgbImage = UIImage(cgImage: conv, scale: image.scale, orientation: .up)
+                } else {
+                    DispatchQueue.main.async { onError("无法转换图像为 sRGB 8 位格式。") }
+                    return
+                }
+                guard let png = srgbImage.pngData() else {
                     DispatchQueue.main.async { onError("PNG 编码失败。") }
                     return
                 }
@@ -129,6 +147,8 @@ final class WorkspaceExportCoordinator {
         fallbackStyle: SFPaperStyle,
         fallbackOpacity: UInt8,
         density: Float,
+        isDarkAppearance: Bool = false,
+        followSystemDark: Bool = SFPaperAppearance.followSystemDark(),
         isStillValid: @escaping () -> Bool,
         from presenter: UIViewController,
         sourceView: UIView,
@@ -244,16 +264,17 @@ final class WorkspaceExportCoordinator {
                 opacity: pOpacity,
                 densityScale: density,
                 theme: paperTheme,
-                pageFormulas: pageFormulas
+                pageFormulas: pageFormulas,
+                darkMode: isDarkAppearance,
+                followSystemDark: followSystemDark
             ) { cgImage in
-                pdfCtx.beginPDFPage(nil)
-                if let img = cgImage {
-                    pdfCtx.draw(img, in: CGRect(origin: .zero, size: pageSize))
-                } else {
-                    let bg = SFColorUtil.rgbaTuple(argb: paperTheme.pageARGB)
-                    pdfCtx.setFillColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: 1)
-                    pdfCtx.fill(CGRect(origin: .zero, size: pageSize))
+                guard let img = cgImage else {
+                    onError("第 \(idx + 1) 页离屏渲染失败，已取消导出以避免空白页。")
+                    finishExport(success: false)
+                    return
                 }
+                pdfCtx.beginPDFPage(nil)
+                pdfCtx.draw(img, in: CGRect(origin: .zero, size: pageSize))
                 pdfCtx.saveGState()
                 pdfCtx.translateBy(x: 0, y: pageSize.height)
                 pdfCtx.scaleBy(x: 1, y: -1)
@@ -279,14 +300,12 @@ final class WorkspaceExportCoordinator {
                 continue
             case .text(let t):
                 if ((t.bgColorARGB >> 24) & 0xFF) > 0 {
-                    let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
-                    UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
+                    SFDesignTokens.uiColor(argb: t.bgColorARGB).setFill()
                     UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
                 }
-                let fg = SFColorUtil.rgbaTuple(argb: t.colorARGB)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: t.fontSize),
-                    .foregroundColor: UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
+                    .foregroundColor: SFDesignTokens.uiColor(argb: t.colorARGB)
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)
             case .image(_, let data), .geogebra(_, let data):

@@ -576,7 +576,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         let bounds = canvasView.drawing.bounds
         guard !bounds.isEmpty else { return nil }
         let padded = bounds.insetBy(dx: -16, dy: -16)
-        return UIGraphicsImageRenderer(size: padded.size).image { ctx in
+        return SFDesignTokens.renderSRGBImage(size: padded.size, scale: 2.0, opaque: true) { ctx in
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: padded.size))
             canvasView.drawing.image(from: padded, scale: 2.0).draw(in: CGRect(origin: .zero, size: padded.size))

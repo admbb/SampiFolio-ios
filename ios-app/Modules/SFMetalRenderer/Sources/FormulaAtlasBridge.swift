@@ -57,7 +57,7 @@ public final class FormulaAtlasBridge {
     ) -> (texture: MTLTexture, naturalSize: CGSize)? {
         let bucket = max(1, min(4, Int(ceil(effectiveScale))))
         let normalizedLatex = SFLatexSanitizer.sanitize(item.latex)
-        let cacheKey = "\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
+        let cacheKey = "v23|\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
         let flightKey = "\(cacheKey)@\(bucket)"
 
         lock.lock()
@@ -208,9 +208,13 @@ public final class FormulaAtlasBridge {
         var buffer = [UInt8](repeating: 0, count: byteSize)
         let ok = buffer.withUnsafeMutableBytes { raw -> Bool in
             guard let ptr = raw.baseAddress,
-                  let ctx = CGContext(data: ptr, width: w, height: h, bitsPerComponent: 8,
-                      bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                  let ctx = SFColorSpace.makeSRGBContext(
+                      data: ptr,
+                      width: w,
+                      height: h,
+                      bytesPerRow: bytesPerRow,
+                      alphaInfo: .premultipliedLast
+                  ) else { return false }
             // CGContext.draw places a top-left-origin CGImage upright with row 0 at the top of `buffer`,
             // matching `tile_quad_vs` uv=(0,0) -> world top-left. Do NOT flip Y here.
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
@@ -244,10 +248,10 @@ public final class FormulaAtlasBridge {
         let safeSize = max(16.0, min(64.0, fontSize))
         let font = CTFontCreateWithName("HelveticaNeue" as CFString, safeSize, nil)
         let rgba = SFColorUtil.rgbaTuple(argb: tintARGB)
-        guard let color = CGColor(
-            colorSpace: CGColorSpaceCreateDeviceRGB(),
-            components: [CGFloat(rgba.0), CGFloat(rgba.1), CGFloat(rgba.2), CGFloat(max(0.2, rgba.3))]
-        ) else { return nil }
+        let alphaByte = UInt32((max(0.2, min(1.0, CGFloat(rgba.3))) * 255.0).rounded())
+        guard let color = SFColorSpace.cgColor(argb: (alphaByte << 24) | (tintARGB & 0x00FFFFFF)) else {
+            return nil
+        }
         let attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
@@ -267,25 +271,23 @@ public final class FormulaAtlasBridge {
         let renderScale = max(1.0, min(2.0, scale))
         let pxW = Int((naturalSize.width * renderScale).rounded())
         let pxH = Int((naturalSize.height * renderScale).rounded())
-        guard let ctx = CGContext(
-            data: nil,
+        guard let ctx = SFColorSpace.makeSRGBContext(
             width: pxW,
             height: pxH,
-            bitsPerComponent: 8,
             bytesPerRow: pxW * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            alphaInfo: .premultipliedLast
         ) else { return nil }
         ctx.scaleBy(x: renderScale, y: renderScale)
-        if ((bgColorARGB >> 24) & 0xFF) > 0 {
-            let bg = SFColorUtil.rgbaTuple(argb: bgColorARGB)
+        if ((bgColorARGB >> 24) & 0xFF) > 0, let bgCG = SFColorSpace.cgColor(argb: bgColorARGB) {
             let box = CGRect(origin: .zero, size: naturalSize).insetBy(dx: 0.5, dy: 0.5)
             let path = CGPath(roundedRect: box, cornerWidth: 10, cornerHeight: 10, transform: nil)
             ctx.addPath(path)
-            ctx.setFillColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3))
+            ctx.setFillColor(bgCG)
             ctx.fillPath()
             ctx.addPath(path)
-            ctx.setStrokeColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.08)
+            if let strokeCG = SFColorSpace.cgColor(argb: 0x140F172A) {
+                ctx.setStrokeColor(strokeCG)
+            }
             ctx.setLineWidth(0.5)
             ctx.strokePath()
         }

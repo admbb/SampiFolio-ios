@@ -1304,11 +1304,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
             height: max(40, min(targetMax, contentH * safeFit + pad * 2))
         )
 
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = scale
-        fmt.opaque = false
-        return UIGraphicsImageRenderer(size: size, format: fmt).image { rendererCtx in
-            let ctx = rendererCtx.cgContext
+        return SFDesignTokens.renderSRGBImage(size: size, scale: scale, opaque: false, draw: { ctx in
             let offsetX = (size.width - contentW * safeFit) * 0.5 - raw.minX * safeFit
             let offsetY = (size.height - contentH * safeFit) * 0.5 - raw.minY * safeFit
             ctx.translateBy(x: offsetX, y: offsetY)
@@ -1434,7 +1430,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
                 }
                 ctx.restoreGState()
             }
-        }
+        }) ?? UIImage()
     }
 
     private nonisolated static func color(hex: String?) -> UIColor? {
@@ -1476,10 +1472,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     /// Draws a crisp vector checkmark using CoreGraphics (no uninventoried SF Symbol dependency).
     fileprivate static func makeVectorCheckmark(size: CGFloat = 13, color: UIColor = .white) -> UIImage {
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: fmt).image { ctx in
-            let cg = ctx.cgContext
+        let rendered = SFDesignTokens.renderSRGBImage(size: CGSize(width: size, height: size), scale: 2.0, opaque: false) { cg in
             cg.setStrokeColor(color.cgColor)
             cg.setLineWidth(2.0)
             cg.setLineCap(.round)
@@ -1489,7 +1482,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
             cg.addLine(to: CGPoint(x: size * 0.41, y: size * 0.78))
             cg.addLine(to: CGPoint(x: size * 0.85, y: size * 0.24))
             cg.strokePath()
-        }.withRenderingMode(.alwaysOriginal)
+        }
+        return (rendered ?? UIImage()).withRenderingMode(.alwaysOriginal)
     }
 }
 

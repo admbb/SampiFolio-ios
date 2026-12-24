@@ -15,9 +15,13 @@ final class PageThumbnailService {
         let revision: Int
         let widthPx: Int
         let heightPx: Int
+        let resolvedPageARGB: UInt32
+        let resolvedRuleARGB: UInt32
+        let paperStyleRaw: UInt8
+        let paperOpacity: UInt8
 
         var cacheKey: NSString {
-            "\(notebookId)|\(pageId)|\(revision)|\(widthPx)x\(heightPx)" as NSString
+            "v23|\(notebookId)|\(pageId)|\(revision)|\(widthPx)x\(heightPx)|\(String(resolvedPageARGB, radix: 16))|\(String(resolvedRuleARGB, radix: 16))|\(paperStyleRaw)|\(paperOpacity)" as NSString
         }
     }
 
@@ -33,6 +37,38 @@ final class PageThumbnailService {
         let hasPDF: Bool
         let targetSize: CGSize
         let displayScale: CGFloat
+        let isDarkAppearance: Bool
+        let followSystemDark: Bool
+
+        init(
+            notebookId: String,
+            pageId: String,
+            pageIndex: Int,
+            revision: Int,
+            paperStyle: SFPaperStyle,
+            paperTheme: SFPaperTheme,
+            paperOpacity: UInt8,
+            cards: [OverlayCard],
+            hasPDF: Bool,
+            targetSize: CGSize,
+            displayScale: CGFloat,
+            isDarkAppearance: Bool = false,
+            followSystemDark: Bool = SFPaperAppearance.followSystemDark()
+        ) {
+            self.notebookId = notebookId
+            self.pageId = pageId
+            self.pageIndex = pageIndex
+            self.revision = revision
+            self.paperStyle = paperStyle
+            self.paperTheme = paperTheme
+            self.paperOpacity = paperOpacity
+            self.cards = cards
+            self.hasPDF = hasPDF
+            self.targetSize = targetSize
+            self.displayScale = displayScale
+            self.isDarkAppearance = isDarkAppearance
+            self.followSystemDark = followSystemDark
+        }
     }
 
     private let cache = NSCache<NSString, UIImage>()
@@ -94,12 +130,20 @@ final class PageThumbnailService {
         let scale = max(1, min(3, input.displayScale))
         let wPx = max(1, Int((input.targetSize.width * scale).rounded()))
         let hPx = max(1, Int((input.targetSize.height * scale).rounded()))
+        let resolvedColors = input.paperTheme.resolvedColors(
+            darkMode: input.isDarkAppearance,
+            followSystemDark: input.followSystemDark
+        )
         let key = RequestKey(
             notebookId: input.notebookId,
             pageId: input.pageId,
             revision: input.revision,
             widthPx: wPx,
-            heightPx: hPx
+            heightPx: hPx,
+            resolvedPageARGB: resolvedColors.page,
+            resolvedRuleARGB: resolvedColors.rule,
+            paperStyleRaw: input.paperStyle.rawValue,
+            paperOpacity: input.paperOpacity
         )
         let nsKey = key.cacheKey
         if let hit = cache.object(forKey: nsKey) {
@@ -126,16 +170,15 @@ final class PageThumbnailService {
 
         let renderWithPDF: (UIImage?) -> Void = { pdfImage in
             let size = input.targetSize
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = scale
-            format.opaque = true
-            let rendered = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let rendered = SFDesignTokens.renderSRGBImage(size: size, scale: scale, opaque: true) { cg in
                 Self.drawPaper(
                     in: CGRect(origin: .zero, size: size),
                     style: input.paperStyle,
                     theme: input.paperTheme,
                     opacity: input.paperOpacity,
-                    context: ctx.cgContext
+                    isDarkAppearance: input.isDarkAppearance,
+                    followSystemDark: input.followSystemDark,
+                    context: cg
                 )
                 if let pdfImage, pdfImage.size.width > 0, pdfImage.size.height > 0 {
                     let s = min(size.width / pdfImage.size.width, size.height / pdfImage.size.height)
@@ -144,10 +187,10 @@ final class PageThumbnailService {
                     pdfImage.draw(in: CGRect(x: (size.width - dw) * 0.5, y: (size.height - dh) * 0.5, width: dw, height: dh))
                 }
                 let worldScale = min(size.width / 1190.0, size.height / 1684.0)
-                ctx.cgContext.saveGState()
-                ctx.cgContext.scaleBy(x: worldScale, y: worldScale)
-                Self.drawCards(input.cards, in: ctx.cgContext)
-                ctx.cgContext.restoreGState()
+                cg.saveGState()
+                cg.scaleBy(x: worldScale, y: worldScale)
+                Self.drawCards(input.cards, in: cg)
+                cg.restoreGState()
             }
             finish(rendered)
         }
@@ -165,14 +208,13 @@ final class PageThumbnailService {
         }
     }
 
-    static func paperBackgroundColor(for theme: SFPaperTheme) -> UIColor {
-        switch theme {
-        case .warmIvory: return UIColor(red: 0.992, green: 0.976, blue: 0.941, alpha: 1)
-        case .pureWhite: return .white
-        case .eyeGreen: return UIColor(red: 0.914, green: 0.957, blue: 0.918, alpha: 1)
-        case .darkSlate: return UIColor(red: 0.118, green: 0.129, blue: 0.157, alpha: 1)
-        case .blackboardGreen: return UIColor(red: 0.086, green: 0.212, blue: 0.161, alpha: 1)
-        }
+    static func paperBackgroundColor(
+        for theme: SFPaperTheme,
+        darkMode: Bool = false,
+        followSystemDark: Bool = false
+    ) -> UIColor {
+        let resolved = theme.resolvedColors(darkMode: darkMode, followSystemDark: followSystemDark)
+        return SFDesignTokens.uiColor(argb: resolved.page, forceOpaque: true)
     }
 
     private static func drawPaper(
@@ -180,16 +222,20 @@ final class PageThumbnailService {
         style: SFPaperStyle,
         theme: SFPaperTheme,
         opacity: UInt8,
+        isDarkAppearance: Bool,
+        followSystemDark: Bool,
         context: CGContext
     ) {
-        paperBackgroundColor(for: theme).setFill()
+        let resolved = theme.resolvedColors(darkMode: isDarkAppearance, followSystemDark: followSystemDark)
+        SFDesignTokens.uiColor(argb: resolved.page, forceOpaque: true).setFill()
         context.fill(rect)
-        let alpha = CGFloat(min(100, opacity)) / 100.0 * (theme.isDark ? 0.22 : 0.34)
-        guard alpha > 0.01, style != .blank else { return }
-        let lineColor = (theme.isDark ? UIColor.white : UIColor(red: 0.40, green: 0.50, blue: 0.65, alpha: 1))
-            .withAlphaComponent(alpha)
-        context.setStrokeColor(lineColor.cgColor)
-        context.setFillColor(lineColor.cgColor)
+        let ruleTuple = SFColorUtil.rgbaTuple(argb: resolved.rule)
+        // Match Compositor.metal: paper_opacity * rule.a (each counted exactly once).
+        let effectiveAlpha = CGFloat(min(100, opacity)) / 100.0 * CGFloat(ruleTuple.3)
+        guard effectiveAlpha > 0.005, style != .blank else { return }
+        let ruleColor = SFDesignTokens.uiColor(argb: resolved.rule, forceOpaque: true).withAlphaComponent(effectiveAlpha)
+        context.setStrokeColor(ruleColor.cgColor)
+        context.setFillColor(ruleColor.cgColor)
         context.setLineWidth(0.5)
         let step = max(6, rect.width / 14)
 
@@ -242,14 +288,12 @@ final class PageThumbnailService {
             switch card {
             case .text(let t):
                 if ((t.bgColorARGB >> 24) & 0xFF) > 0 {
-                    let bg = SFColorUtil.rgbaTuple(argb: t.bgColorARGB)
-                    UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
+                    SFDesignTokens.uiColor(argb: t.bgColorARGB).setFill()
                     UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
                 }
-                let fg = SFColorUtil.rgbaTuple(argb: t.colorARGB)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: max(12, t.fontSize)),
-                    .foregroundColor: UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
+                    .foregroundColor: SFDesignTokens.uiColor(argb: t.colorARGB)
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)
             case .image(_, let data), .geogebra(_, let data):
@@ -267,19 +311,17 @@ final class PageThumbnailService {
                 img.draw(in: rect)
             case .formula(let f):
                 if ((f.bgColorARGB >> 24) & 0xFF) > 0 {
-                    let bg = SFColorUtil.rgbaTuple(argb: f.bgColorARGB)
                     let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)
-                    UIColor(red: CGFloat(bg.0), green: CGFloat(bg.1), blue: CGFloat(bg.2), alpha: CGFloat(bg.3)).setFill()
+                    SFDesignTokens.uiColor(argb: f.bgColorARGB).setFill()
                     path.fill()
-                    UIColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.08).setStroke()
+                    SFDesignTokens.uiColor(argb: 0x140F172A).setStroke()
                     path.lineWidth = 0.5
                     path.stroke()
                 }
-                let fg = SFColorUtil.rgbaTuple(argb: f.tintARGB)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: 22, weight: .medium),
                     .foregroundColor: ((f.bgColorARGB >> 24) & 0xFF) > 0
-                        ? UIColor(red: CGFloat(fg.0), green: CGFloat(fg.1), blue: CGFloat(fg.2), alpha: CGFloat(fg.3))
+                        ? SFDesignTokens.uiColor(argb: f.tintARGB)
                         : UIColor.label
                 ]
                 (f.latex as NSString).draw(in: rect.insetBy(dx: 10, dy: 8), withAttributes: attrs)

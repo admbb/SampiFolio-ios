@@ -192,10 +192,10 @@ final class SlidevCoursewareViewController: UIViewController {
             guard let self = self else { return }
             defer { self.barScroll.isHidden = false }
             guard let bg = snapshot else { return }
-            let merged = UIGraphicsImageRenderer(size: self.view.bounds.size).image { ctx in
+            guard let merged = SFDesignTokens.renderSRGBImage(size: self.view.bounds.size, scale: UIScreen.main.scale, opaque: true, draw: { ctx in
                 bg.draw(in: self.webView.frame)
-                self.inkLayer.layer.render(in: ctx.cgContext)
-            }
+                self.inkLayer.layer.render(in: ctx)
+            }) else { return }
             let cb = self.onCaptureToCanvas
             self.dismiss(animated: true) { cb?(merged) }
         }

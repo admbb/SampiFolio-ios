@@ -1,5 +1,6 @@
 import UIKit
 import SFModel
+import SFUIKitDesign
 
 /// Pure UIKit / CoreGraphics handout PDF generator (zero SwiftUI, zero PDFKit dependency).
 ///
@@ -169,20 +170,16 @@ public enum HandoutPDFGenerator {
         scale: CGFloat = 2.0
     ) -> UIImage {
         let baseSize = CGSize(width: max(1, image.size.width), height: max(1, image.size.height))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = max(1.0, min(scale, 3.0))
-        format.opaque = true
-
-        let renderer = UIGraphicsImageRenderer(size: baseSize, format: format)
-        return renderer.image { ctx in
+        let clampedScale = max(1.0, min(scale, 3.0))
+        let drawBody: (CGContext) -> Void = { cg in
             let bounds = CGRect(origin: .zero, size: baseSize)
             UIColor.white.setFill()
-            ctx.fill(bounds)
+            cg.fill(bounds)
             image.draw(in: bounds)
 
             if !rects.isEmpty {
-                let maskFill = UIColor(red: 0.94, green: 0.95, blue: 0.97, alpha: 1.0)
-                let maskBorder = UIColor(red: 0.78, green: 0.82, blue: 0.88, alpha: 1.0)
+                let maskFill = SFDesignTokens.uiColor(argb: 0xFFF0F2F7, forceOpaque: true)
+                let maskBorder = SFDesignTokens.uiColor(argb: 0xFFC7D1E0, forceOpaque: true)
                 for norm in rects {
                     let clampedX = max(0, min(1, norm.origin.x))
                     let clampedY = max(0, min(1, norm.origin.y))
@@ -196,12 +193,19 @@ public enum HandoutPDFGenerator {
                     )
                     guard pixelRect.width > 1, pixelRect.height > 1 else { continue }
                     maskFill.setFill()
-                    ctx.fill(pixelRect)
+                    cg.fill(pixelRect)
                     maskBorder.setStroke()
-                    ctx.cgContext.setLineWidth(1.0)
-                    ctx.cgContext.stroke(pixelRect)
+                    cg.setLineWidth(1.0)
+                    cg.stroke(pixelRect)
                 }
             }
+        }
+        if let rendered = SFDesignTokens.renderSRGBImage(size: baseSize, scale: clampedScale, opaque: true, draw: drawBody) {
+            return rendered
+        }
+        let format = SFDesignTokens.makeSRGBRendererFormat(scale: clampedScale, opaque: true)
+        return UIGraphicsImageRenderer(size: baseSize, format: format).image { ctx in
+            drawBody(ctx.cgContext)
         }
     }
 

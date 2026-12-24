@@ -717,11 +717,13 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
             let drawSize = CGSize(width: srcSize.width * scale, height: srcSize.height * scale)
             let drawOrigin = CGPoint(x: (targetSize.width - drawSize.width) * 0.5, y: (targetSize.height - drawSize.height) * 0.5)
 
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1.0
-            format.opaque = true
-            let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            guard let rendered = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: true, draw: { _ in
                 source.draw(in: CGRect(origin: drawOrigin, size: drawSize))
+            }) else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.uploadStatusLabel.text = "封面压缩失败"
+                }
+                return
             }
             let jpeg = rendered.jpegData(compressionQuality: 0.82)
             DispatchQueue.main.async { [weak self] in

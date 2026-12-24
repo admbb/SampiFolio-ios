@@ -146,6 +146,7 @@ public final class CanvasMetalView: UIView {
 
         metalLayer.device = context.device
         metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.colorspace = SFColorSpace.sRGB
         metalLayer.framebufferOnly = false
         metalLayer.maximumDrawableCount = 2
         metalLayer.presentsWithTransaction = false
@@ -489,12 +490,13 @@ public final class CanvasMetalView: UIView {
             pageIndex: currentPageIndex, theme: currentTheme, timestampNs: UInt64(CACurrentMediaTime() * 1e9),
             onAsyncTileReady: { [weak self] in DispatchQueue.main.async { self?.wakeDisplayLink() } },
             snapshot: { buffer, width, height, bytesPerRow in
-                let data = Data(bytes: buffer.contents(), count: bytesPerRow * height) as CFData
-                guard let provider = CGDataProvider(data: data),
-                      let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                          bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
-                          bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-                          provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return }
+                let data = Data(bytes: buffer.contents(), count: bytesPerRow * height)
+                guard let image = SFColorSpace.makeBGRA8Image(
+                    data: data,
+                    width: width,
+                    height: height,
+                    bytesPerRow: bytesPerRow
+                ) else { return }
                 result = UIImage(cgImage: image, scale: self.metalLayer.contentsScale, orientation: .up)
             })
         return result

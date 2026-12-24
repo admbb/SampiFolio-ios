@@ -1,4 +1,5 @@
 import UIKit
+import SFModel
 
 /// Refined pure-UIKit design tokens with frosted glass surfaces, calm harmonious accents,
 /// continuous Apple curves, and soft ambient elevation (zero SwiftUI).
@@ -213,7 +214,7 @@ public enum SFDesignTokens {
             button.pointerStyleProvider = { btn, _, _ in
                 let params = UIPreviewParameters()
                 params.backgroundColor = .clear
-                let targetView: UIView = (btn.imageView.map { $0.bounds.width > 0 ? $0 : nil }) ?? btn
+                let targetView: UIView = (btn.imageView.flatMap { $0.bounds.width > 0 ? $0 : nil }) ?? btn
                 let preview = UITargetedPreview(view: targetView, parameters: params)
                 return UIPointerStyle(
                     effect: .hover(preview, preferredTintMode: .none, prefersShadow: false, prefersScaledContent: false),
@@ -428,6 +429,60 @@ public enum SFDesignTokens {
         view.layer.shadowRadius = radius
         view.layer.shadowOffset = CGSize(width: 0, height: offsetY)
         view.layer.masksToBounds = false
+    }
+
+    /// Builds a `UIColor` tagged in named `CGColorSpace.sRGB` from straight `0xAARRGGBB`.
+    public static func uiColor(argb: UInt32, forceOpaque: Bool = false) -> UIColor {
+        let effective = forceOpaque ? (0xFF000000 | (argb & 0x00FFFFFF)) : argb
+        if let cg = SFColorSpace.cgColor(argb: effective) {
+            return UIColor(cgColor: cg)
+        }
+        let t = SFColorUtil.rgbaTuple(argb: effective)
+        return UIColor(red: CGFloat(t.0), green: CGFloat(t.1), blue: CGFloat(t.2), alpha: CGFloat(t.3))
+    }
+
+    /// Resolves `color` against `traitCollection` and converts strictly to named sRGB `0xAARRGGBB`.
+    /// Returns `nil` for pattern colors, invalid/non-finite components, or conversion failures.
+    public static func argb(from color: UIColor, traitCollection: UITraitCollection, forceOpaque: Bool = false) -> UInt32? {
+        let resolved = color.resolvedColor(with: traitCollection)
+        guard let packed = SFColorSpace.argb(from: resolved.cgColor) else { return nil }
+        return forceOpaque ? (0xFF000000 | (packed & 0x00FFFFFF)) : packed
+    }
+
+    /// Returns a `UIGraphicsImageRendererFormat` pinned to `.standard` range.
+    public static func makeSRGBRendererFormat(scale: CGFloat = 0, opaque: Bool = false) -> UIGraphicsImageRendererFormat {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.preferredRange = .standard
+        fmt.opaque = opaque
+        if scale > 0 { fmt.scale = scale }
+        return fmt
+    }
+
+    /// Renders UIKit/CoreGraphics drawing commands directly into an 8-bit named `CGColorSpace.sRGB` bitmap
+    /// using top-left UIKit coordinates.
+    public static func renderSRGBImage(
+        size: CGSize,
+        scale: CGFloat = 2.0,
+        opaque: Bool = false,
+        draw: (CGContext) -> Void
+    ) -> UIImage? {
+        guard size.width > 0, size.height > 0, scale.isFinite, scale > 0 else { return nil }
+        let s = max(1.0, scale)
+        let pxW = max(1, Int((size.width * s).rounded()))
+        let pxH = max(1, Int((size.height * s).rounded()))
+        guard let ctx = SFColorSpace.makeSRGBContext(
+            width: pxW,
+            height: pxH,
+            alphaInfo: opaque ? .noneSkipLast : .premultipliedLast
+        ) else {
+            return nil
+        }
+        ctx.translateBy(x: 0, y: CGFloat(pxH))
+        ctx.scaleBy(x: s, y: -s)
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
+        draw(ctx)
+        return ctx.makeImage().map { UIImage(cgImage: $0, scale: s, orientation: .up) }
     }
 
     /// Creates a crisp soft-tinted icon badge (28–36pt) matching modern iPadOS / Goodnotes styling.

@@ -1,4 +1,5 @@
 import UIKit
+import SFModel
 
 /// External HDMI / AirPlay classroom projection scene delegate.
 final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -155,6 +156,7 @@ private final class ProjectionController: UIViewController {
             source = workspace
             layer.device = canvas.metalLayer.device
             layer.pixelFormat = canvas.metalLayer.pixelFormat
+            layer.colorspace = SFColorSpace.sRGB
             revision = nil
             lastSafeFrame = nil
             lastSafeCanvasSize = .zero

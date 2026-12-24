@@ -566,7 +566,9 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
     }
 
     func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-        let argb = SFInkPaletteStore.argb(from: viewController.selectedColor)
+        guard let argb = SFInkPaletteStore.argb(from: viewController.selectedColor, traitCollection: viewController.traitCollection) else {
+            return
+        }
         draftSlots[selectedIndex].colorARGB = argb
         clearError()
         syncFieldsFromCurrentSlot()

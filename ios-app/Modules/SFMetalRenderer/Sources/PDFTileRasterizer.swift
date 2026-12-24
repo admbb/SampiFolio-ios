@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import Metal
+import SFModel
 import CSampiFolioCore
 
 /// Asynchronous `CGPDFPage` tile rasterizer writing 512×512 RGBA8 tiles into the
@@ -129,14 +130,11 @@ public final class PDFTileRasterizer {
             let scale = min(CGFloat(maxDimension) / w, CGFloat(maxDimension) / h)
             let pxW = max(16, Int((w * scale).rounded()))
             let pxH = max(16, Int((h * scale).rounded()))
-            guard let ctx = CGContext(
-                data: nil,
+            guard let ctx = SFColorSpace.makeSRGBContext(
                 width: pxW,
                 height: pxH,
-                bitsPerComponent: 8,
                 bytesPerRow: pxW * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                alphaInfo: .premultipliedLast
             ) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
@@ -188,18 +186,14 @@ public final class PDFTileRasterizer {
             if self.scratchPixels.count != totalBytes {
                 self.scratchPixels = [UInt8](repeating: 255, count: totalBytes)
             }
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-
             self.scratchPixels.withUnsafeMutableBytes { rawBuf in
                 guard let base = rawBuf.baseAddress,
-                      let ctx = CGContext(
+                      let ctx = SFColorSpace.makeSRGBContext(
                         data: base,
                         width: size,
                         height: size,
-                        bitsPerComponent: 8,
                         bytesPerRow: bytesPerRow,
-                        space: colorSpace,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                        alphaInfo: .premultipliedLast
                       ) else {
                     return
                 }
