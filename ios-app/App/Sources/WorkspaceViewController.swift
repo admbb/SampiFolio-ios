@@ -3101,9 +3101,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         } else {
             targetSize = size
         }
-        if let scaled = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: false, draw: { _ in
+        guard let scaled = SFDesignTokens.renderSRGBImage(size: targetSize, scale: 1.0, opaque: false, draw: { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }), let scaledPNG = scaled.pngData(), scaledPNG.count <= 450_000 {
+        }) else {
+            return pngData
+        }
+        if let scaledPNG = scaled.pngData(), scaledPNG.count <= 450_000 {
             return scaledPNG
         }
         return scaled.jpegData(compressionQuality: 0.88) ?? pngData
