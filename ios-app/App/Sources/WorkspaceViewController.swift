@@ -141,6 +141,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
     }
+    private var pageSummaryTask: Task<Void, Never>?
+    private var pageSummaryGeneration = 0
     private var brush = SFBrushState()
     private var paperStyle: SFPaperStyle = .grid
     private var paperTheme: SFPaperTheme = .warmIvory
@@ -2149,12 +2151,111 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 84), latex: cleaned)))
                 self.showToast("已插入 AI 公式")
             }
+            vc.onSummarizePage = { [weak self] in
+                self?.presentPageSummary()
+            }
             return vc
         }
         // Always update the attachment source on the actual controller (handles open AND recall!).
         if let vc = floatingWindows.entries[id]?.controller as? AITutorViewController {
             vc.updateAttachmentSource(image: snapshot, label: sourceLabel)
         }
+    }
+
+    /// V31「本页总结」：采集当前页文本卡/公式/截图，调用本地模型生成标题与课堂要点。
+    private func presentPageSummary() {
+        pageSummaryGeneration += 1
+        let generation = pageSummaryGeneration
+        pageSummaryTask?.cancel()
+
+        var textCards: [String] = []
+        var formulaLatex: [String] = []
+        for card in pageOverlay.cards {
+            switch card {
+            case .text(let v): textCards.append(v.text)
+            case .formula(let v): formulaLatex.append(v.latex)
+            default: break
+            }
+        }
+
+        let pageIdx = Int(canvasView?.currentPageIndex ?? 0)
+        let notebookID = activeNotebookId
+        let pageID = pageIDString(at: pageIdx)
+        let revision = overlayRevision.uuidString
+        let assistant = localAssistant
+
+        captureCleanForOCR(preferSelection: false) { [weak self] snapshot in
+            guard let self else { return }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                guard generation == self.pageSummaryGeneration else { return }
+
+                // 后台：压缩截图 + 构建输入。
+                let imageData = snapshot?.cgImage.flatMap { SFImagePreparer.jpegData(from: $0) }
+                let input = PageAssistantInput(
+                    notebookID: notebookID,
+                    pageID: pageID,
+                    pageRevision: revision,
+                    textCards: textCards,
+                    formulaLatex: formulaLatex,
+                    imageData: imageData,
+                    scope: .fullPage
+                )
+                guard input.hasContent else {
+                    await MainActor.run {
+                        if generation == self.pageSummaryGeneration {
+                            self.showToast("本页没有可总结的文字、公式或图片内容。")
+                        }
+                    }
+                    return
+                }
+
+                do {
+                    let availability = await assistant.availability()
+                    guard availability.state.isUsable else {
+                        await MainActor.run {
+                            if generation == self.pageSummaryGeneration {
+                                self.showToast(availability.message)
+                            }
+                        }
+                        return
+                    }
+                    let suggestion = try await assistant.summarizePage(input)
+                    await MainActor.run {
+                        if generation == self.pageSummaryGeneration {
+                            self.presentSummarySheet(suggestion)
+                        }
+                    }
+                } catch is CancellationError {
+                    // 已取消：忽略。
+                } catch {
+                    let message = (error as? LocalAssistantError)?.errorDescription ?? error.localizedDescription
+                    await MainActor.run {
+                        if generation == self.pageSummaryGeneration {
+                            self.showToast("总结失败：\(message)")
+                        }
+                    }
+                }
+            }
+            self.pageSummaryTask = task
+        }
+    }
+
+    private func presentSummarySheet(_ suggestion: PageSummarySuggestion) {
+        let sheet = PageSummarySheetViewController(suggestion: suggestion) { [weak self] text in
+            self?.insertSummaryText(text)
+        }
+        let nav = UINavigationController(rootViewController: sheet)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func insertSummaryText(_ text: String) {
+        let lines = max(1, text.components(separatedBy: "\n").count)
+        let height = min(560, max(72, CGFloat(lines) * 24 + 36))
+        let card = SFTextCard(worldRect: CGRect(x: 36, y: 48, width: 420, height: height), text: text)
+        insert(.text(card))
+        showToast("已插入本页总结")
     }
 
     private func pageIDString(at index: Int) -> String {

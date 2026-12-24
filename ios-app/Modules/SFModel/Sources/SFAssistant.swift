@@ -144,7 +144,8 @@ public struct PageAssistantInput: Sendable {
 
     public let notebookID: String
     public let pageID: String
-    public let pageRevision: Int
+    /// 页面内容版本标识（用于生成期间页面变化的冲突检测）。
+    public let pageRevision: String
     /// Text cards present on the page (already extracted, no raw stroke data).
     public let textCards: [String]
     /// LaTeX of formula items on the page.
@@ -155,7 +156,7 @@ public struct PageAssistantInput: Sendable {
     public init(
         notebookID: String,
         pageID: String,
-        pageRevision: Int = 0,
+        pageRevision: String = "",
         textCards: [String] = [],
         formulaLatex: [String] = [],
         imageData: Data? = nil,

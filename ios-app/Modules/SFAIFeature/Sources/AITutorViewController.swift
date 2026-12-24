@@ -29,6 +29,7 @@ final class AIEmptyStateView: UIView {
     ]
 
     var onSelectScene: ((Scene) -> Void)?
+    var onSummarizePage: (() -> Void)?
 
     private let gridLayer = CAShapeLayer()
     private let glowLayer = CAGradientLayer()
@@ -117,7 +118,12 @@ final class AIEmptyStateView: UIView {
             grid.addArrangedSubview(h)
         }
 
-        let contentStack = UIStackView(arrangedSubviews: [badgeView, titleLbl, subLbl, grid])
+        var summaryConfig = UIButton.Configuration.tinted()
+        summaryConfig.title = "本页总结"
+        let summaryButton = UIButton(configuration: summaryConfig)
+        summaryButton.addAction(UIAction { [weak self] _ in self?.onSummarizePage?() }, for: .touchUpInside)
+
+        let contentStack = UIStackView(arrangedSubviews: [badgeView, titleLbl, subLbl, grid, summaryButton])
         contentStack.axis = .vertical
         contentStack.alignment = .center
         contentStack.spacing = 8
@@ -374,6 +380,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     public var onInsertAnswerCard: ((SFTextCard) -> Void)?
     public var onInsertFormula: ((String) -> Void)?
+    public var onSummarizePage: (() -> Void)?
 
     public var emptyStateViewForTesting: UIView { emptyStateView }
     public var responseModeControlForTesting: UISegmentedControl { responseModeSeg }
@@ -647,6 +654,9 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             if SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true {
                 self.sendPrompt()
             }
+        }
+        emptyStateView.onSummarizePage = { [weak self] in
+            self?.onSummarizePage?()
         }
 
         cardBanner.translatesAutoresizingMaskIntoConstraints = false
