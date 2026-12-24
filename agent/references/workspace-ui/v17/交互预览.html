@@ -1,0 +1,123 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SampiFolio · 沿边转向</title>
+<style>
+*{box-sizing:border-box}body{font:14px system-ui;color:#152d48;background:#f1f4f8;margin:0}main{max-width:1240px;padding:22px;margin:auto}header{font-size:12px;letter-spacing:2px;color:#376498}h1{font-size:25px;margin:6px 0 14px}button{background:#fff;border:0;color:inherit;font:inherit;cursor:pointer;padding:7px 13px;border-radius:18px}button.active{background:#165eb0;color:white}nav,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}nav{margin-bottom:12px}.row{background:white;padding:12px 16px;border-radius:16px;margin-bottom:14px;gap:14px}.row button{background:#eef3fa;color:#16589d}.row label{display:flex;align-items:center;gap:9px}input{accent-color:#006de1}output{min-width:45px;color:#075ab9;font-variant-numeric:tabular-nums}#desk{height:clamp(540px,67vh,810px);position:relative;overflow:hidden;isolation:isolate;background:#e0e1db;--pane:#fefefdbd;--ink:#172a43;--line:#75859a70;--blue:#0675e9;color:var(--ink);border-radius:16px}#sheet{position:absolute;inset:0 11%;padding:6%;box-shadow:0 0 25px #1322381c;background-color:#fffcf4;background-image:linear-gradient(#8295a622 1px,transparent 1px),linear-gradient(90deg,#8295a622 1px,transparent 1px);background-size:24px 24px;color:#435c77;font:italic 22px/2.1 Georgia;white-space:nowrap;overflow:hidden}#sheet strong{font:600 20px system-ui}#desk.dark{--pane:#1f3045cf;--ink:#e3edff;--line:#c6d5e47a;--blue:#62b3ff;background:#112030}.dark #sheet{background-color:#203044;color:#adc3d8}#desk.solid{--pane:#f4f5f8}#desk.solid.dark{--pane:#28384a}.glass{position:absolute;background:var(--pane);backdrop-filter:blur(14px);box-shadow:inset 0 0 0 1px #ffffff50,0 5px 18px #112a4118}#left{left:0;bottom:0;border-radius:0 100% 0 0}#right{right:0;top:50%;transform:translateY(-50%);border-radius:100% 0 0 100% / 50% 0 0 50%}svg{display:block;overflow:visible}#desk text{fill:var(--ink);font-family:system-ui;text-anchor:middle;dominant-baseline:central}.pill{top:12px;left:12px;border-radius:28px;padding:12px 16px}#bar{border-radius:26px;touch-action:manipulation;cursor:grab;user-select:none;-webkit-touch-callout:none}#bar:before{content:"";position:absolute;inset:0;border-radius:26px;touch-action:none}#bar.drag{cursor:grabbing;outline:2px solid var(--blue)}#bar.spring{transition:width .28s cubic-bezier(.22,.9,.38,1.05),height .28s cubic-bezier(.22,.9,.38,1.05),left .28s cubic-bezier(.22,.9,.38,1.05),top .28s cubic-bezier(.22,.9,.38,1.05)}#scroll{position:absolute;inset:6px 12px;overflow:auto;scrollbar-width:none;cursor:auto;overscroll-behavior:contain}#bar.v #scroll{inset:12px 6px}#line{display:flex;width:max-content;height:40px;align-items:center}#bar.v #line{flex-direction:column;width:40px;height:max-content}#line button{padding:0;display:grid;place-items:center;background:none;color:var(--ink);font-size:20px;width:44px;height:40px}#bar.v #line button{height:44px;width:40px}#line .color{width:36px}#bar.v #line .color{height:36px}#line .color b{width:30px;height:30px;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%}#line .color i{width:22px;height:22px;border-radius:50%}#line .m{font-size:12px;width:56px;height:28px;background:#7790a218}#bar.v #line .m{width:38px;height:28px;margin:4px 0}#line .sel{color:var(--blue)!important}.sep{height:24px;width:1px;background:var(--line);margin:0 7.5px}#bar.v .sep{height:1px;width:24px;margin:7.5px 0}#read{width:56px;font:12px monospace;text-align:center}#bar.v #read{width:52px;height:24px;line-height:24px;font-size:11px}#segments{display:flex;align-items:center;touch-action:none}#bar.v #segments{flex-direction:column}#segments i{display:grid;place-items:center;cursor:pointer;width:28px;height:40px}#bar.v #segments i{height:28px;width:40px}#segments b{width:22px;border-radius:6px}#result{padding:12px 0;font-weight:600;color:#24598e}footer{line-height:1.8;color:#62738a}a{color:#1163bc}[hidden]{display:none!important}@media(prefers-reduced-motion:reduce){#bar.spring{transition:none}}@media(max-width:680px){main{padding:10px}#desk{height:550px}#sheet{font-size:15px}.row{gap:8px}}
+#line .m{width:108px}#line .ctl{color:var(--ink);opacity:.76}#line .ctl svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}#pinKey.on{color:var(--blue)}#panel{position:absolute;background:var(--pane);backdrop-filter:blur(20px);padding:6px;border-radius:18px;box-shadow:0 6px 18px #0001}#panel button{background:transparent;color:var(--ink);height:44px}#line .ctl:hover{background:#68809b18}</style><main><header>SAMPIFOLIO　 /　 V17</header><h1>画笔栏 · 沿边拖动与自动转向</h1>
+<nav><button id="discs">左右圆盘</button><button id="dock">悬浮画笔栏</button><label><input id="dark" type="checkbox">深色</label><label><input id="solid" type="checkbox">降低透明度示意</label></nav>
+<div class="row" id="scales"><label>左下圆盘<input id="ls" type="range" min="80" max="130" step="5"><output id="lv"></output></label><button id="lreset">重置左盘</button><label>右侧圆盘<input id="rs" type="range" min="80" max="130" step="5"><output id="rv"></output></label><button id="rreset">重置右盘</button><label><input id="dual" type="checkbox">双圈</label></div>
+<div class="row" id="bars" hidden><button id="toL">左侧</button><button id="top">顶部</button><button id="toC">中央</button><button id="toR">右侧</button><button id="reset">底部</button><label><input id="quick" type="checkbox" checked>快捷工具</label><label><input id="pin" type="checkbox" checked>旋转、固定与设置</label><label><input id="erase" type="checkbox">橡皮</label></div>
+<div id="desk"><div id="sheet"><strong>函数的单调性</strong><br>f (x) = x³ − 3x<br>f ′(x) = 3(x + 1)(x − 1)<br><br>f ′(x) &gt; 0　　x ∈ (−∞, −1) ∪ (1, +∞)<br>f ′(x) &lt; 0　　x ∈ (−1, 1)</div><div class="glass pill" id="pill">▤　数学讲义　⌄</div><div class="glass" id="left"></div><div class="glass" id="right"></div><div class="glass" id="bar" hidden><div id="scroll"><div id="line"></div></div></div></div>
+<div id="result"></div><footer id="help"></footer><footer>浏览器仅放样几何与操作，材质与书写以 UIKit 验收为准。 Pin 仅展示选中态，菜单仅演示方向项。</footer></main>
+<script>
+const $=id=>document.getElementById(id),desk=$('desk'),bar=$('bar'),line=$('line'),sc=$('scroll'),ink=['#0f172a','#1d4ed8','#dc2626','#059669','#7c3aed','#d97706'],weight=[2,3.2,4.6,6.2,8];
+let state={l:100,r:100,dual:false,side:'default',x:.5,y:.5},docked=false,step=2,color=1,whole=false;
+try{Object.assign(state,JSON.parse(localStorage.sfBarDemo17))}catch{}
+function save(){try{localStorage.sfBarDemo17=JSON.stringify(state)}catch{}}
+const point=(r,t,left=false,R=128)=>{let a=t*Math.PI/180;return left?[r*Math.cos(a),224-r*Math.sin(a)]:[R-r*Math.cos(a),R+r*Math.sin(a)]};
+const group=(p,b)=>'<g transform="translate('+p+')">'+b+'</g>',circle=(r,f='none',s='var(--line)')=>'<circle r="'+r+'" fill="'+f+'" stroke="'+s+'"/>',txt=(v,y=0,z=16)=>'<text y="'+y+'" font-size="'+z+'">'+v+'</text>';
+function renderWheel(id,w,h,s,g){let el=$(id);el.style.width=w*s+'px';el.style.height=h*s+'px';el.innerHTML='<svg width="100%" height="100%" viewBox="0 0 '+w+' '+h+'">'+g+'</svg>'}
+function wheels(){
+let R=state.dual?196:128,ls=Math.min(state.l/100,(desk.clientWidth-8)/224,(desk.clientHeight-8)/224),rs=Math.min(state.r/100,(desk.clientHeight-8)/(2*R),(desk.clientWidth-8)/R);
+$('ls').value=state.l;$('rs').value=state.r;$('lv').textContent=state.l+'%';$('rv').textContent=state.r+'%';$('dual').checked=state.dual;
+let g='';
+for(let i=0;i<8;i++)g+=group(point(192,6+i*78/7,true),circle(14.4,'none',i===2?ink[1]:'var(--line)')+(i===0||i===7?txt(i?'⚙':'⚐'):circle(11,ink[i-1],'none')));
+weight.forEach((w,i)=>{let a=8+15.7*i;g+='<path d="M'+point(160,a,true)+' A160 160 0 0 0 '+point(160,a+11.2,true)+'" fill="none" stroke="'+(i<3?ink[1]:'var(--line)')+'" stroke-width="'+w+'" stroke-linecap="round"/>'});
+['∑','△','±','✦'].forEach((v,i)=>g+=group(point(127,12+22*i,true),circle(15.4)+txt(v)));
+g+=group([48,176],'<path d="M-28 0 Q-14 -18 0 0T28 0" fill="none" stroke="'+ink[1]+'" stroke-width="3.2" stroke-linecap="round"/>'+txt('3.2 px',20,11));renderWheel('left',224,224,ls,g);
+g='';let labels=['图片','公式','绘图','几何','视频','转式','转字','AI','计算','草稿'],sym=['▧','∑','⌁','△','▷','ƒₓ','▤','✦','±','✎'];
+(state.dual?[0,1,2,3,4,5,6,7,8]:[5,6,3,7,9,8]).forEach((v,i)=>{let p=state.dual?point(R*(i<5?.78:.425),[-54,-27,0,27,54,-72,-24,24,72][i],false,R):point(100,-74.5+29.8*i);g+=group(p,txt(sym[v],-7,17)+txt(labels[v],12,11))});
+if(!state.dual)[-33,0,33].forEach((a,i)=>g+=group(point(63,a),circle(14.5)+(i?circle(i===1?9:5,ink[1],'none'):txt('✎'))));
+else g+='<path d="M196 78.4A117.6 117.6 0 0 0 196 313.6" stroke="var(--line)" fill="none" stroke-width=".5"/>';
+['⚐','⚙'].forEach((v,i)=>g+=group(state.dual?point(.82*R,i?78:-78,false,R):[109,i?176:80],circle(15,'#7592a924','none')+txt(v,0,15)));g+=group([R-(state.dual?14:19),R],'<rect x="-10" y="-20" width="20" height="40" rx="10" fill="#7592a91d"/>'+txt('›'));renderWheel('right',R,2*R,rs,g);
+let tight=ls*224+rs*R+8>desk.clientWidth&&ls*224+rs*R>desk.clientHeight/2;
+$('left').hidden=tight;$('result').textContent='左盘 '+(ls*224).toFixed(1)+' pt　 ·　右盘 '+(rs*R).toFixed(1)+' × '+(rs*R*2).toFixed(1)+' pt'+(tight?'　·　预览过窄，暂时隐藏左盘':'');
+}
+const vertical=()=>['left','right','floatV'].includes(state.side),clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+function layout(animate=false,measure=false){
+let v=vertical(),W=desk.clientWidth,H=desk.clientHeight,n=line.children.length;bar.classList.toggle('v',v);bar.classList.toggle('spring',animate);
+let len=24+($('erase').checked?(v?72:216):216)+(v?164:196)+16+($('quick').checked?192:0)+($('pin').checked?148:0);
+let w=v?52:Math.min(W-16,len),h=v?Math.min(H-24,len):52;
+let x=v&&state.side!=="floatV"?(state.side==='left'?12:W-64):8+(W-w-16)*state.x,y=state.side==='top'?12:state.side==='bottom'?H-h-12:state.side==='default'?H-h-20:12+(H-h-24)*state.y;
+if(measure)return [w,h];Object.assign(bar.style,{width:w+'px',height:h+'px',left:x+'px',top:y+'px'});if(!drag||drag.turn)sc.scrollTop=sc.scrollLeft=0;syncD();
+$('result').textContent=({left:'左侧竖排',right:'右侧竖排',top:'顶部横排',bottom:'底部横排',free:'自由横排',floatV:'自由竖排',default:'底部横排'})[state.side]+'　 ·　'+w+' × '+h+' pt　 ·　内容长 '+len+' pt'+(len>(v?h:w)?'　 ·　可滚动':'');if(!drag)save()
+}
+function update(){
+let c=$('erase').checked?'var(--blue)':ink[color],values=$('erase').checked?[6,12,20,32,48]:[1,2,4,8,20],off=$('erase').checked&&whole;
+$('read').textContent=off?'整笔':values[step].toFixed(1)+'px';$('segments').style.opacity=off?.28:1;
+[...$('segments').children].forEach((el,i)=>el.firstChild.style.background=i<=step?c:'var(--line)');
+document.querySelectorAll('.color b').forEach((b,i)=>b.style.borderColor=i===color?ink[i]:'var(--line)');
+document.querySelectorAll('.m').forEach((b,i)=>b.classList.toggle('sel',i===+!whole))
+}
+const panel=document.createElement('div');panel.id='panel';panel.hidden=true;desk.append(panel)
+function control(id,label,path){return '<button class="ctl" id="'+id+'" title="'+label+'" aria-label="'+label+'"><svg viewBox="0 0 24 24"><path d="'+path+'"/></svg></button>'}
+function rotate(){
+panel.hidden=true
+let cx=bar.offsetLeft+bar.offsetWidth/2,cy=bar.offsetTop+bar.offsetHeight/2,W=desk.clientWidth,H=desk.clientHeight
+state.side=vertical()?'free':Math.abs(cx-W/2)<.6?state.last||'left':cx<W/2?'left':'right'
+let [w,h]=layout(true,true),dx=W-w-16,dy=H-h-24
+state.x=dx>0?clamp((cx-8-w/2)/dx,0,1):.5
+state.y=dy>0?clamp((cy-12-h/2)/dy,0,1):.5
+layout(true)
+}
+function syncD(){
+panel.hidden=true
+if(['left','right'].includes(state.side))state.last=state.side
+if(!$('rotate'))return
+let text=vertical()?'切换为横排':'切换为竖排'
+$('rotate').title=text;$('rotate').setAttribute('aria-label',text);$('rotate').onclick=rotate
+$('pinKey').classList.toggle('on',!!state.fixed)
+$('pinKey').onclick=()=>{state.fixed=!state.fixed;syncD();save()}
+$('gear').onclick=()=>{panel.innerHTML='<button>'+text+'</button>';panel.firstChild.onclick=rotate;panel.hidden=false;let a=$('gear').getBoundingClientRect(),b=desk.getBoundingClientRect();panel.style.left=clamp(a.x-b.x-45,8,desk.clientWidth-panel.offsetWidth-8)+'px';panel.style.top=(a.y-b.y>80?a.y-b.y-panel.offsetHeight-6:a.bottom-b.y+5)+'px'}
+}
+document.addEventListener('pointerdown',e=>{if(!panel.contains(e.target))panel.hidden=true})
+function build(){
+const sep='<span class="sep"></span>',buttons=t=>t.map(v=>'<button>'+v+'</button>').join('');
+let h=$('erase').checked?['整笔','局部'].map((x,i)=>'<button class="m" onclick="whole='+(!i)+';update()">'+x+'</button>').join(''):ink.map((c,i)=>'<button class="color" onclick="color='+i+';update()"><b><i style="background:'+c+'"></i></b></button>').join('');
+h+=sep+'<div id="segments">'+weight.map(w=>'<i><b style="height:'+w+'px"></b></i>').join('')+'</div><span id="read"></span>';
+if($('quick').checked)h+=sep+buttons(['∑','△','±','✦']);if($('pin').checked)h+=sep+control('rotate','切换为竖排','M20 9A8.5 8.5 0 1 0 20 16M20 3V9H14')+control('pinKey','固定画笔栏','M8 3H16L15 10L19 15H5L9 10ZM12 15V22')+control('gear','画笔与色板','M12 2L15 5H19V9L22 12L19 15V19H15L12 22L9 19H5V15L2 12L5 9V5H9ZM12 8a4 4 0 1 0 .1 0');line.innerHTML=h;update();layout();
+let seg=$('segments');seg.onpointerdown=e=>{if(whole&&$('erase').checked)return;seg.setPointerCapture(e.pointerId);let set=u=>{let r=seg.getBoundingClientRect();step=clamp(Math.floor((vertical()?u.clientY-r.top:u.clientX-r.left)/28),0,4);update()};set(e);seg.onpointermove=set;seg.onpointerup=seg.onpointercancel=()=>seg.onpointermove=null}
+}
+function switchMode(b){docked=b;$('dock').classList.toggle('active',b);$('discs').classList.toggle('active',!b);$('bars').hidden=bar.hidden=!b;['scales','pill','left','right'].forEach(id=>$(id).hidden=b);$('help').textContent=b?'点末组旋转箭头或齿轮菜单切换横竖排。长按边框 0.3 秒，沿左右边竖排、沿上下边横排。拖进画布保持原方向，靠近新边即时转向。点击或拖动五档横线调节。此场景单独展示画笔条。':'拖动滑杆调整两盘比例，勾选双圈可核对右盘缩放。圆盘按钮仅示意。';b?build():wheels()}
+for(let id of ['l','r']){$(id+'s').oninput=e=>{state[id]=+e.target.value;save();wheels()};$(id+'reset').onclick=()=>{state[id]=100;save();wheels()}}
+$('dual').onchange=e=>{state.dual=e.target.checked;save();wheels()};$('discs').onclick=()=>switchMode(false);$('dock').onclick=()=>switchMode(true);
+for(let id of ['dark','solid'])$(id).onchange=e=>desk.classList.toggle(id,e.target.checked);
+for(let id of ['quick','pin','erase'])$(id).onchange=build;
+for(let [id,s] of Object.entries({top:'top',toL:'left',toC:'free',toR:'right',reset:'default'}))$(id).onclick=()=>{state.side=s;state.x=state.y=.5;layout(true)};
+let drag=null;
+
+function edgeFor(edge,x,y,W,H){
+const d={left:x,right:W-x,top:y,bottom:H-y}
+const best=Object.keys(d).sort((a,b)=>d[a]-d[b])[0]
+if(edge&&d[edge]<=96){
+if(d[best]<=72&&d[edge]-d[best]>=20)return best
+return edge
+}
+return d[best]<=72?best:null
+}
+bar.onpointerdown=e=>{
+if(e.pointerType==='pen'||e.button||!e.isPrimary||e.target.closest('#scroll')||drag)return
+bar.setPointerCapture(e.pointerId)
+let q=drag={id:e.pointerId,x:e.clientX,y:e.clientY,orig:{...state},edge:state.side==='default'?'bottom':['free','floatV'].includes(state.side)?null:state.side,ox:sc.scrollLeft,oy:sc.scrollTop}
+let r=bar.getBoundingClientRect();q.ax=(e.clientX-r.x)/r.width;q.ay=(e.clientY-r.y)/r.height
+q.timer=setTimeout(()=>{q.ready=true;bar.classList.remove('spring');bar.classList.add('drag')},300)}
+bar.onpointermove=e=>{
+let q=drag;if(!q||q.id!==e.pointerId)return
+let dist=Math.hypot(e.clientX-q.x,e.clientY-q.y)
+if(!q.ready){if(dist>8)end();return}if(!q.moved&&dist<5)return;q.moved=true
+let r=desk.getBoundingClientRect(),W=r.width,H=r.height,x=clamp(e.clientX-r.x,0,W),y=clamp(e.clientY-r.y,0,H),old=vertical()
+q.edge=edgeFor(q.edge,x,y,W,H)
+state.side=q.edge||(old?'floatV':'free')
+q.turn=vertical()!==old
+if(q.turn){let t=q.ax;q.ax=q.ay;q.ay=t}
+let [w,h]=layout(false,true),dx=W-16-w,dy=H-24-h
+state.x=dx>0?clamp((x-8-w*q.ax)/dx,0,1):.5
+state.y=dy>0?clamp((y-12-h*q.ay)/dy,0,1):.5
+layout(false)
+}
+function end(e){let q=drag;if(!q)return;clearTimeout(q.timer);drag=null;bar.classList.remove('drag')
+if(!q.ready||!q.moved)return
+if(!e){state=q.orig;layout(true);sc.scrollLeft=q.ox;sc.scrollTop=q.oy}else save()}
+bar.onpointerup=end;bar.onpointercancel=bar.onlostpointercapture=()=>end()
+window.onkeydown=e=>{if(e.key==='Escape')end()}
+window.onblur=()=>end()
+sc.onwheel=e=>{if(!vertical()&&sc.scrollWidth>sc.clientWidth){e.preventDefault();sc.scrollLeft+=e.deltaY}};onresize=()=>{end();docked?layout():wheels()};switchMode(true)
+</script></html>
