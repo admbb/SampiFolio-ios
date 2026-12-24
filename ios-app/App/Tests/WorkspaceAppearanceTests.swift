@@ -1636,19 +1636,8 @@ final class WorkspaceAppearanceTests: XCTestCase {
     func testV18CollapsedBrushForegroundColorAccuracyAndEraserToggle() throws {
         func averageCenterSRGB(_ view: UIView) throws -> (Double, Double, Double) {
             let scale = 2
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = CGFloat(scale)
-            format.preferredRange = .standard
-            let rendered = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(view.bounds)
-                if !view.drawHierarchy(in: view.bounds, afterScreenUpdates: true) {
-                    view.layer.render(in: ctx.cgContext)
-                }
-            }
-            let cg = try XCTUnwrap(rendered.cgImage)
-            let w = cg.width
-            let h = cg.height
+            let w = max(1, Int((view.bounds.width * CGFloat(scale)).rounded()))
+            let h = max(1, Int((view.bounds.height * CGFloat(scale)).rounded()))
             let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
             var pixels = [UInt8](repeating: 0, count: w * h * 4)
             let ctx = try XCTUnwrap(CGContext(
@@ -1660,7 +1649,10 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 space: cs,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(origin: .zero, size: view.bounds.size))
+            view.layer.render(in: ctx)
 
             // Sample central 6×6 pt (12×12 px at 2x), well inside the 20pt dot and away from the 1.5pt border.
             let sampleSize = 6 * scale
@@ -1743,6 +1735,13 @@ final class WorkspaceAppearanceTests: XCTestCase {
                     btn.layoutIfNeeded()
                     XCTAssertEqual(btn.bounds.size, CGSize(width: 44, height: 44), "\(name) toggleBtn must stay 44×44")
                     XCTAssertEqual(dot.bounds.size, CGSize(width: 20, height: 20), "\(name) dot must stay 20×20")
+                    let dotInBtn = dot.convert(dot.bounds, to: btn)
+                    XCTAssertEqual(dotInBtn.minX, 12, accuracy: 0.5)
+                    XCTAssertEqual(dotInBtn.minY, 12, accuracy: 0.5)
+                    XCTAssertEqual(dotInBtn.width, 20, accuracy: 0.5)
+                    XCTAssertEqual(dotInBtn.height, 20, accuracy: 0.5)
+                    XCTAssertEqual(dot.alpha, 1.0, accuracy: 0.001)
+                    XCTAssertEqual(glass.contentView.alpha, 1.0, accuracy: 0.001)
                     XCTAssertFalse(dot.isHidden)
                     XCTAssertTrue(eraser.isHidden)
 
@@ -1752,7 +1751,9 @@ final class WorkspaceAppearanceTests: XCTestCase {
                         blue: CGFloat(argb & 0xFF) / 255.0,
                         alpha: 1.0
                     )
-                    let actual = try averageCenterSRGB(btn)
+                    // Render glass.contentView directly in 8-bit sRGB because iOS 26 UIGlassEffect
+                    // compositor-backed layers are omitted by offscreen UIButton drawHierarchy/layer.render.
+                    let actual = try averageCenterSRGB(glass.contentView)
                     let expected = try averageCenterSRGB(refView)
                     let maxErr = max(abs(actual.0 - expected.0), max(abs(actual.1 - expected.1), abs(actual.2 - expected.2)))
                     XCTAssertLessThanOrEqual(maxErr, 2.0, "\(name) style=\(style.rawValue) argb=\(String(argb, radix: 16)) RGB error \(maxErr) > 2")
@@ -1784,7 +1785,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                     alpha: 1.0
                 )
                 refView.backgroundColor = expectedSolid
-                let actual = try averageCenterSRGB(btn)
+                let actual = try averageCenterSRGB(glass.contentView)
                 let expected = try averageCenterSRGB(refView)
                 XCTAssertLessThanOrEqual(abs(actual.0 - expected.0), 2.0)
                 XCTAssertLessThanOrEqual(abs(actual.1 - expected.1), 2.0)
@@ -1807,6 +1808,28 @@ final class WorkspaceAppearanceTests: XCTestCase {
             XCTAssertNotNil(borderLight)
             XCTAssertNotNil(borderDark)
             XCTAssertNotEqual(borderLight, borderDark, "\(name) border CGColor must refresh on light/dark switch")
+
+            // Fallback blur material (disable glass refraction) keeps exact raw RGB & hitTarget
+            let origRefraction = SFDesignTokens.isGlassRefractionDisabled
+            defer { SFDesignTokens.isGlassRefractionDisabled = origRefraction }
+            SFDesignTokens.isGlassRefractionDisabled = true
+            var fallbackState = SFBrushState()
+            fallbackState.tool = .pen
+            fallbackState.colorARGB = defaultColors[2]
+            sync(fallbackState)
+            hostWindow.layoutIfNeeded()
+            btn.layoutIfNeeded()
+            refView.backgroundColor = UIColor(
+                red: CGFloat((defaultColors[2] >> 16) & 0xFF) / 255.0,
+                green: CGFloat((defaultColors[2] >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(defaultColors[2] & 0xFF) / 255.0,
+                alpha: 1.0
+            )
+            let fbActual = try averageCenterSRGB(glass.contentView)
+            let fbExpected = try averageCenterSRGB(refView)
+            XCTAssertLessThanOrEqual(max(abs(fbActual.0 - fbExpected.0), max(abs(fbActual.1 - fbExpected.1), abs(fbActual.2 - fbExpected.2))), 2.0)
+            XCTAssertTrue(btn.hitTest(CGPoint(x: 22, y: 22), with: nil) === btn)
+            SFDesignTokens.isGlassRefractionDisabled = origRefraction
 
             // Eraser round-trip & repeated expand/collapse
             var eraserState = SFBrushState()
