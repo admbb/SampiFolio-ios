@@ -1442,9 +1442,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
     func testCardBarUsesPureIconsWithoutTextTitles() throws {
         let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
-        let pills = overlay.subviews.compactMap { $0 as? SFFloatingPillView }
-        XCTAssertGreaterThanOrEqual(pills.count, 2) // lassoBar + cardBar
-        let cardBar = pills[1]
+        let cardBar = try XCTUnwrap(overlay.subviews.first { $0.accessibilityIdentifier == "overlay.cardBar" })
         let buttons = descendants(cardBar).compactMap { $0 as? UIButton }
         XCTAssertEqual(buttons.count, 7)
         for btn in buttons {

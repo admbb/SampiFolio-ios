@@ -350,6 +350,7 @@ final class CanvasOverlayLayerView: UIView {
             return b
         }
 
+        cardBar.accessibilityIdentifier = "overlay.cardBar"
         cardBar.translatesAutoresizingMaskIntoConstraints = true
         cardBar.contentStack.spacing = 2
 
@@ -395,7 +396,7 @@ final class CanvasOverlayLayerView: UIView {
             self?.onEdit?(i)
         }, for: .touchUpInside)
 
-        let cDup = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "复制") { [weak self] in
+        let cDup = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "复制卡片") { [weak self] in
             guard let i = self?.selectedCardIndex else { return }
             self?.onDuplicate?(i)
             self?.selectedCardIndex = nil
