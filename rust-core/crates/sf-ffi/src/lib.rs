@@ -1509,10 +1509,7 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
     if let Some(arr) = obj.get("strokes").and_then(|v| v.as_array()) {
         for (i, sv) in arr.iter().enumerate() {
             let Some(so) = sv.as_object() else { continue };
-            let raw_sid = so
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("s");
+            let raw_sid = so.get("id").and_then(|v| v.as_str()).unwrap_or("s");
             let sid = if needs_new_id || !sf_protocol::mathnote_v2::is_safe_id(raw_sid) {
                 format!("{target_id}-s{i}")
             } else {
@@ -1555,10 +1552,8 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
                             let y = nums[1].as_f64().unwrap_or(0.0) as f32;
                             let pressure = nums[2].as_f64().unwrap_or(0.5) as f32;
                             let tilt = nums[3].as_f64().unwrap_or(0.0) as f32;
-                            let half_width = nums
-                                .get(4)
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0) as f32;
+                            let half_width =
+                                nums.get(4).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                             pts.push(sf_protocol::model::StrokePoint {
                                 x,
                                 y,
@@ -1605,6 +1600,9 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
     eng.rebuild_spatial_index();
     insert_idx as i32
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_page_paper_info(
     engine: *const SFEngine,
     page_index: u32,
     out_style: *mut u8,
