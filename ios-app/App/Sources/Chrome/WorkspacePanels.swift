@@ -127,10 +127,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         searchField.accessibilityLabel = "搜索笔记本或学科"
         searchField.autocorrectionType = .no
         searchField.font = .systemFont(ofSize: 14, weight: .regular)
-        searchField.searchTextField.backgroundColor = SFDesignTokens.surfaceSecondary
-        searchField.searchTextField.layer.cornerRadius = 11
-        searchField.searchTextField.layer.cornerCurve = .continuous
-        searchField.searchTextField.clipsToBounds = true
+        searchField.backgroundColor = SFDesignTokens.surfaceSecondary
+        searchField.layer.cornerRadius = 11
+        searchField.layer.cornerCurve = .continuous
+        searchField.clipsToBounds = true
         searchField.borderStyle = .none
         searchField.heightAnchor.constraint(equalToConstant: 36).isActive = true
         searchField.addAction(UIAction { [weak self] _ in self?.renderNotebooks() }, for: .editingChanged)
