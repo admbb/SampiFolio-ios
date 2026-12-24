@@ -1515,7 +1515,11 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
             } else {
                 raw_sid.to_string()
             };
-            let tool_u8 = so.get("tool").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 255) as u8;
+            let tool_u8 = so
+                .get("tool")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .clamp(0, 255) as u8;
             let nib_u8 = so
                 .get("nibStyle")
                 .and_then(|v| v.as_i64())
