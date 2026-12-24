@@ -1546,7 +1546,7 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
                 .get("layerId")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0)
-                .clamp(0, u32::MAX as i64) as u32;
+                .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
             let mut pts = Vec::new();
             if let Some(parr) = so.get("points").and_then(|v| v.as_array()) {
                 for pv in parr {
@@ -5824,7 +5824,7 @@ mod tests {
             // Inject a remote record from dev_b
             let remote_rec = WalRecord {
                 header: OpHeader {
-                    op_id: OpId::new(10, DeviceId::from_bytes(dev_b), 1),
+                    op_id: sf_protocol::crdt::OpId::new(10, DeviceId::from_bytes(dev_b), 1),
                     target_op_id: 0,
                     page_id: [1u8; 16],
                     op_kind: OP_KIND_UPSERT_PAGE,
