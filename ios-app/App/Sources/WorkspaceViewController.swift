@@ -2154,6 +2154,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.onSummarizePage = { [weak self] in
                 self?.presentPageSummary()
             }
+            vc.onCanvasCommand = { [weak self] in
+                self?.presentCanvasCommand()
+            }
             return vc
         }
         // Always update the attachment source on the actual controller (handles open AND recall!).
@@ -2256,6 +2259,38 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let card = SFTextCard(worldRect: CGRect(x: 36, y: 48, width: 420, height: height), text: text)
         insert(.text(card))
         showToast("已插入本页总结")
+    }
+
+    /// V31「本地快捷指令」：输入一句话 → 解析为绘图/公式/文字 → 确认执行。
+    private func presentCanvasCommand() {
+        let sheet = CanvasCommandSheetViewController(assistant: localAssistant) { [weak self] suggestion in
+            self?.executeCanvasCommand(suggestion)
+        }
+        let nav = UINavigationController(rootViewController: sheet)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func executeCanvasCommand(_ suggestion: CanvasCommandSuggestion) {
+        switch suggestion.kind {
+        case .plotGeoGebra:
+            guard !suggestion.ggbCommands.isEmpty else { return }
+            // 追加到已有 GeoGebra 内容（不静默重置）；首开/召回/加载中的就绪队列由 evalCommands 保证。
+            openOfflineGeoGebraWindow(initialCommands: suggestion.ggbCommands.joined(separator: "\n"))
+            showToast("已执行 GeoGebra 绘图")
+        case .insertFormula:
+            guard let latex = suggestion.formulaLatex, !latex.isEmpty else { return }
+            let cleaned = SFLatexSanitizer.sanitize(latex)
+            insert(.formula(SFFormulaItem(worldRect: CGRect(x: 36, y: 48, width: 420, height: 84), latex: cleaned)))
+            showToast("已插入公式（由模型生成，请核对）")
+        case .insertNote:
+            guard let text = suggestion.noteText, !text.isEmpty else { return }
+            let card = SFTextCard(worldRect: CGRect(x: 36, y: 48, width: 420, height: 110), text: text)
+            insert(.text(card))
+            showToast("已插入文字")
+        case .unknown:
+            break
+        }
     }
 
     private func pageIDString(at index: Int) -> String {

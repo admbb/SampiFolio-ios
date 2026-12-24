@@ -1427,11 +1427,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func runCommands(_ commands: String) {
-        let escaped = commands
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "`", with: "\\`")
-            .replacingOccurrences(of: "$", with: "\\$")
-        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.evalCommands(`\(escaped)`);", completionHandler: nil)
+        // 参数化传递（callAsyncJavaScript）：命令作为参数传入，禁止拼入 JS 代码模板。
+        let script = "return window.SampiFolioGeo && window.SampiFolioGeo.evalCommands(cmdText);"
+        webView.callAsyncJavaScript(script, arguments: ["cmdText": commands], in: nil, in: .page) { _ in }
     }
 
     public func loadTemplate(_ key: String, mode: String) {

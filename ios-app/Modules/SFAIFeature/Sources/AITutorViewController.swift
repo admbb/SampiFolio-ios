@@ -30,6 +30,7 @@ final class AIEmptyStateView: UIView {
 
     var onSelectScene: ((Scene) -> Void)?
     var onSummarizePage: (() -> Void)?
+    var onCanvasCommand: (() -> Void)?
 
     private let gridLayer = CAShapeLayer()
     private let glowLayer = CAGradientLayer()
@@ -123,7 +124,17 @@ final class AIEmptyStateView: UIView {
         let summaryButton = UIButton(configuration: summaryConfig)
         summaryButton.addAction(UIAction { [weak self] _ in self?.onSummarizePage?() }, for: .touchUpInside)
 
-        let contentStack = UIStackView(arrangedSubviews: [badgeView, titleLbl, subLbl, grid, summaryButton])
+        var commandConfig = UIButton.Configuration.tinted()
+        commandConfig.title = "快捷指令"
+        let commandButton = UIButton(configuration: commandConfig)
+        commandButton.addAction(UIAction { [weak self] _ in self?.onCanvasCommand?() }, for: .touchUpInside)
+
+        let actionRow = UIStackView(arrangedSubviews: [summaryButton, commandButton])
+        actionRow.axis = .horizontal
+        actionRow.spacing = 8
+        actionRow.distribution = .fillEqually
+
+        let contentStack = UIStackView(arrangedSubviews: [badgeView, titleLbl, subLbl, grid, actionRow])
         contentStack.axis = .vertical
         contentStack.alignment = .center
         contentStack.spacing = 8
@@ -381,6 +392,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     public var onInsertAnswerCard: ((SFTextCard) -> Void)?
     public var onInsertFormula: ((String) -> Void)?
     public var onSummarizePage: (() -> Void)?
+    public var onCanvasCommand: (() -> Void)?
 
     public var emptyStateViewForTesting: UIView { emptyStateView }
     public var responseModeControlForTesting: UISegmentedControl { responseModeSeg }
@@ -657,6 +669,9 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         }
         emptyStateView.onSummarizePage = { [weak self] in
             self?.onSummarizePage?()
+        }
+        emptyStateView.onCanvasCommand = { [weak self] in
+            self?.onCanvasCommand?()
         }
 
         cardBanner.translatesAutoresizingMaskIntoConstraints = false
