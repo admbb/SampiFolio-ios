@@ -702,6 +702,8 @@ public final class ScientificCalculatorView: UIView {
         }
     }
 
+    @objc private func dismissKeyboard() { endEditing(true) }
+
     @objc private func copyResultTap() {
         let text = resultLabel.text ?? ""
         guard !text.isEmpty else { return }
