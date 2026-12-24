@@ -368,6 +368,8 @@ public final class ProblemBankViewController: UIViewController {
     public var maskedRegionsProvider: ((SFProblemMeta) -> [CGRect])?
     /// Injected on-device assistant for "本地智能打标"; nil hides the tagging entry.
     public var localAssistant: LocalAssistantService?
+    /// Injected local OCR recognizer for "识别图片文字"; nil hides the OCR entry.
+    public var ocrRecognizer: LocalOCRRecognizer?
 
     private enum Scope: Int {
         case currentNotebook = 0
@@ -1581,6 +1583,7 @@ public final class ProblemBankViewController: UIViewController {
             problem: draft,
             isNew: true,
             localAssistant: localAssistant,
+            ocrRecognizer: ocrRecognizer,
             imageLoader: { [weak self] fileName in
                 guard let self else { return nil }
                 return self.library.loadProblemImage(fileName: fileName)
@@ -1606,6 +1609,7 @@ public final class ProblemBankViewController: UIViewController {
             problem: item,
             isNew: false,
             localAssistant: localAssistant,
+            ocrRecognizer: ocrRecognizer,
             imageLoader: { [weak self] fileName in
                 guard let self else { return nil }
                 return self.library.loadProblemImage(fileName: fileName)
@@ -1700,11 +1704,18 @@ private final class ProblemEditorViewController: UIViewController {
 
     private let localAssistant: LocalAssistantService?
     private let imageLoader: ((String) -> Data?)?
+    private let ocrRecognizer: LocalOCRRecognizer?
     private var tagTask: Task<Void, Never>?
+    private var ocrTask: Task<Void, Never>?
     private let tagButton: UIButton = {
         var config = UIButton.Configuration.filled()
         config.title = "本地智能打标"
         config.baseBackgroundColor = SFDesignTokens.brandAccent
+        return UIButton(configuration: config)
+    }()
+    private let ocrButton: UIButton = {
+        var config = UIButton.Configuration.gray()
+        config.title = "识别图片文字"
         return UIButton(configuration: config)
     }()
     private let tagStatusLabel: UILabel = {
@@ -1719,12 +1730,14 @@ private final class ProblemEditorViewController: UIViewController {
         problem: SFProblemMeta,
         isNew: Bool,
         localAssistant: LocalAssistantService? = nil,
+        ocrRecognizer: LocalOCRRecognizer? = nil,
         imageLoader: ((String) -> Data?)? = nil,
         onSave: @escaping (SFProblemMeta) -> Void
     ) {
         self.draft = problem
         self.isNew = isNew
         self.localAssistant = localAssistant
+        self.ocrRecognizer = ocrRecognizer
         self.imageLoader = imageLoader
         self.onSave = onSave
         super.init(nibName: nil, bundle: nil)
@@ -1789,8 +1802,8 @@ private final class ProblemEditorViewController: UIViewController {
         styleTextView(solutionView, text: draft.solution, height: 110)
 
         var sections: [UIView] = []
-        if localAssistant != nil {
-            sections.append(buildTaggingSection())
+        if localAssistant != nil || ocrRecognizer != nil {
+            sections.append(buildAssistantSection())
         }
         let stack = UIStackView(arrangedSubviews: sections + [
             SFDesignTokens.sectionLabel("基本信息"),
@@ -1862,12 +1875,65 @@ private final class ProblemEditorViewController: UIViewController {
 
     @objc private func cancelTapped() {
         tagTask?.cancel()
+        ocrTask?.cancel()
         dismiss(animated: true)
     }
 
-    private func buildTaggingSection() -> UIView {
-        tagButton.addTarget(self, action: #selector(tagTapped), for: .touchUpInside)
-        let section = UIStackView(arrangedSubviews: [tagButton, tagStatusLabel])
+    @objc private func ocrTapped() {
+        guard let recognizer = ocrRecognizer else { return }
+        guard let fileName = draft.imageFileName, !fileName.isEmpty else {
+            tagStatusLabel.text = "题目未关联图片，无法识别文字。请先圈题或手动输入题干。"
+            return
+        }
+        tagTask?.cancel()
+        ocrButton.isEnabled = false
+        tagStatusLabel.text = "正在识别图片文字…"
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            guard let data = self.imageLoader?(fileName), !data.isEmpty else {
+                await MainActor.run {
+                    self.ocrButton.isEnabled = true
+                    self.tagStatusLabel.text = "无法加载题目图片。"
+                }
+                return
+            }
+            let text = await recognizer(data)
+            await MainActor.run {
+                self.ocrButton.isEnabled = true
+                if let text, !text.isEmpty {
+                    self.applyOCRText(text)
+                    self.tagStatusLabel.text = "已识别并填入题干，请核对后保存。"
+                } else {
+                    self.tagStatusLabel.text = "未能识别出文字，请手动输入。"
+                }
+            }
+        }
+        ocrTask = task
+    }
+
+    private func applyOCRText(_ text: String) {
+        let existing = latexView.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        latexView.text = existing.isEmpty ? text : existing + "\n" + text
+    }
+
+    private func buildAssistantSection() -> UIView {
+        var buttons: [UIView] = []
+        if localAssistant != nil {
+            tagButton.addTarget(self, action: #selector(tagTapped), for: .touchUpInside)
+            buttons.append(tagButton)
+        }
+        if ocrRecognizer != nil {
+            ocrButton.addTarget(self, action: #selector(ocrTapped), for: .touchUpInside)
+            buttons.append(ocrButton)
+        }
+
+        let buttonsRow = UIStackView(arrangedSubviews: buttons)
+        buttonsRow.axis = .horizontal
+        buttonsRow.spacing = 8
+        buttonsRow.distribution = .fillEqually
+
+        let section = UIStackView(arrangedSubviews: [buttonsRow, tagStatusLabel])
         section.axis = .vertical
         section.spacing = 8
         return section
@@ -1876,6 +1942,7 @@ private final class ProblemEditorViewController: UIViewController {
     @objc private func tagTapped() {
         guard let assistant = localAssistant else { return }
         tagTask?.cancel()
+        ocrTask?.cancel()
         tagButton.isEnabled = false
         tagStatusLabel.text = "正在分析…"
 

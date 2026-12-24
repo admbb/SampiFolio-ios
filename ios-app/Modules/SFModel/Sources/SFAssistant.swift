@@ -24,6 +24,12 @@ public protocol LocalAssistantService: AnyObject {
     func interpretCommand(_ text: String) async throws -> CanvasCommandSuggestion
 }
 
+// MARK: - OCR 识别器
+
+/// 本地 OCR：识别图片（JPEG/PNG `Data`）中的文字，返回识别文本；失败或无法识别返回 nil。
+/// 由 App 层桥接到 `SFOCRFeature` 的本地 Vision 引擎，避免题库模块直接依赖 OCR 模块。
+public typealias LocalOCRRecognizer = (Data) async -> String?
+
 // MARK: - 可用性状态
 
 /// Coarse-grained availability buckets for the on-device assistant.

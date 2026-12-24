@@ -131,6 +131,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private lazy var syncCoordinator = SFWebDavSyncCoordinator(rootURL: library.rootURL)
     /// 本地免费小助理（V31），由工厂按编译环境创建；老系统自动降级。
     private lazy var localAssistant: LocalAssistantService = SFLocalAssistantFactory.makeDefault()
+    /// 本地 OCR 识别器（Apple Vision，本地识别），桥接到题库表单的「识别图片文字」。
+    private let ocrEngine = LocalVisionOCREngine()
+    private lazy var ocrRecognizer: LocalOCRRecognizer = { [weak self] data in
+        guard let self, let image = UIImage(data: data), let cgImage = image.cgImage else { return nil }
+        return await withCheckedContinuation { continuation in
+            self.ocrEngine.recognizeText(in: cgImage) { result in
+                continuation.resume(returning: try? result.get())
+            }
+        }
+    }
     private var brush = SFBrushState()
     private var paperStyle: SFPaperStyle = .grid
     private var paperTheme: SFPaperTheme = .warmIvory
@@ -2560,6 +2570,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if let self {
                 pb.library = self.library
                 pb.localAssistant = self.localAssistant
+                pb.ocrRecognizer = self.ocrRecognizer
                 pb.notebookId = self.activeNotebookId
                 pb.currentPageIndex = Int(self.canvasView?.currentPageIndex ?? 0)
                 pb.notebookTitles = Dictionary(uniqueKeysWithValues: self.library.loadNotebooks().map { ($0.id, $0.title) })
