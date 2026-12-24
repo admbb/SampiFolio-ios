@@ -1679,13 +1679,19 @@ final class WorkspaceAppearanceTests: XCTestCase {
         hostWindow.isHidden = false
         defer { hostWindow.isHidden = true }
 
+        let origPinned = UserDefaults.standard.object(forKey: SFBrushControlPreferences.pinnedKey)
+        defer { UserDefaults.standard.set(origPinned, forKey: SFBrushControlPreferences.pinnedKey) }
+        UserDefaults.standard.set(false, forKey: SFBrushControlPreferences.pinnedKey)
+
         let bar = BrushFloatingBarView(workspaceId: "v18-brush-bar")
+        bar.setPinned(false)
         hostVC.view.addSubview(bar)
         bar.setExpanded(false)
         bar.fit(in: CGRect(x: 0, y: 0, width: 800, height: 600))
         bar.layoutIfNeeded()
 
         let wheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 400, width: 224, height: 224))
+        wheel.setPinned(false)
         wheel.translatesAutoresizingMaskIntoConstraints = true
         hostVC.view.addSubview(wheel)
         wheel.setExpanded(false, animated: false)
@@ -1828,6 +1834,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
             let fbActual = try averageCenterSRGB(glass.contentView)
             let fbExpected = try averageCenterSRGB(refView)
             XCTAssertLessThanOrEqual(max(abs(fbActual.0 - fbExpected.0), max(abs(fbActual.1 - fbExpected.1), abs(fbActual.2 - fbExpected.2))), 2.0)
+            XCTAssertFalse(btn.isHidden, "\(name) collapsed toggleBtn must stay visible when unpinned")
             XCTAssertTrue(btn.hitTest(CGPoint(x: 22, y: 22), with: nil) === btn)
             SFDesignTokens.isGlassRefractionDisabled = origRefraction
 
