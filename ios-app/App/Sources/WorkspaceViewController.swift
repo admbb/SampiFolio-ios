@@ -129,6 +129,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private let library = NotebookLibraryStore()
     private lazy var trashStore = TrashStore(rootURL: library.rootURL)
     private lazy var syncCoordinator = SFWebDavSyncCoordinator(rootURL: library.rootURL)
+    /// 本地免费小助理（V31），由工厂按编译环境创建；老系统自动降级。
+    private lazy var localAssistant: LocalAssistantService = SFLocalAssistantFactory.makeDefault()
     private var brush = SFBrushState()
     private var paperStyle: SFPaperStyle = .grid
     private var paperTheme: SFPaperTheme = .warmIvory
@@ -2557,6 +2559,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let pb = ProblemBankViewController()
             if let self {
                 pb.library = self.library
+                pb.localAssistant = self.localAssistant
                 pb.notebookId = self.activeNotebookId
                 pb.currentPageIndex = Int(self.canvasView?.currentPageIndex ?? 0)
                 pb.notebookTitles = Dictionary(uniqueKeysWithValues: self.library.loadNotebooks().map { ($0.id, $0.title) })

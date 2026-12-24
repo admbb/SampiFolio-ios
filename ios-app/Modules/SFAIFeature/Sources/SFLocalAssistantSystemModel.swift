@@ -22,6 +22,7 @@ import Foundation
 import FoundationModels
 import CoreGraphics
 import ImageIO
+import SFModel
 
 @available(iOS 26.0, *)
 public final class SystemModelLocalAssistantService: LocalAssistantService {
@@ -88,7 +89,7 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
     // MARK: - Tag a mistake problem
 
     public func tagProblem(_ input: ProblemAssistantInput) async throws -> ProblemTagSuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         try await ensureAvailable()
         guard !input.isEmpty else {
             throw LocalAssistantError.invalidInput("题干与图片均为空，无法生成分类。")
@@ -109,7 +110,7 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
     // MARK: - Summarize a page
 
     public func summarizePage(_ input: PageAssistantInput) async throws -> PageSummarySuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         try await ensureAvailable()
         guard input.hasContent else {
             throw LocalAssistantError.invalidInput("本页没有可总结的文字、公式或图片内容。")
@@ -126,7 +127,7 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
     // MARK: - Interpret a one-line command
 
     public func interpretCommand(_ text: String) async throws -> CanvasCommandSuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         try await ensureAvailable()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {

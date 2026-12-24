@@ -366,6 +366,8 @@ public final class ProblemBankViewController: UIViewController {
     public var onInsertProblem: ((SFProblemMeta) -> Void)?
     public var onSwitchTab: ((Int) -> Void)?
     public var maskedRegionsProvider: ((SFProblemMeta) -> [CGRect])?
+    /// Injected on-device assistant for "本地智能打标"; nil hides the tagging entry.
+    public var localAssistant: LocalAssistantService?
 
     private enum Scope: Int {
         case currentNotebook = 0
@@ -1575,7 +1577,15 @@ public final class ProblemBankViewController: UIViewController {
             subject: "数学",
             tags: []
         )
-        let editor = ProblemEditorViewController(problem: draft, isNew: true) { [weak self] saved in
+        let editor = ProblemEditorViewController(
+            problem: draft,
+            isNew: true,
+            localAssistant: localAssistant,
+            imageLoader: { [weak self] fileName in
+                guard let self else { return nil }
+                return self.library.loadProblemImage(fileName: fileName)
+            }
+        ) { [weak self] saved in
             guard let self = self else { return }
             var list = self.library.loadProblems(notebookId: self.notebookId)
             var record = saved
@@ -1592,7 +1602,15 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func presentEditProblemEditor(_ item: SFProblemMeta) {
-        let editor = ProblemEditorViewController(problem: item, isNew: false) { [weak self] updated in
+        let editor = ProblemEditorViewController(
+            problem: item,
+            isNew: false,
+            localAssistant: localAssistant,
+            imageLoader: { [weak self] fileName in
+                guard let self else { return nil }
+                return self.library.loadProblemImage(fileName: fileName)
+            }
+        ) { [weak self] updated in
             guard let self = self else { return }
             let targetNb = item.notebookId.isEmpty ? self.notebookId : item.notebookId
             var list = self.library.loadProblems(notebookId: targetNb)
@@ -1680,9 +1698,34 @@ private final class ProblemEditorViewController: UIViewController {
     private let answerField = UITextField()
     private let solutionView = UITextView()
 
-    init(problem: SFProblemMeta, isNew: Bool, onSave: @escaping (SFProblemMeta) -> Void) {
+    private let localAssistant: LocalAssistantService?
+    private let imageLoader: ((String) -> Data?)?
+    private var tagTask: Task<Void, Never>?
+    private let tagButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.title = "本地智能打标"
+        config.baseBackgroundColor = SFDesignTokens.brandAccent
+        return UIButton(configuration: config)
+    }()
+    private let tagStatusLabel: UILabel = {
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = .secondaryLabel
+        label.numberOfLines = 0
+        return label
+    }()
+
+    init(
+        problem: SFProblemMeta,
+        isNew: Bool,
+        localAssistant: LocalAssistantService? = nil,
+        imageLoader: ((String) -> Data?)? = nil,
+        onSave: @escaping (SFProblemMeta) -> Void
+    ) {
         self.draft = problem
         self.isNew = isNew
+        self.localAssistant = localAssistant
+        self.imageLoader = imageLoader
         self.onSave = onSave
         super.init(nibName: nil, bundle: nil)
     }
@@ -1745,7 +1788,11 @@ private final class ProblemEditorViewController: UIViewController {
 
         styleTextView(solutionView, text: draft.solution, height: 110)
 
-        let stack = UIStackView(arrangedSubviews: [
+        var sections: [UIView] = []
+        if localAssistant != nil {
+            sections.append(buildTaggingSection())
+        }
+        let stack = UIStackView(arrangedSubviews: sections + [
             SFDesignTokens.sectionLabel("基本信息"),
             titleField, subjectField, tagsField,
             labeled("教学阶段", stageSeg),
@@ -1813,7 +1860,132 @@ private final class ProblemEditorViewController: UIViewController {
         return row
     }
 
-    @objc private func cancelTapped() { dismiss(animated: true) }
+    @objc private func cancelTapped() {
+        tagTask?.cancel()
+        dismiss(animated: true)
+    }
+
+    private func buildTaggingSection() -> UIView {
+        tagButton.addTarget(self, action: #selector(tagTapped), for: .touchUpInside)
+        let section = UIStackView(arrangedSubviews: [tagButton, tagStatusLabel])
+        section.axis = .vertical
+        section.spacing = 8
+        return section
+    }
+
+    @objc private func tagTapped() {
+        guard let assistant = localAssistant else { return }
+        tagTask?.cancel()
+        tagButton.isEnabled = false
+        tagStatusLabel.text = "正在分析…"
+
+        // 主线程：采集纯文本输入（读 UI 控件），避免跨线程访问 UIKit 状态。
+        let title = titleField.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let latex = latexView.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let problemID = draft.id
+        let notebookID = draft.notebookId
+        let schemaVersion = draft.schemaVersion
+        let imageFileName = draft.imageFileName
+        let loader = imageLoader
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            // 后台：加载 + 压缩图片（不阻塞 UI）。
+            let imageData = self.prepareImageData(fileName: imageFileName, loader: loader)
+            let input = ProblemAssistantInput(
+                problemID: problemID,
+                notebookID: notebookID,
+                draftVersion: schemaVersion,
+                title: (title?.isEmpty == false) ? title : nil,
+                latex: (latex?.isEmpty == false) ? latex : nil,
+                ocrText: nil,
+                imageData: imageData
+            )
+            guard !input.isEmpty else {
+                await MainActor.run {
+                    self.tagStatusLabel.text = "请先填写题干或关联题目图片，再进行智能打标。"
+                    self.tagButton.isEnabled = true
+                }
+                return
+            }
+            do {
+                let availability = await assistant.availability()
+                guard availability.state.isUsable else {
+                    await MainActor.run {
+                        self.tagStatusLabel.text = availability.message
+                        self.tagButton.isEnabled = true
+                    }
+                    return
+                }
+                let suggestion = try await assistant.tagProblem(input)
+                await MainActor.run {
+                    self.tagButton.isEnabled = true
+                    self.tagStatusLabel.text = ""
+                    self.presentTagSuggestion(suggestion)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.tagButton.isEnabled = true
+                    self.tagStatusLabel.text = ""
+                }
+            } catch {
+                let message = (error as? LocalAssistantError)?.errorDescription ?? error.localizedDescription
+                await MainActor.run {
+                    self.tagButton.isEnabled = true
+                    self.tagStatusLabel.text = "打标失败：\(message)"
+                }
+            }
+        }
+        tagTask = task
+    }
+
+    private func prepareImageData(fileName: String?, loader: ((String) -> Data?)?) -> Data? {
+        guard let fileName, !fileName.isEmpty,
+              let data = loader?(fileName),
+              let image = UIImage(data: data),
+              let cgImage = uprightCGImage(from: image) else { return nil }
+        return SFImagePreparer.jpegData(from: cgImage)
+    }
+
+    private func uprightCGImage(from image: UIImage) -> CGImage? {
+        if image.imageOrientation == .up, let cg = image.cgImage { return cg }
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }.cgImage
+    }
+
+    private func presentTagSuggestion(_ suggestion: ProblemTagSuggestion) {
+        let sheet = ProblemTaggingSheetViewController(suggestion: suggestion, existing: draft) { [weak self] applied in
+            self?.applyTag(applied)
+        }
+        let nav = UINavigationController(rootViewController: sheet)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func applyTag(_ applied: ProblemTaggingSheetViewController.AppliedFields) {
+        if let title = applied.title { titleField.text = title }
+        if !applied.tags.isEmpty {
+            let existingTags = (tagsField.text ?? "")
+                .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "、" })
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            var merged: [String] = []
+            var seen: Set<String> = []
+            for tag in existingTags + applied.tags where !seen.contains(tag) {
+                seen.insert(tag)
+                merged.append(tag)
+            }
+            tagsField.text = merged.joined(separator: ", ")
+        }
+        if let difficulty = applied.difficulty {
+            diffSeg.selectedSegmentIndex = max(0, min(4, difficulty - 1))
+        }
+        if let hint = applied.hint { hintField.text = hint }
+    }
 
     @objc private func saveTapped() {
         let title = titleField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

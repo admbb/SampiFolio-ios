@@ -1,6 +1,6 @@
 import XCTest
 import SFModel
-@testable import SFAIFeature
+import SFAIFeature
 
 /// Unit tests for the V31 on-device assistant foundation: output validation, the unsupported
 /// fallback, and the injectable fake. These run on the CI SDK (no FoundationModels required).

@@ -1,4 +1,5 @@
 import Foundation
+import SFModel
 
 // MARK: - 降级实现
 
@@ -15,17 +16,17 @@ public final class UnsupportedLocalAssistantService: LocalAssistantService {
     }
 
     public func tagProblem(_ input: ProblemAssistantInput) async throws -> ProblemTagSuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         throw LocalAssistantError.unsupportedSystem
     }
 
     public func summarizePage(_ input: PageAssistantInput) async throws -> PageSummarySuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         throw LocalAssistantError.unsupportedSystem
     }
 
     public func interpretCommand(_ text: String) async throws -> CanvasCommandSuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         throw LocalAssistantError.unsupportedSystem
     }
 }
@@ -66,21 +67,21 @@ public final class SFFakeLocalAssistantService: LocalAssistantService {
     }
 
     public func tagProblem(_ input: ProblemAssistantInput) async throws -> ProblemTagSuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         tagCallCount += 1
         lastTagInput = input
         return try tagResult.get()
     }
 
     public func summarizePage(_ input: PageAssistantInput) async throws -> PageSummarySuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         summaryCallCount += 1
         lastSummaryInput = input
         return try summaryResult.get()
     }
 
     public func interpretCommand(_ text: String) async throws -> CanvasCommandSuggestion {
-        try checkCancellation()
+        try Task.checkCancellation()
         commandCallCount += 1
         lastCommandText = text
         return try commandResult.get()
