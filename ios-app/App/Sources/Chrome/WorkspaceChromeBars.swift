@@ -1062,9 +1062,14 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         toggleBtn.layer.cornerRadius = SFBrushWheelGeometry.collapsedBubbleSize * 0.5
         let glass = SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: false)
         self.toggleGlass = glass
-        toggleForeground.frame = glass.contentView.bounds
-        toggleForeground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        toggleForeground.translatesAutoresizingMaskIntoConstraints = false
         glass.contentView.addSubview(toggleForeground)
+        NSLayoutConstraint.activate([
+            toggleForeground.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+            toggleForeground.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            toggleForeground.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            toggleForeground.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor)
+        ])
         toggleBtn.accessibilityLabel = "展开画笔圆盘"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
 

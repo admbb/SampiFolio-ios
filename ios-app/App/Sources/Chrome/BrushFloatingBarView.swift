@@ -200,9 +200,14 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         toggleBtn.layer.cornerRadius = SFBrushWheelGeometry.collapsedBubbleSize * 0.5
         let glass = SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: false)
         self.toggleGlass = glass
-        toggleForeground.frame = glass.contentView.bounds
-        toggleForeground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        toggleForeground.translatesAutoresizingMaskIntoConstraints = false
         glass.contentView.addSubview(toggleForeground)
+        NSLayoutConstraint.activate([
+            toggleForeground.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+            toggleForeground.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            toggleForeground.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            toggleForeground.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor)
+        ])
         toggleBtn.accessibilityLabel = "展开悬浮玻璃栏"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
         toggleBtn.isHidden = true
@@ -941,7 +946,6 @@ internal final class CollapsedBrushForegroundView: UIView {
         isAccessibilityElement = false
         accessibilityElementsHidden = true
 
-        dotView.translatesAutoresizingMaskIntoConstraints = false
         dotView.isUserInteractionEnabled = false
         dotView.isAccessibilityElement = false
         dotView.layer.cornerRadius = 10
@@ -950,7 +954,6 @@ internal final class CollapsedBrushForegroundView: UIView {
         dotView.clipsToBounds = true
         addSubview(dotView)
 
-        eraserImageView.translatesAutoresizingMaskIntoConstraints = false
         eraserImageView.isUserInteractionEnabled = false
         eraserImageView.isAccessibilityElement = false
         eraserImageView.contentMode = .scaleAspectFit
@@ -961,17 +964,11 @@ internal final class CollapsedBrushForegroundView: UIView {
         eraserImageView.isHidden = true
         addSubview(eraserImageView)
 
-        NSLayoutConstraint.activate([
-            dotView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dotView.widthAnchor.constraint(equalToConstant: 20),
-            dotView.heightAnchor.constraint(equalToConstant: 20),
-
-            eraserImageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            eraserImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            eraserImageView.widthAnchor.constraint(equalToConstant: 22),
-            eraserImageView.heightAnchor.constraint(equalToConstant: 22)
-        ])
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (view: CollapsedBrushForegroundView, _) in
+                view.refreshDynamicAppearance()
+            }
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -987,6 +984,12 @@ internal final class CollapsedBrushForegroundView: UIView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        dotView.frame = CGRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
+        eraserImageView.frame = CGRect(x: bounds.midX - 11, y: bounds.midY - 11, width: 22, height: 22)
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {

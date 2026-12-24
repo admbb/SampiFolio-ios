@@ -1636,8 +1636,19 @@ final class WorkspaceAppearanceTests: XCTestCase {
     func testV18CollapsedBrushForegroundColorAccuracyAndEraserToggle() throws {
         func averageCenterSRGB(_ view: UIView) throws -> (Double, Double, Double) {
             let scale = 2
-            let w = max(1, Int((view.bounds.width * CGFloat(scale)).rounded()))
-            let h = max(1, Int((view.bounds.height * CGFloat(scale)).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = CGFloat(scale)
+            format.preferredRange = .standard
+            let rendered = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(view.bounds)
+                if !view.drawHierarchy(in: view.bounds, afterScreenUpdates: true) {
+                    view.layer.render(in: ctx.cgContext)
+                }
+            }
+            let cg = try XCTUnwrap(rendered.cgImage)
+            let w = cg.width
+            let h = cg.height
             let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
             var pixels = [UInt8](repeating: 0, count: w * h * 4)
             let ctx = try XCTUnwrap(CGContext(
@@ -1649,10 +1660,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 space: cs,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
-            ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-            ctx.fill(CGRect(origin: .zero, size: view.bounds.size))
-            view.layer.render(in: ctx)
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
 
             // Sample central 6×6 pt (12×12 px at 2x), well inside the 20pt dot and away from the 1.5pt border.
             let sampleSize = 6 * scale
@@ -1671,10 +1679,23 @@ final class WorkspaceAppearanceTests: XCTestCase {
             return (sumR / count, sumG / count, sumB / count)
         }
 
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let hostWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 700))
+        let hostVC = UIViewController()
+        hostVC.view.backgroundColor = .white
+        hostWindow.rootViewController = hostVC
+        hostWindow.isHidden = false
+        defer { hostWindow.isHidden = true }
+
         let bar = BrushFloatingBarView(workspaceId: "v18-brush-bar")
+        hostVC.view.addSubview(bar)
         bar.setExpanded(false)
+        bar.fit(in: CGRect(x: 0, y: 0, width: 800, height: 600))
         bar.layoutIfNeeded()
-        let wheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
+
+        let wheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 400, width: 224, height: 224))
+        wheel.translatesAutoresizingMaskIntoConstraints = true
+        hostVC.view.addSubview(wheel)
         wheel.setExpanded(false, animated: false)
         wheel.layoutIfNeeded()
 
@@ -1687,6 +1708,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertEqual(defaultColors.count, 6)
 
         let refView = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        hostVC.view.addSubview(refView)
         for (name, btn, glass, dot, eraser, sync, setExpanded) in controls {
             XCTAssertNil(btn.image(for: .normal), "\(name) must not keep legacy setImage")
             XCTAssertNil(btn.configuration?.image, "\(name) must not keep configuration image")
@@ -1705,14 +1727,22 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
             // 2 themes × 6 palette colors = 12 per control (24 total)
             for style in [UIUserInterfaceStyle.light, .dark] {
+                hostWindow.overrideUserInterfaceStyle = style
                 btn.overrideUserInterfaceStyle = style
+                if #available(iOS 17.0, *) {
+                    hostWindow.updateTraitsIfNeeded()
+                    btn.updateTraitsIfNeeded()
+                    dot.updateTraitsIfNeeded()
+                }
                 for argb in defaultColors {
                     var state = SFBrushState()
                     state.tool = .pen
                     state.colorARGB = argb
                     sync(state)
-                    btn.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
+                    hostWindow.layoutIfNeeded()
                     btn.layoutIfNeeded()
+                    XCTAssertEqual(btn.bounds.size, CGSize(width: 44, height: 44), "\(name) toggleBtn must stay 44×44")
+                    XCTAssertEqual(dot.bounds.size, CGSize(width: 20, height: 20), "\(name) dot must stay 20×20")
                     XCTAssertFalse(dot.isHidden)
                     XCTAssertTrue(eraser.isHidden)
 
@@ -1736,8 +1766,15 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 var state = SFBrushState()
                 state.tool = (edgeARGB == 0x66F59E0B) ? .highlighter : .pen
                 state.colorARGB = edgeARGB
+                hostWindow.overrideUserInterfaceStyle = .light
                 btn.overrideUserInterfaceStyle = .light
+                if #available(iOS 17.0, *) {
+                    hostWindow.updateTraitsIfNeeded()
+                    btn.updateTraitsIfNeeded()
+                    dot.updateTraitsIfNeeded()
+                }
                 sync(state)
+                hostWindow.layoutIfNeeded()
                 btn.layoutIfNeeded()
                 XCTAssertEqual(state.colorARGB, edgeARGB, "Original ARGB must never be mutated")
                 let expectedSolid = UIColor(
@@ -1754,8 +1791,15 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 XCTAssertLessThanOrEqual(abs(actual.2 - expected.2), 2.0)
                 if edgeARGB == 0xFF000000 {
                     borderLight = dot.layer.borderColor
+                    hostWindow.overrideUserInterfaceStyle = .dark
                     btn.overrideUserInterfaceStyle = .dark
+                    if #available(iOS 17.0, *) {
+                        hostWindow.updateTraitsIfNeeded()
+                        btn.updateTraitsIfNeeded()
+                        dot.updateTraitsIfNeeded()
+                    }
                     sync(state)
+                    hostWindow.layoutIfNeeded()
                     btn.layoutIfNeeded()
                     borderDark = dot.layer.borderColor
                 }
@@ -1919,21 +1963,36 @@ final class WorkspaceAppearanceTests: XCTestCase {
         }
 
         // Insert button color: Light #1D273B, Dark SFDesignTokens.brandAccent
-        let lightWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
-        lightWindow.overrideUserInterfaceStyle = .light
-        lightWindow.addSubview(gv)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let hostWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let hostVC = UIViewController()
+        hostWindow.rootViewController = hostVC
+        hostWindow.isHidden = false
+        defer { hostWindow.isHidden = true }
+        hostVC.view.addSubview(gv)
+
+        hostWindow.overrideUserInterfaceStyle = .light
         gv.overrideUserInterfaceStyle = .light
+        if #available(iOS 17.0, *) {
+            hostWindow.updateTraitsIfNeeded()
+            gv.updateTraitsIfNeeded()
+        }
         gv.headerViewForTesting.frame = CGRect(x: 0, y: 0, width: 600, height: 52)
         gv.layoutHeaderForTesting(shellWidth: 720)
+        hostWindow.layoutIfNeeded()
         var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
         insert.configuration?.baseBackgroundColor?.resolvedColor(with: gv.traitCollection).getRed(&lr, green: &lg, blue: &lb, alpha: &la)
         XCTAssertEqual(lr, 0x1D / 255.0, accuracy: 0.02)
         XCTAssertEqual(lg, 0x27 / 255.0, accuracy: 0.02)
         XCTAssertEqual(lb, 0x3B / 255.0, accuracy: 0.02)
 
-        lightWindow.overrideUserInterfaceStyle = .dark
+        hostWindow.overrideUserInterfaceStyle = .dark
         gv.overrideUserInterfaceStyle = .dark
-        gv.traitCollectionDidChange(UITraitCollection(userInterfaceStyle: .light))
+        if #available(iOS 17.0, *) {
+            hostWindow.updateTraitsIfNeeded()
+            gv.updateTraitsIfNeeded()
+        }
+        hostWindow.layoutIfNeeded()
         var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
         var er: CGFloat = 0, eg: CGFloat = 0, eb: CGFloat = 0, ea: CGFloat = 0
         insert.configuration?.baseBackgroundColor?.resolvedColor(with: gv.traitCollection).getRed(&dr, green: &dg, blue: &db, alpha: &da)

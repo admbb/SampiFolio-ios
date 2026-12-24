@@ -818,6 +818,11 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         refreshOverflowMenu()
 
         isGeoReady = false
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: GeoGebraWindowView, _) in
+                view.refreshThemeColors()
+            }
+        }
         scheduleSlowLoadNotice()
         webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
     }
@@ -979,7 +984,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             traits.userInterfaceStyle == .dark
                 ? SFDesignTokens.brandAccent
                 : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-        }.resolvedColor(with: traitCollection)
+        }
         cfg.baseForegroundColor = .white
         cfg.cornerStyle = .capsule
         if iconOnly {
@@ -1130,6 +1135,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        refreshThemeColors()
+    }
+
+    private func refreshThemeColors() {
         let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
         [modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn].forEach { $0.backgroundColor = fill }
         actionDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
