@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>V30 · 书架与同步</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#1d273b;font:15px/1.6 system-ui,"Microsoft YaHei"}main{max-width:940px;margin:6vh auto;padding:24px}header,nav,article,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,footer{justify-content:space-between}h1{font-size:28px;margin:4px 0 18px}small,p{color:#627085;margin:4px 0}b{font-size:16px}button{border:0;border-radius:20px;background:#eef2fa;color:#2657b6;font:inherit;padding:8px 15px;cursor:pointer}button:hover{filter:brightness(.93)}button:disabled{opacity:.45}button.sel{background:#1d273b;color:white}.red{background:#ffeff0;color:#bc3647}section,aside,dialog{background:white;border:1px solid #dde4ea;border-radius:23px;padding:22px}aside{margin-top:16px}article{padding:20px 0;border-bottom:1px solid #edf0f5}article div{flex:1;min-width:170px}i{width:46px;height:58px;background:repeating-linear-gradient(0deg,#d8e5fc 0 1px,#edf4ff 1px 8px);border-radius:4px 9px 9px 4px;border-left:5px solid #6690d6}i.book{background:#d6eee8;border-color:#41988b}footer{padding-top:18px}strong{color:#168269}dialog::backdrop{background:#17253b50}#notice{margin-top:14px;color:#2857a8}dialog{max-width:90vw;color:inherit}nav{margin-bottom:6px}small{letter-spacing:1px}
+</style><main><header><small>SAMPIFOLIO　 /　 V30　 ·　 离线模拟数据</small><button onclick="location.reload()">重置演示</button></header>
+<h1>我的讲义</h1><section><nav><button id="active" onclick="tab(false)">书架</button><button id="trash" onclick="tab(true)">回收站</button></nav><div id="rows"></div><footer><p id="day"></p><button onclick="advance()">模拟经过 1 天</button></footer></section>
+<aside><header><b>WebDAV 增量同步　 <strong id="state"></strong></b><nav><button id="net" onclick="online=!online;render()">模拟断网</button><button onclick="edit()">新增一笔</button><button id="sync" class="sel" onclick="send()">立即同步</button></nav></header><p id="queue"></p><div id="notice" role="status">恢复一项，或模拟断网后删除笔记。演示不访问真实文件和网络。</div></aside>
+<dialog id="confirmBox"><b id="question"></b><p>确认后将无法从回收站恢复。</p><footer><button autofocus onclick="confirmBox.close()">取消</button><button class="red" id="ok">确认彻底删除</button></footer></dialog>
+<script>
+let items=[['几何证明 · 第 8 页','平面几何',1],['微积分例题集','笔记本 · 32 页',18],['三角函数 · 第 3 页','函数专题',29],['数学讲义','笔记本 · 24 页',0]],bin=true,online=true,d=0,q=0,bytes=0;
+function tab(t){bin=t;render()}
+function render(){
+active.className=bin?'':'sel';trash.className=bin?'sel':'';trash.textContent='回收站 · '+items.filter(i=>i[2]>0).length;
+rows.innerHTML=items.map(([title,src,n],i)=>n<0||!!n!==bin?'':'<article><i class="'+(src.startsWith('笔记本')?'book':'')+'"></i><div><b>'+title+'</b><p>'+src+(bin?'　·　剩余 '+n+' 天':'')+'</p></div>'+(bin?'<button onclick="change('+i+',0)">恢复</button><button class="red" onclick="ask('+i+')">彻底删除</button>':'<button onclick="change('+i+',30)">移到回收站</button>')+'</article>').join('')||'<p>这里暂时没有内容</p>';
+day.textContent='第 '+d+' 天　·　回收站保留 30 天';net.textContent=online?'模拟断网':'恢复网络';sync.disabled=!online;state.textContent=online?(q?'待同步':'已同步'):'离线';queue.textContent='待上传 '+q+' 项　·　预计新增内容 '+bytes+' B　·　已有附件无需重传'}
+function change(i,n){items[i][2]=n;q++;bytes+=96;notice.textContent=items[i][0]+(n===0?' 已恢复，可在书架查看':n>0?' 已移到回收站':' 已标记清除，等待同步确认');render()}
+function ask(i){question.textContent='彻底删除「'+items[i][0]+'」？';ok.onclick=()=>{confirmBox.close();change(i,-1)};confirmBox.showModal()}
+function advance(){d++;items.forEach(a=>{if(a[2]>0&&!--a[2]){a[2]=-1;q++;bytes+=96;notice.textContent=a[0]+' 已到期，等待同步确认后清理'}});render()}
+function edit(){q++;bytes+=384;notice.textContent='已在另一份在用讲义中记录新笔迹';render()}
+function send(){notice.textContent='本次模拟上传 '+bytes+' B，下载 0 B（不计请求头与清单），整本重传 0 次';q=bytes=0;render()}render()
+</script></main></html>
