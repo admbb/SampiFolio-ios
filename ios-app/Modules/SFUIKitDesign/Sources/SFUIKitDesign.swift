@@ -229,6 +229,46 @@ public enum SFDesignTokens {
         }
     }
 
+    /// Idempotently adds hover-tint feedback that PRESERVES the button's existing background
+    /// (and `configuration.background`). Compatible with both plain `UIButton` (tintColor) and
+    /// `UIButton.Configuration` (baseForegroundColor). Use for buttons that keep a background or a
+    /// selected capsule; pure borderless icon buttons should use `applyPureIconHoverInteraction`.
+    @MainActor
+    public static func applyHoverTintInteraction(
+        to button: UIButton,
+        tooltip: String? = nil,
+        scaleImage: Bool = true,
+        activeColorProvider: (() -> UIColor)? = nil
+    ) {
+        if #available(iOS 13.4, *) {
+            button.isPointerInteractionEnabled = true
+        }
+        if let tooltip {
+            button.accessibilityLabel = tooltip
+            if #available(iOS 17.0, *) {
+                for interaction in button.interactions where interaction is UIToolTipInteraction {
+                    button.removeInteraction(interaction)
+                }
+                button.addInteraction(UIToolTipInteraction(defaultToolTip: tooltip))
+            }
+        }
+        if #available(iOS 17.0, *) {
+            button.hoverStyle = nil
+        }
+        // Deliberately do NOT clear backgroundColor / configuration.background here.
+        if #available(iOS 13.4, *) {
+            for gr in (button.gestureRecognizers ?? []) where gr is SFPureIconHoverGestureRecognizer {
+                button.removeGestureRecognizer(gr)
+            }
+            let hover = SFPureIconHoverGestureRecognizer(
+                button: button,
+                activeColorProvider: activeColorProvider,
+                scaleImage: scaleImage
+            )
+            button.addGestureRecognizer(hover)
+        }
+    }
+
     /// Shared symbol weight and scale for action controls, using the user's text size.
     public static var actionSymbolConfiguration: UIImage.SymbolConfiguration {
         UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)
@@ -582,11 +622,15 @@ public final class SFFloatingPillView: UIView {
 private final class SFPureIconHoverGestureRecognizer: UIHoverGestureRecognizer {
     private weak var hostButton: UIButton?
     private let activeColorProvider: (() -> UIColor)?
+    private let scaleImage: Bool
+    private let defaultBaseColor: UIColor
     private var isHovered = false
 
-    init(button: UIButton, activeColorProvider: (() -> UIColor)?) {
+    init(button: UIButton, activeColorProvider: (() -> UIColor)?, scaleImage: Bool = true) {
         self.hostButton = button
         self.activeColorProvider = activeColorProvider
+        self.scaleImage = scaleImage
+        self.defaultBaseColor = Self.currentForeground(button) ?? .label
         super.init(target: nil, action: nil)
         addTarget(self, action: #selector(handleHover))
     }
@@ -600,8 +644,8 @@ private final class SFPureIconHoverGestureRecognizer: UIHoverGestureRecognizer {
             let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.15
             let targetTint = SFDesignTokens.iconHoverTint.resolvedColor(with: btn.traitCollection)
             UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                btn.tintColor = targetTint
-                if !UIAccessibility.isReduceMotionEnabled {
+                Self.applyForeground(targetTint, to: btn)
+                if self.scaleImage && !UIAccessibility.isReduceMotionEnabled {
                     btn.imageView?.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
                 }
             }
@@ -617,11 +661,29 @@ private final class SFPureIconHoverGestureRecognizer: UIHoverGestureRecognizer {
     private func restore(_ btn: UIButton) {
         guard isHovered || btn.imageView?.transform != .identity else { return }
         isHovered = false
-        let baseTint = (activeColorProvider?() ?? UIColor.label).resolvedColor(with: btn.traitCollection)
+        let baseTint = (activeColorProvider?() ?? defaultBaseColor).resolvedColor(with: btn.traitCollection)
         let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.15
         UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-            btn.tintColor = baseTint
+            Self.applyForeground(baseTint, to: btn)
             btn.imageView?.transform = .identity
+        }
+    }
+
+    /// Reads the button's current foreground color (configuration baseForegroundColor or tintColor).
+    private static func currentForeground(_ btn: UIButton) -> UIColor? {
+        if let cfg = btn.configuration {
+            return cfg.baseForegroundColor
+        }
+        return btn.tintColor
+    }
+
+    /// Applies a foreground color, honoring `UIButton.Configuration.baseForegroundColor`.
+    private static func applyForeground(_ color: UIColor, to btn: UIButton) {
+        if var cfg = btn.configuration {
+            cfg.baseForegroundColor = color
+            btn.configuration = cfg
+        } else {
+            btn.tintColor = color
         }
     }
 }
