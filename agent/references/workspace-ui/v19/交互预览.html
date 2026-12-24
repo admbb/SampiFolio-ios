@@ -1,0 +1,46 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SampiFolio V19 · 数学工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#ecf0f4;color:#1d273b;font:14px system-ui;--paper:white;--fill:#73839a15;--edge:#72839b27;--blue:#006aea;--glass:#f9fafc;--red:#db4145}body.dark{background:#101b29;color:#e5efff;--paper:#1a293b;--glass:#243348;--fill:#a0bfe81c;--edge:#97b2dd31;--blue:#6eb5ff;--red:#ff8388}
+nav,header,footer,.row,label{display:flex;align-items:center;gap:8px}nav{padding:12px 20px;flex-wrap:wrap}nav strong{margin-right:auto}button,input,select{font:inherit;color:inherit;background:var(--fill);border:none;border-radius:16px;padding:7px 12px;cursor:pointer}option{color:#21324c;background:white}button:hover{box-shadow:inset 0 0 0 1px var(--blue)}button.on{color:var(--blue);background:#007aff19}#stage{padding:18px;overflow:auto;min-height:650px;background:linear-gradient(90deg,#8394a215 1px,transparent 1px),linear-gradient(#8394a215 1px,transparent 1px);background-size:24px 24px}article{position:relative;margin:auto;width:800px;height:792px;min-width:340px;min-height:400px;resize:both;overflow:hidden;background:var(--glass);border-radius:24px;box-shadow:0 8px 30px #1a2d401a;display:flex;flex-direction:column}
+header{padding:0 16px;height:44px;flex:none}header b{font-size:16px}#info{font-size:12px;opacity:.7;margin-left:auto}main{overflow:auto;flex:1;display:flex;flex-direction:column;padding:0 14px;gap:8px;scrollbar-width:thin}main>*{flex:none}#expr{width:100%;background:var(--paper);box-shadow:inset 0 0 0 1px var(--edge);border-radius:12px;padding:10px 14px;font:16px monospace;cursor:text}#wrap{position:relative}#symbols{display:grid;grid-template-rows:30px 30px;grid-auto-flow:column;grid-auto-columns:56px;gap:6px;overflow-x:auto;scrollbar-width:none}#symbols button{padding:0;font:500 13.5px ui-monospace,Consolas,monospace;border-radius:14px}#wrap.fade:after{content:'';position:absolute;top:0;right:0;width:18px;bottom:0;background:linear-gradient(90deg,transparent,var(--glass));pointer-events:none}#symbols.full{grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(4,30px);grid-auto-flow:row;overflow:hidden}.row{font-size:12px;flex-wrap:wrap}.row input{width:52px;padding:6px}.row select{margin-left:auto}#ops{display:grid;gap:6px}#ops button{padding:0;height:32px;font-size:13px}#result{display:flex;flex-direction:column;flex:1 0 auto;background:var(--paper);border-radius:14px;border:1px solid var(--edge);overflow:hidden}#answer{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--edge);padding:8px 12px;gap:10px;font-size:12px}#answer em{font:italic 18px Georgia}#plot{position:relative;flex:1 0 210px;min-height:210px}svg{position:absolute;inset:0;width:100%;height:100%}#legend{position:absolute;top:8px;left:8px;border-radius:8px;background:var(--paper);padding:5px 8px;font:italic 13px Georgia;max-width:90%}footer{height:52px;flex:none;padding:0 14px;justify-content:flex-end;gap:5px}footer button{padding:7px 10px;font-size:13px}#primary{background:#007aff;color:white}small{display:block;padding:8px 20px;line-height:1.6}#hint{color:var(--blue)}#card{position:relative;margin:12px auto 30px;background:var(--paper);border-radius:14px;resize:both;overflow:hidden;width:520px;height:310px;min-width:240px;min-height:180px}#card div{position:absolute;top:10px;left:10px;background:var(--paper);padding:5px;border-radius:6px;font:italic 13px Georgia}
+.tight main{gap:4px}.tight header{height:38px}.tight footer{height:44px}.tight #answer{padding:3px 10px}.tight #expr{padding:8px 14px}.tight #ops button{height:30px}</style>
+<nav><strong>SampiFolio　/　V19</strong><button onclick="size(390,650)">窄窗</button><button onclick="size(579,700)">579 宽</button><button onclick="size(580,619)">宽矮窗</button><button onclick="size(580,620)">临界大窗</button><button onclick="size(840,835)">大窗</button><label><input id="night" type="checkbox">深色</label></nav>
+<small>拖动窗口右下角改变尺寸。符号可输入，曲线由示例菜单切换。运算与导出按钮仅演示布局，不执行计算或写入笔记。<span id="hint"></span></small>
+<div id="stage"><article id="win"><header><b>数学工作台</b><span id="info"></span></header>
+<main><input id="expr" aria-label="表达式" value="sin(x);cos(x)"><div id="wrap"><div id="symbols"></div></div>
+<div class="row"><label>a<input value="0"></label><label>b<input value="1"></label>RAD<select id="sample" aria-label="示例"><option>正弦与余弦</option><option>正切与倒数</option><option>高频曲线</option></select></div>
+<div id="ops"></div>
+<div id="result"><div id="answer">示例结果<em id="formula">sin x　;　cos x</em><button id="copy">复制</button></div><div id="plot"></div></div></main>
+<footer><button>插入公式</button><button>发至 GeoGebra</button><button id="primary">插入图像卡</button></footer></article>
+<div id="card" hidden></div></div>
+<script>
+const $=id=>document.getElementById(id),win=$('win'),sy=$('symbols'),expr=$('expr')
+const tokens='x y ^ () √ x² a/b |x| π sin( cos( tan( asin( acos( atan( csc( sec( cot( ln( log( e^ dx ∫ d/dx Σ lim ∞ = ≤ ≥ ≠ ± α β θ ;'.split(' ')
+const common='x ^ () √ π sin( cos( ln( e^ tan( |x| ;'.split(' ')
+let compact=[...common,...tokens.filter(x=>!common.includes(x))],full
+const size=(w,h)=>{win.style.width=w+'px';win.style.height=h+'px'}
+function add(t){let a=expr.selectionStart,b=expr.selectionEnd,s=expr.value.slice(a,b),v=({'()':'('+s+')','√':'sqrt('+s+')','|x|':'abs('+s+')','x²':s?'('+s+')^2':'x^2','a/b':'('+(s||'')+')/()','π':'pi','e^':'e^('+s+')'})[t]||(t.endsWith('(')?t+s+')':t)
+expr.setRangeText(v,a,b,'end');let k=v.indexOf('()');if(k>=0)expr.setSelectionRange(a+k+1,a+k+1);expr.focus()}
+function fade(){$('wrap').classList.toggle('fade',!full&&sy.scrollLeft+sy.clientWidth<sy.scrollWidth-1)}sy.onscroll=fade
+function layout(){let w=win.clientWidth,h=win.clientHeight,f=w>=580&&h>=620
+win.classList.toggle('tight',f);if(f!==full){full=f;sy.classList.toggle('full',f);sy.replaceChildren();for(let t of f?tokens:compact){let b=document.createElement('button');b.textContent=t;b.onmousedown=e=>e.preventDefault();b.onclick=()=>add(t);sy.append(b)}sy.scrollLeft=0}
+fade();let cols=w<580?4:(ops.childElementCount===12?6:Math.max(6,Math.min(8,Math.floor((w-22)/92))));$('ops').style.gridTemplateColumns='repeat('+cols+',1fr)';$('info').textContent=w+' × '+h+'　·　'+(f?'4 × 9':'2 行横滑')+'　·　'+$('plot').clientHeight+' pt 图像'}
+for(let t of '化简 展开 数值 LaTeX 求导 二阶导 原函数 定积分 绘函数 零点 极值 切线(a)'.split(' ')){let b=document.createElement('button');b.textContent=t;b.onclick=()=>{$('ops').querySelector('.on')?.classList.remove('on');b.className='on';$('hint').textContent='　示意操作 · '+t};$('ops').append(b)}
+const demos=[['sin(x)','cos(x)',Math.sin,Math.cos],['tan(x)','1/x',Math.tan,x=>1/x],['sin(8x)','cos(5x)',x=>Math.sin(8*x),x=>Math.cos(5*x)]]
+function plot(el,idx){let w=el.clientWidth,h=el.clientHeight;if(!w||!h)return
+let [a,b,f,g]=demos[idx],u=w/12,v=h/4,N=Math.min(640,Math.max(160,Math.floor(w*devicePixelRatio*.6))),svg=''
+function path(d,color,width){svg+='<path d="'+d+'" fill="none" stroke="'+color+'" stroke-width="'+width+'" stroke-linejoin="round" stroke-linecap="round"/>'}
+function axis(horizontal){let scale=horizontal?u:v,len=horizontal?w:h;let step=[.1,.2,.5,1,2,5,10].sort((a,b)=>Math.abs(a*scale-46)-Math.abs(b*scale-46))[0]
+for(let i=-Math.floor(len/(2*scale*step));i<=len/(2*scale*step);i++){let pos=len/2+i*scale*step;path(horizontal?'M'+pos+' 0V'+h:'M0 '+pos+'H'+w,i?'var(--edge)':'#8792a4',i?.5:1);if(i&&pos>12&&pos<len-12)svg+='<text x="'+(horizontal?pos:w/2-14)+'" y="'+(horizontal?h/2+14:pos+3)+'" font-size="10" fill="currentColor" text-anchor="middle">'+Number((i*step*(horizontal?1:-1)).toFixed(2))+'</text>'}}
+axis(true);axis(false)
+for(let fn of [f,g]){let d='',prev=null;for(let i=0;i<=N;i++){let x=i*w/N,y=h/2-fn((x-w/2)/u)*v;if(!isFinite(y)||Math.abs(y)>h*4){prev=null;continue}d+=(prev===null||Math.abs(y-prev)>h?'M':'L')+x+' '+y;prev=y}path(d,fn===f?'var(--blue)':'var(--red)',2.2)}
+el.innerHTML='<svg>'+svg+'</svg><div '+(el.id==='plot'?'id="legend"':'')+' style="font-size:'+(w>=580?13.5:12.5)+'px"><span style="color:var(--blue)">● y = '+a+'</span>　<span style="color:var(--red)">● y = '+b+'</span></div>'}
+let cardDemo=0
+layout();new ResizeObserver(layout).observe(win)
+new ResizeObserver(()=>{plot($('plot'),$('sample').selectedIndex);layout()}).observe($('plot'))
+new ResizeObserver(()=>plot($('card'),cardDemo)).observe($('card'))
+$('sample').onchange=e=>{let i=e.target.selectedIndex;expr.value=demos[i].slice(0,2).join(';');$('formula').textContent=expr.value;plot($('plot'),i)}
+$('night').onchange=e=>document.body.classList.toggle('dark',e.target.checked)
+$('primary').onclick=()=>{cardDemo=$('sample').selectedIndex;$('card').hidden=false;plot($('card'),cardDemo);$('card').scrollIntoView({block:'center'})}
+$('copy').onclick=()=>{let r=document.createRange();r.selectNodeContents($('formula'));getSelection().removeAllRanges();getSelection().addRange(r);$('hint').textContent='　已选中示例结果，可用系统复制'}
+</script></html>
