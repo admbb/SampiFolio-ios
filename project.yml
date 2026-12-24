@@ -349,8 +349,6 @@ targets:
         embed: false
       - target: SFCollabFeature
         embed: false
-      - target: SFOCRFeature
-        embed: false
       - target: SFCalculatorFeature
         embed: false
     settings:
