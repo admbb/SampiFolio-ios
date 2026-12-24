@@ -1,0 +1,155 @@
+import XCTest
+import SFModel
+@testable import SFAIFeature
+
+/// Unit tests for the V31 on-device assistant foundation: output validation, the unsupported
+/// fallback, and the injectable fake. These run on the CI SDK (no FoundationModels required).
+final class SFLocalAssistantTests: XCTestCase {
+
+    // MARK: - Output validation: problem tag
+
+    func testTagValidationClampsDifficulty() {
+        let raw = ProblemTagSuggestion(difficulty: 99)
+        let out = SFLocalAssistantValidator.validate(raw)
+        XCTAssertEqual(out.difficulty, 5)
+    }
+
+    func testTagValidationCapsTopics() {
+        let raw = ProblemTagSuggestion(topics: ["一", "二", "三", "四", "五", "六"])
+        let out = SFLocalAssistantValidator.validate(raw)
+        XCTAssertLessThanOrEqual(out.topics.count, SFLocalAssistantValidator.maxTopics)
+        XCTAssertEqual(out.topics, ["一", "二", "三", "四"])
+    }
+
+    func testTagValidationTrimsAndDeduplicatesTopics() {
+        let raw = ProblemTagSuggestion(topics: [" 函数 ", "函数", "  ", "导数"])
+        let out = SFLocalAssistantValidator.validate(raw)
+        XCTAssertEqual(out.topics, ["函数", "导数"])
+    }
+
+    func testTagValidationTrimsOverlongTitle() {
+        let raw = ProblemTagSuggestion(title: String(repeating: "题", count: 500))
+        let out = SFLocalAssistantValidator.validate(raw)
+        XCTAssertEqual(out.title?.count, SFLocalAssistantValidator.maxTitleLength)
+    }
+
+    // MARK: - Output validation: page summary
+
+    func testSummaryValidationCapsKeyPoints() {
+        let raw = PageSummarySuggestion(keyPoints: ["1", "2", "3", "4", "5", "6", "7"])
+        let out = SFLocalAssistantValidator.validate(raw)
+        XCTAssertLessThanOrEqual(out.keyPoints.count, SFLocalAssistantValidator.maxKeyPoints)
+    }
+
+    // MARK: - Output validation: GeoGebra command whitelist
+
+    func testGeoGebraCommandAllowsBasicPlotCommands() {
+        XCTAssertTrue(SFLocalAssistantValidator.isAllowedGeoGebraCommand("f(x) = x^2"))
+        XCTAssertTrue(SFLocalAssistantValidator.isAllowedGeoGebraCommand("Circle((0, 0), 1)"))
+        XCTAssertTrue(SFLocalAssistantValidator.isAllowedGeoGebraCommand("A = (1, 2)"))
+        XCTAssertTrue(SFLocalAssistantValidator.isAllowedGeoGebraCommand("Segment(A, B)"))
+    }
+
+    func testGeoGebraCommandRejectsScriptsAndNetwork() {
+        XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand("Delete(f)"))
+        XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand("Import(\"http://evil\")"))
+        XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand("eval(\"alert(1)\")"))
+        XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand("Reset()"))
+        XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand("f(x)=<script>"))
+    }
+
+    func testGeoGebraCommandRejectsOverlong() {
+        let long = String(repeating: "a", count: SFLocalAssistantValidator.maxGGBCommandLength + 1)
+        XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand(long))
+    }
+
+    func testCommandValidationDropsForbiddenCommands() {
+        let raw = CanvasCommandSuggestion(
+            kind: .plotGeoGebra,
+            ggbCommands: ["f(x)=x^2", "Delete(f)", "Circle((0,0),1)"]
+        )
+        let out = SFLocalAssistantValidator.validate(raw)
+        XCTAssertEqual(out.ggbCommands, ["f(x)=x^2", "Circle((0,0),1)"])
+    }
+
+    // MARK: - Unsupported fallback
+
+    func testUnsupportedServiceReportsUnsupported() async {
+        let service = UnsupportedLocalAssistantService()
+        let availability = await service.availability()
+        XCTAssertEqual(availability.state, .unsupportedSystem)
+        XCTAssertFalse(availability.imageInputSupported)
+    }
+
+    func testUnsupportedServiceThrowsOnRequest() async {
+        let service = UnsupportedLocalAssistantService()
+        do {
+            _ = try await service.interpretCommand("画二次函数")
+            XCTFail("expected unsupportedSystem error")
+        } catch let error as LocalAssistantError {
+            XCTAssertEqual(error, .unsupportedSystem)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    // MARK: - Injectable fake
+
+    func testFakeServiceReturnsConfiguredAvailability() async {
+        let availability = LocalAssistantAvailability(
+            state: .available, imageInputSupported: true, message: "可用"
+        )
+        let fake = SFFakeLocalAssistantService(availabilityResult: availability)
+        let result = await fake.availability()
+        XCTAssertEqual(result.state, .available)
+        XCTAssertTrue(result.imageInputSupported)
+    }
+
+    func testFakeServiceReturnsConfiguredTagResultAndRecordsInput() async throws {
+        let suggestion = ProblemTagSuggestion(title: "二次函数", difficulty: 3)
+        let fake = SFFakeLocalAssistantService(tagResult: .success(suggestion))
+
+        let input = ProblemAssistantInput(
+            problemID: "p1", notebookID: "nb1", title: "求顶点", ocrText: nil
+        )
+        let result = try await fake.tagProblem(input)
+
+        XCTAssertEqual(result.title, "二次函数")
+        XCTAssertEqual(fake.tagCallCount, 1)
+        XCTAssertEqual(fake.lastTagInput?.problemID, "p1")
+        XCTAssertEqual(fake.lastTagInput?.notebookID, "nb1")
+    }
+
+    func testFakeServicePropagatesFailure() async {
+        let fake = SFFakeLocalAssistantService(
+            commandResult: .failure(LocalAssistantError.contextTooLarge)
+        )
+        do {
+            _ = try await fake.interpretCommand("画图")
+            XCTFail("expected contextTooLarge")
+        } catch let error as LocalAssistantError {
+            XCTAssertEqual(error, .contextTooLarge)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    // MARK: - Input helpers
+
+    func testProblemInputCombinesTextInStableOrder() {
+        let input = ProblemAssistantInput(
+            problemID: "p", notebookID: "nb",
+            title: "求顶点", latex: "y=x^2", ocrText: "二次函数"
+        )
+        XCTAssertTrue(input.hasText)
+        XCTAssertEqual(input.combinedText, "求顶点\ny=x^2\n二次函数")
+        XCTAssertFalse(input.isEmpty)
+    }
+
+    func testProblemInputEmptyWithoutTextOrImage() {
+        let input = ProblemAssistantInput(problemID: "p", notebookID: "nb")
+        XCTAssertTrue(input.isEmpty)
+        XCTAssertFalse(input.hasText)
+        XCTAssertFalse(input.hasImage)
+    }
+}
