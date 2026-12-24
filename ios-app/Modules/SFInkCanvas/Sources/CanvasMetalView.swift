@@ -87,6 +87,9 @@ public final class CanvasMetalView: UIView {
     private var lastViewport = CGSize.zero
     private var selectionPending = false
     private var hoverEnded = false
+    /// Zero-allocation latest Apple Pencil screen coordinates (read per display frame by Spotlight).
+    public private(set) var latestPencilScreenPoint: CGPoint = .zero
+    public private(set) var hasActivePencilPoint: Bool = false
     public var onSelectionChanged: ((CGRect?) -> Void)?
     public var onTextTapRequested: ((CGPoint) -> Void)?
     public var activeTool: SFToolType = .pen
@@ -514,7 +517,9 @@ public final class CanvasMetalView: UIView {
         pencilBridge.onHoverWithAzimuth = { [weak self] screenPt, altitude, azimuth, visible in
             guard let self = self else { return }
             self.hoverEnded = !visible
+            self.hasActivePencilPoint = visible
             if visible {
+                self.latestPencilScreenPoint = screenPt
                 let w = self.physics.screenToWorld(screenPt)
                 let sample = SFRawInputSample(
                     x: Float(w.x),
@@ -779,7 +784,12 @@ public final class CanvasMetalView: UIView {
         }
         activePencilTouch = touch
         holdSnapFired = false
-        holdSnapAnchor = touch.preciseLocation(in: self)
+        let startScreenPt = touch.preciseLocation(in: self)
+        holdSnapAnchor = startScreenPt
+        if touch.type == .pencil {
+            latestPencilScreenPoint = startScreenPt
+            hasActivePencilPoint = true
+        }
         let startW = rawStartW
         strokeStartWorld = startW
         strokeEndWorld = startW
@@ -807,6 +817,10 @@ public final class CanvasMetalView: UIView {
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
         if holdSnapFired { return }
         let curPt = touch.preciseLocation(in: self)
+        if touch.type == .pencil {
+            latestPencilScreenPoint = curPt
+            hasActivePencilPoint = true
+        }
         let rawCurW = physics.screenToWorld(curPt)
         let curW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
             ? Self.clampWorldPointToPage(rawCurW, pageSize: physics.pageSize, isPagedA4: true)

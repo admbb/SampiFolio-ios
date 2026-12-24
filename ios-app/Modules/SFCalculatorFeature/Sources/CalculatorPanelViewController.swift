@@ -4,21 +4,194 @@ import SFModel
 import SFMath
 import SFUIKitDesign
 
-/// Lightweight pure UIKit 2D function graph plotter rendered via Core Graphics.
-/// Supports axis tick labels, dashed comparison curves (derivative / tangent / antiderivative),
-/// and shaded definite integral regions `[a, b]`.
+/// Stable catalog entry for the 36-key Math Workbench symbol pad (V19 §33.1).
+public struct SFMathSymbolItem: Equatable, Identifiable {
+    public enum Action: Equatable {
+        case insert(template: String, cursorOffset: Int)
+        case wrap(prefix: String, suffix: String, emptyCursorOffset: Int)
+        case runOp(Int32)
+    }
+
+    public let id: String
+    public let title: String
+    public let accessibilityLabel: String
+    public let action: Action
+    public let engineSupported: Bool
+    public let unsupportedNote: String?
+
+    public static let all36: [SFMathSymbolItem] = [
+        // Row 1: 代数与幂根
+        .init(id: "x", title: "x", accessibilityLabel: "变量 x", action: .insert(template: "x", cursorOffset: 1), engineSupported: true, unsupportedNote: nil),
+        .init(id: "y", title: "y", accessibilityLabel: "变量 y", action: .insert(template: "y", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎仅支持单变量 x 求值"),
+        .init(id: "pow", title: "^", accessibilityLabel: "幂运算", action: .insert(template: "^", cursorOffset: 1), engineSupported: true, unsupportedNote: nil),
+        .init(id: "parens", title: "()", accessibilityLabel: "圆括号", action: .wrap(prefix: "(", suffix: ")", emptyCursorOffset: 1), engineSupported: true, unsupportedNote: nil),
+        .init(id: "sqrt", title: "√", accessibilityLabel: "平方根", action: .wrap(prefix: "sqrt(", suffix: ")", emptyCursorOffset: 5), engineSupported: true, unsupportedNote: nil),
+        .init(id: "sq", title: "x²", accessibilityLabel: "平方", action: .wrap(prefix: "(", suffix: ")^2", emptyCursorOffset: 1), engineSupported: true, unsupportedNote: nil),
+        .init(id: "frac", title: "a/b", accessibilityLabel: "分式", action: .wrap(prefix: "(", suffix: ")/()", emptyCursorOffset: 1), engineSupported: true, unsupportedNote: nil),
+        .init(id: "abs", title: "|x|", accessibilityLabel: "绝对值", action: .wrap(prefix: "abs(", suffix: ")", emptyCursorOffset: 4), engineSupported: true, unsupportedNote: nil),
+        .init(id: "pi", title: "π", accessibilityLabel: "圆周率 pi", action: .insert(template: "pi", cursorOffset: 2), engineSupported: true, unsupportedNote: nil),
+
+        // Row 2: 三角与反三角
+        .init(id: "sin", title: "sin(", accessibilityLabel: "正弦 sin", action: .wrap(prefix: "sin(", suffix: ")", emptyCursorOffset: 4), engineSupported: true, unsupportedNote: nil),
+        .init(id: "cos", title: "cos(", accessibilityLabel: "余弦 cos", action: .wrap(prefix: "cos(", suffix: ")", emptyCursorOffset: 4), engineSupported: true, unsupportedNote: nil),
+        .init(id: "tan", title: "tan(", accessibilityLabel: "正切 tan", action: .wrap(prefix: "tan(", suffix: ")", emptyCursorOffset: 4), engineSupported: true, unsupportedNote: nil),
+        .init(id: "asin", title: "asin(", accessibilityLabel: "反正弦 asin", action: .wrap(prefix: "asin(", suffix: ")", emptyCursorOffset: 5), engineSupported: true, unsupportedNote: nil),
+        .init(id: "acos", title: "acos(", accessibilityLabel: "反余弦 acos", action: .wrap(prefix: "acos(", suffix: ")", emptyCursorOffset: 5), engineSupported: true, unsupportedNote: nil),
+        .init(id: "atan", title: "atan(", accessibilityLabel: "反正切 atan", action: .wrap(prefix: "atan(", suffix: ")", emptyCursorOffset: 5), engineSupported: true, unsupportedNote: nil),
+        .init(id: "csc", title: "csc(", accessibilityLabel: "余割 1/sin", action: .wrap(prefix: "1/sin(", suffix: ")", emptyCursorOffset: 6), engineSupported: true, unsupportedNote: nil),
+        .init(id: "sec", title: "sec(", accessibilityLabel: "正割 1/cos", action: .wrap(prefix: "1/cos(", suffix: ")", emptyCursorOffset: 6), engineSupported: true, unsupportedNote: nil),
+        .init(id: "cot", title: "cot(", accessibilityLabel: "余切 1/tan", action: .wrap(prefix: "1/tan(", suffix: ")", emptyCursorOffset: 6), engineSupported: true, unsupportedNote: nil),
+
+        // Row 3: 指对与微积分
+        .init(id: "ln", title: "ln(", accessibilityLabel: "自然对数 ln", action: .wrap(prefix: "ln(", suffix: ")", emptyCursorOffset: 3), engineSupported: true, unsupportedNote: nil),
+        .init(id: "log", title: "log(", accessibilityLabel: "常用对数 log", action: .wrap(prefix: "log(", suffix: ")", emptyCursorOffset: 4), engineSupported: true, unsupportedNote: nil),
+        .init(id: "exp", title: "e^", accessibilityLabel: "自然指数 exp", action: .wrap(prefix: "exp(", suffix: ")", emptyCursorOffset: 4), engineSupported: true, unsupportedNote: nil),
+        .init(id: "dx", title: "dx", accessibilityLabel: "微分符号 dx", action: .insert(template: " dx", cursorOffset: 3), engineSupported: false, unsupportedNote: "dx 用于积分模板；请直接使用下方「定积分 / 求导」"),
+        .init(id: "int", title: "∫", accessibilityLabel: "定积分", action: .runOp(6), engineSupported: true, unsupportedNote: nil),
+        .init(id: "ddx", title: "d/dx", accessibilityLabel: "求导", action: .runOp(3), engineSupported: true, unsupportedNote: nil),
+        .init(id: "sigma", title: "Σ", accessibilityLabel: "求和符号", action: .insert(template: "Σ", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持符号求和 Σ"),
+        .init(id: "lim", title: "lim", accessibilityLabel: "极限符号", action: .insert(template: "lim", cursorOffset: 3), engineSupported: false, unsupportedNote: "当前引擎暂不支持符号极限 lim"),
+        .init(id: "inf", title: "∞", accessibilityLabel: "无穷大", action: .insert(template: "∞", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持无穷大 ∞ 求值"),
+
+        // Row 4: 关系与希腊字母
+        .init(id: "eq", title: "=", accessibilityLabel: "等于号", action: .insert(template: "=", cursorOffset: 1), engineSupported: false, unsupportedNote: "方程求解需后续引擎扩展；当前支持 f(x) 表达式求值"),
+        .init(id: "le", title: "≤", accessibilityLabel: "小于等于", action: .insert(template: "≤", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持不等式 ≤ 求解"),
+        .init(id: "ge", title: "≥", accessibilityLabel: "大于等于", action: .insert(template: "≥", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持不等式 ≥ 求解"),
+        .init(id: "ne", title: "≠", accessibilityLabel: "不等于", action: .insert(template: "≠", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持关系式 ≠ 求解"),
+        .init(id: "pm", title: "±", accessibilityLabel: "正负号", action: .insert(template: "±", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持 ± 复号表达式"),
+        .init(id: "alpha", title: "α", accessibilityLabel: "希腊字母 alpha", action: .insert(template: "α", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持希腊符号参数 α"),
+        .init(id: "beta", title: "β", accessibilityLabel: "希腊字母 beta", action: .insert(template: "β", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持希腊符号参数 β"),
+        .init(id: "theta", title: "θ", accessibilityLabel: "希腊字母 theta", action: .insert(template: "θ", cursorOffset: 1), engineSupported: false, unsupportedNote: "当前引擎暂不支持希腊符号参数 θ（请用 x）"),
+        .init(id: "semi", title: ";", accessibilityLabel: "多曲线分隔分号", action: .insert(template: ";", cursorOffset: 1), engineSupported: true, unsupportedNote: nil)
+    ]
+
+    /// Compact 2-row horizontal ordering: first 6 columns hold the top-12 high-frequency keys,
+    /// followed by the remaining 24 unique entries from `all36`.
+    public static let compactOrdered36: [SFMathSymbolItem] = {
+        let topIDs = ["x", "pow", "parens", "sqrt", "pi", "sin", "cos", "ln", "exp", "tan", "abs", "semi"]
+        let byID = Dictionary(uniqueKeysWithValues: all36.map { ($0.id, $0) })
+        var ordered = topIDs.compactMap { byID[$0] }
+        let seen = Set(topIDs)
+        ordered.append(contentsOf: all36.filter { !seen.contains($0.id) })
+        return ordered
+    }()
+
+    public static func firstUnsupportedToken(in expr: String) -> SFMathSymbolItem? {
+        for item in all36 where !item.engineSupported && item.id != "dx" {
+            if expr.contains(item.title) {
+                return item
+            }
+        }
+        return nil
+    }
+}
+
+private final class MathSymbolCell: UICollectionViewCell {
+    static let reuseID = "MathSymbolCell"
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.backgroundColor = SFDesignTokens.subtleFill
+        contentView.layer.cornerRadius = 14
+        contentView.layer.cornerCurve = .continuous
+        contentView.clipsToBounds = true
+        label.font = .monospacedSystemFont(ofSize: 13.5, weight: .medium)
+        label.textColor = .label
+        label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.72
+        label.numberOfLines = 1
+        label.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
+            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+            label.topAnchor.constraint(equalTo: contentView.topAnchor),
+            label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(_ item: SFMathSymbolItem) {
+        label.text = item.title
+        accessibilityLabel = item.accessibilityLabel
+        accessibilityHint = item.engineSupported ? nil : item.unsupportedNote
+        label.textColor = item.engineSupported ? .label : .secondaryLabel
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            contentView.alpha = isHighlighted ? 0.65 : 1.0
+        }
+    }
+}
+
+/// Non-interactive right-edge fade overlay hosting a `CAGradientLayer` for compact horizontal symbol scrolling.
+private final class RightEdgeFadeView: UIView {
+    private let grad = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        grad.startPoint = CGPoint(x: 0, y: 0.5)
+        grad.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.addSublayer(grad)
+        updateColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        grad.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateColor()
+    }
+
+    func updateColor() {
+        let bg = SFDesignTokens.formBackground.resolvedColor(with: traitCollection)
+        grad.colors = [bg.withAlphaComponent(0).cgColor, bg.cgColor]
+    }
+}
+
+/// High-DPI pure UIKit 2D function graph plotter rendered via Core Graphics (V19 §35.1).
+/// Features:
+/// - Full-bounds projection independent of dirty rect clipping
+/// - Dynamic sampling bounds `160...640` + adaptive local subdivision & strict pole break detection
+/// - Nice `1/2/5 × 10^k` (including `0.5`) tick steps targeting ~46 pt spacing
+/// - Top-left formula legend (up to 4 curves) with solid/dashed swatch
+/// - Synchronous offscreen renderer for PDF / PNG / thumbnail exports
 public final class GraphViewportView: UIView {
     private struct SampleCacheKey: Equatable {
         let expressions: [String]
         let xMin: Double
         let xMax: Double
         let steps: Int
+        let scaleKey: Int
     }
 
     private struct IntegralCacheKey: Equatable {
         let expression: String
         let a: Double
         let b: Double
+    }
+
+    private struct DrawMetrics {
+        let plotRect: CGRect
+        let scale: CGFloat
     }
 
     public var expressions: [String] = ["x^3 - 3*x"] {
@@ -29,11 +202,22 @@ public final class GraphViewportView: UIView {
             }
         }
     }
+
+    /// Optional display labels aligned with `expressions` (e.g. `["f(x) = ...", "f'(x) = ..."]`).
+    public var curveLabels: [String]? = nil {
+        didSet {
+            if curveLabels != oldValue {
+                setNeedsDisplay()
+            }
+        }
+    }
+
     public var dashedCurveIndices: Set<Int> = [] {
         didSet {
             if dashedCurveIndices != oldValue { setNeedsDisplay() }
         }
     }
+
     public var shadedIntegralRange: (expression: String, a: Double, b: Double)? = nil {
         didSet {
             integralCacheKey = nil
@@ -41,6 +225,7 @@ public final class GraphViewportView: UIView {
             setNeedsDisplay()
         }
     }
+
     public var xMin: Double = -5 {
         didSet { if xMin != oldValue { invalidateCache(); setNeedsDisplay() } }
     }
@@ -57,7 +242,12 @@ public final class GraphViewportView: UIView {
     private var cacheKey: SampleCacheKey?
     private var cachedCurves: [[CGPoint?]] = []
     private var integralCacheKey: IntegralCacheKey?
-    private var cachedIntegralPts: [CGPoint] = []
+    private var cachedIntegralPts: [CGPoint?] = []
+    private var lastSyncedSize: CGSize = .zero
+    private var lastSyncedScale: CGFloat = 0
+
+    public var lastSampleStepsForTesting: Int { cacheKey?.steps ?? 0 }
+    public var cachedCurvesForTesting: [[CGPoint?]] { cachedCurves }
 
     private func invalidateCache() {
         cacheKey = nil
@@ -66,6 +256,8 @@ public final class GraphViewportView: UIView {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
+        contentMode = .redraw
+        clearsContextBeforeDrawing = true
         backgroundColor = SFDesignTokens.surfaceElevated
         layer.cornerRadius = SFDesignTokens.cornerCard
         layer.cornerCurve = .continuous
@@ -77,163 +269,364 @@ public final class GraphViewportView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncScaleIfNeeded()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        syncScaleIfNeeded()
+    }
+
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        syncScaleIfNeeded()
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             setNeedsDisplay()
         }
     }
 
-    public override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext(),
-              rect.width > 10, rect.height > 10,
-              xMax > xMin, yMax > yMin else { return }
-        ctx.setFillColor((backgroundColor ?? .white).resolvedColor(with: traitCollection).cgColor)
-        ctx.fill(rect)
+    private var effectiveRenderScale: CGFloat {
+        if let ws = window?.screen.scale, ws > 0 { return ws }
+        if traitCollection.displayScale > 0 { return traitCollection.displayScale }
+        return UIScreen.main.scale > 0 ? UIScreen.main.scale : 2.0
+    }
 
-        let toX: (Double) -> CGFloat = { x in CGFloat((x - self.xMin) / (self.xMax - self.xMin)) * rect.width }
-        let toY: (Double) -> CGFloat = { y in rect.height - CGFloat((y - self.yMin) / (self.yMax - self.yMin)) * rect.height }
+    private func syncScaleIfNeeded() {
+        let s = effectiveRenderScale
+        if contentScaleFactor != s { contentScaleFactor = s }
+        if layer.contentsScale != s { layer.contentsScale = s }
+        if lastSyncedSize != bounds.size || abs(lastSyncedScale - s) > 0.01 {
+            lastSyncedSize = bounds.size
+            lastSyncedScale = s
+            setNeedsDisplay()
+        }
+    }
 
-        // Grid lines
-        ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor)
-        ctx.setLineWidth(0.75)
-        let xStart = Int(ceil(xMin))
-        let xEnd = Int(floor(xMax))
-        if xStart <= xEnd {
-            for ix in xStart...xEnd {
-                let px = toX(Double(ix))
-                ctx.move(to: CGPoint(x: px, y: 0))
-                ctx.addLine(to: CGPoint(x: px, y: rect.height))
+    public static func sampleStepCount(plotWidthPoints: CGFloat, scale: CGFloat) -> Int {
+        min(640, max(160, Int((plotWidthPoints * max(1, scale) * 0.6).rounded())))
+    }
+
+    /// Computes a human-friendly grid step in `{0.5, 1, 2, 5} × 10^k` targeting ~46 pt spacing (preferred 36–56 pt).
+    public static func niceTickStep(minVal: Double, maxVal: Double, pixelSpan: CGFloat, targetSpacing: CGFloat = 46) -> Double {
+        let span = maxVal - minVal
+        guard span.isFinite, span > 1e-12, pixelSpan > 8 else { return 1.0 }
+        let rawStep = span * Double(targetSpacing / pixelSpan)
+        guard rawStep.isFinite, rawStep > 0 else { return 1.0 }
+        let exp = floor(log10(rawStep))
+        let base = pow(10.0, exp)
+        let candidates = [0.5 * base, 1.0 * base, 2.0 * base, 5.0 * base, 10.0 * base]
+        let preferred = candidates.filter { c in
+            let px = CGFloat(c / span) * pixelSpan
+            return px >= 36 && px <= 56
+        }
+        let pool = preferred.isEmpty ? candidates : preferred
+        return pool.min(by: { abs(CGFloat($0 / span) * pixelSpan - targetSpacing) < abs(CGFloat($1 / span) * pixelSpan - targetSpacing) }) ?? base
+    }
+
+    private static func formatTick(_ value: Double) -> String {
+        let v = abs(value) < 1e-9 ? 0.0 : value // prohibit -0
+        if v == 0 { return "0" }
+        let absV = abs(v)
+        if absV >= 1e5 || absV < 1e-3 {
+            return String(format: "%.1g", v)
+        }
+        if abs(v - v.rounded()) < 1e-9 {
+            return String(Int64(v.rounded()))
+        }
+        var s = String(format: "%.4f", v)
+        while s.contains(".") && s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    private func evalPoint(_ expr: String, x: Double) -> Double? {
+        guard case .success(let valStr) = RustMathBridge.calculate(expr, op: 1, a: x),
+              let y = Double(valStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+              y.isFinite, abs(y) < 1e5 else {
+            return nil
+        }
+        return y
+    }
+
+    private func sampleCurveAdaptive(expr: String, xMin: Double, xMax: Double, steps: Int, ySpan: Double) -> [CGPoint?] {
+        let dx = (xMax - xMin) / Double(steps)
+        var rawXs = [Double](repeating: 0, count: steps + 1)
+        var rawYs = [Double?](repeating: nil, count: steps + 1)
+        for i in 0...steps {
+            let x = i == steps ? xMax : (xMin + dx * Double(i))
+            rawXs[i] = x
+            rawYs[i] = evalPoint(expr, x: x)
+        }
+
+        let jumpThreshold = max(1e-3, ySpan * 1.15)
+        var out: [CGPoint?] = []
+        out.reserveCapacity(steps + 32)
+        var subdivBudget = 240
+
+        func emitSegment(x0: Double, y0: Double, x1: Double, y1: Double, depth: Int) {
+            let jump = abs(y1 - y0)
+            if depth >= 3 || subdivBudget <= 0 {
+                if jump > jumpThreshold {
+                    // Discontinuity / pole break — never connect vertically.
+                    out.append(nil)
+                }
+                out.append(CGPoint(x: x1, y: y1))
+                return
+            }
+            if jump > ySpan * 0.22 {
+                subdivBudget -= 1
+                let xm = 0.5 * (x0 + x1)
+                guard let ym = evalPoint(expr, x: xm) else {
+                    out.append(nil)
+                    return
+                }
+                // Detect opposite-sign asymptotic pole blowup
+                let sameDirection = (y1 - ym) * (ym - y0) >= 0
+                if !sameDirection && jump > ySpan * 0.45 {
+                    out.append(nil)
+                    out.append(CGPoint(x: x1, y: y1))
+                    return
+                }
+                emitSegment(x0: x0, y0: y0, x1: xm, y1: ym, depth: depth + 1)
+                emitSegment(x0: xm, y0: ym, x1: x1, y1: y1, depth: depth + 1)
+            } else {
+                out.append(CGPoint(x: x1, y: y1))
             }
         }
-        let yStart = Int(ceil(yMin))
-        let yEnd = Int(floor(yMax))
-        if yStart <= yEnd {
-            for iy in yStart...yEnd {
-                let py = toY(Double(iy))
-                ctx.move(to: CGPoint(x: 0, y: py))
-                ctx.addLine(to: CGPoint(x: rect.width, y: py))
+
+        for i in 0..<steps {
+            let x0 = rawXs[i], x1 = rawXs[i + 1]
+            let y0 = rawYs[i], y1 = rawYs[i + 1]
+            if i == 0 {
+                out.append(y0.map { CGPoint(x: x0, y: $0) })
             }
+            guard let a = y0, let b = y1 else {
+                if out.last != nil { out.append(nil) }
+                if let b { out.append(CGPoint(x: x1, y: b)) }
+                continue
+            }
+            if (out.last ?? nil) == nil {
+                out.append(CGPoint(x: x0, y: a))
+            }
+            emitSegment(x0: x0, y0: a, x1: x1, y1: b, depth: 0)
+        }
+        return out
+    }
+
+    private func ensureSampled(plotWidth: CGFloat, scale: CGFloat) {
+        let steps = Self.sampleStepCount(plotWidthPoints: plotWidth, scale: scale)
+        let key = SampleCacheKey(
+            expressions: Array(expressions.prefix(4)),
+            xMin: xMin,
+            xMax: xMax,
+            steps: steps,
+            scaleKey: Int((scale * 10).rounded())
+        )
+        guard cacheKey != key else { return }
+        let ySpan = max(1e-3, yMax - yMin)
+        var sampled: [[CGPoint?]] = []
+        sampled.reserveCapacity(key.expressions.count)
+        for rawExpr in key.expressions {
+            let expr = rawExpr.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !expr.isEmpty else {
+                sampled.append([])
+                continue
+            }
+            sampled.append(sampleCurveAdaptive(expr: expr, xMin: xMin, xMax: xMax, steps: steps, ySpan: ySpan))
+        }
+        cacheKey = key
+        cachedCurves = sampled
+    }
+
+    /// Synchronously renders a crisp image at the requested point size and scale without requiring a window.
+    public func renderOffscreen(size: CGSize, scale: CGFloat = 2.0) -> UIImage {
+        let targetSize = CGSize(width: max(20, size.width), height: max(20, size.height))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1.0, scale)
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            drawGraph(in: ctx, fullBounds: CGRect(origin: .zero, size: targetSize), scale: max(1.0, scale))
+        }
+    }
+
+    public override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        drawGraph(in: ctx, fullBounds: bounds, scale: effectiveRenderScale)
+    }
+
+    private func drawGraph(in ctx: CGContext, fullBounds: CGRect, scale: CGFloat) {
+        guard fullBounds.width > 12, fullBounds.height > 12,
+              xMax.isFinite, xMin.isFinite, yMax.isFinite, yMin.isFinite,
+              xMax > xMin, yMax > yMin else { return }
+
+        ctx.saveGState()
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+
+        let bg = (backgroundColor ?? SFDesignTokens.surfaceElevated).resolvedColor(with: traitCollection)
+        ctx.setFillColor(bg.cgColor)
+        ctx.fill(fullBounds)
+
+        let plotRect = fullBounds
+        let toX: (Double) -> CGFloat = { x in
+            plotRect.minX + CGFloat((x - self.xMin) / (self.xMax - self.xMin)) * plotRect.width
+        }
+        let toY: (Double) -> CGFloat = { y in
+            plotRect.maxY - CGFloat((y - self.yMin) / (self.yMax - self.yMin)) * plotRect.height
+        }
+        @inline(__always) func snapPx(_ v: CGFloat, lineWidth: CGFloat) -> CGFloat {
+            let halfOffset = (Int((lineWidth * scale).rounded()) % 2 == 1) ? (0.5 / scale) : 0
+            return (v * scale).rounded() / scale + halfOffset
+        }
+
+        // Minor grid with nice 1/2/5 × 10^k (including 0.5) step targeting ~46 pt
+        let xStep = Self.niceTickStep(minVal: xMin, maxVal: xMax, pixelSpan: plotRect.width)
+        let yStep = Self.niceTickStep(minVal: yMin, maxVal: yMax, pixelSpan: plotRect.height)
+
+        ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.32).cgColor)
+        ctx.setLineWidth(0.5)
+        let maxGridLines = 40
+        var countX = 0
+        let firstX = ceil(xMin / xStep) * xStep
+        var gx = firstX
+        while gx <= xMax + xStep * 1e-6 && countX < maxGridLines {
+            let px = snapPx(toX(gx), lineWidth: 0.5)
+            ctx.move(to: CGPoint(x: px, y: plotRect.minY))
+            ctx.addLine(to: CGPoint(x: px, y: plotRect.maxY))
+            gx += xStep
+            countX += 1
+        }
+        var countY = 0
+        let firstY = ceil(yMin / yStep) * yStep
+        var gy = firstY
+        while gy <= yMax + yStep * 1e-6 && countY < maxGridLines {
+            let py = snapPx(toY(gy), lineWidth: 0.5)
+            ctx.move(to: CGPoint(x: plotRect.minX, y: py))
+            ctx.addLine(to: CGPoint(x: plotRect.maxX, y: py))
+            gy += yStep
+            countY += 1
         }
         ctx.strokePath()
 
-        // Optional shaded definite integral region under curve over [a, b]
+        // Optional segmented definite integral shading (never fills across discontinuities)
         if let integral = shadedIntegralRange {
             let lo = min(integral.a, integral.b)
             let hi = max(integral.a, integral.b)
-            if hi - lo > 1e-6 {
+            if lo.isFinite, hi.isFinite, hi - lo > 1e-6 {
                 let key = IntegralCacheKey(expression: integral.expression, a: lo, b: hi)
                 if integralCacheKey != key {
-                    let count = 64
-                    var pts: [CGPoint] = []
+                    let count = 96
+                    var pts: [CGPoint?] = []
                     pts.reserveCapacity(count + 1)
+                    let yJump = max(1e-3, (yMax - yMin) * 1.15)
+                    var prevY: Double?
                     for i in 0...count {
                         let x = lo + (hi - lo) * Double(i) / Double(count)
-                        if case .success(let valStr) = RustMathBridge.calculate(integral.expression, op: 1, a: x),
-                           let y = Double(valStr.trimmingCharacters(in: .whitespacesAndNewlines)),
-                           y.isFinite, abs(y) < 1e4 {
-                            pts.append(CGPoint(x: CGFloat(x), y: CGFloat(y)))
+                        if let y = evalPoint(integral.expression, x: x) {
+                            if let py = prevY, abs(y - py) > yJump {
+                                pts.append(nil)
+                            }
+                            pts.append(CGPoint(x: x, y: y))
+                            prevY = y
+                        } else {
+                            pts.append(nil)
+                            prevY = nil
                         }
                     }
                     integralCacheKey = key
                     cachedIntegralPts = pts
                 }
-                if cachedIntegralPts.count >= 2 {
-                    let y0 = toY(0)
-                    ctx.saveGState()
-                    ctx.setFillColor(SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).withAlphaComponent(0.22).cgColor)
+                let y0 = toY(0)
+                ctx.saveGState()
+                ctx.setFillColor(SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).withAlphaComponent(0.22).cgColor)
+                var seg: [CGPoint] = []
+                func flushSeg() {
+                    guard seg.count >= 2 else { seg.removeAll(keepingCapacity: true); return }
                     ctx.beginPath()
-                    ctx.move(to: CGPoint(x: toX(Double(cachedIntegralPts[0].x)), y: y0))
-                    for wp in cachedIntegralPts {
+                    ctx.move(to: CGPoint(x: toX(Double(seg[0].x)), y: y0))
+                    for wp in seg {
                         ctx.addLine(to: CGPoint(x: toX(Double(wp.x)), y: toY(Double(wp.y))))
                     }
-                    ctx.addLine(to: CGPoint(x: toX(Double(cachedIntegralPts.last!.x)), y: y0))
+                    ctx.addLine(to: CGPoint(x: toX(Double(seg.last!.x)), y: y0))
                     ctx.closePath()
                     ctx.fillPath()
-                    ctx.restoreGState()
+                    seg.removeAll(keepingCapacity: true)
                 }
+                for wp in cachedIntegralPts {
+                    if let wp { seg.append(wp) } else { flushSeg() }
+                }
+                flushSeg()
+                ctx.restoreGState()
             }
         }
 
-        // Axes
+        // Principal axes (1 pt)
         ctx.setStrokeColor(UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.55).cgColor)
-        ctx.setLineWidth(1.25)
+        ctx.setLineWidth(1.0)
         let hasXAxis = yMin <= 0 && yMax >= 0
         let hasYAxis = xMin <= 0 && xMax >= 0
-        let x0 = toX(0)
-        let y0 = toY(0)
+        let x0 = snapPx(toX(0), lineWidth: 1.0)
+        let y0 = snapPx(toY(0), lineWidth: 1.0)
         if hasYAxis {
-            ctx.move(to: CGPoint(x: x0, y: 0))
-            ctx.addLine(to: CGPoint(x: x0, y: rect.height))
+            ctx.move(to: CGPoint(x: x0, y: plotRect.minY))
+            ctx.addLine(to: CGPoint(x: x0, y: plotRect.maxY))
         }
         if hasXAxis {
-            ctx.move(to: CGPoint(x: 0, y: y0))
-            ctx.addLine(to: CGPoint(x: rect.width, y: y0))
+            ctx.move(to: CGPoint(x: plotRect.minX, y: y0))
+            ctx.addLine(to: CGPoint(x: plotRect.maxX, y: y0))
         }
         ctx.strokePath()
 
-        // Lightweight origin & integer tick labels
+        // Tick labels (no -0, no duplicate origin)
         let tickAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
             .foregroundColor: UIColor.tertiaryLabel.resolvedColor(with: traitCollection)
         ]
         if hasXAxis && hasYAxis {
-            ("0" as NSString).draw(at: CGPoint(x: min(rect.width - 10, max(2, x0 + 3)), y: min(rect.height - 12, max(2, y0 + 2))), withAttributes: tickAttrs)
+            ("0" as NSString).draw(at: CGPoint(x: min(plotRect.maxX - 12, max(plotRect.minX + 3, x0 + 3)), y: min(plotRect.maxY - 13, max(plotRect.minY + 2, y0 + 2))), withAttributes: tickAttrs)
         }
-        if hasXAxis && xStart <= xEnd {
-            let step = max(1, Int(ceil(Double(xEnd - xStart) / 5.0)))
-            for ix in stride(from: xStart, through: xEnd, by: step) where ix != 0 {
-                let px = toX(Double(ix))
-                if px < 10 || px > rect.width - 16 { continue }
-                let s = "\(ix)" as NSString
-                s.draw(at: CGPoint(x: px - 4, y: min(rect.height - 12, max(2, y0 + 2))), withAttributes: tickAttrs)
+        if hasXAxis {
+            var cx = 0
+            var tx = firstX
+            while tx <= xMax + xStep * 1e-6 && cx < maxGridLines {
+                defer { tx += xStep; cx += 1 }
+                if abs(tx) < xStep * 1e-6 { continue }
+                let px = toX(tx)
+                if px < plotRect.minX + 12 || px > plotRect.maxX - 18 { continue }
+                let s = Self.formatTick(tx) as NSString
+                s.draw(at: CGPoint(x: px - 5, y: min(plotRect.maxY - 13, max(plotRect.minY + 2, y0 + 2))), withAttributes: tickAttrs)
             }
         }
-        if hasYAxis && yStart <= yEnd {
-            let step = max(1, Int(ceil(Double(yEnd - yStart) / 4.0)))
-            for iy in stride(from: yStart, through: yEnd, by: step) where iy != 0 {
-                let py = toY(Double(iy))
-                if py < 8 || py > rect.height - 14 { continue }
-                let s = "\(iy)" as NSString
-                s.draw(at: CGPoint(x: min(rect.width - 18, max(2, x0 + 3)), y: py - 5), withAttributes: tickAttrs)
+        if hasYAxis {
+            var cy = 0
+            var ty = firstY
+            while ty <= yMax + yStep * 1e-6 && cy < maxGridLines {
+                defer { ty += yStep; cy += 1 }
+                if abs(ty) < yStep * 1e-6 { continue }
+                let py = toY(ty)
+                if py < plotRect.minY + 10 || py > plotRect.maxY - 14 { continue }
+                let s = Self.formatTick(ty) as NSString
+                s.draw(at: CGPoint(x: min(plotRect.maxX - 24, max(plotRect.minX + 3, x0 + 4)), y: py - 6), withAttributes: tickAttrs)
             }
         }
 
-        // Plot sampled curve(s) via Rust evaluator (`op = 1`, substitute x) with caching
-        let colors: [UIColor] = [.systemBlue, .systemRed, .systemGreen, .systemOrange]
-        let steps = min(140, max(48, Int(rect.width / 2.5)))
-        let key = SampleCacheKey(expressions: Array(expressions.prefix(4)), xMin: xMin, xMax: xMax, steps: steps)
-        if cacheKey != key {
-            var sampled: [[CGPoint?]] = []
-            for rawExpr in key.expressions {
-                let expr = rawExpr.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !expr.isEmpty else {
-                    sampled.append([])
-                    continue
-                }
-                var pts: [CGPoint?] = []
-                pts.reserveCapacity(steps + 1)
-                for i in 0...steps {
-                    let x = xMin + (xMax - xMin) * Double(i) / Double(steps)
-                    guard case .success(let valStr) = RustMathBridge.calculate(expr, op: 1, a: x),
-                          let y = Double(valStr.trimmingCharacters(in: .whitespacesAndNewlines)),
-                          y.isFinite, abs(y) < 1e4 else {
-                        pts.append(nil)
-                        continue
-                    }
-                    pts.append(CGPoint(x: CGFloat(x), y: CGFloat(y)))
-                }
-                sampled.append(pts)
-            }
-            cacheKey = key
-            cachedCurves = sampled
-        }
+        // Sample & draw curves (clipped safely to plot bounds with generous vertical overshoot)
+        ensureSampled(plotWidth: plotRect.width, scale: scale)
+        let palette: [UIColor] = [.systemBlue, .systemRed, .systemGreen, .systemOrange]
+        let yGuard = plotRect.height * 2.0
 
         for (ci, pts) in cachedCurves.enumerated() where !pts.isEmpty {
             ctx.saveGState()
-            ctx.setStrokeColor(colors[ci % colors.count].resolvedColor(with: traitCollection).cgColor)
-            ctx.setLineWidth(dashedCurveIndices.contains(ci) ? 1.9 : 2.2)
-            if dashedCurveIndices.contains(ci) {
+            let strokeColor = palette[ci % palette.count].resolvedColor(with: traitCollection)
+            ctx.setStrokeColor(strokeColor.cgColor)
+            let isDashed = dashedCurveIndices.contains(ci)
+            ctx.setLineWidth(isDashed ? 1.9 : 2.2)
+            if isDashed {
                 ctx.setLineDash(phase: 0, lengths: [6, 4])
             }
             var started = false
@@ -242,7 +635,12 @@ public final class GraphViewportView: UIView {
                     started = false
                     continue
                 }
-                let pt = CGPoint(x: toX(Double(worldPt.x)), y: toY(Double(worldPt.y)))
+                let py = toY(Double(worldPt.y))
+                if !py.isFinite || py < plotRect.minY - yGuard || py > plotRect.maxY + yGuard {
+                    started = false
+                    continue
+                }
+                let pt = CGPoint(x: toX(Double(worldPt.x)), y: py)
                 if !started {
                     ctx.move(to: pt)
                     started = true
@@ -253,22 +651,93 @@ public final class GraphViewportView: UIView {
             ctx.strokePath()
             ctx.restoreGState()
         }
+
+        // Top-left legend (up to 4 curves; 12.5pt narrow / 13.5pt >= 580pt)
+        let shownExprs = Array(expressions.prefix(4)).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !shownExprs.isEmpty && plotRect.width >= 90 && plotRect.height >= 70 {
+            let legendFont = UIFont.monospacedSystemFont(ofSize: plotRect.width >= 580 ? 13.5 : 12.5, weight: .medium)
+            let textColor = UIColor.label.resolvedColor(with: traitCollection)
+            let pillBg = bg.withAlphaComponent(0.84)
+            let rowH: CGFloat = legendFont.lineHeight + 3
+            let maxLegendW = min(plotRect.width - 16, 290)
+            let padX: CGFloat = 8
+            let padY: CGFloat = 4
+            let legendH = CGFloat(shownExprs.count) * rowH + padY * 2
+            let legendRect = CGRect(x: plotRect.minX + 8, y: plotRect.minY + 8, width: maxLegendW, height: legendH)
+            let pillPath = UIBezierPath(roundedRect: legendRect, cornerRadius: 8)
+            ctx.saveGState()
+            ctx.setFillColor(pillBg.cgColor)
+            ctx.addPath(pillPath.cgPath)
+            ctx.fillPath()
+            ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.addPath(pillPath.cgPath)
+            ctx.strokePath()
+
+            let para = NSMutableParagraphStyle()
+            para.lineBreakMode = .byTruncatingTail
+            for (i, expr) in shownExprs.enumerated() {
+                let ry = legendRect.minY + padY + CGFloat(i) * rowH + rowH * 0.5
+                let swColor = palette[i % palette.count].resolvedColor(with: traitCollection)
+                ctx.saveGState()
+                ctx.setStrokeColor(swColor.cgColor)
+                ctx.setLineWidth(2.2)
+                if dashedCurveIndices.contains(i) {
+                    ctx.setLineDash(phase: 0, lengths: [4, 3])
+                }
+                ctx.move(to: CGPoint(x: legendRect.minX + padX, y: ry))
+                ctx.addLine(to: CGPoint(x: legendRect.minX + padX + 16, y: ry))
+                ctx.strokePath()
+                ctx.restoreGState()
+
+                let labelText: String
+                if let custom = curveLabels, custom.indices.contains(i), !custom[i].isEmpty {
+                    labelText = custom[i]
+                } else {
+                    labelText = expr
+                }
+                let textRect = CGRect(
+                    x: legendRect.minX + padX + 22,
+                    y: legendRect.minY + padY + CGFloat(i) * rowH + 1,
+                    width: legendRect.width - padX * 2 - 22,
+                    height: rowH
+                )
+                (labelText as NSString).draw(
+                    in: textRect,
+                    withAttributes: [.font: legendFont, .foregroundColor: textColor, .paragraphStyle: para]
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        ctx.restoreGState()
     }
 }
 
-/// Compact single-screen Math Workbench backed by Rust `sf-math`, offline KaTeX result rendering,
-/// and dual-curve / shaded-integral live graph preview (100% pure UIKit).
-public final class CalculatorPanelViewController: UIViewController, WKNavigationDelegate {
+/// Math Workbench backed by Rust `sf-math`, offline KaTeX result rendering,
+/// 36-item adaptive symbol collection, unfolded 12-op grid, elastic vertical graph,
+/// and pinned 3-action footer (V19 §32–§36, 100% pure UIKit).
+public final class CalculatorPanelViewController: UIViewController, WKNavigationDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIScrollViewDelegate {
     private let inputField = UITextField()
+    private let symbolLayout = UICollectionViewFlowLayout()
+    private let symbolCollectionView: UICollectionView
+    private var symbolHeightConstraint: NSLayoutConstraint!
+    private let symbolFadeView = RightEdgeFadeView()
+    private var isLargeSymbolLayout: Bool?
+    private var lastLayoutSize: CGSize = .zero
+    private var lastLayoutCategory: UIContentSizeCategory?
+
     private let paramAField = UITextField()
     private let paramBField = UITextField()
     private let angleSeg = UISegmentedControl(items: ["RAD", "DEG"])
-    private let opGroupSeg = UISegmentedControl(items: ["代数", "微积分", "图像"])
-    private let opButtonsRow = UIStackView()
+
+    private let opGridStack = UIStackView()
     private var activeOpCode: Int32 = 3
+    private var lastOpCols: Int = 0
+    private var opButtons: [(Int32, UIButton)] = []
 
     private let resultCard = UIView()
-    private let resultLeftBox = UIView()
+    private let resultTopBox = UIView()
     private let opBadgeLabel = UILabel()
     private let copyResultBtn = UIButton(type: .system)
     private let resultWebView: WKWebView
@@ -276,14 +745,13 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     private let resultDivider = UIView()
     private let graphView = GraphViewportView()
 
+    private let footerBar = UIView()
+    private let outerScroll = UIScrollView()
+
     private var webReady = false
     private var pendingLatex: String?
     private var lastResultText: String?
     private var lastResultLatex: String?
-    private var resultCardIsWide: Bool?
-    private var wideConstraints: [NSLayoutConstraint] = []
-    private var narrowConstraints: [NSLayoutConstraint] = []
-    private var opButtons: [(Int32, UIButton)] = []
 
     public var isEmbedded: Bool = false
     public var initialExpression: String?
@@ -291,20 +759,34 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     public var onInsertGraphCard: ((SFGraphCard) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
 
+    // Testing accessors
     public var graphViewForTesting: GraphViewportView { graphView }
-    public var opGroupControlForTesting: UISegmentedControl { opGroupSeg }
     public var lastResultLatexForTesting: String? { lastResultLatex }
+    public var symbolCollectionViewForTesting: UICollectionView { symbolCollectionView }
+    public var isLargeSymbolLayoutForTesting: Bool { isLargeSymbolLayout ?? false }
+    public var opButtonCountForTesting: Int { opButtons.count }
+    public var footerBarForTesting: UIView { footerBar }
+    public var resultCardForTesting: UIView { resultCard }
+    public var inputFieldForTesting: UITextField { inputField }
+    public func insertSymbolForTesting(_ item: SFMathSymbolItem) { applySymbolItem(item) }
 
-    private let opGroups: [[(String, Int32)]] = [
-        [("化简", 0), ("展开", 2), ("数值", 1), ("LaTeX", 7)],
-        [("求导", 3), ("二阶导", 4), ("原函数", 8), ("定积分", 6)],
-        [("绘函数", -1), ("零点", 5), ("极值", 11), ("切线(a)", 9)]
+    // Unfolded 12 operations preserving original op codes (V19 §33.3).
+    private let allOps: [(String, Int32)] = [
+        ("化简", 0), ("展开", 2), ("数值", 1), ("LaTeX", 7),
+        ("求导", 3), ("二阶导", 4), ("原函数", 8), ("定积分", 6),
+        ("绘函数", -1), ("零点", 5), ("极值", 11), ("切线(a)", 9)
     ]
+
+    private var activeSymbols: [SFMathSymbolItem] {
+        (isLargeSymbolLayout ?? false) ? SFMathSymbolItem.all36 : SFMathSymbolItem.compactOrdered36
+    }
 
     public override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         self.resultWebView = WKWebView(frame: .zero, configuration: config)
+        self.symbolLayout.estimatedItemSize = .zero
+        self.symbolCollectionView = UICollectionView(frame: .zero, collectionViewLayout: symbolLayout)
         super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
     }
 
@@ -323,7 +805,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
         ]
 
-        // 1. Recessed semantic expression input (38 pt, #EFF1F3, 10 pt continuous)
+        // 1. Expression input
         inputField.placeholder = "x^3 - 3*x"
         inputField.text = initialExpression?.isEmpty == false ? initialExpression : "x^3 - 3*x"
         styleRecessedField(inputField, prefix: " f(x) = ", height: 38)
@@ -334,44 +816,35 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         inputField.accessibilityLabel = "数学表达式"
         inputField.inputAccessoryView = keyboardBar
 
-        // 2. Quick symbol horizontal bar (28 pt)
-        let symScroll = UIScrollView()
-        symScroll.showsHorizontalScrollIndicator = false
-        symScroll.translatesAutoresizingMaskIntoConstraints = false
-        symScroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let symStack = UIStackView()
-        symStack.axis = .horizontal
-        symStack.spacing = 6
-        symStack.translatesAutoresizingMaskIntoConstraints = false
-        for sym in ["x", "^", "()", "√", "π", "sin(", "cos(", "ln(", "e^"] {
-            let chip = UIButton(type: .system)
-            var cfg = UIButton.Configuration.filled()
-            cfg.title = sym
-            cfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
-            cfg.baseForegroundColor = .label
-            cfg.cornerStyle = .capsule
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10)
-            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
-                return out
-            }
-            chip.configuration = cfg
-            chip.heightAnchor.constraint(equalToConstant: 26).isActive = true
-            chip.setContentCompressionResistancePriority(.required, for: .horizontal)
-            chip.addAction(UIAction { [weak self] _ in self?.insertSymbol(sym) }, for: .touchUpInside)
-            symStack.addArrangedSubview(chip)
-        }
-        symScroll.addSubview(symStack)
+        // 2. 36-key Symbol Collection (compact 2×18 horizontal / large 4×9 vertical)
+        let symbolHost = UIView()
+        symbolHost.translatesAutoresizingMaskIntoConstraints = false
+        symbolCollectionView.backgroundColor = .clear
+        symbolCollectionView.showsHorizontalScrollIndicator = false
+        symbolCollectionView.showsVerticalScrollIndicator = false
+        symbolCollectionView.dataSource = self
+        symbolCollectionView.delegate = self
+        symbolCollectionView.register(MathSymbolCell.self, forCellWithReuseIdentifier: MathSymbolCell.reuseID)
+        symbolCollectionView.translatesAutoresizingMaskIntoConstraints = false
+        symbolFadeView.translatesAutoresizingMaskIntoConstraints = false
+        symbolFadeView.isHidden = true
+        symbolHost.addSubview(symbolCollectionView)
+        symbolHost.addSubview(symbolFadeView)
+        symbolHeightConstraint = symbolHost.heightAnchor.constraint(equalToConstant: 66)
+        symbolHeightConstraint.isActive = true
         NSLayoutConstraint.activate([
-            symStack.topAnchor.constraint(equalTo: symScroll.contentLayoutGuide.topAnchor),
-            symStack.bottomAnchor.constraint(equalTo: symScroll.contentLayoutGuide.bottomAnchor),
-            symStack.leadingAnchor.constraint(equalTo: symScroll.contentLayoutGuide.leadingAnchor),
-            symStack.trailingAnchor.constraint(equalTo: symScroll.contentLayoutGuide.trailingAnchor),
-            symStack.centerYAnchor.constraint(equalTo: symScroll.frameLayoutGuide.centerYAnchor)
+            symbolCollectionView.topAnchor.constraint(equalTo: symbolHost.topAnchor),
+            symbolCollectionView.bottomAnchor.constraint(equalTo: symbolHost.bottomAnchor),
+            symbolCollectionView.leadingAnchor.constraint(equalTo: symbolHost.leadingAnchor),
+            symbolCollectionView.trailingAnchor.constraint(equalTo: symbolHost.trailingAnchor),
+
+            symbolFadeView.topAnchor.constraint(equalTo: symbolHost.topAnchor),
+            symbolFadeView.bottomAnchor.constraint(equalTo: symbolHost.bottomAnchor),
+            symbolFadeView.trailingAnchor.constraint(equalTo: symbolHost.trailingAnchor),
+            symbolFadeView.widthAnchor.constraint(equalToConstant: 18)
         ])
 
-        // 3. Compact params row (34 pt)
+        // 3. Parameters row
         paramAField.text = "0"
         paramAField.accessibilityLabel = "参数 a"
         styleRecessedField(paramAField, prefix: " a = ", height: 34)
@@ -395,57 +868,61 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         paramRow.distribution = .fill
         paramAField.widthAnchor.constraint(equalTo: paramBField.widthAnchor).isActive = true
 
-        // 4. 3-group segmented ops (default 微积分 = 1) + 1 row of 4 buttons (34 pt)
-        opGroupSeg.selectedSegmentIndex = 1
-        opGroupSeg.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        opGroupSeg.addAction(UIAction { [weak self] _ in self?.rebuildOpButtons() }, for: .valueChanged)
+        // 4. Unfolded 12-op grid (4×3 narrow / 6×2 wide)
+        opGridStack.axis = .vertical
+        opGridStack.spacing = 6
+        opGridStack.distribution = .fillEqually
+        buildOpButtonsPool()
+        rebuildOpGrid(columns: 4)
 
-        opButtonsRow.axis = .horizontal
-        opButtonsRow.spacing = 6
-        opButtonsRow.distribution = .fillEqually
-        opButtonsRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        rebuildOpButtons()
-
-        // 5. Composite Result + Graph Card (12 pt rounded white/dark surfaceElevated, 0.5 pt border)
+        // 5. Top-bottom composite Result + elastic Graph card
         buildCompositeResultCard()
 
-        // 6. Fixed bottom 3-action bar
-        let footerRow = buildFooterActions()
+        // 6. Pinned bottom 3-action bar OUTSIDE UIScrollView
+        buildFooterBar()
 
         let contentStack = UIStackView(arrangedSubviews: [
             inputField,
-            symScroll,
+            symbolHost,
             paramRow,
-            opGroupSeg,
-            opButtonsRow,
-            resultCard,
-            footerRow
+            opGridStack,
+            resultCard
         ])
         contentStack.axis = .vertical
         contentStack.spacing = 10
         contentStack.setCustomSpacing(6, after: inputField)
-        contentStack.setCustomSpacing(6, after: opGroupSeg)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.keyboardDismissMode = .interactive
-        scroll.showsVerticalScrollIndicator = false
-        scroll.alwaysBounceVertical = false
-        scroll.addSubview(contentStack)
-        view.addSubview(scroll)
+        outerScroll.translatesAutoresizingMaskIntoConstraints = false
+        outerScroll.keyboardDismissMode = .interactive
+        outerScroll.showsVerticalScrollIndicator = true
+        outerScroll.alwaysBounceVertical = true
+        outerScroll.addSubview(contentStack)
+        view.addSubview(outerScroll)
+        view.addSubview(footerBar)
+
+        let stackMinH = contentStack.heightAnchor.constraint(greaterThanOrEqualTo: outerScroll.frameLayoutGuide.heightAnchor, constant: -20)
+        stackMinH.priority = UILayoutPriority(999)
+        let stackPrefH = contentStack.heightAnchor.constraint(equalTo: outerScroll.frameLayoutGuide.heightAnchor, constant: -20)
+        stackPrefH.priority = UILayoutPriority(240)
 
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            outerScroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            outerScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            outerScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            outerScroll.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 10),
-            contentStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
-            contentStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 14),
-            contentStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -14),
-            contentStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -28)
+            footerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footerBar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+
+            contentStack.topAnchor.constraint(equalTo: outerScroll.contentLayoutGuide.topAnchor, constant: 10),
+            contentStack.bottomAnchor.constraint(equalTo: outerScroll.contentLayoutGuide.bottomAnchor, constant: -10),
+            contentStack.leadingAnchor.constraint(equalTo: outerScroll.contentLayoutGuide.leadingAnchor, constant: 14),
+            contentStack.trailingAnchor.constraint(equalTo: outerScroll.contentLayoutGuide.trailingAnchor, constant: -14),
+            contentStack.widthAnchor.constraint(equalTo: outerScroll.frameLayoutGuide.widthAnchor, constant: -28),
+            stackMinH,
+            stackPrefH
         ])
 
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
@@ -459,27 +936,142 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let wide = view.bounds.width >= 460
-        if resultCardIsWide != wide {
-            resultCardIsWide = wide
-            NSLayoutConstraint.deactivate(wide ? narrowConstraints : wideConstraints)
-            NSLayoutConstraint.activate(wide ? wideConstraints : narrowConstraints)
+        let size = view.bounds.size
+        let isLarge = (size.width >= 580 && size.height >= 620)
+        let cat = traitCollection.preferredContentSizeCategory
+        let crossedThreshold = (isLargeSymbolLayout != isLarge)
+        let movedSignificantly = abs(size.width - lastLayoutSize.width) > 1 || abs(size.height - lastLayoutSize.height) > 1 || lastLayoutCategory != cat
+
+        if crossedThreshold || movedSignificantly {
+            lastLayoutSize = size
+            lastLayoutCategory = cat
+            let wasLarge = isLargeSymbolLayout
+            isLargeSymbolLayout = isLarge
+
+            let targetCols = size.width >= 580 ? 6 : 4
+            if targetCols != lastOpCols {
+                rebuildOpGrid(columns: targetCols)
+            }
+
+            let scale = max(1, traitCollection.displayScale > 0 ? traitCollection.displayScale : 2)
+            symbolLayout.minimumInteritemSpacing = 6
+            symbolLayout.minimumLineSpacing = 6
+            symbolLayout.sectionInset = .zero
+            if isLarge {
+                symbolCollectionView.isScrollEnabled = false
+                symbolCollectionView.alwaysBounceHorizontal = false
+                symbolLayout.scrollDirection = .vertical
+                let availW = max(200, size.width - 28)
+                let itemW = floor(((availW - 8 * 6) / 9.0) * scale) / scale
+                symbolLayout.itemSize = CGSize(width: max(28, itemW), height: 30)
+                symbolHeightConstraint.constant = 138 // 4*30 + 3*6
+                symbolFadeView.isHidden = true
+            } else {
+                symbolCollectionView.isScrollEnabled = true
+                symbolCollectionView.alwaysBounceHorizontal = true
+                symbolLayout.scrollDirection = .horizontal
+                symbolLayout.itemSize = CGSize(width: 56, height: 30)
+                symbolHeightConstraint.constant = 66 // 2*30 + 6
+                updateCompactFadeVisibility()
+            }
+            if wasLarge != isLarge {
+                symbolCollectionView.reloadData()
+                symbolCollectionView.setContentOffset(.zero, animated: false)
+            }
+            symbolLayout.invalidateLayout()
         }
+
         resultCard.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         inputField.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         paramAField.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         paramBField.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        symbolFadeView.updateColor()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
             updateOpButtonHighlights()
+            symbolFadeView.updateColor()
             if let latex = lastResultLatex {
                 renderKaTeX(latex)
             }
         }
     }
+
+    // MARK: - Symbol Collection (UICollectionView)
+
+    public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        activeSymbols.count
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: MathSymbolCell.reuseID, for: indexPath) as! MathSymbolCell
+        cell.configure(activeSymbols[indexPath.item])
+        return cell
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        applySymbolItem(activeSymbols[indexPath.item])
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === symbolCollectionView {
+            updateCompactFadeVisibility()
+        }
+    }
+
+    private func updateCompactFadeVisibility() {
+        guard !(isLargeSymbolLayout ?? false) else {
+            symbolFadeView.isHidden = true
+            return
+        }
+        let maxOffset = symbolCollectionView.contentSize.width - symbolCollectionView.bounds.width
+        symbolFadeView.isHidden = maxOffset <= 1 || symbolCollectionView.contentOffset.x >= maxOffset - 1
+    }
+
+    private func applySymbolItem(_ item: SFMathSymbolItem) {
+        // Respect active IME marked composition (never truncate or commit mid-composition).
+        guard inputField.markedTextRange == nil else { return }
+        switch item.action {
+        case .runOp(let op):
+            activeOpCode = op
+            updateOpButtonHighlights()
+            runCalc(op: op, autoPlot: true)
+        case .insert(let template, let cursorOffset):
+            guard let range = inputField.selectedTextRange else {
+                inputField.text = (inputField.text ?? "") + template
+                return
+            }
+            let start = range.start
+            inputField.replace(range, withText: template)
+            if let pos = inputField.position(from: start, offset: cursorOffset) {
+                inputField.selectedTextRange = inputField.textRange(from: pos, to: pos)
+            }
+        case .wrap(let prefix, let suffix, let emptyOffset):
+            guard let range = inputField.selectedTextRange else {
+                inputField.text = (inputField.text ?? "") + prefix + suffix
+                return
+            }
+            let selected = inputField.text(in: range) ?? ""
+            let start = range.start
+            let replacement = prefix + selected + suffix
+            inputField.replace(range, withText: replacement)
+            let offset = selected.isEmpty ? emptyOffset : replacement.count
+            if let pos = inputField.position(from: start, offset: offset) {
+                inputField.selectedTextRange = inputField.textRange(from: pos, to: pos)
+            }
+        }
+        if !item.engineSupported, let note = item.unsupportedNote {
+            opBadgeLabel.text = "输入提示"
+            outputLabel.textColor = .secondaryLabel
+            outputLabel.text = note
+            resultWebView.isHidden = true
+            outputLabel.isHidden = false
+        }
+    }
+
+    // MARK: - Composite Result + Elastic Graph Card
 
     private func buildCompositeResultCard() {
         resultCard.backgroundColor = SFDesignTokens.surfaceElevated
@@ -488,12 +1080,16 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         resultCard.layer.borderWidth = 0.5
         resultCard.layer.borderColor = UIColor.separator.cgColor
         resultCard.clipsToBounds = true
+        resultCard.setContentHuggingPriority(.defaultLow, for: .vertical)
+        resultCard.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
-        resultLeftBox.translatesAutoresizingMaskIntoConstraints = false
+        resultTopBox.translatesAutoresizingMaskIntoConstraints = false
         resultDivider.translatesAutoresizingMaskIntoConstraints = false
         resultDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.55)
         graphView.translatesAutoresizingMaskIntoConstraints = false
         graphView.layer.cornerRadius = 0
+        graphView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        graphView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
         opBadgeLabel.text = "求导"
         opBadgeLabel.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -524,61 +1120,49 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         outputLabel.textColor = .label
         outputLabel.accessibilityLabel = "计算结果"
         outputLabel.text = "f'(x) = 3x^2 - 3"
+        outputLabel.setContentHuggingPriority(.required, for: .vertical)
         outputLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        resultLeftBox.addSubview(opBadgeLabel)
-        resultLeftBox.addSubview(copyResultBtn)
-        resultLeftBox.addSubview(outputLabel)
-        resultLeftBox.addSubview(resultWebView)
+        resultTopBox.addSubview(opBadgeLabel)
+        resultTopBox.addSubview(copyResultBtn)
+        resultTopBox.addSubview(outputLabel)
+        resultTopBox.addSubview(resultWebView)
 
-        resultCard.addSubview(resultLeftBox)
+        resultCard.addSubview(resultTopBox)
         resultCard.addSubview(resultDivider)
         resultCard.addSubview(graphView)
 
-        NSLayoutConstraint.activate([
-            opBadgeLabel.topAnchor.constraint(equalTo: resultLeftBox.topAnchor, constant: 8),
-            opBadgeLabel.leadingAnchor.constraint(equalTo: resultLeftBox.leadingAnchor, constant: 10),
+        let graphMinH = graphView.heightAnchor.constraint(greaterThanOrEqualToConstant: 210)
+        graphMinH.priority = .required
+        let graphPrefH = graphView.heightAnchor.constraint(equalToConstant: 210)
+        graphPrefH.priority = .defaultLow
 
-            copyResultBtn.topAnchor.constraint(equalTo: resultLeftBox.topAnchor, constant: 2),
-            copyResultBtn.trailingAnchor.constraint(equalTo: resultLeftBox.trailingAnchor, constant: -2),
+        NSLayoutConstraint.activate([
+            resultTopBox.topAnchor.constraint(equalTo: resultCard.topAnchor),
+            resultTopBox.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
+            resultTopBox.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
+            resultTopBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
+
+            opBadgeLabel.topAnchor.constraint(equalTo: resultTopBox.topAnchor, constant: 8),
+            opBadgeLabel.leadingAnchor.constraint(equalTo: resultTopBox.leadingAnchor, constant: 10),
+
+            copyResultBtn.topAnchor.constraint(equalTo: resultTopBox.topAnchor, constant: 2),
+            copyResultBtn.trailingAnchor.constraint(equalTo: resultTopBox.trailingAnchor, constant: -2),
             copyResultBtn.widthAnchor.constraint(equalToConstant: 32),
             copyResultBtn.heightAnchor.constraint(equalToConstant: 32),
 
-            outputLabel.topAnchor.constraint(equalTo: opBadgeLabel.bottomAnchor, constant: 6),
-            outputLabel.leadingAnchor.constraint(equalTo: resultLeftBox.leadingAnchor, constant: 10),
-            outputLabel.trailingAnchor.constraint(equalTo: resultLeftBox.trailingAnchor, constant: -10),
-            outputLabel.bottomAnchor.constraint(lessThanOrEqualTo: resultLeftBox.bottomAnchor, constant: -8),
+            outputLabel.topAnchor.constraint(equalTo: opBadgeLabel.bottomAnchor, constant: 4),
+            outputLabel.leadingAnchor.constraint(equalTo: resultTopBox.leadingAnchor, constant: 10),
+            outputLabel.trailingAnchor.constraint(equalTo: resultTopBox.trailingAnchor, constant: -10),
+            outputLabel.bottomAnchor.constraint(lessThanOrEqualTo: resultTopBox.bottomAnchor, constant: -8),
 
             resultWebView.topAnchor.constraint(equalTo: opBadgeLabel.bottomAnchor, constant: 2),
-            resultWebView.leadingAnchor.constraint(equalTo: resultLeftBox.leadingAnchor, constant: 6),
-            resultWebView.trailingAnchor.constraint(equalTo: resultLeftBox.trailingAnchor, constant: -6),
-            resultWebView.bottomAnchor.constraint(equalTo: resultLeftBox.bottomAnchor, constant: -6)
-        ])
+            resultWebView.leadingAnchor.constraint(equalTo: resultTopBox.leadingAnchor, constant: 6),
+            resultWebView.trailingAnchor.constraint(equalTo: resultTopBox.trailingAnchor, constant: -6),
+            resultWebView.bottomAnchor.constraint(equalTo: resultTopBox.bottomAnchor, constant: -6),
+            resultWebView.heightAnchor.constraint(greaterThanOrEqualToConstant: 42),
 
-        wideConstraints = [
-            resultCard.heightAnchor.constraint(equalToConstant: 148),
-            resultLeftBox.topAnchor.constraint(equalTo: resultCard.topAnchor),
-            resultLeftBox.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor),
-            resultLeftBox.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
-            resultLeftBox.widthAnchor.constraint(equalTo: resultCard.widthAnchor, multiplier: 0.45),
-
-            resultDivider.leadingAnchor.constraint(equalTo: resultLeftBox.trailingAnchor),
-            resultDivider.topAnchor.constraint(equalTo: resultCard.topAnchor),
-            resultDivider.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor),
-            resultDivider.widthAnchor.constraint(equalToConstant: 0.5),
-
-            graphView.leadingAnchor.constraint(equalTo: resultDivider.trailingAnchor),
-            graphView.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
-            graphView.topAnchor.constraint(equalTo: resultCard.topAnchor),
-            graphView.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor)
-        ]
-        narrowConstraints = [
-            resultLeftBox.topAnchor.constraint(equalTo: resultCard.topAnchor),
-            resultLeftBox.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
-            resultLeftBox.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
-            resultLeftBox.heightAnchor.constraint(equalToConstant: 96),
-
-            resultDivider.topAnchor.constraint(equalTo: resultLeftBox.bottomAnchor),
+            resultDivider.topAnchor.constraint(equalTo: resultTopBox.bottomAnchor),
             resultDivider.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
             resultDivider.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
             resultDivider.heightAnchor.constraint(equalToConstant: 0.5),
@@ -587,13 +1171,20 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             graphView.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
             graphView.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
             graphView.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor),
-            graphView.heightAnchor.constraint(equalToConstant: 132)
-        ]
-        NSLayoutConstraint.activate(wideConstraints)
-        resultCardIsWide = true
+            graphMinH,
+            graphPrefH
+        ])
     }
 
-    private func buildFooterActions() -> UIView {
+    private func buildFooterBar() {
+        footerBar.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.backgroundColor = SFDesignTokens.formBackground
+
+        let sep = UIView()
+        sep.backgroundColor = SFDesignTokens.hairlineBorder
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.addSubview(sep)
+
         let insertFormulaBtn = makeCapsuleButton(title: "插入公式", primary: false) { [weak self] in
             guard let self else { return }
             let expr = (self.lastResultLatex?.isEmpty == false ? self.lastResultLatex : self.lastResultText) ?? self.inputField.text ?? ""
@@ -628,8 +1219,21 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 8
-        row.heightAnchor.constraint(equalToConstant: 38).isActive = true
-        return row
+        row.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            sep.topAnchor.constraint(equalTo: footerBar.topAnchor),
+            sep.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            row.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: footerBar.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -14),
+            row.heightAnchor.constraint(equalToConstant: 38)
+        ])
     }
 
     private func makeCapsuleButton(title: String, primary: Bool, action: @escaping () -> Void) -> UIButton {
@@ -637,7 +1241,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
         cfg.titleLineBreakMode = .byTruncatingTail
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -687,29 +1291,19 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         field.heightAnchor.constraint(equalToConstant: height).isActive = true
     }
 
-    private func insertSymbol(_ sym: String) {
-        guard let range = inputField.selectedTextRange else {
-            inputField.text = (inputField.text ?? "") + sym
-            return
-        }
-        inputField.replace(range, withText: sym)
-        if sym == "()", let pos = inputField.position(from: range.start, offset: 1) {
-            inputField.selectedTextRange = inputField.textRange(from: pos, to: pos)
-        }
-    }
-
-    private func rebuildOpButtons() {
-        opButtonsRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    private func buildOpButtonsPool() {
         opButtons.removeAll()
-        let groupIdx = max(0, min(opGroups.count - 1, opGroupSeg.selectedSegmentIndex))
-        for (label, op) in opGroups[groupIdx] {
+        for (label, op) in allOps {
             let btn = UIButton(type: .system)
             btn.setTitle(label, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+            btn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
             btn.titleLabel?.numberOfLines = 1
+            btn.titleLabel?.adjustsFontSizeToFitWidth = true
+            btn.titleLabel?.minimumScaleFactor = 0.8
             btn.layer.cornerRadius = 9
             btn.layer.cornerCurve = .continuous
             btn.layer.borderWidth = 0.5
+            btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
             btn.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.activeOpCode = op
@@ -718,6 +1312,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                     let exprs = self.plotExpressions()
                     guard !exprs.isEmpty else { return }
                     self.opBadgeLabel.text = "绘函数"
+                    self.graphView.curveLabels = exprs.count > 1 ? exprs : ["f(x) = \(exprs[0])"]
                     self.graphView.dashedCurveIndices = []
                     self.graphView.shadedIntegralRange = nil
                     self.graphView.expressions = exprs
@@ -726,9 +1321,32 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                 }
             }, for: .touchUpInside)
             opButtons.append((op, btn))
-            opButtonsRow.addArrangedSubview(btn)
         }
         updateOpButtonHighlights()
+    }
+
+    private func rebuildOpGrid(columns: Int) {
+        lastOpCols = columns
+        for row in opGridStack.arrangedSubviews {
+            opGridStack.removeArrangedSubview(row)
+            row.removeFromSuperview()
+        }
+        var idx = 0
+        while idx < opButtons.count {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 6
+            row.distribution = .fillEqually
+            for c in 0..<columns {
+                if idx + c < opButtons.count {
+                    row.addArrangedSubview(opButtons[idx + c].1)
+                } else {
+                    row.addArrangedSubview(UIView())
+                }
+            }
+            opGridStack.addArrangedSubview(row)
+            idx += columns
+        }
     }
 
     private func updateOpButtonHighlights() {
@@ -762,6 +1380,13 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
     private func expression() -> String? {
         var expr = (inputField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let unsupported = SFMathSymbolItem.firstUnsupportedToken(in: expr) {
+            outputLabel.textColor = .systemRed
+            outputLabel.text = unsupported.unsupportedNote ?? "当前引擎暂不支持符号「\(unsupported.title)」"
+            resultWebView.isHidden = true
+            outputLabel.isHidden = false
+            return nil
+        }
         if angleSeg.selectedSegmentIndex == 1 {
             if case .success(let converted) = RustMathBridge.calculate(expr, op: 10) {
                 expr = converted
@@ -845,17 +1470,28 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
             if autoPlot {
                 if [3, 4, 8, 9].contains(op) {
+                    let secondLabel: String
+                    switch op {
+                    case 3: secondLabel = "f'(x) = \(val)"
+                    case 4: secondLabel = "f''(x) = \(val)"
+                    case 8: secondLabel = "F(x) = \(val)"
+                    default: secondLabel = "切线: \(val)"
+                    }
                     graphView.shadedIntegralRange = nil
                     graphView.dashedCurveIndices = [1]
+                    graphView.curveLabels = ["f(x) = \(expr)", secondLabel]
                     graphView.expressions = [expr, val]
                 } else if op == 6 {
                     graphView.dashedCurveIndices = []
+                    graphView.curveLabels = ["f(x) = \(expr)"]
                     graphView.expressions = [expr]
                     graphView.shadedIntegralRange = (expression: expr, a: a, b: b)
                 } else {
+                    let list = plotExpressions()
                     graphView.dashedCurveIndices = []
                     graphView.shadedIntegralRange = nil
-                    graphView.expressions = plotExpressions()
+                    graphView.curveLabels = list.count > 1 ? list : (list.first.map { ["f(x) = \($0)"] })
+                    graphView.expressions = list
                 }
             }
         case .failure(let err):

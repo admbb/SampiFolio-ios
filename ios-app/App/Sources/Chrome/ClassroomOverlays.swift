@@ -639,6 +639,7 @@ final class CanvasOverlayLayerView: UIView {
             case .graph(let g):
                 let graph = GraphViewportView(frame: .zero)
                 graph.expressions = g.expressions
+                graph.curveLabels = g.expressions.count > 1 ? g.expressions : g.expressions.first.map { ["f(x) = \($0)"] }
                 v = graph
             case .tape(let t):
                 let label = UILabel()
@@ -703,9 +704,22 @@ final class CanvasOverlayLayerView: UIView {
         lastWorldOrigin = worldToScreen(.zero)
         for (index, v) in cardViews.enumerated() {
             let r = cards[index].rect
-            v.bounds = CGRect(origin: .zero, size: r.size)
-            v.center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
-            v.transform = CGAffineTransform(scaleX: scale, y: scale)
+            let center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
+            if v is GraphViewportView {
+                // Keep GraphViewportView transform = .identity at normal zoom so curves/axes/legend redraw crisply (V19 §35.2).
+                let targetW = max(20, r.width * scale)
+                let targetH = max(20, r.height * scale)
+                let cap: CGFloat = 2400
+                let factor = max(1.0, max(targetW / cap, targetH / cap))
+                v.bounds = CGRect(origin: .zero, size: CGSize(width: targetW / factor, height: targetH / factor))
+                v.center = center
+                v.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
+                v.setNeedsDisplay()
+            } else {
+                v.bounds = CGRect(origin: .zero, size: r.size)
+                v.center = center
+                v.transform = CGAffineTransform(scaleX: scale, y: scale)
+            }
         }
         updateCardBar()
     }
@@ -793,7 +807,15 @@ final class CanvasOverlayLayerView: UIView {
         switch gesture.state {
         case .began, .changed:
             v.center = CGPoint(x: r.midX, y: r.midY)
-            v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
+            if v is GraphViewportView {
+                let cap: CGFloat = 2400
+                let factor = max(1.0, max(r.width / cap, r.height / cap))
+                v.bounds.size = CGSize(width: max(20, r.width / factor), height: max(20, r.height / factor))
+                v.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
+                v.setNeedsDisplay()
+            } else {
+                v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
+            }
         case .ended:
             let old = card.rect
             card.rect = CGRect(x: old.minX + (r.minX - original.minX) / lastScale,
@@ -802,7 +824,17 @@ final class CanvasOverlayLayerView: UIView {
             onChange?(v.tag, card)
         default:
             v.layer.borderWidth = 0
-            v.bounds.size = card.rect.size
+            if v is GraphViewportView {
+                let targetW = max(20, card.rect.width * lastScale)
+                let targetH = max(20, card.rect.height * lastScale)
+                let cap: CGFloat = 2400
+                let factor = max(1.0, max(targetW / cap, targetH / cap))
+                v.bounds.size = CGSize(width: targetW / factor, height: targetH / factor)
+                v.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
+                v.setNeedsDisplay()
+            } else {
+                v.bounds.size = card.rect.size
+            }
             v.center = CGPoint(x: original.midX, y: original.midY)
         }
     }
@@ -965,121 +997,553 @@ final class ClassroomTimerPillView: UIView {
     }
 }
 
-/// Interactive classroom presentation spotlight mask (Brief v1 §05 / B3).
-/// Normal state shows ONLY a single dark-glass exit capsule at top:
-/// tap exits, long-press / accessibility action opens advanced menu, Esc exits.
-/// Finger drag moves spotlight, pinch resizes, double-tap toggles circle/rectangle.
-final class SpotlightOverlayView: UIView, UIContextMenuInteractionDelegate {
+/// Pure, unit-testable geometry solver for the V22 classroom spotlight mask (§45–§47).
+struct SFSpotlightGeometry {
+    static let shapeDefaultsKey = "sf.spotlight.shape"
+    static let radiusDefaultsKey = "sf.spotlight.radius"
+    static let rectWidthDefaultsKey = "sf.spotlight.rectWidth"
+    static let rectHeightDefaultsKey = "sf.spotlight.rectHeight"
+
+    static let defaultRadius: CGFloat = 140
+    static let defaultRectSize = CGSize(width: 420, height: 200)
+    static let minRadius: CGFloat = 60
+    static let maxRadius: CGFloat = 420
+    static let minRectWidth: CGFloat = 100
+    static let minRectHeight: CGFloat = 64
+    static let rectCornerRadius: CGFloat = 12
+    static let handleHitRadius: CGFloat = 28
+
+    enum DragMode: Equatable {
+        case none
+        case move
+        case circleResize
+        case leftEdge
+        case rightEdge
+        case topEdge
+        case bottomEdge
+        case topLeft
+        case topRight
+        case bottomLeft
+        case bottomRight
+
+        var isCorner: Bool {
+            switch self {
+            case .topLeft, .topRight, .bottomLeft, .bottomRight: return true
+            default: return false
+            }
+        }
+    }
+
+    static func availableRect(bounds: CGRect, safeAreaInsets: UIEdgeInsets, controlBarMaxY: CGFloat) -> CGRect {
+        let minX = bounds.minX + safeAreaInsets.left + 16
+        let maxX = bounds.maxX - safeAreaInsets.right - 16
+        let minY = max(bounds.minY + safeAreaInsets.top + 16, controlBarMaxY + 14)
+        let maxY = bounds.maxY - safeAreaInsets.bottom - 16
+        let w = max(24, maxX - minX)
+        let h = max(24, maxY - minY)
+        return CGRect(x: min(minX, maxX), y: min(minY, maxY), width: w, height: h)
+    }
+
+    static func clampedRadius(_ r: CGFloat, in avail: CGRect) -> CGFloat {
+        let cap = min(maxRadius, min(avail.width, avail.height) * 0.5)
+        let floorVal = min(minRadius, cap)
+        guard r.isFinite else { return min(defaultRadius, cap) }
+        return max(floorVal, min(cap, r))
+    }
+
+    static func clampedRectSize(_ size: CGSize, bounds: CGRect, avail: CGRect) -> CGSize {
+        let maxW = min(avail.width, max(200, bounds.width - 32))
+        let maxH = min(avail.height, max(160, bounds.height - 96))
+        let minW = min(minRectWidth, maxW)
+        let minH = min(minRectHeight, maxH)
+        let w = size.width.isFinite ? max(minW, min(maxW, size.width)) : min(defaultRectSize.width, maxW)
+        let h = size.height.isFinite ? max(minH, min(maxH, size.height)) : min(defaultRectSize.height, maxH)
+        return CGSize(width: w, height: h)
+    }
+
+    static func clampedCenter(_ c: CGPoint, halfWidth: CGFloat, halfHeight: CGFloat, in avail: CGRect) -> CGPoint {
+        let minX = avail.minX + halfWidth
+        let maxX = avail.maxX - halfWidth
+        let minY = avail.minY + halfHeight
+        let maxY = avail.maxY - halfHeight
+        let x = minX <= maxX ? max(minX, min(maxX, c.x)) : avail.midX
+        let y = minY <= maxY ? max(minY, min(maxY, c.y)) : avail.midY
+        return CGPoint(x: x, y: y)
+    }
+
+    static func apertureRect(center: CGPoint, radius: CGFloat, rectSize: CGSize, isCircle: Bool) -> CGRect {
+        if isCircle {
+            return CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        }
+        return CGRect(x: center.x - rectSize.width * 0.5, y: center.y - rectSize.height * 0.5, width: rectSize.width, height: rectSize.height)
+    }
+
+    static func handleCenters(for rect: CGRect, isCircle: Bool) -> [(DragMode, CGPoint)] {
+        if isCircle {
+            return [
+                (.circleResize, CGPoint(x: rect.midX, y: rect.minY)),
+                (.circleResize, CGPoint(x: rect.midX, y: rect.maxY)),
+                (.circleResize, CGPoint(x: rect.minX, y: rect.midY)),
+                (.circleResize, CGPoint(x: rect.maxX, y: rect.midY))
+            ]
+        }
+        return [
+            (.topLeft, CGPoint(x: rect.minX, y: rect.minY)),
+            (.topRight, CGPoint(x: rect.maxX, y: rect.minY)),
+            (.bottomLeft, CGPoint(x: rect.minX, y: rect.maxY)),
+            (.bottomRight, CGPoint(x: rect.maxX, y: rect.maxY)),
+            (.leftEdge, CGPoint(x: rect.minX, y: rect.midY)),
+            (.rightEdge, CGPoint(x: rect.maxX, y: rect.midY)),
+            (.topEdge, CGPoint(x: rect.midX, y: rect.minY)),
+            (.bottomEdge, CGPoint(x: rect.midX, y: rect.maxY))
+        ]
+    }
+
+    /// Nearest handle within 28 pt; corners win exact ties so small 64pt-tall strips keep edge & corner access.
+    static func hitTestHandle(at point: CGPoint, rect: CGRect, isCircle: Bool) -> DragMode {
+        var bestMode: DragMode = .move
+        var bestDist = handleHitRadius + 0.0001
+        for (mode, center) in handleCenters(for: rect, isCircle: isCircle) {
+            let d = hypot(point.x - center.x, point.y - center.y)
+            guard d <= handleHitRadius else { continue }
+            if d < bestDist - 0.01 || (abs(d - bestDist) <= 0.01 && mode.isCorner && !bestMode.isCorner) {
+                bestDist = d
+                bestMode = mode
+            }
+        }
+        return bestMode
+    }
+
+    static func solveRectDrag(
+        mode: DragMode,
+        startRect: CGRect,
+        translation: CGPoint,
+        bounds: CGRect,
+        avail: CGRect
+    ) -> CGRect {
+        let maxW = min(avail.width, max(200, bounds.width - 32))
+        let maxH = min(avail.height, max(160, bounds.height - 96))
+        let minW = min(minRectWidth, maxW)
+        let minH = min(minRectHeight, maxH)
+
+        var L = startRect.minX
+        var R = startRect.maxX
+        var T = startRect.minY
+        var B = startRect.maxY
+
+        switch mode {
+        case .leftEdge, .topLeft, .bottomLeft:
+            let lo = max(avail.minX, R - maxW)
+            let hi = R - minW
+            L = max(lo, min(hi, startRect.minX + translation.x))
+        case .rightEdge, .topRight, .bottomRight:
+            let lo = L + minW
+            let hi = min(avail.maxX, L + maxW)
+            R = max(lo, min(hi, startRect.maxX + translation.x))
+        default:
+            break
+        }
+
+        switch mode {
+        case .topEdge, .topLeft, .topRight:
+            let lo = max(avail.minY, B - maxH)
+            let hi = B - minH
+            T = max(lo, min(hi, startRect.minY + translation.y))
+        case .bottomEdge, .bottomLeft, .bottomRight:
+            let lo = T + minH
+            let hi = min(avail.maxY, T + maxH)
+            B = max(lo, min(hi, startRect.maxY + translation.y))
+        default:
+            break
+        }
+
+        if mode == .move {
+            let c = clampedCenter(
+                CGPoint(x: startRect.midX + translation.x, y: startRect.midY + translation.y),
+                halfWidth: startRect.width * 0.5,
+                halfHeight: startRect.height * 0.5,
+                in: avail
+            )
+            return CGRect(x: c.x - startRect.width * 0.5, y: c.y - startRect.height * 0.5, width: startRect.width, height: startRect.height)
+        }
+        return CGRect(x: L, y: T, width: R - L, height: B - T)
+    }
+
+    static func solveUniformRectPinch(
+        startSize: CGSize,
+        center: CGPoint,
+        scale: CGFloat,
+        bounds: CGRect,
+        avail: CGRect
+    ) -> CGSize {
+        let maxW = min(avail.width, max(200, bounds.width - 32), max(1, min(center.x - avail.minX, avail.maxX - center.x) * 2))
+        let maxH = min(avail.height, max(160, bounds.height - 96), max(1, min(center.y - avail.minY, avail.maxY - center.y) * 2))
+        let minW = min(minRectWidth, maxW)
+        let minH = min(minRectHeight, maxH)
+        guard startSize.width > 1, startSize.height > 1 else { return startSize }
+        let sMin = max(minW / startSize.width, minH / startSize.height)
+        let sMax = min(maxW / startSize.width, maxH / startSize.height)
+        let clampedScale = sMin <= sMax ? max(sMin, min(sMax, scale)) : 1.0
+        return CGSize(width: startSize.width * clampedScale, height: startSize.height * clampedScale)
+    }
+}
+
+/// Interactive classroom presentation spotlight mask (V22 §44–§47, 100% pure UIKit).
+final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
     enum MaskShape: Int {
         case circle = 0
         case rectangle = 1
     }
 
-    private var centerPt = CGPoint(x: 400, y: 300)
-    private var holeRadius: CGFloat = 140
+    private let defaults: UserDefaults
+    private var centerPt = CGPoint.zero
+    private var hasInitializedCenter = false
+    private var holeRadius: CGFloat = SFSpotlightGeometry.defaultRadius
+    private var rectSize: CGSize = SFSpotlightGeometry.defaultRectSize
     private var maskAlpha: CGFloat = 0.72
     private var softEdge: Bool = true
-    private var isPinned: Bool = false
-    private var followPencil: Bool = false
+    private(set) var isPinnedState: Bool = false
+    private(set) var isFollowingPencil: Bool = false
     private var allowWritingThrough: Bool = true
     var syncToExternalDisplay: Bool = false
     private var shape: MaskShape = .circle
-    private let exitPill = UIButton(type: .system)
-    private let exitGlass = SFGlassMaterialView(interactive: true, shape: .capsule, fallbackColor: UIColor(white: 0.12, alpha: 0.92))
+
+    // Relative gesture snapshot
+    private var dragMode: SFSpotlightGeometry.DragMode = .none
+    private var dragStartPoint: CGPoint = .zero
+    private var dragStartCenter: CGPoint = .zero
+    private var dragStartRect: CGRect = .zero
+    private var dragStartRadius: CGFloat = SFSpotlightGeometry.defaultRadius
+    private var pinchStartRadius: CGFloat = SFSpotlightGeometry.defaultRadius
+    private var pinchStartSize: CGSize = SFSpotlightGeometry.defaultRectSize
+    private var isPinching = false
+
+    private let controlBar = UIView()
+    private let controlGlass = SFGlassMaterialView(interactive: false, shape: .capsule, fallbackColor: UIColor(white: 0.14, alpha: 0.94))
+    private let circleBtn = UIButton(type: .system)
+    private let rectBtn = UIButton(type: .system)
+    private let divider = UIView()
+    private let moreBtn = UIButton(type: .system)
+    private let exitBtn = UIButton(type: .system)
+    private var panGR: UIPanGestureRecognizer!
+    private var pinchGR: UIPinchGestureRecognizer!
+    private var doubleTapGR: UITapGestureRecognizer!
+    private var didFireClose = false
+    private var isCompactBar = false
+
     var onClose: (() -> Void)?
 
-    override init(frame: CGRect) {
+    // Testing accessors
+    var shapeForTesting: MaskShape { shape }
+    var apertureRectForTesting: CGRect {
+        SFSpotlightGeometry.apertureRect(center: centerPt, radius: holeRadius, rectSize: rectSize, isCircle: shape == .circle)
+    }
+
+    init(frame: CGRect = .zero, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         super.init(frame: frame)
         backgroundColor = .clear
         overrideUserInterfaceStyle = .dark
+        loadPreferences()
 
-        exitGlass.isUserInteractionEnabled = false
-        exitGlass.translatesAutoresizingMaskIntoConstraints = false
-
-        exitPill.translatesAutoresizingMaskIntoConstraints = false
-        exitPill.backgroundColor = .clear
-        var config = UIButton.Configuration.plain()
-        config.title = "退出聚光灯"
-        config.image = UIImage(systemName: "flashlight.on.fill")
-        config.imagePadding = 6
-        config.baseForegroundColor = .white
-        config.contentInsets = .init(top: 10, leading: 16, bottom: 10, trailing: 16)
-        exitPill.configuration = config
-        exitPill.accessibilityLabel = "退出聚光灯"
-        exitPill.accessibilityHint = "轻点退出，长按打开聚光灯高级选项"
-        exitPill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        exitPill.insertSubview(exitGlass, at: 0)
-        exitPill.addAction(UIAction { [weak self] _ in
-            self?.closeSpotlight()
-        }, for: .touchUpInside)
-        exitPill.addInteraction(UIContextMenuInteraction(delegate: self))
-        exitPill.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "切换圆形与矩形") { [weak self] _ in
-                self?.toggleShape(); return true
-            }
-        ]
-        addSubview(exitPill)
-
-        NSLayoutConstraint.activate([
-            exitGlass.topAnchor.constraint(equalTo: exitPill.topAnchor),
-            exitGlass.bottomAnchor.constraint(equalTo: exitPill.bottomAnchor),
-            exitGlass.leadingAnchor.constraint(equalTo: exitPill.leadingAnchor),
-            exitGlass.trailingAnchor.constraint(equalTo: exitPill.trailingAnchor),
-            exitPill.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
-            exitPill.centerXAnchor.constraint(equalTo: centerXAnchor)
-        ])
-
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.allowedTouchTypes = [
-            NSNumber(value: UITouch.TouchType.direct.rawValue),
-            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
-        ]
-        addGestureRecognizer(pan)
-
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        addGestureRecognizer(pinch)
-
-        let dbl = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
-        dbl.numberOfTapsRequired = 2
-        dbl.allowedTouchTypes = [
-            NSNumber(value: UITouch.TouchType.direct.rawValue),
-            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
-        ]
-        addGestureRecognizer(dbl)
+        buildControlBar()
+        installGestures()
+        refreshControlBar()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    // Allow Apple Pencil touches to pass straight through to the Metal canvas when enabled.
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, alpha > 0.01 else { return nil }
-        let exitLocal = convert(point, to: exitPill)
-        if exitPill.bounds.contains(exitLocal) {
-            return exitPill
+    private func loadPreferences() {
+        let rawShape = defaults.object(forKey: SFSpotlightGeometry.shapeDefaultsKey) as? Int ?? 0
+        shape = MaskShape(rawValue: rawShape) ?? .circle
+        if let r = defaults.object(forKey: SFSpotlightGeometry.radiusDefaultsKey) as? Double, r.isFinite {
+            holeRadius = max(SFSpotlightGeometry.minRadius, min(SFSpotlightGeometry.maxRadius, CGFloat(r)))
         }
-        if let touches = event?.allTouches, !touches.isEmpty, allowWritingThrough,
+        let rw = (defaults.object(forKey: SFSpotlightGeometry.rectWidthDefaultsKey) as? Double).flatMap { $0.isFinite ? CGFloat($0) : nil } ?? SFSpotlightGeometry.defaultRectSize.width
+        let rh = (defaults.object(forKey: SFSpotlightGeometry.rectHeightDefaultsKey) as? Double).flatMap { $0.isFinite ? CGFloat($0) : nil } ?? SFSpotlightGeometry.defaultRectSize.height
+        rectSize = CGSize(width: max(SFSpotlightGeometry.minRectWidth, rw), height: max(SFSpotlightGeometry.minRectHeight, rh))
+    }
+
+    private func buildControlBar() {
+        controlBar.translatesAutoresizingMaskIntoConstraints = false
+        controlGlass.isUserInteractionEnabled = false
+        controlGlass.translatesAutoresizingMaskIntoConstraints = false
+        controlBar.addSubview(controlGlass)
+
+        circleBtn.addAction(UIAction { [weak self] _ in self?.setShape(.circle) }, for: .touchUpInside)
+        rectBtn.addAction(UIAction { [weak self] _ in self?.setShape(.rectangle) }, for: .touchUpInside)
+
+        divider.backgroundColor = UIColor.white.withAlphaComponent(0.22)
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.widthAnchor.constraint(equalToConstant: 0.5).isActive = true
+        divider.heightAnchor.constraint(equalToConstant: 18).isActive = true
+
+        configureBarIcon(moreBtn, symbol: "ellipsis", label: "更多聚光灯选项", tint: .white)
+        moreBtn.showsMenuAsPrimaryAction = true
+
+        configureBarIcon(exitBtn, symbol: "xmark", label: "退出聚光灯", tint: UIColor(red: 1.0, green: 0.45, blue: 0.45, alpha: 1.0))
+        exitBtn.addAction(UIAction { [weak self] _ in self?.closeSpotlight() }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [circleBtn, rectBtn, divider, moreBtn, exitBtn])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        controlGlass.contentView.addSubview(stack)
+        addSubview(controlBar)
+
+        NSLayoutConstraint.activate([
+            controlBar.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
+            controlBar.centerXAnchor.constraint(equalTo: centerXAnchor),
+            controlBar.heightAnchor.constraint(equalToConstant: 42),
+
+            controlGlass.topAnchor.constraint(equalTo: controlBar.topAnchor),
+            controlGlass.bottomAnchor.constraint(equalTo: controlBar.bottomAnchor),
+            controlGlass.leadingAnchor.constraint(equalTo: controlBar.leadingAnchor),
+            controlGlass.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: controlGlass.contentView.topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: controlGlass.contentView.bottomAnchor, constant: -3),
+            stack.leadingAnchor.constraint(equalTo: controlGlass.contentView.leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: controlGlass.contentView.trailingAnchor, constant: -6)
+        ])
+
+        accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "切换圆形与矩形") { [weak self] _ in
+                guard let self, !self.isPinnedState else { return false }
+                self.setShape(self.shape == .circle ? .rectangle : .circle)
+                return true
+            },
+            UIAccessibilityCustomAction(name: "增大聚光范围") { [weak self] _ in self?.accessibilityAdjustSize(delta: 24) ?? false },
+            UIAccessibilityCustomAction(name: "缩小聚光范围") { [weak self] _ in self?.accessibilityAdjustSize(delta: -24) ?? false }
+        ]
+    }
+
+    private func configureBarIcon(_ b: UIButton, symbol: String, label: String, tint: UIColor) {
+        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+        b.tintColor = tint
+        b.accessibilityLabel = label
+        b.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    }
+
+    private func installGestures() {
+        let allowed: [NSNumber] = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        ]
+
+        panGR = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGR.maximumNumberOfTouches = 1
+        panGR.allowedTouchTypes = allowed
+        panGR.delegate = self
+        addGestureRecognizer(panGR)
+
+        pinchGR = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinchGR.allowedTouchTypes = allowed
+        pinchGR.delegate = self
+        addGestureRecognizer(pinchGR)
+
+        doubleTapGR = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTapGR.numberOfTapsRequired = 2
+        doubleTapGR.allowedTouchTypes = allowed
+        doubleTapGR.delegate = self
+        addGestureRecognizer(doubleTapGR)
+    }
+
+    private var currentAvailableRect: CGRect {
+        let barMaxY = controlBar.frame.maxY > 0 ? controlBar.frame.maxY : (safeAreaInsets.top + 56)
+        return SFSpotlightGeometry.availableRect(bounds: bounds, safeAreaInsets: safeAreaInsets, controlBarMaxY: barMaxY)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let nextCompact = bounds.width < 430
+        if nextCompact != isCompactBar {
+            isCompactBar = nextCompact
+            refreshControlBar()
+        }
+        guard bounds.width > 40, bounds.height > 40 else { return }
+        let avail = currentAvailableRect
+        if !hasInitializedCenter {
+            hasInitializedCenter = true
+            centerPt = CGPoint(x: avail.midX, y: avail.midY)
+        }
+        // Temporarily clamp display dimensions without overwriting stored user preferences.
+        let rDisplay = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
+        let sDisplay = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
+        let halfW = shape == .circle ? rDisplay : sDisplay.width * 0.5
+        let halfH = shape == .circle ? rDisplay : sDisplay.height * 0.5
+        centerPt = SFSpotlightGeometry.clampedCenter(centerPt, halfWidth: halfW, halfHeight: halfH, in: avail)
+        if dragMode != .none { cancelActiveGestures() }
+        setNeedsDisplay()
+    }
+
+    func presentSpotlight() {
+        didFireClose = false
+        isHidden = false
+        superview?.bringSubviewToFront(self)
+        refreshControlBar()
+        setNeedsDisplay()
+    }
+
+    func closeSpotlight() {
+        cancelActiveGestures()
+        isHidden = true
+        guard !didFireClose else { return }
+        didFireClose = true
+        onClose?()
+    }
+
+    func setShape(_ next: MaskShape) {
+        guard !isPinnedState else { return }
+        guard shape != next else { return }
+        shape = next
+        defaults.set(next.rawValue, forKey: SFSpotlightGeometry.shapeDefaultsKey)
+        let avail = currentAvailableRect
+        let rDisplay = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
+        let sDisplay = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
+        centerPt = SFSpotlightGeometry.clampedCenter(
+            centerPt,
+            halfWidth: shape == .circle ? rDisplay : sDisplay.width * 0.5,
+            halfHeight: shape == .circle ? rDisplay : sDisplay.height * 0.5,
+            in: avail
+        )
+        refreshControlBar()
+        setNeedsDisplay()
+    }
+
+    func setPinned(_ pinned: Bool) {
+        isPinnedState = pinned
+        if pinned {
+            isFollowingPencil = false
+            cancelActiveGestures()
+        }
+        refreshControlBar()
+        setNeedsDisplay()
+    }
+
+    func setFollowPencil(_ follow: Bool) {
+        isFollowingPencil = follow
+        if follow {
+            isPinnedState = false
+        }
+        refreshControlBar()
+        setNeedsDisplay()
+    }
+
+    private func refreshControlBar() {
+        func styleShape(_ btn: UIButton, symbol: String, title: String, selected: Bool) {
+            var cfg = UIButton.Configuration.filled()
+            cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            cfg.title = isCompactBar ? nil : title
+            cfg.imagePadding = isCompactBar ? 0 : 5
+            cfg.cornerStyle = .capsule
+            if selected {
+                cfg.baseBackgroundColor = UIColor(red: 0x40 / 255.0, green: 0x9C / 255.0, blue: 1.0, alpha: 0.28)
+                cfg.baseForegroundColor = UIColor(red: 0x93 / 255.0, green: 0xC5 / 255.0, blue: 1.0, alpha: 1.0)
+            } else {
+                cfg.baseBackgroundColor = .clear
+                cfg.baseForegroundColor = .white
+            }
+            cfg.contentInsets = .init(top: 6, leading: isCompactBar ? 9 : 11, bottom: 6, trailing: isCompactBar ? 9 : 11)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { inc in
+                var out = inc; out.font = .systemFont(ofSize: 13, weight: .semibold); return out
+            }
+            btn.configuration = cfg
+            btn.accessibilityLabel = title
+            btn.accessibilityTraits = selected ? [.button, .selected] : .button
+            btn.accessibilityHint = isPinnedState ? "取消固定后调整" : nil
+            btn.isEnabled = true
+        }
+        styleShape(circleBtn, symbol: "circle", title: "圆形", selected: shape == .circle)
+        styleShape(rectBtn, symbol: "rectangle", title: "矩形", selected: shape == .rectangle)
+
+        var sections: [UIMenuElement] = [
+            UIMenu(title: "遮罩强度", options: .displayInline, children: [
+                UIAction(title: "柔和 55%", state: abs(maskAlpha - 0.55) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.55; self?.setNeedsDisplay() },
+                UIAction(title: "标准 72%", state: abs(maskAlpha - 0.72) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.72; self?.setNeedsDisplay() },
+                UIAction(title: "深邃 88%", state: abs(maskAlpha - 0.88) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.88; self?.setNeedsDisplay() }
+            ])
+        ]
+        if shape == .circle {
+            sections.append(UIMenu(title: "圆形范围", options: .displayInline, children: [
+                UIAction(title: "小 (100 pt)") { [weak self] _ in self?.applyRadiusPreset(100) },
+                UIAction(title: "中 (150 pt)") { [weak self] _ in self?.applyRadiusPreset(150) },
+                UIAction(title: "大 (240 pt)") { [weak self] _ in self?.applyRadiusPreset(240) }
+            ]))
+        }
+        sections.append(UIMenu(title: "控制模式", options: .displayInline, children: [
+            UIAction(title: "柔边过渡", state: softEdge ? .on : .off) { [weak self] _ in self?.softEdge.toggle(); self?.setNeedsDisplay() },
+            UIAction(title: "固定位置", state: isPinnedState ? .on : .off) { [weak self] _ in guard let self else { return }; self.setPinned(!self.isPinnedState) },
+            UIAction(title: "跟随笔尖", state: isFollowingPencil ? .on : .off) { [weak self] _ in guard let self else { return }; self.setFollowPencil(!self.isFollowingPencil) },
+            UIAction(title: "允许 Pencil 穿透书写", state: allowWritingThrough ? .on : .off) { [weak self] _ in self?.allowWritingThrough.toggle() },
+            UIAction(title: "同步外接投影（仅正式内容）", state: syncToExternalDisplay ? .on : .off) { [weak self] _ in self?.syncToExternalDisplay.toggle() }
+        ]))
+        moreBtn.menu = UIMenu(title: "聚光灯设置", children: sections)
+    }
+
+    private func applyRadiusPreset(_ r: CGFloat) {
+        guard !isPinnedState else { return }
+        holeRadius = SFSpotlightGeometry.clampedRadius(r, in: currentAvailableRect)
+        defaults.set(Double(holeRadius), forKey: SFSpotlightGeometry.radiusDefaultsKey)
+        setNeedsDisplay()
+    }
+
+    private func accessibilityAdjustSize(delta: CGFloat) -> Bool {
+        guard !isPinnedState else { return false }
+        let avail = currentAvailableRect
+        if shape == .circle {
+            holeRadius = SFSpotlightGeometry.clampedRadius(holeRadius + delta, in: avail)
+            defaults.set(Double(holeRadius), forKey: SFSpotlightGeometry.radiusDefaultsKey)
+        } else {
+            rectSize = SFSpotlightGeometry.clampedRectSize(CGSize(width: rectSize.width + delta, height: rectSize.height + delta * 0.5), bounds: bounds, avail: avail)
+            defaults.set(Double(rectSize.width), forKey: SFSpotlightGeometry.rectWidthDefaultsKey)
+            defaults.set(Double(rectSize.height), forKey: SFSpotlightGeometry.rectHeightDefaultsKey)
+        }
+        setNeedsDisplay()
+        return true
+    }
+
+    func updatePencilLocation(_ pt: CGPoint) {
+        guard !isHidden, isFollowingPencil, !isPinnedState, dragMode == .none, !isPinching else { return }
+        let avail = currentAvailableRect
+        let rDisplay = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
+        let sDisplay = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
+        centerPt = SFSpotlightGeometry.clampedCenter(
+            pt,
+            halfWidth: shape == .circle ? rDisplay : sDisplay.width * 0.5,
+            halfHeight: shape == .circle ? rDisplay : sDisplay.height * 0.5,
+            in: avail
+        )
+        setNeedsDisplay()
+    }
+
+    private func cancelActiveGestures() {
+        dragMode = .none
+        isPinching = false
+    }
+
+    // Per-touch routing: controlBar hits real buttons; Pencil passes straight through when allowed (V22 §46.1).
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, bounds.contains(point) else { return nil }
+        let barLocal = convert(point, to: controlBar)
+        if controlBar.bounds.contains(barLocal) {
+            return controlBar.hitTest(barLocal, with: event) ?? controlBar
+        }
+        if allowWritingThrough, let touches = event?.allTouches, !touches.isEmpty,
            touches.allSatisfy({ $0.type == .pencil }) {
             return nil
         }
         return self
     }
 
-    func updatePencilLocation(_ pt: CGPoint) {
-        guard !isHidden, followPencil, !isPinned else { return }
-        centerPt = pt
-        setNeedsDisplay()
-    }
-
-    func closeSpotlight() {
-        isHidden = true
-        onClose?()
-    }
-
-    private func toggleShape() {
-        shape = shape == .circle ? .rectangle : .circle
-        setNeedsDisplay()
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if touch.type == .pencil { return false }
+        let barLocal = touch.location(in: controlBar)
+        if controlBar.bounds.contains(barLocal) { return false }
+        return true
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -1087,112 +1551,176 @@ final class SpotlightOverlayView: UIView, UIContextMenuInteractionDelegate {
         return true
     }
 
+    // MARK: - Drawing (Unified Aperture + Handles)
+
     override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10, bounds.height > 10 else { return }
+        let avail = currentAvailableRect
+        let rDisplay = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
+        let sDisplay = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
+        let aperture = SFSpotlightGeometry.apertureRect(center: centerPt, radius: rDisplay, rectSize: sDisplay, isCircle: shape == .circle)
+
         ctx.setFillColor(UIColor.black.withAlphaComponent(maskAlpha).cgColor)
-        ctx.fill(rect)
+        ctx.fill(bounds)
 
         if softEdge {
-            // Subtle multi-ring feather transition around aperture without expensive CoreImage filters.
             for (expand, alphaScale) in [(CGFloat(18), CGFloat(0.28)), (CGFloat(10), CGFloat(0.55)), (CGFloat(4), CGFloat(0.80))] {
+                let path = aperturePath(for: aperture, expand: expand)
                 ctx.setBlendMode(.clear)
-                fillAperture(in: ctx, expand: expand)
+                ctx.addPath(path.cgPath); ctx.fillPath()
                 ctx.setBlendMode(.normal)
                 ctx.setFillColor(UIColor.black.withAlphaComponent(maskAlpha * (1.0 - alphaScale)).cgColor)
-                fillAperture(in: ctx, expand: expand)
+                ctx.addPath(path.cgPath); ctx.fillPath()
             }
         }
 
+        let mainPath = aperturePath(for: aperture, expand: 0)
         ctx.setBlendMode(.clear)
-        fillAperture(in: ctx, expand: 0)
+        ctx.addPath(mainPath.cgPath); ctx.fillPath()
         ctx.setBlendMode(.normal)
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.75).cgColor)
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.78).cgColor)
         ctx.setLineWidth(1.5)
-        strokeAperture(in: ctx)
+        ctx.addPath(mainPath.cgPath); ctx.strokePath()
+
+        guard !isPinnedState else { return }
+        // Handles (temporary UI only; never saved or exported)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.35).cgColor)
+        ctx.setFillColor(UIColor.white.withAlphaComponent(0.92).cgColor)
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.22).cgColor)
+        ctx.setLineWidth(0.75)
+        if shape == .circle {
+            for (_, pt) in SFSpotlightGeometry.handleCenters(for: aperture, isCircle: true) {
+                let d: CGFloat = 8
+                let dotRect = CGRect(x: pt.x - d * 0.5, y: pt.y - d * 0.5, width: d, height: d)
+                ctx.fillEllipse(in: dotRect)
+                ctx.strokeEllipse(in: dotRect)
+            }
+        } else {
+            for (mode, pt) in SFSpotlightGeometry.handleCenters(for: aperture, isCircle: false) {
+                if mode.isCorner {
+                    let d: CGFloat = 10
+                    let dotRect = CGRect(x: pt.x - d * 0.5, y: pt.y - d * 0.5, width: d, height: d)
+                    ctx.fillEllipse(in: dotRect)
+                    ctx.strokeEllipse(in: dotRect)
+                } else {
+                    let isVert = (mode == .leftEdge || mode == .rightEdge)
+                    let pill = CGRect(
+                        x: pt.x - (isVert ? 2 : 13),
+                        y: pt.y - (isVert ? 13 : 2),
+                        width: isVert ? 4 : 26,
+                        height: isVert ? 26 : 4
+                    )
+                    let p = UIBezierPath(roundedRect: pill, cornerRadius: 2)
+                    ctx.addPath(p.cgPath); ctx.fillPath()
+                }
+            }
+        }
+        ctx.restoreGState()
     }
 
-    private func fillAperture(in ctx: CGContext, expand: CGFloat) {
+    private func aperturePath(for aperture: CGRect, expand: CGFloat) -> UIBezierPath {
+        let r = aperture.insetBy(dx: -expand, dy: -expand)
         if shape == .circle {
-            let r = holeRadius + expand
-            ctx.fillEllipse(in: CGRect(x: centerPt.x - r, y: centerPt.y - r, width: r * 2, height: r * 2))
-        } else {
-            let rx = holeRadius * 1.45 + expand
-            let ry = holeRadius * 0.72 + expand
-            let path = UIBezierPath(roundedRect: CGRect(x: centerPt.x - rx, y: centerPt.y - ry, width: rx * 2, height: ry * 2), cornerRadius: 14)
-            ctx.addPath(path.cgPath)
-            ctx.fillPath()
+            return UIBezierPath(ovalIn: r)
         }
+        return UIBezierPath(roundedRect: r, cornerRadius: SFSpotlightGeometry.rectCornerRadius + expand)
     }
 
-    private func strokeAperture(in ctx: CGContext) {
-        if shape == .circle {
-            let r = holeRadius
-            ctx.strokeEllipse(in: CGRect(x: centerPt.x - r, y: centerPt.y - r, width: r * 2, height: r * 2))
-        } else {
-            let rx = holeRadius * 1.45
-            let ry = holeRadius * 0.72
-            let path = UIBezierPath(roundedRect: CGRect(x: centerPt.x - rx, y: centerPt.y - ry, width: rx * 2, height: ry * 2), cornerRadius: 14)
-            ctx.addPath(path.cgPath)
-            ctx.strokePath()
-        }
-    }
+    // MARK: - Relative Gesture State Machine (§46.2)
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
-        guard !isPinned else { return }
-        followPencil = false
-        centerPt = gr.location(in: self)
-        setNeedsDisplay()
+        guard !isPinnedState, !isPinching else { return }
+        let avail = currentAvailableRect
+        switch gr.state {
+        case .began:
+            isFollowingPencil = false
+            let t = gr.translation(in: self)
+            let loc = gr.location(in: self)
+            dragStartPoint = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+            dragStartCenter = centerPt
+            dragStartRadius = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
+            let sDisplay = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
+            dragStartRect = SFSpotlightGeometry.apertureRect(center: centerPt, radius: dragStartRadius, rectSize: sDisplay, isCircle: shape == .circle)
+            dragMode = SFSpotlightGeometry.hitTestHandle(at: dragStartPoint, rect: dragStartRect, isCircle: shape == .circle)
+        case .changed:
+            let t = gr.translation(in: self)
+            let cur = gr.location(in: self)
+            if shape == .circle {
+                if dragMode == .circleResize {
+                    let d0 = hypot(dragStartPoint.x - dragStartCenter.x, dragStartPoint.y - dragStartCenter.y)
+                    let d1 = hypot(cur.x - dragStartCenter.x, cur.y - dragStartCenter.y)
+                    holeRadius = SFSpotlightGeometry.clampedRadius(dragStartRadius + (d1 - d0), in: avail)
+                } else {
+                    centerPt = SFSpotlightGeometry.clampedCenter(
+                        CGPoint(x: dragStartCenter.x + t.x, y: dragStartCenter.y + t.y),
+                        halfWidth: dragStartRadius,
+                        halfHeight: dragStartRadius,
+                        in: avail
+                    )
+                }
+            } else {
+                let next = SFSpotlightGeometry.solveRectDrag(mode: dragMode, startRect: dragStartRect, translation: t, bounds: bounds, avail: avail)
+                centerPt = CGPoint(x: next.midX, y: next.midY)
+                rectSize = next.size
+            }
+            setNeedsDisplay()
+        case .ended:
+            if shape == .circle {
+                defaults.set(Double(holeRadius), forKey: SFSpotlightGeometry.radiusDefaultsKey)
+            } else {
+                defaults.set(Double(rectSize.width), forKey: SFSpotlightGeometry.rectWidthDefaultsKey)
+                defaults.set(Double(rectSize.height), forKey: SFSpotlightGeometry.rectHeightDefaultsKey)
+            }
+            dragMode = .none
+        case .cancelled, .failed:
+            centerPt = dragStartCenter
+            holeRadius = dragStartRadius
+            rectSize = dragStartRect.size
+            dragMode = .none
+            setNeedsDisplay()
+        default:
+            break
+        }
     }
 
     @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
-        if gr.state == .changed {
-            holeRadius = max(60, min(420, holeRadius * gr.scale))
-            gr.scale = 1.0
+        guard !isPinnedState else { return }
+        let avail = currentAvailableRect
+        switch gr.state {
+        case .began:
+            isPinching = true
+            isFollowingPencil = false
+            dragMode = .none
+            pinchStartRadius = SFSpotlightGeometry.clampedRadius(holeRadius, in: avail)
+            pinchStartSize = SFSpotlightGeometry.clampedRectSize(rectSize, bounds: bounds, avail: avail)
+        case .changed:
+            if shape == .circle {
+                holeRadius = SFSpotlightGeometry.clampedRadius(pinchStartRadius * gr.scale, in: avail)
+            } else {
+                rectSize = SFSpotlightGeometry.solveUniformRectPinch(startSize: pinchStartSize, center: centerPt, scale: gr.scale, bounds: bounds, avail: avail)
+            }
             setNeedsDisplay()
+        case .ended:
+            isPinching = false
+            if shape == .circle {
+                defaults.set(Double(holeRadius), forKey: SFSpotlightGeometry.radiusDefaultsKey)
+            } else {
+                defaults.set(Double(rectSize.width), forKey: SFSpotlightGeometry.rectWidthDefaultsKey)
+                defaults.set(Double(rectSize.height), forKey: SFSpotlightGeometry.rectHeightDefaultsKey)
+            }
+        case .cancelled, .failed:
+            isPinching = false
+            holeRadius = pinchStartRadius
+            rectSize = pinchStartSize
+            setNeedsDisplay()
+        default:
+            break
         }
     }
 
-    @objc private func handleDoubleTap() {
-        toggleShape()
-    }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            guard let self else { return nil }
-            let shapeMenu = UIMenu(title: "形状", options: .displayInline, children: [
-                UIAction(title: "圆形聚光灯", state: self.shape == .circle ? .on : .off) { [weak self] _ in self?.shape = .circle; self?.setNeedsDisplay() },
-                UIAction(title: "矩形幕布", state: self.shape == .rectangle ? .on : .off) { [weak self] _ in self?.shape = .rectangle; self?.setNeedsDisplay() }
-            ])
-            let alphaMenu = UIMenu(title: "遮罩强度", options: .displayInline, children: [
-                UIAction(title: "柔和 55%", state: abs(self.maskAlpha - 0.55) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.55; self?.setNeedsDisplay() },
-                UIAction(title: "标准 72%", state: abs(self.maskAlpha - 0.72) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.72; self?.setNeedsDisplay() },
-                UIAction(title: "深邃 88%", state: abs(self.maskAlpha - 0.88) < 0.05 ? .on : .off) { [weak self] _ in self?.maskAlpha = 0.88; self?.setNeedsDisplay() }
-            ])
-            let sizeMenu = UIMenu(title: "聚光范围", options: .displayInline, children: [
-                UIAction(title: "小 (100pt)") { [weak self] _ in self?.holeRadius = 100; self?.setNeedsDisplay() },
-                UIAction(title: "中 (150pt)") { [weak self] _ in self?.holeRadius = 150; self?.setNeedsDisplay() },
-                UIAction(title: "大 (240pt)") { [weak self] _ in self?.holeRadius = 240; self?.setNeedsDisplay() }
-            ])
-            let behaviorMenu = UIMenu(title: "控制模式", options: .displayInline, children: [
-                UIAction(title: "柔边过渡", state: self.softEdge ? .on : .off) { [weak self] _ in self?.softEdge.toggle(); self?.setNeedsDisplay() },
-                UIAction(title: "固定位置", state: self.isPinned ? .on : .off) { [weak self] _ in
-                    guard let self else { return }
-                    self.isPinned.toggle()
-                    if self.isPinned { self.followPencil = false }
-                },
-                UIAction(title: "跟随笔尖", state: self.followPencil ? .on : .off) { [weak self] _ in
-                    guard let self else { return }
-                    self.followPencil.toggle()
-                    if self.followPencil { self.isPinned = false }
-                },
-                UIAction(title: "允许继续板书", state: self.allowWritingThrough ? .on : .off) { [weak self] _ in
-                    self?.allowWritingThrough.toggle()
-                },
-                UIAction(title: "同步外接投影（仅正式内容）", state: self.syncToExternalDisplay ? .on : .off) { [weak self] _ in
-                    self?.syncToExternalDisplay.toggle()
-                }
-            ])
-            return UIMenu(title: "聚光灯设置", children: [shapeMenu, alphaMenu, sizeMenu, behaviorMenu])
-        }
+    @objc private func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+        guard !isPinnedState else { return }
+        setShape(shape == .circle ? .rectangle : .circle)
     }
 }

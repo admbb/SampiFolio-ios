@@ -365,7 +365,10 @@ final class WorkspaceTopLeftPill: UIView {
         pill.contentStack.spacing = collapsed ? 0 : 4
         bookshelfWidthConstraint.constant = collapsed ? 42 : 40
         bookshelfBtn.accessibilityLabel = collapsed ? "展开笔记控制" : "返回书架"
-        SFDesignTokens.applyIconInteraction(to: bookshelfBtn, tooltip: collapsed ? "展开笔记控制" : "返回书架")
+        SFDesignTokens.applyPureIconHoverInteraction(
+            to: bookshelfBtn,
+            tooltip: collapsed ? "展开笔记控制" : "返回书架"
+        )
 
         titleBtn.isHidden = hideTitle
         titleBtn.accessibilityElementsHidden = hideTitle
@@ -440,7 +443,9 @@ final class WorkspaceTopRightPill: UIView {
 
         configure(referenceBtn, symbol: "folder", label: "资料预览")
         referenceBtn.addAction(UIAction { [weak self] _ in self?.onOpenReference?() }, for: .touchUpInside)
-        configure(bookmarkBtn, symbol: "bookmark", label: "书签")
+        configure(bookmarkBtn, symbol: "bookmark", label: "书签", activeColorProvider: { [weak self] in
+            (self?.bookmarked == true) ? .systemOrange : .label
+        })
         bookmarkBtn.addAction(UIAction { [weak self] _ in self?.onToggleBookmark?() }, for: .touchUpInside)
         configure(toolsBtn, symbol: "square.grid.2x2", label: "数学工具箱")
         toolsBtn.addAction(UIAction { [weak self] _ in self?.onOpenTools?() }, for: .touchUpInside)
@@ -458,11 +463,11 @@ final class WorkspaceTopRightPill: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    private func configure(_ button: UIButton, symbol: String, label: String) {
+    private func configure(_ button: UIButton, symbol: String, label: String, activeColorProvider: (() -> UIColor)? = nil) {
         button.setImage(UIImage(systemName: symbol), for: .normal)
         button.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
-        button.tintColor = .label
-        SFDesignTokens.applyIconInteraction(to: button, tooltip: label)
+        button.tintColor = activeColorProvider?() ?? .label
+        SFDesignTokens.applyPureIconHoverInteraction(to: button, tooltip: label, activeColorProvider: activeColorProvider)
         // Hidden arranged buttons must be able to collapse in narrow windows.
         let width = button.widthAnchor.constraint(equalToConstant: 44)
         width.priority = UILayoutPriority(999)

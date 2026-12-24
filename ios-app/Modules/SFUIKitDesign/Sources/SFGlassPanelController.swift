@@ -46,6 +46,15 @@ public protocol SFPanelActionProviding: AnyObject {
     var panelAction: UIAction { get }
 }
 
+/// A controller that supplies its own opaque header & adaptive content height inside `SFGlassPanelController` (V20 §37.1).
+@MainActor
+public protocol SFCustomPanelContentProviding: AnyObject {
+    var usesCustomPanelHeader: Bool { get }
+    var preferredPanelHeight: CGFloat { get }
+    var onPreferredPanelHeightChanged: ((CGFloat) -> Void)? { get set }
+    var onRequestPanelDismiss: (() -> Void)? { get set }
+}
+
 @MainActor
 public class SFGlassPanelController: UIViewController {
     private let panel = SFGlassPanelView()
@@ -55,6 +64,7 @@ public class SFGlassPanelController: UIViewController {
     private weak var source: UIView?
     private var horizontal: NSLayoutConstraint?
     private var vertical: NSLayoutConstraint?
+    private var heightConstraint: NSLayoutConstraint?
     private let heading = UILabel()
     private var titleObservation: NSKeyValueObservation?
     private let keepBackground: Bool
@@ -177,10 +187,13 @@ public class SFGlassPanelController: UIViewController {
         vertical = centerY
         centerX.priority = .defaultLow
         centerY.priority = .defaultLow
+        let customProvider = (child as? SFCustomPanelContentProviding).flatMap { $0.usesCustomPanelHeader ? $0 : nil }
         let width = panel.widthAnchor.constraint(equalToConstant: panelWidth)
         width.priority = UILayoutPriority(999)
-        let height = panel.heightAnchor.constraint(equalToConstant: child == nil ? 120 : 760)
+        let initialHeight: CGFloat = customProvider.map { max(220, $0.preferredPanelHeight) } ?? (child == nil ? 120 : 760)
+        let height = panel.heightAnchor.constraint(equalToConstant: initialHeight)
         height.priority = UILayoutPriority(child == nil ? 100 : 998)
+        heightConstraint = height
         let inset: CGFloat = child == nil ? 20 : 6
         NSLayoutConstraint.activate([
             area.topAnchor.constraint(equalTo: safe.topAnchor),
@@ -194,15 +207,39 @@ public class SFGlassPanelController: UIViewController {
             panel.topAnchor.constraint(greaterThanOrEqualTo: area.topAnchor, constant: 12),
             panel.bottomAnchor.constraint(lessThanOrEqualTo: area.bottomAnchor, constant: -12),
             close.widthAnchor.constraint(equalToConstant: 44),
-            close.heightAnchor.constraint(equalToConstant: 44),
-            header.topAnchor.constraint(equalTo: body.topAnchor, constant: 14),
-            header.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
-            header.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -16),
-            content.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
-            content.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: inset),
-            content.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -inset),
-            content.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -20)
+            close.heightAnchor.constraint(equalToConstant: 44)
         ])
+        if let customProvider {
+            header.isHidden = true
+            panel.contentView.clipsToBounds = true
+            panel.contentView.layer.cornerRadius = 24
+            panel.contentView.layer.cornerCurve = .continuous
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: body.topAnchor),
+                content.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+                content.bottomAnchor.constraint(equalTo: body.bottomAnchor)
+            ])
+            customProvider.onRequestPanelDismiss = { [weak self] in self?.requestClose() }
+            customProvider.onPreferredPanelHeightChanged = { [weak self] next in
+                guard let self, let hc = self.heightConstraint else { return }
+                let clamped = max(220, next)
+                if abs(hc.constant - clamped) > 0.5 {
+                    hc.constant = clamped
+                    self.view.setNeedsLayout()
+                }
+            }
+        } else {
+            NSLayoutConstraint.activate([
+                header.topAnchor.constraint(equalTo: body.topAnchor, constant: 14),
+                header.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
+                header.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -16),
+                content.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+                content.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: inset),
+                content.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -inset),
+                content.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -20)
+            ])
+        }
         child?.didMove(toParent: self)
     }
 

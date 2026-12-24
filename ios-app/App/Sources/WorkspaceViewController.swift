@@ -178,8 +178,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
     private var scratchpadExpanded: Bool { floatingWindows.entries[scratchpadWindowID]?.record.mode == .expanded }
     private weak var geoWindowView: GeoGebraWindowView?
+    private weak var browserWindowView: FloatingBrowserWindowView?
     private var autoBackupTimer: Timer?
     private var isAutoBackupRunning = false
+    private var didWireRoomSync = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -395,7 +397,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvas.applyBrush(brush)
 
         // Zero-thrash zoom label update (only updates when integer percentage changes)
-        canvas.onFrameRendered = { [weak self] in self?.perfHUD.recordRenderedFrame() }
+        canvas.onFrameRendered = { [weak self] in
+            guard let self else { return }
+            self.perfHUD.recordRenderedFrame()
+            if !self.spotlight.isHidden, self.spotlight.isFollowingPencil, !self.spotlight.isPinnedState,
+               let c = self.canvasView, c.hasActivePencilPoint {
+                let pt = c.convert(c.latestPencilScreenPoint, to: self.spotlight)
+                self.spotlight.updatePencilLocation(pt)
+            }
+        }
         canvas.onCameraChanged = { [weak self] in
             guard let self = self else { return }
             self.syncOverlayCards()
@@ -1756,7 +1766,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 if self.timerPill.isHidden { self.timerPill.pause() }
                 self.syncTopChrome()
             case .openSpotlight:
-                self.spotlight.isHidden.toggle()
+                if self.spotlight.isHidden {
+                    self.spotlight.presentSpotlight()
+                } else {
+                    self.spotlight.closeSpotlight()
+                }
                 self.syncTopChrome()
             case .selectPresentationMode(let raw):
                 self.selectPresentationMode(raw)
@@ -2689,46 +2703,49 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func presentCollaboration() {
         roomSync.configure(notebook: activeNotebookId)
-        roomSync.revision = { [weak self] in
-            guard let engine = self?.engine else { return nil }
-            return sf_wal_revision(engine)
-        }
-        roomSync.snapshot = { [weak self] in
-            guard let self, let engine = self.engine else { return nil }
-            let count = sf_wal_export_bytes(engine, nil, 0)
-            guard count > 0, count < 1_570_000 else {
-                self.collaboration.showStatus("当前笔记超过协作消息上限，请使用 WebDAV 备份。")
-                return nil
+        if !didWireRoomSync {
+            didWireRoomSync = true
+            roomSync.revision = { [weak self] in
+                guard let engine = self?.engine else { return nil }
+                return sf_wal_revision(engine)
             }
-            var data = Data(count: count)
-            let written = data.withUnsafeMutableBytes { bytes in
-                sf_wal_export_bytes(engine, bytes.bindMemory(to: UInt8.self).baseAddress, count)
+            roomSync.snapshot = { [weak self] in
+                guard let self, let engine = self.engine else { return nil }
+                let count = sf_wal_export_bytes(engine, nil, 0)
+                guard count > 0, count < 1_570_000 else {
+                    self.collaboration.showStatus("当前笔记超过协作消息上限，请使用 WebDAV 备份。")
+                    return nil
+                }
+                var data = Data(count: count)
+                let written = data.withUnsafeMutableBytes { bytes in
+                    sf_wal_export_bytes(engine, bytes.bindMemory(to: UInt8.self).baseAddress, count)
+                }
+                guard written == count else { return nil }
+                return (sf_wal_revision(engine), data)
             }
-            guard written == count else { return nil }
-            return (sf_wal_revision(engine), data)
-        }
-        roomSync.receive = { [weak self] data in
-            guard let self else { return }
-            if !self.view.isUserInteractionEnabled { self.overlayStore.deferRemote(data) }
-            else { _ = self.merge(data) }
-        }
-        roomSync.onReceiveViewport = { [weak self] vp in
-            guard let self = self, let canvas = self.canvasView else { return }
-            if Int(canvas.currentPageIndex) != Int(vp.pageIndex) {
-                self.switchPage(to: Int(vp.pageIndex))
+            roomSync.receive = { [weak self] data in
+                guard let self else { return }
+                if !self.view.isUserInteractionEnabled { self.overlayStore.deferRemote(data) }
+                else { _ = self.merge(data) }
             }
-            let targetScale = CGFloat(vp.scale)
-            let desiredOffset = CGPoint(
-                x: canvas.bounds.midX - CGFloat(vp.centerX) * targetScale,
-                y: canvas.bounds.midY - CGFloat(vp.centerY) * targetScale
-            )
-            canvas.physics.scale = targetScale
-            canvas.physics.offset = desiredOffset
-            self.syncOverlayCards()
-            canvas.wakeDisplayLink()
-        }
-        roomSync.onWebViewerCountChanged = { [weak self] count in
-            self?.updateWebStreamingState(viewerCount: count)
+            roomSync.onReceiveViewport = { [weak self] vp in
+                guard let self = self, let canvas = self.canvasView else { return }
+                if Int(canvas.currentPageIndex) != Int(vp.pageIndex) {
+                    self.switchPage(to: Int(vp.pageIndex))
+                }
+                let targetScale = CGFloat(vp.scale)
+                let desiredOffset = CGPoint(
+                    x: canvas.bounds.midX - CGFloat(vp.centerX) * targetScale,
+                    y: canvas.bounds.midY - CGFloat(vp.centerY) * targetScale
+                )
+                canvas.physics.scale = targetScale
+                canvas.physics.offset = desiredOffset
+                self.syncOverlayCards()
+                canvas.wakeDisplayLink()
+            }
+            roomSync.onWebViewerCountChanged = { [weak self] count in
+                self?.updateWebStreamingState(viewerCount: count)
+            }
         }
         presentSheet(collaboration)
     }
@@ -3293,17 +3310,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             width: min(760, max(360, safe.width - 48)),
             height: min(600, max(360, safe.height - 108))
         )
+        let wasOpen = (browserWindowView != nil)
         floatingWindows.openOrRecall(
             kind: .browser,
             title: "浏览器",
             defaultFrame: initial,
             minSize: CGSize(width: 340, height: 320),
+            onCloseCleanup: { [weak self] in self?.browserWindowView = nil },
             onShellCreated: { shell, vc in
                 (vc.view as? FloatingBrowserWindowView)?.attachHeader(to: shell)
             }
         ) {
             let controller = UIViewController()
             let bv = FloatingBrowserWindowView(initialURL: initialURL, frame: .zero)
+            self.browserWindowView = bv
             bv.onRequestPresenter = { [weak self] in self }
             bv.onCaptureToCanvas = { [weak self] image, pngData, title in
                 guard let self else { return }
@@ -3324,6 +3344,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             controller.view = bv
             return controller
+        }
+        if wasOpen, let initialURL {
+            browserWindowView?.loadURL(initialURL)
         }
     }
 
@@ -3991,7 +4014,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     @objc private func handleEscapeOverlayCommand() {
-        if !spotlight.isHidden { spotlight.isHidden = true; syncTopChrome(); return }
+        if !spotlight.isHidden { spotlight.closeSpotlight(); return }
         if scratchpadExpanded { floatingWindows.minimize(scratchpadWindowID); return }
         if !timerPill.isHidden { timerPill.pause(); timerPill.isHidden = true; syncTopChrome(); return }
         if sidePanel.isShowing { sidePanel.hide(); return }

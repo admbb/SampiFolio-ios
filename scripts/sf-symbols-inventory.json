@@ -438,6 +438,18 @@
     {
       "name": "eye",
       "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "clock",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "house",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "qrcode.viewfinder",
+      "sf_symbols_version": "SF Symbols 1.0"
     }
   ]
 }

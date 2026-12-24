@@ -259,13 +259,12 @@ final class PageThumbnailService {
                 let dh = img.size.height * s
                 img.draw(in: CGRect(x: rect.midX - dw * 0.5, y: rect.midY - dh * 0.5, width: dw, height: dh))
             case .graph(let g):
-                let gv = GraphViewportView(frame: CGRect(origin: .zero, size: CGSize(width: max(40, rect.width), height: max(40, rect.height))))
+                let size = CGSize(width: max(40, rect.width), height: max(40, rect.height))
+                let gv = GraphViewportView(frame: CGRect(origin: .zero, size: size))
                 gv.expressions = g.expressions
-                gv.layoutIfNeeded()
-                ctx.saveGState()
-                ctx.translateBy(x: rect.minX, y: rect.minY)
-                gv.layer.render(in: ctx)
-                ctx.restoreGState()
+                gv.curveLabels = g.expressions.count > 1 ? g.expressions : g.expressions.first.map { ["f(x) = \($0)"] }
+                let img = gv.renderOffscreen(size: size, scale: 2.0)
+                img.draw(in: rect)
             case .formula(let f):
                 if ((f.bgColorARGB >> 24) & 0xFF) > 0 {
                     let bg = SFColorUtil.rgbaTuple(argb: f.bgColorARGB)

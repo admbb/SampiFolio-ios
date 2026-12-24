@@ -1472,8 +1472,8 @@ final class WorkspaceAppearanceTests: XCTestCase {
         vc.isEmbedded = true
         vc.loadViewIfNeeded()
         XCTAssertEqual(vc.title, "数学工作台")
-        XCTAssertEqual(vc.opGroupControlForTesting.numberOfSegments, 3)
-        XCTAssertEqual(vc.opGroupControlForTesting.selectedSegmentIndex, 1) // default 微积分
+        XCTAssertEqual(vc.opButtonCountForTesting, 12)
+        XCTAssertEqual(vc.symbolCollectionViewForTesting.numberOfItems(inSection: 0), 36)
 
         vc.runCalc(op: 3, autoPlot: true) // derivative -> dual curve with dashed index 1
         XCTAssertEqual(vc.graphViewForTesting.expressions.count, 2)

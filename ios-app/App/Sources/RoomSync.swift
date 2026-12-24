@@ -199,6 +199,7 @@ final class RoomSync {
                 savedHostSecretByRoom[code] = secret
             }
             panel.setExternalRelayHostActive(isHost, roomCode: code, viewToken: frame.viewToken ?? "")
+            panel.updateSessionConnected(room: code, isHost: isHost, memberCount: nil, webViewers: webViewerCount)
             onRoomJoined?(code, isHost)
             if isHost && panel.permitRoomEdits { send(Frame(type: "policy", edit: true)) }
             timer?.invalidate()
@@ -219,6 +220,7 @@ final class RoomSync {
                 webViewerCount = nextWebCount
                 onWebViewerCountChanged?(nextWebCount)
             }
+            panel.updateMemberCount(members.count, webViewers: nextWebCount)
             let viewerSuffix = nextWebCount > 0 ? " · 观看 \(nextWebCount)" : ""
             panel.showStatus("房间 \(room) · \(members.count) 人\(viewerSuffix) · \(writers.contains(clientID) ? "可编辑" : "只读")")
             send(Frame(type: "sync_vector"), packet: Packet(sfWalV1: book))

@@ -113,6 +113,9 @@ final class SFSymbolInventoryTests: XCTestCase {
         "arrow.up.forward.app",
         "plus.circle",
         "eye",
+        "clock",
+        "house",
+        "qrcode.viewfinder",
     ]
 
     func testSymbolsResolveOnCurrentSystem() {

@@ -303,9 +303,8 @@ final class WorkspaceExportCoordinator {
             case .graph(let g):
                 let gv = GraphViewportView(frame: CGRect(origin: .zero, size: rect.size))
                 gv.expressions = g.expressions
-                gv.layoutIfNeeded()
-                let renderer = UIGraphicsImageRenderer(size: rect.size)
-                let img = renderer.image { ctx in gv.layer.render(in: ctx.cgContext) }
+                gv.curveLabels = g.expressions.count > 1 ? g.expressions : g.expressions.first.map { ["f(x) = \($0)"] }
+                let img = gv.renderOffscreen(size: rect.size, scale: 2.0)
                 img.draw(in: rect)
             case .tape(let mask):
                 if mask.revealed { continue }

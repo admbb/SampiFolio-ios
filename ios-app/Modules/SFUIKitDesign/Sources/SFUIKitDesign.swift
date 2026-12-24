@@ -169,6 +169,14 @@ public enum SFDesignTokens {
             }
         }
     }
+    /// Local pure-icon hover accent: Light `#2563EB`, Dark / High Contrast reuses dynamic `brandAccent`.
+    public static let iconHoverTint = UIColor { traits in
+        if traits.userInterfaceStyle == .dark || traits.accessibilityContrast == .high {
+            return brandAccent.resolvedColor(with: traits)
+        }
+        return UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0)
+    }
+
     /// Idempotently enables pointer magnetism, VoiceOver label, and hover tooltip on icon-only buttons.
     public static func applyIconInteraction(to button: UIButton, tooltip: String) {
         if #available(iOS 13.4, *) {
@@ -180,6 +188,43 @@ public enum SFDesignTokens {
                 button.removeInteraction(interaction)
             }
             button.addInteraction(UIToolTipInteraction(defaultToolTip: tooltip))
+        }
+    }
+
+    /// Opt-in micro-lift feedback for borderless pure-icon toolbar buttons (V20 §39).
+    /// Transparent background in all states; hover scales only `imageView` by 1.08× and tints to `iconHoverTint`.
+    @MainActor
+    public static func applyPureIconHoverInteraction(
+        to button: UIButton,
+        tooltip: String,
+        activeColorProvider: (() -> UIColor)? = nil
+    ) {
+        applyIconInteraction(to: button, tooltip: tooltip)
+        if #available(iOS 17.0, *) {
+            button.hoverStyle = nil
+        }
+        button.backgroundColor = .clear
+        if var cfg = button.configuration {
+            cfg.background.backgroundColor = .clear
+            cfg.background.strokeColor = .clear
+            button.configuration = cfg
+        }
+        if #available(iOS 13.4, *) {
+            button.pointerStyleProvider = { btn, _, _ in
+                let params = UIPreviewParameters()
+                params.backgroundColor = .clear
+                let targetView: UIView = (btn.imageView.map { $0.bounds.width > 0 ? $0 : nil }) ?? btn
+                let preview = UITargetedPreview(view: targetView, parameters: params)
+                return UIPointerStyle(
+                    effect: .hover(preview, preferredTintMode: .none, prefersShadow: false, prefersScaledContent: false),
+                    shape: nil
+                )
+            }
+            for gr in (button.gestureRecognizers ?? []) where gr is SFPureIconHoverGestureRecognizer {
+                button.removeGestureRecognizer(gr)
+            }
+            let hover = SFPureIconHoverGestureRecognizer(button: button, activeColorProvider: activeColorProvider)
+            button.addGestureRecognizer(hover)
         }
     }
 
@@ -425,7 +470,7 @@ public final class SFAdaptiveActionStack: UIStackView {
 /// delicate hairline border, and soft ambient drop shadow.
 public final class SFFloatingPillView: UIView {
     public let contentStack = UIStackView()
-    private let blurView = SFGlassMaterialView(interactive: true, shape: .capsule)
+    private let blurView = SFGlassMaterialView(interactive: false, shape: .capsule)
 
     public init(axis: NSLayoutConstraint.Axis = .horizontal) {
         super.init(frame: .zero)
@@ -475,4 +520,53 @@ public final class SFFloatingPillView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+}
+
+@available(iOS 13.4, *)
+@MainActor
+private final class SFPureIconHoverGestureRecognizer: UIHoverGestureRecognizer {
+    private weak var hostButton: UIButton?
+    private let activeColorProvider: (() -> UIColor)?
+    private var isHovered = false
+
+    init(button: UIButton, activeColorProvider: (() -> UIColor)?) {
+        self.hostButton = button
+        self.activeColorProvider = activeColorProvider
+        super.init(target: nil, action: nil)
+        addTarget(self, action: #selector(handleHover))
+    }
+
+    @objc private func handleHover() {
+        guard let btn = hostButton else { return }
+        switch state {
+        case .began:
+            guard btn.isEnabled, btn.window != nil else { return }
+            isHovered = true
+            let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.15
+            let targetTint = SFDesignTokens.iconHoverTint.resolvedColor(with: btn.traitCollection)
+            UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                btn.tintColor = targetTint
+                if !UIAccessibility.isReduceMotionEnabled {
+                    btn.imageView?.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                }
+            }
+        case .changed:
+            if !btn.isEnabled || btn.window == nil {
+                restore(btn)
+            }
+        default:
+            restore(btn)
+        }
+    }
+
+    private func restore(_ btn: UIButton) {
+        guard isHovered || btn.imageView?.transform != .identity else { return }
+        isHovered = false
+        let baseTint = (activeColorProvider?() ?? UIColor.label).resolvedColor(with: btn.traitCollection)
+        let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.15
+        UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+            btn.tintColor = baseTint
+            btn.imageView?.transform = .identity
+        }
+    }
 }
