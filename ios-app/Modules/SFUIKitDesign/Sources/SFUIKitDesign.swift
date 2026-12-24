@@ -310,6 +310,14 @@ public enum SFDesignTokens {
         }
     }
 
+    /// Returns the number of SampiFolio hover-tint recognizers installed on `button`,
+    /// excluding UIKit's internal `UIHoverGestureRecognizer` instances added by `isPointerInteractionEnabled`.
+    @MainActor
+    public static func hoverTintRecognizerCount(on button: UIButton) -> Int {
+        guard #available(iOS 13.4, *) else { return 0 }
+        return (button.gestureRecognizers ?? []).filter { $0 is SFPureIconHoverGestureRecognizer }.count
+    }
+
     /// Shared symbol weight and scale for action controls, using the user's text size.
     public static var actionSymbolConfiguration: UIImage.SymbolConfiguration {
         UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)

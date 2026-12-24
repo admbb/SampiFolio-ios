@@ -1390,16 +1390,36 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
         let buttons = descendants(drawer).compactMap { $0 as? UIButton }
         let trashBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "回收站" })
+        let utilBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "题库与错题" })
 
         // 任务 C：必须改用 UIButton.Configuration，并消除发灰底色。
-        XCTAssertNotNil(trashBtn.configuration, "trashRowBtn 必须使用 UIButton.Configuration")
-        XCTAssertEqual(trashBtn.backgroundColor, SFDesignTokens.surfaceElevated.withAlphaComponent(0.75))
-        XCTAssertEqual(trashBtn.layer.cornerRadius, 12, accuracy: 0.001)
-        XCTAssertEqual(trashBtn.layer.cornerCurve, .continuous)
-        XCTAssertEqual(trashBtn.layer.borderWidth, 0.5, accuracy: 0.001)
+        let trashCfg = try XCTUnwrap(trashBtn.configuration, "trashRowBtn 必须使用 UIButton.Configuration")
+        let utilCfg = try XCTUnwrap(utilBtn.configuration, "makeUtilTile 必须使用 UIButton.Configuration")
 
-        let expectedBorder = SFDesignTokens.hairlineBorder.resolvedColor(with: drawer.traitCollection).cgColor
-        XCTAssertTrue(CFEqual(trashBtn.layer.borderColor, expectedBorder), "边框色应与 makeUtilTile 一致")
+        XCTAssertEqual(trashCfg.cornerStyle, .fixed)
+        XCTAssertEqual(utilCfg.cornerStyle, .fixed)
+        XCTAssertEqual(trashCfg.background.cornerRadius, 12, accuracy: 0.001)
+        XCTAssertEqual(trashCfg.background.cornerRadius, utilCfg.background.cornerRadius, accuracy: 0.001)
+        XCTAssertEqual(trashCfg.background.strokeWidth, 0.5, accuracy: 0.001)
+        XCTAssertEqual(trashCfg.background.strokeWidth, utilCfg.background.strokeWidth, accuracy: 0.001)
+
+        XCTAssertTrue(trashBtn.backgroundColor == nil || trashBtn.backgroundColor == .clear, "不应保留旧版 view 级背景色")
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let expectedBg = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75).resolvedColor(with: traits).cgColor
+            let expectedBorder = SFDesignTokens.hairlineBorder.resolvedColor(with: traits).cgColor
+
+            let trashBg = try XCTUnwrap(trashCfg.background.backgroundColor).resolvedColor(with: traits).cgColor
+            let utilBg = try XCTUnwrap(utilCfg.background.backgroundColor).resolvedColor(with: traits).cgColor
+            XCTAssertTrue(CFEqual(trashBg, expectedBg), "回收站背景色应匹配 surfaceElevated(0.75) [\(style)]")
+            XCTAssertTrue(CFEqual(trashBg, utilBg), "回收站背景色应与 makeUtilTile 一致 [\(style)]")
+
+            let trashBorder = try XCTUnwrap(trashCfg.background.strokeColor).resolvedColor(with: traits).cgColor
+            let utilBorder = try XCTUnwrap(utilCfg.background.strokeColor).resolvedColor(with: traits).cgColor
+            XCTAssertTrue(CFEqual(trashBorder, expectedBorder), "回收站边框色应匹配 hairlineBorder [\(style)]")
+            XCTAssertTrue(CFEqual(trashBorder, utilBorder), "回收站边框色应与 makeUtilTile 一致 [\(style)]")
+        }
     }
 
     func testFloatingWindowDualCornerResizeAndPencilSupport() throws {

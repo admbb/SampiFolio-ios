@@ -213,15 +213,15 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         utilGrid.axis = .vertical
         utilGrid.spacing = 8
 
-        trashRowBtn.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75)
-        trashRowBtn.layer.cornerRadius = 12
-        trashRowBtn.layer.cornerCurve = .continuous
-        trashRowBtn.layer.borderWidth = 0.5
-        trashRowBtn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         trashRowBtn.contentHorizontalAlignment = .leading
         trashRowBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         var trashCfg = UIButton.Configuration.plain()
+        trashCfg.cornerStyle = .fixed
+        trashCfg.background.cornerRadius = 12
+        trashCfg.background.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75)
+        trashCfg.background.strokeWidth = 0.5
+        trashCfg.background.strokeColor = SFDesignTokens.hairlineBorder
         trashCfg.image = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         trashCfg.imagePadding = 6
         trashCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
@@ -335,12 +335,6 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         cfg?.title = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
         trashRowBtn.configuration = cfg
         trashRowBtn.accessibilityLabel = trashCount > 0 ? "回收站，共 \(trashCount) 项" : "回收站"
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        // 浅/深色切换时同步刷新回收站按钮的 hairline 边框色（CGColor 不随动态色自动更新）。
-        trashRowBtn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
     }
 
     func reloadList() {
@@ -741,14 +735,14 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
     private func makeUtilTile(_ title: String, symbol: String, tint: UIColor, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75)
-        b.layer.cornerRadius = 12
-        b.layer.cornerCurve = .continuous
-        b.layer.borderWidth = 0.5
-        b.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         b.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         var cfg = UIButton.Configuration.plain()
+        cfg.cornerStyle = .fixed
+        cfg.background.cornerRadius = 12
+        cfg.background.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75)
+        cfg.background.strokeWidth = 0.5
+        cfg.background.strokeColor = SFDesignTokens.hairlineBorder
         cfg.title = title
         cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         cfg.imagePadding = 6
