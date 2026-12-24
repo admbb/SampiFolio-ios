@@ -36,6 +36,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
     case geogebra
     case video
     case web
+    case browser
     case refPDF
     case ocrResult
     case aiTutor
@@ -62,7 +63,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
         case .graph: return "chart.xyaxis.line"
         case .geogebra: return "point.3.connected.trianglepath.dotted"
         case .video: return "play.circle"
-        case .web: return "globe"
+        case .web, .browser: return "globe"
         case .refPDF: return "doc.richtext"
         case .ocrResult: return "text.viewfinder"
         case .aiTutor: return "sparkles"
@@ -83,6 +84,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
         case .geogebra: return "GeoGebra"
         case .video: return "视频浮窗"
         case .web: return "网页资料"
+        case .browser: return "浏览器"
         case .refPDF: return "参考 PDF"
         case .ocrResult: return "识别结果"
         case .aiTutor: return "AI 助教"

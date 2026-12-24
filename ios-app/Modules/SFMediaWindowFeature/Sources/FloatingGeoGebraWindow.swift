@@ -258,6 +258,221 @@ private final class HeaderLayoutView: UIView {
     }
 }
 
+/// Insert aspect presets for GeoGebra PNG card exports (persisted under `sf.geogebra.insertAspectPreset`).
+public enum GeoGebraAspectPreset: String, Codable, CaseIterable {
+    case window
+    case ratio16x9
+    case ratio4x3
+    case ratio1x1
+    case ratio3x4
+    case ratio9x16
+
+    public static let defaultsKey = "sf.geogebra.insertAspectPreset"
+
+    public var displayName: String {
+        switch self {
+        case .window: return "当前窗口"
+        case .ratio16x9: return "16:9 横屏"
+        case .ratio4x3: return "4:3 标准"
+        case .ratio1x1: return "1:1 正方"
+        case .ratio3x4: return "3:4 竖版"
+        case .ratio9x16: return "9:16 长竖"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .window: return "当前"
+        case .ratio16x9: return "16:9"
+        case .ratio4x3: return "4:3"
+        case .ratio1x1: return "1:1"
+        case .ratio3x4: return "3:4"
+        case .ratio9x16: return "9:16"
+        }
+    }
+
+    /// Width / height ratio, or `nil` when using the full current window bounds.
+    public var aspectRatio: CGFloat? {
+        switch self {
+        case .window: return nil
+        case .ratio16x9: return 16.0 / 9.0
+        case .ratio4x3: return 4.0 / 3.0
+        case .ratio1x1: return 1.0
+        case .ratio3x4: return 3.0 / 4.0
+        case .ratio9x16: return 9.0 / 16.0
+        }
+    }
+
+    public static func loadPreferred(from defaults: UserDefaults = .standard) -> GeoGebraAspectPreset {
+        guard let raw = defaults.string(forKey: defaultsKey),
+              let preset = GeoGebraAspectPreset(rawValue: raw) else {
+            return .window
+        }
+        return preset
+    }
+
+    public func savePreferred(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
+    }
+
+    public static func fittedCropRect(in bounds: CGRect, ratio: CGFloat, inset: CGFloat = 12) -> CGRect {
+        let safe = bounds.insetBy(dx: inset, dy: inset)
+        guard safe.width > 4, safe.height > 4, ratio > 0 else { return bounds }
+        let safeRatio = safe.width / safe.height
+        let w: CGFloat
+        let h: CGFloat
+        if safeRatio > ratio {
+            h = safe.height
+            w = h * ratio
+        } else {
+            w = safe.width
+            h = w / ratio
+        }
+        return CGRect(
+            x: safe.midX - w * 0.5,
+            y: safe.midY - h * 0.5,
+            width: w,
+            height: h
+        )
+    }
+}
+
+/// Non-interactive translucent viewfinder overlay matching the selected GeoGebra insert aspect preset.
+public final class GeoGebraCropGuideView: UIView {
+    private let dimLayer = CAShapeLayer()
+    private let borderLayer = CAShapeLayer()
+    private let cornerLayer = CAShapeLayer()
+    private let badgeLabel = UILabel()
+
+    public var preset: GeoGebraAspectPreset = .window {
+        didSet {
+            isHidden = (preset == .window)
+            badgeLabel.text = "  \(preset.shortTitle)  "
+            setNeedsLayout()
+        }
+    }
+
+    public private(set) var currentCropRect: CGRect = .zero
+
+    public var normalizedCropRect: CGRect? {
+        guard let _ = preset.aspectRatio, bounds.width > 1, bounds.height > 1 else { return nil }
+        let rect = currentCropRect.width > 1 && currentCropRect.height > 1
+            ? currentCropRect
+            : GeoGebraAspectPreset.fittedCropRect(in: bounds, ratio: preset.aspectRatio ?? 1)
+        let clamped = rect.intersection(bounds)
+        guard clamped.width > 1, clamped.height > 1 else { return nil }
+        return CGRect(
+            x: clamped.minX / bounds.width,
+            y: clamped.minY / bounds.height,
+            width: clamped.width / bounds.width,
+            height: clamped.height / bounds.height
+        )
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        layer.cornerRadius = 16
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        isHidden = true
+
+        dimLayer.fillRule = .evenOdd
+        dimLayer.fillColor = UIColor.black.withAlphaComponent(0.28).cgColor
+        layer.addSublayer(dimLayer)
+
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineWidth = 1.5
+        layer.addSublayer(borderLayer)
+
+        cornerLayer.fillColor = UIColor.clear.cgColor
+        cornerLayer.lineWidth = 2.5
+        cornerLayer.lineCap = .round
+        cornerLayer.lineJoin = .round
+        layer.addSublayer(cornerLayer)
+
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        badgeLabel.textColor = .white
+        badgeLabel.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.92)
+        badgeLabel.layer.cornerRadius = 9
+        badgeLabel.layer.cornerCurve = .continuous
+        badgeLabel.clipsToBounds = true
+        badgeLabel.textAlignment = .center
+        addSubview(badgeLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateColors()
+    }
+
+    private func updateColors() {
+        let accent = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        borderLayer.strokeColor = accent.withAlphaComponent(0.9).cgColor
+        cornerLayer.strokeColor = accent.cgColor
+        badgeLabel.backgroundColor = accent.withAlphaComponent(0.92)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateColors()
+        guard let ratio = preset.aspectRatio, bounds.width > 8, bounds.height > 8 else {
+            currentCropRect = bounds
+            dimLayer.path = nil
+            borderLayer.path = nil
+            cornerLayer.path = nil
+            badgeLabel.isHidden = true
+            return
+        }
+        let crop = GeoGebraAspectPreset.fittedCropRect(in: bounds, ratio: ratio, inset: 12)
+        currentCropRect = crop
+        badgeLabel.isHidden = false
+
+        let dimPath = UIBezierPath(rect: bounds)
+        dimPath.append(UIBezierPath(roundedRect: crop, cornerRadius: 4))
+        dimLayer.frame = bounds
+        dimLayer.path = dimPath.cgPath
+
+        borderLayer.frame = bounds
+        borderLayer.path = UIBezierPath(roundedRect: crop, cornerRadius: 4).cgPath
+
+        let arm = min(14, min(crop.width, crop.height) * 0.25)
+        let corners = UIBezierPath()
+        // Top-left
+        corners.move(to: CGPoint(x: crop.minX, y: crop.minY + arm))
+        corners.addLine(to: CGPoint(x: crop.minX, y: crop.minY))
+        corners.addLine(to: CGPoint(x: crop.minX + arm, y: crop.minY))
+        // Top-right
+        corners.move(to: CGPoint(x: crop.maxX - arm, y: crop.minY))
+        corners.addLine(to: CGPoint(x: crop.maxX, y: crop.minY))
+        corners.addLine(to: CGPoint(x: crop.maxX, y: crop.minY + arm))
+        // Bottom-right
+        corners.move(to: CGPoint(x: crop.maxX, y: crop.maxY - arm))
+        corners.addLine(to: CGPoint(x: crop.maxX, y: crop.maxY))
+        corners.addLine(to: CGPoint(x: crop.maxX - arm, y: crop.maxY))
+        // Bottom-left
+        corners.move(to: CGPoint(x: crop.minX + arm, y: crop.maxY))
+        corners.addLine(to: CGPoint(x: crop.minX, y: crop.maxY))
+        corners.addLine(to: CGPoint(x: crop.minX, y: crop.maxY - arm))
+        cornerLayer.frame = bounds
+        cornerLayer.path = corners.cgPath
+
+        let measured = badgeLabel.sizeThatFits(CGSize(width: 90, height: 18))
+        let bw = max(40, measured.width + 6)
+        let bh: CGFloat = 18
+        badgeLabel.frame = CGRect(
+            x: max(crop.minX + 6, crop.maxX - bw - 6),
+            y: crop.minY + 6,
+            width: bw,
+            height: bh
+        )
+    }
+}
+
 /// Offline GeoGebra host view supporting Graphing / Geometry / 3D / Classic, built-in templates,
 /// LaTeX command injection, .ggb import/export, and PNG snapshot insertion back onto the SampiFolio canvas.
 /// Designed to mount a single 52pt glass header into `SFFloatingToolWindow.installCustomHeader(...)` (V9 §8).
@@ -276,7 +491,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let resetBtn = UIButton(type: .system)
     private let overflowBtn = UIButton(type: .system)
     private let actionDivider = UIView()
+    private let aspectBtn = UIButton(type: .system)
     private let insertBtn = UIButton(type: .system)
+    private let cropGuideView = GeoGebraCropGuideView()
 
     // Transient non-blocking banner (only visible while loading slowly or on error — zero footer height!)
     private let bannerView = UIView()
@@ -284,15 +501,17 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let retryBtn = UIButton(type: .system)
 
     public var onSnapshotExported: ((UIImage, Data) -> Void)?
-    public var onCardExported: ((_ editingCardID: String?, _ image: UIImage, _ pngData: Data, _ ggbBase64: String, _ mode: String) -> Void)?
+    public var onCardExported: ((_ editingCardID: String?, _ image: UIImage, _ pngData: Data, _ ggbBase64: String, _ mode: String, _ aspectPreset: String) -> Void)?
     public var onRequestPresenter: (() -> UIViewController?)?
     public var onRequestImportGgb: (() -> Void)?
     public var shellWidthProvider: (() -> CGFloat)?
 
+    private weak var hostShell: SFFloatingToolWindow?
     private struct PendingCardExport {
         let tag: String
         let editingCardID: String?
         let mode: String
+        let aspectPreset: GeoGebraAspectPreset
         var image: UIImage?
         var pngData: Data?
         var ggbBase64: String?
@@ -302,10 +521,12 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let modes = ["graphing", "geometry", "3d", "classic"]
     private let names = ["函数", "几何", "3D", "经典"]
     private var currentMode = "graphing"
+    private var currentAspectPreset: GeoGebraAspectPreset = GeoGebraAspectPreset.loadPreferred()
     private var editingCardID: String?
     private var pendingMode: String?
     private var pendingCardExport: PendingCardExport?
     private var lastIconOnlyInsert = false
+    private var lastCompactAspect = false
     private var pendingTemplateNames: [String: String] = [:]
     private var pendingExportRequests: Set<String> = []
     private var pendingExportTempURL: URL?
@@ -313,6 +534,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private var pendingCommands: [String] = []
     private var lastAppliedBreakpoint: Int?
     private var lastWebSize: CGSize = .zero
+    private var resizeDebounceWorkItem: DispatchWorkItem?
     private var slowLoadWorkItem: DispatchWorkItem?
     private var transientHideWorkItem: DispatchWorkItem?
 
@@ -349,6 +571,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         buildHeader()
         buildContentAndBanner()
         selectMode("graphing")
+        cropGuideView.preset = currentAspectPreset
+        refreshAspectMenu()
+        configureAspectButton(compact: false)
         refreshTemplateMenu()
         refreshGgbMenu()
         refreshOverflowMenu()
@@ -364,6 +589,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     deinit {
         slowLoadWorkItem?.cancel()
         transientHideWorkItem?.cancel()
+        resizeDebounceWorkItem?.cancel()
         pendingCardExport?.timeoutWork?.cancel()
         cleanupPendingExportFile()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfGeoBridge")
@@ -371,17 +597,27 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     /// Attaches this GeoGebra view's single-row header into the shared B1 floating shell (V9 §8.1).
     public func attachHeader(to shell: SFFloatingToolWindow) {
+        hostShell = shell
         shellWidthProvider = { [weak shell] in shell?.bounds.width ?? 0 }
         customHeaderView.onLayout = { [weak self, weak shell] in
             guard let self, let shell else { return }
             self.layoutHeader(shellWidth: shell.bounds.width)
         }
+        let showMax = shell.isWindowMaximized || shell.bounds.width >= 520
         shell.installCustomHeader(
             headerView,
-            showsMaximizeButton: false,
+            showsMaximizeButton: showMax,
             allowsDoubleTapMaximize: true,
             cornerMaskDisabled: true
         )
+        shell.onMaximizeStateChanged = { [weak self, weak shell] maxed in
+            guard let self, let shell else { return }
+            shell.setShowsMaximizeButton(maxed || shell.bounds.width >= 520)
+            self.layoutHeader(shellWidth: shell.bounds.width)
+        }
+        shell.onResizeEnded = { [weak self] in
+            self?.flushResizeStageNow()
+        }
         shell.layoutIfNeeded()
         layoutHeader(shellWidth: shell.bounds.width)
     }
@@ -432,11 +668,15 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         actionDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
         actionDivider.isUserInteractionEnabled = false
 
+        aspectBtn.showsMenuAsPrimaryAction = true
+        aspectBtn.accessibilityIdentifier = "geo.aspect"
+        configureAspectButton(compact: false)
+
         configureInsertButton(iconOnly: false)
         insertBtn.accessibilityIdentifier = "geo.insert"
         insertBtn.addAction(UIAction { [weak self] _ in self?.requestCardExport(saveAsNew: false) }, for: .touchUpInside)
 
-        [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, insertBtn].forEach {
+        [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, aspectBtn, insertBtn].forEach {
             headerView.addSubview($0)
         }
     }
@@ -449,6 +689,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.isScrollEnabled = false
         addSubview(webView)
+        addSubview(cropGuideView)
 
         bannerView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
         bannerView.layer.cornerRadius = 12
@@ -509,8 +750,61 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         insertBtn.accessibilityLabel = actionTitle
     }
 
+    private func configureAspectButton(compact: Bool) {
+        lastCompactAspect = compact
+        let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+        let activeFill = SFDesignTokens.brandAccent.withAlphaComponent(0.14)
+        let isCustom = currentAspectPreset != .window
+        var cfg = UIButton.Configuration.filled()
+        cfg.baseBackgroundColor = isCustom ? activeFill : fill
+        cfg.baseForegroundColor = isCustom ? SFDesignTokens.brandAccent : .label
+        cfg.cornerStyle = .capsule
+        cfg.image = UIImage(systemName: "aspectratio", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium))
+        if compact {
+            cfg.title = nil
+            cfg.contentInsets = .init(top: 6, leading: 6, bottom: 6, trailing: 6)
+        } else {
+            cfg.title = currentAspectPreset.shortTitle
+            cfg.imagePadding = 4
+            cfg.contentInsets = .init(top: 5, leading: 8, bottom: 5, trailing: 8)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 12, weight: .semibold)
+                return out
+            }
+            cfg.titleLineBreakMode = .byTruncatingTail
+        }
+        aspectBtn.configuration = cfg
+        aspectBtn.accessibilityLabel = "插入画幅：\(currentAspectPreset.displayName)"
+    }
+
+    private func refreshAspectMenu() {
+        let actions = GeoGebraAspectPreset.allCases.map { preset in
+            UIAction(
+                title: preset.displayName,
+                state: preset == currentAspectPreset ? .on : .off
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.setAspectPreset(preset, persist: true)
+            }
+        }
+        aspectBtn.menu = UIMenu(title: "插入画幅比例", children: actions)
+    }
+
+    public func setAspectPreset(_ preset: GeoGebraAspectPreset, persist: Bool = false) {
+        currentAspectPreset = preset
+        if persist {
+            preset.savePreferred()
+        }
+        cropGuideView.preset = preset
+        configureAspectButton(compact: lastCompactAspect)
+        refreshAspectMenu()
+        refreshOverflowMenu()
+    }
+
     private func updateEditingUI() {
         configureInsertButton(iconOnly: lastIconOnlyInsert)
+        configureAspectButton(compact: lastCompactAspect)
         refreshGgbMenu()
         refreshOverflowMenu()
         setNeedsLayout()
@@ -521,6 +815,16 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
         [modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn].forEach { $0.backgroundColor = fill }
         actionDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        configureAspectButton(compact: lastCompactAspect)
+    }
+
+    private func flushResizeStageNow() {
+        resizeDebounceWorkItem?.cancel()
+        resizeDebounceWorkItem = nil
+        let size = webView.bounds.size
+        guard isGeoReady, size.width > 10, size.height > 10 else { return }
+        lastWebSize = size
+        webView.evaluateJavaScript("if (typeof resizeStage === 'function') resizeStage();", completionHandler: nil)
     }
 
     public override func layoutSubviews() {
@@ -534,9 +838,15 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             height: max(0, bounds.height - inset * 2)
         )
         webView.frame = webFrame
+        cropGuideView.frame = webFrame
         if isGeoReady && webFrame.size != lastWebSize && webFrame.width > 10 && webFrame.height > 10 {
             lastWebSize = webFrame.size
-            webView.evaluateJavaScript("if (typeof resizeStage === 'function') resizeStage();", completionHandler: nil)
+            resizeDebounceWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.webView.evaluateJavaScript("if (typeof resizeStage === 'function') resizeStage();", completionHandler: nil)
+            }
+            resizeDebounceWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
         }
 
         if !bannerView.isHidden {
@@ -566,10 +876,16 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         else if w >= 400 { bp = 1 }
         else { bp = 0 }
 
-        let iconOnlyInsert = (bp == 0 && hw < 266)
-        if lastAppliedBreakpoint != (bp * 10 + (iconOnlyInsert ? 1 : 0)) {
-            lastAppliedBreakpoint = bp * 10 + (iconOnlyInsert ? 1 : 0)
+        if let shell = hostShell {
+            shell.setShowsMaximizeButton(shell.isWindowMaximized || w >= 520)
+        }
+
+        let iconOnlyInsert = (bp == 0 && hw < 290)
+        let compactAspect = (bp == 0)
+        if lastAppliedBreakpoint != (bp * 100 + (iconOnlyInsert ? 1 : 0) + (compactAspect ? 2 : 0)) {
+            lastAppliedBreakpoint = bp * 100 + (iconOnlyInsert ? 1 : 0) + (compactAspect ? 2 : 0)
             configureInsertButton(iconOnly: iconOnlyInsert)
+            configureAspectButton(compact: compactAspect)
         }
 
         let leadingPad: CGFloat = bp == 0 ? 8 : 12
@@ -577,14 +893,19 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         let insertW: CGFloat = iconOnlyInsert ? 36 : 82
         rx -= insertW
         insertBtn.frame = CGRect(x: rx, y: rowY - 16, width: insertW, height: 32)
-        rx -= 8
+        rx -= 6
+
+        let aspectW: CGFloat = compactAspect ? 32 : 68
+        rx -= aspectW
+        aspectBtn.frame = CGRect(x: rx, y: rowY - 16, width: aspectW, height: 32)
+        rx -= 6
 
         let showDivider = bp >= 1
         actionDivider.isHidden = !showDivider
         if showDivider {
             rx -= 1
             actionDivider.frame = CGRect(x: rx, y: rowY - 8, width: 0.5, height: 16)
-            rx -= 8
+            rx -= 6
         }
 
         let showAllFour = bp >= 2
@@ -730,8 +1051,11 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.loadBuiltinTemplate('\(key)', '\(mode)');", completionHandler: nil)
     }
 
-    public func loadCardForEditing(cardID: String, ggbBase64: String, mode: String) {
+    public func loadCardForEditing(cardID: String, ggbBase64: String, mode: String, aspectPreset: String? = nil) {
         editingCardID = cardID
+        if let rawPreset = aspectPreset, let preset = GeoGebraAspectPreset(rawValue: rawPreset) {
+            setAspectPreset(preset, persist: false)
+        }
         updateEditingUI()
         let targetMode = modes.contains(mode) ? mode : "graphing"
         if isGeoReady {
@@ -755,6 +1079,38 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         updateEditingUI()
     }
 
+    private func cropExportedImageIfNeeded(_ img: UIImage, rawData: Data, preset: GeoGebraAspectPreset) -> (UIImage, Data) {
+        guard let ratio = preset.aspectRatio, let cg = img.cgImage else {
+            return (img, rawData)
+        }
+        let normalized = cropGuideView.normalizedCropRect ?? {
+            let fallbackBounds = webView.bounds.width > 10 && webView.bounds.height > 10
+                ? webView.bounds
+                : CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
+            let fitted = GeoGebraAspectPreset.fittedCropRect(in: fallbackBounds, ratio: ratio, inset: fallbackBounds.width > 40 ? 12 : 0)
+            return CGRect(
+                x: fitted.minX / fallbackBounds.width,
+                y: fitted.minY / fallbackBounds.height,
+                width: fitted.width / fallbackBounds.width,
+                height: fitted.height / fallbackBounds.height
+            )
+        }()
+        let imgW = CGFloat(cg.width)
+        let imgH = CGFloat(cg.height)
+        let pxRect = CGRect(
+            x: normalized.minX * imgW,
+            y: normalized.minY * imgH,
+            width: normalized.width * imgW,
+            height: normalized.height * imgH
+        ).integral.intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+        guard pxRect.width >= 4, pxRect.height >= 4, let cropped = cg.cropping(to: pxRect) else {
+            return (img, rawData)
+        }
+        let outImg = UIImage(cgImage: cropped, scale: img.scale, orientation: .up)
+        let outData = outImg.pngData() ?? rawData
+        return (outImg, outData)
+    }
+
     public func requestCardExport(saveAsNew: Bool = false) {
         guard isGeoReady else {
             showBanner("引擎尚未就绪，请稍候", isError: true)
@@ -772,6 +1128,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             tag: tag,
             editingCardID: targetID,
             mode: currentMode,
+            aspectPreset: currentAspectPreset,
             image: nil,
             pngData: nil,
             ggbBase64: nil,
@@ -784,13 +1141,14 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     private func tryFinishCardExport() {
         guard let req = pendingCardExport,
-              let img = req.image,
-              let pngData = req.pngData,
+              let rawImg = req.image,
+              let rawPngData = req.pngData,
               let ggb = req.ggbBase64 else { return }
         req.timeoutWork?.cancel()
         pendingCardExport = nil
+        let (img, pngData) = cropExportedImageIfNeeded(rawImg, rawData: rawPngData, preset: req.aspectPreset)
         if let onCardExported {
-            onCardExported(req.editingCardID, img, pngData, ggb, req.mode)
+            onCardExported(req.editingCardID, img, pngData, ggb, req.mode, req.aspectPreset.rawValue)
         } else {
             onSnapshotExported?(img, pngData)
         }
@@ -860,25 +1218,31 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func refreshOverflowMenu() {
-        var actions: [UIAction] = []
+        var items: [UIMenuElement] = []
         if editingCardID != nil {
-            actions.append(UIAction(title: "另存为新卡片", image: UIImage(systemName: "plus")) { [weak self] _ in
+            items.append(UIAction(title: "另存为新卡片", image: UIImage(systemName: "plus")) { [weak self] _ in
                 self?.requestCardExport(saveAsNew: true)
             })
         }
-        actions.append(UIAction(title: "存为模板", image: UIImage(systemName: "bookmark")) { [weak self] _ in
+        let aspectActions = GeoGebraAspectPreset.allCases.map { preset in
+            UIAction(title: preset.displayName, state: preset == currentAspectPreset ? .on : .off) { [weak self] _ in
+                self?.setAspectPreset(preset, persist: true)
+            }
+        }
+        items.append(UIMenu(title: "插入画幅", image: UIImage(systemName: "aspectratio"), children: aspectActions))
+        items.append(UIAction(title: "存为模板", image: UIImage(systemName: "bookmark")) { [weak self] _ in
             self?.promptSaveCustomTemplate()
         })
-        actions.append(UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+        items.append(UIAction(title: "导入 .ggb", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
             self?.onRequestImportGgb?()
         })
-        actions.append(UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+        items.append(UIAction(title: "导出 .ggb", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
             self?.requestExportGgbFile()
         })
-        actions.append(UIAction(title: "重置画布", image: UIImage(systemName: "arrow.counterclockwise"), attributes: .destructive) { [weak self] _ in
+        items.append(UIAction(title: "重置画布", image: UIImage(systemName: "arrow.counterclockwise"), attributes: .destructive) { [weak self] _ in
             self?.confirmResetBoard()
         })
-        overflowBtn.menu = UIMenu(title: "画布操作", children: actions)
+        overflowBtn.menu = UIMenu(title: "画布操作", children: items)
     }
 
     // MARK: - Custom Template Persistence (Application Support)

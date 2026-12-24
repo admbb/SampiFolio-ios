@@ -154,6 +154,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private weak var activeReferenceShelf: ReferenceShelfViewController?
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
     private var picking: Pick = .pdf
+    private struct OverlayUndoEntry {
+        let pageIndex: UInt32
+        let before: PageOverlay
+        let after: PageOverlay
+    }
+    private enum UndoDomain { case ink, overlay }
+    private var overlayUndoStack: [OverlayUndoEntry] = []
+    private var overlayRedoStack: [OverlayUndoEntry] = []
+    private var undoTimeline: [UndoDomain] = []
+    private var redoTimeline: [UndoDomain] = []
+    private var browserWindowID: SFFloatingWindowID {
+        SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .browser)
+    }
+    private var browserExpanded: Bool { floatingWindows.entries[browserWindowID]?.record.mode == .expanded }
     private var geoWindowID: SFFloatingWindowID {
         SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .geogebra)
     }
@@ -409,6 +423,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onStrokeCommitted = { [weak self] in
             guard let self else { return }
+            self.undoTimeline.append(.ink)
+            if self.undoTimeline.count > 64 { self.undoTimeline.removeFirst() }
+            self.redoTimeline.removeAll()
+            self.overlayRedoStack.removeAll()
             self.syncUndoRedoState()
             if self.pendingWritingAutoCollapse {
                 self.pendingWritingAutoCollapse = false
@@ -1305,15 +1323,41 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func handleDockAction(_ action: MovableToolDockView.DockAction) {
         switch action {
         case .undo:
-            if let eng = engine, sf_engine_undo(eng) {
+            if undoTimeline.last == .overlay, let entry = overlayUndoStack.popLast() {
+                _ = undoTimeline.popLast()
+                overlayRedoStack.append(entry)
+                redoTimeline.append(.overlay)
+                store(entry.before, at: entry.pageIndex)
+                showToast("已撤销卡片修改")
+            } else if let eng = engine, sf_engine_undo(eng) {
+                if undoTimeline.last == .ink { _ = undoTimeline.popLast() }
+                redoTimeline.append(.ink)
                 canvasView?.wakeDisplayLink()
+            } else if let entry = overlayUndoStack.popLast() {
+                overlayRedoStack.append(entry)
+                redoTimeline.append(.overlay)
+                store(entry.before, at: entry.pageIndex)
+                showToast("已撤销卡片修改")
             } else {
                 showToast("没有可撤销的操作")
             }
             syncUndoRedoState()
         case .redo:
-            if let eng = engine, sf_engine_redo(eng) {
+            if redoTimeline.last == .overlay, let entry = overlayRedoStack.popLast() {
+                _ = redoTimeline.popLast()
+                overlayUndoStack.append(entry)
+                undoTimeline.append(.overlay)
+                store(entry.after, at: entry.pageIndex)
+                showToast("已重做卡片修改")
+            } else if let eng = engine, sf_engine_redo(eng) {
+                if redoTimeline.last == .ink { _ = redoTimeline.popLast() }
+                undoTimeline.append(.ink)
                 canvasView?.wakeDisplayLink()
+            } else if let entry = overlayRedoStack.popLast() {
+                overlayUndoStack.append(entry)
+                undoTimeline.append(.overlay)
+                store(entry.after, at: entry.pageIndex)
+                showToast("已重做卡片修改")
             } else {
                 showToast("没有可重做的操作")
             }
@@ -1597,6 +1641,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.bookmarked = pageOverlay.bookmarked
         vc.geoActive = geoExpanded
         vc.scratchpadActive = scratchpadExpanded
+        vc.browserActive = browserExpanded
         vc.onAction = { [weak self] action in
             guard let self else { return }
             if useSideDock { self.sidePanel.hide() }
@@ -1628,6 +1673,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.openFloatingScientificCalculator()
             case .openExcalidraw:
                 self.presentExcalidrawLibrary()
+            case .toggleBrowser:
+                if self.browserExpanded {
+                    self.floatingWindows.minimize(self.browserWindowID)
+                } else {
+                    self.openFloatingBrowser(initialURL: nil)
+                }
             }
         }
         if useSideDock {
@@ -2340,13 +2391,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func syncUndoRedoState() {
+        let canOverlayUndo = !overlayUndoStack.isEmpty
+        let canOverlayRedo = !overlayRedoStack.isEmpty
         guard let eng = engine else {
-            dock.setUndoRedoEnabled(canUndo: false, canRedo: false)
+            dock.setUndoRedoEnabled(canUndo: canOverlayUndo, canRedo: canOverlayRedo)
             return
         }
         dock.setUndoRedoEnabled(
-            canUndo: sf_engine_can_undo(eng),
-            canRedo: sf_engine_can_redo(eng)
+            canUndo: sf_engine_can_undo(eng) || canOverlayUndo,
+            canRedo: sf_engine_can_redo(eng) || canOverlayRedo
         )
     }
 
@@ -3019,9 +3072,44 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         return scaled.jpegData(compressionQuality: 0.88) ?? pngData
     }
 
+    private func recordOverlayUndo(pageIndex: UInt32, before: PageOverlay, after: PageOverlay) {
+        overlayUndoStack.append(OverlayUndoEntry(pageIndex: pageIndex, before: before, after: after))
+        if overlayUndoStack.count > 20 { overlayUndoStack.removeFirst() }
+        undoTimeline.append(.overlay)
+        if undoTimeline.count > 64 { undoTimeline.removeFirst() }
+        overlayRedoStack.removeAll()
+        redoTimeline.removeAll()
+        syncUndoRedoState()
+    }
+
+    private func computeGeoGebraWorldSize(for image: UIImage, aspectPreset: String) -> CGSize {
+        let w = image.size.width
+        let h = image.size.height
+        guard w > 0, h > 0 else {
+            return CGSize(width: 420, height: 315)
+        }
+        let isSquare = aspectPreset == GeoGebraAspectPreset.ratio1x1.rawValue || abs(w - h) / max(w, h) < 0.03
+        if isSquare {
+            return CGSize(width: 340, height: 340)
+        }
+        let longEdge: CGFloat = 420
+        if w >= h {
+            let shortEdge = max(140, (longEdge * h / w).rounded())
+            return CGSize(width: longEdge, height: shortEdge)
+        } else {
+            let shortEdge = max(140, (longEdge * w / h).rounded())
+            return CGSize(width: shortEdge, height: longEdge)
+        }
+    }
+
     private func openGeoGebraCardForEditing(_ item: SFGeoGebraCard) {
         openOfflineGeoGebraWindow(initialCommands: nil)
-        geoWindowView?.loadCardForEditing(cardID: item.id, ggbBase64: item.ggbBase64, mode: item.mode)
+        geoWindowView?.loadCardForEditing(
+            cardID: item.id,
+            ggbBase64: item.ggbBase64,
+            mode: item.mode,
+            aspectPreset: item.aspectPreset
+        )
     }
 
     private func handleGeoGebraCardExport(
@@ -3029,7 +3117,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         image: UIImage,
         pngData: Data,
         ggbBase64: String,
-        mode: String
+        mode: String,
+        aspectPreset: String
     ) {
         let previewData = optimizeGeoGebraPreviewData(image, pngData: pngData)
         if let targetID = editingCardID {
@@ -3038,10 +3127,21 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
                 return false
             }), case .geogebra(var existing, _) = pageOverlay.cards[idx] {
+                let before = pageOverlay
                 existing.mode = mode
                 existing.ggbBase64 = ggbBase64
+                existing.aspectPreset = aspectPreset
+                existing.updatedAt = Date().timeIntervalSince1970
+                let oldRect = existing.worldRect
+                let targetSize = computeGeoGebraWorldSize(for: image, aspectPreset: aspectPreset)
+                let scaleFactor = max(oldRect.width, oldRect.height) / max(1, max(targetSize.width, targetSize.height))
+                let newW = max(120, min(900, (targetSize.width * max(0.5, min(2.0, scaleFactor))).rounded()))
+                let newH = max(120, min(900, (targetSize.height * max(0.5, min(2.0, scaleFactor))).rounded()))
+                existing.worldRect = CGRect(x: oldRect.midX - newW * 0.5, y: oldRect.midY - newH * 0.5, width: newW, height: newH)
                 var next = pageOverlay
                 next.cards[idx] = .geogebra(existing, previewData)
+                let currentPage = canvasView?.currentPageIndex ?? 0
+                recordOverlayUndo(pageIndex: currentPage, before: before, after: next)
                 store(next)
                 showToast("已更新 GeoGebra 卡片")
                 return
@@ -3058,17 +3158,29 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     let raw = String(cString: ptr)
                     sf_string_free(ptr)
                     guard raw != "{}",
-                          var otherOverlay = try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)),
-                          let idx = otherOverlay.cards.firstIndex(where: {
+                          let beforeOverlay = try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)),
+                          let idx = beforeOverlay.cards.firstIndex(where: {
                               if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
                               return false
                           }),
-                          case .geogebra(var existing, _) = otherOverlay.cards[idx] else {
+                          case .geogebra(var existing, _) = beforeOverlay.cards[idx] else {
                         continue
                     }
                     existing.mode = mode
                     existing.ggbBase64 = ggbBase64
+                    existing.aspectPreset = aspectPreset
+                    existing.updatedAt = Date().timeIntervalSince1970
+                    let oldRect = existing.worldRect
+                    let targetSize = computeGeoGebraWorldSize(for: image, aspectPreset: aspectPreset)
+                    existing.worldRect = CGRect(
+                        x: oldRect.midX - targetSize.width * 0.5,
+                        y: oldRect.midY - targetSize.height * 0.5,
+                        width: targetSize.width,
+                        height: targetSize.height
+                    )
+                    var otherOverlay = beforeOverlay
                     otherOverlay.cards[idx] = .geogebra(existing, previewData)
+                    recordOverlayUndo(pageIndex: UInt32(p), before: beforeOverlay, after: otherOverlay)
                     store(otherOverlay, at: UInt32(p))
                     showToast("已更新第 \(p + 1) 页 GeoGebra 卡片")
                     return
@@ -3076,25 +3188,27 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             // 3. Original card deleted -> fall back to inserting a new card
             geoWindowView?.clearEditingCard()
-            insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode)
+            insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode, aspectPreset: aspectPreset)
             showToast("原卡片已删除，已插入新 GeoGebra 卡片")
             return
         }
-        insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode)
+        insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode, aspectPreset: aspectPreset)
         showToast("已插入 GeoGebra 卡片")
     }
 
-    private func insertNewGeoGebraCard(image: UIImage, previewData: Data, ggbBase64: String, mode: String) {
-        let width: CGFloat = 420
-        let ratio = (image.size.width > 0 && image.size.height > 0) ? (image.size.height / image.size.width) : (280.0 / 380.0)
-        let height = max(180, min(520, (width * ratio).rounded()))
+    private func insertNewGeoGebraCard(image: UIImage, previewData: Data, ggbBase64: String, mode: String, aspectPreset: String) {
+        let size = computeGeoGebraWorldSize(for: image, aspectPreset: aspectPreset)
         let card = SFGeoGebraCard(
-            worldRect: CGRect(x: 140, y: 220, width: width, height: height),
+            worldRect: CGRect(x: 140, y: 220, width: size.width, height: size.height),
             title: "GeoGebra",
             mode: mode,
-            ggbBase64: ggbBase64
+            ggbBase64: ggbBase64,
+            aspectPreset: aspectPreset
         )
+        let before = pageOverlay
         insert(.geogebra(card, previewData))
+        let currentPage = canvasView?.currentPageIndex ?? 0
+        recordOverlayUndo(pageIndex: currentPage, before: before, after: pageOverlay)
     }
 
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
@@ -3120,20 +3234,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self?.picking = .ggb
                 self?.openFilePicker(types: [UTType(filenameExtension: "ggb") ?? .data, .data])
             }
-            gv.onCardExported = { [weak self] editingCardID, image, pngData, ggbBase64, mode in
+            gv.onCardExported = { [weak self] editingCardID, image, pngData, ggbBase64, mode, aspectPreset in
                 DispatchQueue.main.async { [weak self] in
                     self?.handleGeoGebraCardExport(
                         editingCardID: editingCardID,
                         image: image,
                         pngData: pngData,
                         ggbBase64: ggbBase64,
-                        mode: mode
+                        mode: mode,
+                        aspectPreset: aspectPreset
                     )
                 }
             }
-            gv.onSnapshotExported = { [weak self] _, pngData in
-                let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: 380, height: 280), fileName: "ggb-snapshot-\(UUID().uuidString.prefix(6)).png", caption: "GeoGebra")
+            gv.onSnapshotExported = { [weak self] image, pngData in
                 guard let self else { return }
+                let size = self.computeGeoGebraWorldSize(for: image, aspectPreset: GeoGebraAspectPreset.window.rawValue)
+                let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: size.width, height: size.height), fileName: "ggb-snapshot-\(UUID().uuidString.prefix(6)).png", caption: "GeoGebra")
                 let revision = self.overlayRevision
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.overlayRevision == revision else { return }
@@ -3144,6 +3260,48 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         if let commands = initialCommands, !commands.isEmpty {
             geoWindowView?.evalCommands(commands)
+        }
+    }
+
+    private func openFloatingBrowser(initialURL: URL?) {
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let initial = CGRect(
+            x: max(safe.minX + 16, safe.midX - 320),
+            y: safe.minY + 72,
+            width: min(760, max(360, safe.width - 48)),
+            height: min(600, max(360, safe.height - 108))
+        )
+        floatingWindows.openOrRecall(
+            kind: .browser,
+            title: "浏览器",
+            defaultFrame: initial,
+            minSize: CGSize(width: 340, height: 320),
+            onShellCreated: { shell, vc in
+                (vc.view as? FloatingBrowserWindowView)?.attachHeader(to: shell)
+            }
+        ) {
+            let controller = UIViewController()
+            let bv = FloatingBrowserWindowView(initialURL: initialURL, frame: .zero)
+            bv.onRequestPresenter = { [weak self] in self }
+            bv.onCaptureToCanvas = { [weak self] image, pngData, title in
+                guard let self else { return }
+                let payload = self.optimizeGeoGebraPreviewData(image, pngData: pngData)
+                let w = max(1, image.size.width)
+                let h = max(1, image.size.height)
+                let longEdge: CGFloat = 460
+                let targetSize: CGSize = w >= h
+                    ? CGSize(width: longEdge, height: max(120, (longEdge * h / w).rounded()))
+                    : CGSize(width: max(120, (longEdge * w / h).rounded()), height: longEdge)
+                let card = SFImageCard(
+                    worldRect: CGRect(origin: .zero, size: targetSize),
+                    fileName: "web-capture-\(UUID().uuidString.prefix(6)).png",
+                    caption: title
+                )
+                self.insert(.image(card, payload))
+                self.showToast("已将网页截图插入画布")
+            }
+            controller.view = bv
+            return controller
         }
     }
 
@@ -3477,6 +3635,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             return
         }
         overlayStore.clearDeferredRemote()
+        overlayUndoStack.removeAll()
+        overlayRedoStack.removeAll()
+        undoTimeline.removeAll()
+        redoTimeline.removeAll()
         roomSync.stop()
         collaboration.disconnect()
         canvasView?.compositor.resetDocument()
@@ -3544,16 +3706,36 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             title: url.host ?? (isDirectMedia ? "视频浮窗" : "网页资料"),
             defaultFrame: savedFrame,
             minSize: CGSize(width: 320, height: 240),
-            resourceKey: url.absoluteString
+            resourceKey: url.absoluteString,
+            onShellCreated: isDirectMedia ? nil : { shell, vc in
+                (vc.view as? FloatingBrowserWindowView)?.attachHeader(to: shell)
+            }
         ) {
             let hostVC = UIViewController()
             if isDirectMedia {
                 let player = VideoPlayerWindowView(url: url, frame: .zero)
                 hostVC.view = player
             } else {
-                let web = WKWebView(frame: .zero)
-                web.load(URLRequest(url: url))
-                hostVC.view = web
+                let browser = FloatingBrowserWindowView(initialURL: url, frame: .zero)
+                browser.onRequestPresenter = { [weak self] in self }
+                browser.onCaptureToCanvas = { [weak self] image, pngData, title in
+                    guard let self else { return }
+                    let payload = self.optimizeGeoGebraPreviewData(image, pngData: pngData)
+                    let w = max(1, image.size.width)
+                    let h = max(1, image.size.height)
+                    let longEdge: CGFloat = 460
+                    let targetSize: CGSize = w >= h
+                        ? CGSize(width: longEdge, height: max(120, (longEdge * h / w).rounded()))
+                        : CGSize(width: max(120, (longEdge * w / h).rounded()), height: longEdge)
+                    let card = SFImageCard(
+                        worldRect: CGRect(origin: .zero, size: targetSize),
+                        fileName: "web-capture-\(UUID().uuidString.prefix(6)).png",
+                        caption: title
+                    )
+                    self.insert(.image(card, payload))
+                    self.showToast("已将网页截图插入画布")
+                }
+                hostVC.view = browser
             }
             return hostVC
         }

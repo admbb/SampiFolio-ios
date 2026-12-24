@@ -316,19 +316,36 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
     public var title: String
     public var mode: String
     public var ggbBase64: String
+    public var aspectPreset: String
+    public var updatedAt: TimeInterval
 
     public init(
         id: String = UUID().uuidString,
         worldRect: CGRect,
         title: String = "GeoGebra",
         mode: String = "graphing",
-        ggbBase64: String
+        ggbBase64: String,
+        aspectPreset: String = "window",
+        updatedAt: TimeInterval = Date().timeIntervalSince1970
     ) {
         self.id = id
         self.worldRect = worldRect
         self.title = title
         self.mode = mode
         self.ggbBase64 = ggbBase64
+        self.aspectPreset = aspectPreset
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "GeoGebra"
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "graphing"
+        ggbBase64 = try c.decode(String.self, forKey: .ggbBase64)
+        aspectPreset = try c.decodeIfPresent(String.self, forKey: .aspectPreset) ?? "window"
+        updatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? 0
     }
 }
 

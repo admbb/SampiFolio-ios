@@ -634,6 +634,7 @@ final class FloatingWindowCoordinator {
         case .calculator: size = CGSize(width: 360, height: 500)
         case .graph, .geogebra: size = CGSize(width: 500, height: 420)
         case .video, .web, .refPDF: size = CGSize(width: 440, height: 340)
+        case .browser: size = CGSize(width: 640, height: 520)
         case .aiTutor, .problemBank, .resourceCenter, .excalidraw, .modelManager: size = CGSize(width: 460, height: 540)
         case .ocrResult, .formulaEditor, .formulaLibrary: size = CGSize(width: 420, height: 460)
         }

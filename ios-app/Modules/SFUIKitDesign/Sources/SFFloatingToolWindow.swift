@@ -1,10 +1,16 @@
 import UIKit
 
-/// Single ultra-thin bottom-right corner arc resize indicator (V9 §9).
+/// Single ultra-thin bottom corner arc resize indicator (V9 §9 / enhanced).
 /// Pure visual hint (`isUserInteractionEnabled = false`) using one `CAShapeLayer` without recreation.
 @MainActor
 public final class SFResizeArcBadgeView: UIView {
+    public enum Corner {
+        case bottomRight
+        case bottomLeft
+    }
+
     private let arcLayer = CAShapeLayer()
+    public let corner: Corner
 
     public var cornerRadiusValue: CGFloat {
         didSet { if oldValue != cornerRadiusValue { updatePath() } }
@@ -16,9 +22,10 @@ public final class SFResizeArcBadgeView: UIView {
         didSet { if oldValue != isHighlighted { updateStroke() } }
     }
 
-    public init(cornerRadius: CGFloat = 24, bandInset: CGFloat = 8) {
+    public init(cornerRadius: CGFloat = 24, bandInset: CGFloat = 8, corner: Corner = .bottomRight) {
         self.cornerRadiusValue = cornerRadius
         self.bandInset = bandInset
+        self.corner = corner
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = .clear
@@ -54,23 +61,34 @@ public final class SFResizeArcBadgeView: UIView {
         }
         let r = max(8, cornerRadiusValue)
         let arcRadius = max(4, r - bandInset * 0.5)
-        let center = CGPoint(x: bounds.width - r, y: bounds.height - r)
-        let start = CGFloat(12.0 * .pi / 180.0)
-        let end = CGFloat(78.0 * .pi / 180.0)
+        let center: CGPoint
+        let start: CGFloat
+        let end: CGFloat
+        switch corner {
+        case .bottomRight:
+            center = CGPoint(x: bounds.width - r, y: bounds.height - r)
+            start = CGFloat(12.0 * .pi / 180.0)
+            end = CGFloat(78.0 * .pi / 180.0)
+        case .bottomLeft:
+            center = CGPoint(x: r, y: bounds.height - r)
+            start = CGFloat(102.0 * .pi / 180.0)
+            end = CGFloat(168.0 * .pi / 180.0)
+        }
         let path = UIBezierPath(arcCenter: center, radius: arcRadius, startAngle: start, endAngle: end, clockwise: true)
         arcLayer.path = path.cgPath
     }
 
     private func updateStroke() {
         let highContrast = traitCollection.accessibilityContrast == .high
-        arcLayer.lineWidth = highContrast ? 1.5 : 1.0
         arcLayer.contentsScale = max(1, traitCollection.displayScale)
         if isHighlighted {
+            arcLayer.lineWidth = 2.6
             let color = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
-            arcLayer.strokeColor = color.withAlphaComponent(highContrast ? 1.0 : 0.90).cgColor
+            arcLayer.strokeColor = color.withAlphaComponent(1.0).cgColor
         } else {
+            arcLayer.lineWidth = highContrast ? 2.5 : 2.0
             let base = UIColor.secondaryLabel.resolvedColor(with: traitCollection)
-            arcLayer.strokeColor = base.withAlphaComponent(highContrast ? 0.85 : 0.45).cgColor
+            arcLayer.strokeColor = base.withAlphaComponent(highContrast ? 0.90 : 0.72).cgColor
         }
     }
 }
@@ -102,10 +120,27 @@ public final class SFFloatingToolWindow: UIView {
     private var customHeaderInstalled = false
     private var allowsDoubleTapMaximize = false
     private var doubleTapMaximizeRecognizer: UITapGestureRecognizer?
+    private enum ResizeRegion {
+        case bottomRight
+        case bottomLeft
+        case leftEdge
+        case rightEdge
+        case bottomEdge
+    }
+
     private let resizeHandle = UIView()
-    private let resizeBadge = SFResizeArcBadgeView(cornerRadius: 24, bandInset: 8)
+    private let resizeBadge = SFResizeArcBadgeView(cornerRadius: 24, bandInset: 8, corner: .bottomRight)
+    private let leftResizeHandle = UIView()
+    private let leftResizeBadge = SFResizeArcBadgeView(cornerRadius: 24, bandInset: 8, corner: .bottomLeft)
+    private let leftEdgeHandle = UIView()
+    private let rightEdgeHandle = UIView()
+    private let bottomEdgeHandle = UIView()
+    private let resizeSizePill = UILabel()
+    private var resizePanMap: [ObjectIdentifier: ResizeRegion] = [:]
+    private var hoverMap: [ObjectIdentifier: ResizeRegion] = [:]
+    private var activeResizeRegion: ResizeRegion?
+    private var hoveredResizeRegions = Set<ObjectIdentifier>()
     private var isResizing = false
-    private var isHoveringResize = false
 
     public private(set) var record: SFFloatingWindowRecord
     public var minSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
@@ -117,6 +152,7 @@ public final class SFFloatingToolWindow: UIView {
     public var onRequestClose: ((SFFloatingWindowID) -> Void)?
     public var onTransition: ((SFFloatingWindowID, SFFloatingStateMachine.Outcome) -> Void)?
     public var onMaximizeStateChanged: ((Bool) -> Void)?
+    public var onResizeEnded: (() -> Void)?
 
     private var dragStartFrame = CGRect.zero
     private var resizeStartFrame = CGRect.zero
@@ -210,10 +246,10 @@ public final class SFFloatingToolWindow: UIView {
         titleBar.addSubview(controls)
 
         let drag = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
-        // Finger/pointer only so Apple Pencil interacts cleanly with content.
         drag.allowedTouchTypes = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
-            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue)
         ]
         drag.delegate = self
         titleBar.addGestureRecognizer(drag)
@@ -222,7 +258,8 @@ public final class SFFloatingToolWindow: UIView {
         doubleTap.numberOfTapsRequired = 2
         doubleTap.allowedTouchTypes = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
-            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue)
         ]
         doubleTap.delegate = self
         doubleTap.isEnabled = false
@@ -242,12 +279,8 @@ public final class SFFloatingToolWindow: UIView {
         glass.contentView.addSubview(sep)
         glass.contentView.addSubview(contentContainer)
 
-        // 44x44pt bottom-right resize hit area + single ultra-thin arc indicator centered in the 8pt glass rim.
-        resizeHandle.translatesAutoresizingMaskIntoConstraints = false
-        resizeHandle.backgroundColor = .clear
-        resizeHandle.accessibilityLabel = "拖动调整窗口大小"
-        resizeHandle.isAccessibilityElement = true
-        resizeHandle.accessibilityCustomActions = [
+        // Dual 44x44pt bottom corner resize hit areas + three 12pt edge hit areas + visible arc indicators.
+        let resizeActions = [
             UIAccessibilityCustomAction(name: "增大窗口") { [weak self] _ in
                 self?.accessibilityResize(delta: CGSize(width: 48, height: 48)) ?? false
             },
@@ -255,21 +288,75 @@ public final class SFFloatingToolWindow: UIView {
                 self?.accessibilityResize(delta: CGSize(width: -48, height: -48)) ?? false
             }
         ]
-        let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:)))
-        resizePan.allowedTouchTypes = [
-            NSNumber(value: UITouch.TouchType.direct.rawValue),
-            NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        resizeHandle.translatesAutoresizingMaskIntoConstraints = false
+        resizeHandle.backgroundColor = .clear
+        resizeHandle.accessibilityLabel = "拖动右下角调整窗口大小"
+        resizeHandle.isAccessibilityElement = true
+        resizeHandle.accessibilityCustomActions = resizeActions
+
+        leftResizeHandle.translatesAutoresizingMaskIntoConstraints = false
+        leftResizeHandle.backgroundColor = .clear
+        leftResizeHandle.accessibilityLabel = "拖动左下角调整窗口大小"
+        leftResizeHandle.isAccessibilityElement = true
+        leftResizeHandle.accessibilityCustomActions = resizeActions
+
+        leftEdgeHandle.translatesAutoresizingMaskIntoConstraints = false
+        leftEdgeHandle.backgroundColor = .clear
+        rightEdgeHandle.translatesAutoresizingMaskIntoConstraints = false
+        rightEdgeHandle.backgroundColor = .clear
+        bottomEdgeHandle.translatesAutoresizingMaskIntoConstraints = false
+        bottomEdgeHandle.backgroundColor = .clear
+
+        let handleSpecs: [(UIView, ResizeRegion)] = [
+            (resizeHandle, .bottomRight),
+            (leftResizeHandle, .bottomLeft),
+            (leftEdgeHandle, .leftEdge),
+            (rightEdgeHandle, .rightEdge),
+            (bottomEdgeHandle, .bottomEdge)
         ]
-        resizePan.delegate = self
-        resizeHandle.addGestureRecognizer(resizePan)
-        if #available(iOS 13.4, *) {
-            resizeHandle.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleResizeHover(_:))))
-            resizeHandle.addInteraction(UIPointerInteraction(delegate: self))
+        for (handle, region) in handleSpecs {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:)))
+            pan.allowedTouchTypes = [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
+            ]
+            pan.delegate = self
+            handle.addGestureRecognizer(pan)
+            resizePanMap[ObjectIdentifier(pan)] = region
+            if #available(iOS 13.4, *) {
+                let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleResizeHover(_:)))
+                handle.addGestureRecognizer(hover)
+                hoverMap[ObjectIdentifier(hover)] = region
+                handle.addInteraction(UIPointerInteraction(delegate: self))
+            }
         }
 
         resizeBadge.translatesAutoresizingMaskIntoConstraints = false
+        leftResizeBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        resizeSizePill.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        resizeSizePill.textColor = .label
+        resizeSizePill.textAlignment = .center
+        resizeSizePill.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.92)
+        resizeSizePill.layer.cornerRadius = 12
+        resizeSizePill.layer.cornerCurve = .continuous
+        resizeSizePill.layer.borderWidth = 1
+        resizeSizePill.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        resizeSizePill.clipsToBounds = true
+        resizeSizePill.isUserInteractionEnabled = false
+        resizeSizePill.alpha = 0
+        resizeSizePill.isHidden = true
+        resizeSizePill.translatesAutoresizingMaskIntoConstraints = false
+
+        glass.contentView.addSubview(leftEdgeHandle)
+        glass.contentView.addSubview(rightEdgeHandle)
+        glass.contentView.addSubview(bottomEdgeHandle)
+        glass.contentView.addSubview(leftResizeHandle)
         glass.contentView.addSubview(resizeHandle)
+        glass.contentView.addSubview(leftResizeBadge)
         glass.contentView.addSubview(resizeBadge)
+        glass.contentView.addSubview(resizeSizePill)
 
         let topToSep = contentContainer.topAnchor.constraint(equalTo: sep.bottomAnchor)
         let topToTitleBar = contentContainer.topAnchor.constraint(equalTo: titleBar.bottomAnchor)
@@ -330,10 +417,40 @@ public final class SFFloatingToolWindow: UIView {
             resizeHandle.widthAnchor.constraint(equalToConstant: 44),
             resizeHandle.heightAnchor.constraint(equalToConstant: 44),
 
+            leftResizeHandle.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            leftResizeHandle.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            leftResizeHandle.widthAnchor.constraint(equalToConstant: 44),
+            leftResizeHandle.heightAnchor.constraint(equalToConstant: 44),
+
+            leftEdgeHandle.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            leftEdgeHandle.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            leftEdgeHandle.bottomAnchor.constraint(equalTo: leftResizeHandle.topAnchor),
+            leftEdgeHandle.widthAnchor.constraint(equalToConstant: 12),
+
+            rightEdgeHandle.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
+            rightEdgeHandle.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            rightEdgeHandle.bottomAnchor.constraint(equalTo: resizeHandle.topAnchor),
+            rightEdgeHandle.widthAnchor.constraint(equalToConstant: 12),
+
+            bottomEdgeHandle.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            bottomEdgeHandle.leadingAnchor.constraint(equalTo: leftResizeHandle.trailingAnchor),
+            bottomEdgeHandle.trailingAnchor.constraint(equalTo: resizeHandle.leadingAnchor),
+            bottomEdgeHandle.heightAnchor.constraint(equalToConstant: 12),
+
             resizeBadge.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
             resizeBadge.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
             resizeBadge.widthAnchor.constraint(equalToConstant: 44),
-            resizeBadge.heightAnchor.constraint(equalToConstant: 44)
+            resizeBadge.heightAnchor.constraint(equalToConstant: 44),
+
+            leftResizeBadge.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
+            leftResizeBadge.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
+            leftResizeBadge.widthAnchor.constraint(equalToConstant: 44),
+            leftResizeBadge.heightAnchor.constraint(equalToConstant: 44),
+
+            resizeSizePill.centerXAnchor.constraint(equalTo: glass.contentView.centerXAnchor),
+            resizeSizePill.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -14),
+            resizeSizePill.widthAnchor.constraint(greaterThanOrEqualToConstant: 92),
+            resizeSizePill.heightAnchor.constraint(equalToConstant: 24)
         ])
 
         syncChromeForState()
@@ -395,6 +512,10 @@ public final class SFFloatingToolWindow: UIView {
         syncChromeForState()
     }
 
+    public func setShowsMaximizeButton(_ shows: Bool) {
+        maxBtn.isHidden = !shows
+    }
+
     public func triggerMinimize() {
         applyEvent(.minimize(available: usableBounds()))
     }
@@ -405,10 +526,30 @@ public final class SFFloatingToolWindow: UIView {
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
-        // Never let the transparent bottom-right resize handle swallow taps on underlying controls (e.g., AI send button).
+        // Outermost 18×18pt physical corner always wins for resizing; inner area passes through to underlying UIControl.
         if !resizeHandle.isHidden {
             let handlePt = convert(point, to: resizeHandle)
             if resizeHandle.bounds.contains(handlePt) {
+                let inCorner = handlePt.x >= resizeHandle.bounds.width - 18 && handlePt.y >= resizeHandle.bounds.height - 18
+                if inCorner {
+                    onActivate?(windowID)
+                    return resizeHandle
+                }
+                let contentPt = convert(point, to: contentContainer)
+                if let candidate = contentContainer.hitTest(contentPt, with: event), candidate is UIControl {
+                    onActivate?(windowID)
+                    return candidate
+                }
+            }
+        }
+        if !leftResizeHandle.isHidden {
+            let handlePt = convert(point, to: leftResizeHandle)
+            if leftResizeHandle.bounds.contains(handlePt) {
+                let inCorner = handlePt.x <= 18 && handlePt.y >= leftResizeHandle.bounds.height - 18
+                if inCorner {
+                    onActivate?(windowID)
+                    return leftResizeHandle
+                }
                 let contentPt = convert(point, to: contentContainer)
                 if let candidate = contentContainer.hitTest(contentPt, with: event), candidate is UIControl {
                     onActivate?(windowID)
@@ -457,10 +598,42 @@ public final class SFFloatingToolWindow: UIView {
             for: .normal
         )
         maxBtn.accessibilityLabel = maxed ? "还原窗口" : "最大化"
-        resizeHandle.isHidden = maxed
-        resizeBadge.isHidden = maxed
+        resizeHandle.isHidden = false
+        resizeBadge.isHidden = false
+        leftResizeHandle.isHidden = false
+        leftResizeBadge.isHidden = false
+        leftEdgeHandle.isHidden = false
+        rightEdgeHandle.isHidden = false
+        bottomEdgeHandle.isHidden = false
         grabber.alpha = maxed ? 0.25 : 0.65
         onMaximizeStateChanged?(maxed)
+    }
+
+    private func updateResizeBadgeHighlights() {
+        let hovering = !hoveredResizeRegions.isEmpty
+        resizeBadge.isHighlighted = isResizing && (activeResizeRegion == .bottomRight || activeResizeRegion == .rightEdge || activeResizeRegion == .bottomEdge)
+            || hovering
+        leftResizeBadge.isHighlighted = isResizing && (activeResizeRegion == .bottomLeft || activeResizeRegion == .leftEdge || activeResizeRegion == .bottomEdge)
+            || hovering
+    }
+
+    private func showResizeSizePill(_ size: CGSize) {
+        resizeSizePill.text = "  \(Int(size.width.rounded())) × \(Int(size.height.rounded()))  "
+        resizeSizePill.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        resizeSizePill.isHidden = false
+        resizeSizePill.alpha = 1
+        glass.contentView.bringSubviewToFront(resizeSizePill)
+    }
+
+    private func hideResizeSizePill() {
+        let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.3
+        UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.resizeSizePill.alpha = 0
+        } completion: { finished in
+            if finished && !self.isResizing {
+                self.resizeSizePill.isHidden = true
+            }
+        }
     }
 
     private func applyEvent(_ event: SFFloatingStateMachine.Event) {
@@ -498,13 +671,14 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     @objc private func handleResizeHover(_ gr: UIHoverGestureRecognizer) {
+        let key = ObjectIdentifier(gr)
         switch gr.state {
         case .began, .changed:
-            isHoveringResize = true
+            hoveredResizeRegions.insert(key)
         default:
-            isHoveringResize = false
+            hoveredResizeRegions.remove(key)
         }
-        resizeBadge.isHighlighted = isResizing || isHoveringResize
+        updateResizeBadgeHighlights()
     }
 
     @objc private func handleDrag(_ gr: UIPanGestureRecognizer) {
@@ -546,24 +720,54 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     @objc private func handleResize(_ gr: UIPanGestureRecognizer) {
-        guard !record.isMaximized, let host = superview else { return }
+        guard let host = superview, let region = resizePanMap[ObjectIdentifier(gr)] else { return }
         let safe = usableBounds()
         switch gr.state {
         case .began:
             isInteracting = true
             isResizing = true
-            resizeBadge.isHighlighted = true
+            activeResizeRegion = region
+            if record.isMaximized {
+                record.isMaximized = false
+                record.preMaximizeFrame = nil
+                syncChromeForState()
+            }
             resizeStartFrame = frame
+            updateResizeBadgeHighlights()
+            showResizeSizePill(frame.size)
             onActivate?(windowID)
         case .changed:
             let t = gr.translation(in: host)
-            let w = min(safe.maxX - resizeStartFrame.minX, max(minSize.width, resizeStartFrame.width + t.x))
-            let h = min(safe.maxY - resizeStartFrame.minY, max(minSize.height, resizeStartFrame.height + t.y))
-            frame = CGRect(origin: resizeStartFrame.origin, size: CGSize(width: w, height: h))
+            var nextFrame = resizeStartFrame
+            switch region {
+            case .bottomRight:
+                let w = min(safe.maxX - resizeStartFrame.minX, max(minSize.width, resizeStartFrame.width + t.x))
+                let h = min(safe.maxY - resizeStartFrame.minY, max(minSize.height, resizeStartFrame.height + t.y))
+                nextFrame = CGRect(origin: resizeStartFrame.origin, size: CGSize(width: w, height: h))
+            case .bottomLeft:
+                let maxW = max(minSize.width, resizeStartFrame.maxX - safe.minX)
+                let w = min(maxW, max(minSize.width, resizeStartFrame.width - t.x))
+                let h = min(safe.maxY - resizeStartFrame.minY, max(minSize.height, resizeStartFrame.height + t.y))
+                nextFrame = CGRect(x: resizeStartFrame.maxX - w, y: resizeStartFrame.minY, width: w, height: h)
+            case .leftEdge:
+                let maxW = max(minSize.width, resizeStartFrame.maxX - safe.minX)
+                let w = min(maxW, max(minSize.width, resizeStartFrame.width - t.x))
+                nextFrame = CGRect(x: resizeStartFrame.maxX - w, y: resizeStartFrame.minY, width: w, height: resizeStartFrame.height)
+            case .rightEdge:
+                let w = min(safe.maxX - resizeStartFrame.minX, max(minSize.width, resizeStartFrame.width + t.x))
+                nextFrame = CGRect(origin: resizeStartFrame.origin, size: CGSize(width: w, height: resizeStartFrame.height))
+            case .bottomEdge:
+                let h = min(safe.maxY - resizeStartFrame.minY, max(minSize.height, resizeStartFrame.height + t.y))
+                nextFrame = CGRect(origin: resizeStartFrame.origin, size: CGSize(width: resizeStartFrame.width, height: h))
+            }
+            frame = nextFrame
+            showResizeSizePill(nextFrame.size)
         case .ended:
             isInteracting = false
             isResizing = false
-            resizeBadge.isHighlighted = isHoveringResize
+            activeResizeRegion = nil
+            updateResizeBadgeHighlights()
+            hideResizeSizePill()
             var next = record
             next.isMaximized = false
             next.preMaximizeFrame = nil
@@ -572,10 +776,13 @@ public final class SFFloatingToolWindow: UIView {
             frame = next.lastExpandedFrame
             syncChromeForState()
             onRecordChanged?(windowID, next, true)
+            onResizeEnded?()
         default:
             isInteracting = false
             isResizing = false
-            resizeBadge.isHighlighted = isHoveringResize
+            activeResizeRegion = nil
+            updateResizeBadgeHighlights()
+            hideResizeSizePill()
             updateRecord(record, animated: true)
         }
     }
@@ -592,7 +799,9 @@ public final class SFFloatingToolWindow: UIView {
 
 extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if touch.type == .pencil { return false }
+        if resizePanMap[ObjectIdentifier(gestureRecognizer)] != nil {
+            return true
+        }
         var current: UIView? = touch.view
         while let v = current, v !== titleBar && v !== self {
             if v is UIControl || v is UISegmentedControl { return false }

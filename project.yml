@@ -249,6 +249,7 @@ targets:
       - sdk: WebKit.framework
       - sdk: AVFoundation.framework
       - sdk: PDFKit.framework
+      - sdk: SafariServices.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.mediawindow

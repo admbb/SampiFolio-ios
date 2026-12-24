@@ -155,6 +155,7 @@ final class CanvasOverlayLayerView: UIView {
     private var lassoTransformAnchorWorld = CGPoint.zero
     private var isDraggingLasso = false
     private let cardBar = SFFloatingPillView(axis: .horizontal)
+    private let cEdit = UIButton(type: .system)
     private let cTapeToggle = UIButton(type: .system)
     private var selectedCardIndex: Int? {
         didSet { updateCardBar() }
@@ -324,7 +325,6 @@ final class CanvasOverlayLayerView: UIView {
         // Floating card action pill shown when tapping a card in POINTER mode (aligned with Android).
         cardBar.translatesAutoresizingMaskIntoConstraints = true
         cardBar.contentStack.spacing = 8
-        let cEdit = UIButton(type: .system)
         cEdit.setTitle("编辑", for: .normal)
         cEdit.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
         cEdit.addAction(UIAction { [weak self] _ in
@@ -689,6 +689,11 @@ final class CanvasOverlayLayerView: UIView {
         guard canEditCards, let idx = selectedCardIndex, cardViews.indices.contains(idx) else {
             cardBar.isHidden = true
             return
+        }
+        if case .geogebra = cards[idx] {
+            cEdit.setTitle("编辑图形", for: .normal)
+        } else {
+            cEdit.setTitle("编辑", for: .normal)
         }
         if case .tape(let tape) = cards[idx] {
             cTapeToggle.isHidden = false

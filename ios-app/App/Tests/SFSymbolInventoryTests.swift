@@ -106,6 +106,10 @@ final class SFSymbolInventoryTests: XCTestCase {
         "star.slash",
         "text.alignleft",
         "line.3.horizontal.decrease.circle",
+        "aspectratio",
+        "arrow.clockwise",
+        "crop",
+        "safari",
     ]
 
     func testSymbolsResolveOnCurrentSystem() {

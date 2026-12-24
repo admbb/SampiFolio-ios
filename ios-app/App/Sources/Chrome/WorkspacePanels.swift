@@ -32,7 +32,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     private var notebooks: [SFNotebookMeta] = []
     private var panelLeading: NSLayoutConstraint?
     let isDocked = false
-    static let dockedWidth: CGFloat = 300
+    static let dockedWidth: CGFloat = 320
 
     var activeNotebookId: String = "default-ipad-notebook"
     var currentPaperStyle: SFPaperStyle = .grid
@@ -84,6 +84,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         titleLabel.text = "SampiFolio"
         titleLabel.font = .systemFont(ofSize: 21, weight: .semibold)
         titleLabel.textColor = .label
+        titleLabel.numberOfLines = 1
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.85
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         titleLabel.accessibilityTraits = .header
 
         let brandNib = UIImageView(image: UIImage(
@@ -236,10 +240,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         panelGlass.contentView.addSubview(scroll)
         panelGlass.contentView.addSubview(footerSection)
 
-        let leading = panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -340)
+        let leading = panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -360)
         panelLeading = leading
         let preferredWidth = panel.widthAnchor.constraint(equalToConstant: Self.dockedWidth)
-        preferredWidth.priority = .defaultHigh
+        preferredWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             panelGlass.topAnchor.constraint(equalTo: panel.topAnchor),
             panelGlass.bottomAnchor.constraint(equalTo: panel.bottomAnchor),
@@ -298,7 +302,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         isOpen = false
         onDockedWidthChanged?(0)
         searchField.resignFirstResponder()
-        panelLeading?.constant = -340
+        panelLeading?.constant = -360
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.2, delay: 0, options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
             self.scrim.alpha = 0
             self.layoutIfNeeded()
@@ -656,7 +660,8 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         config.imagePadding = 5
         config.baseBackgroundColor = color
         config.baseForegroundColor = fg
-        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        config.titleLineBreakMode = .byTruncatingTail
         config.background.cornerRadius = 11
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -664,6 +669,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
             return copy
         }
         b.configuration = config
+        b.titleLabel?.numberOfLines = 1
+        b.titleLabel?.adjustsFontSizeToFitWidth = true
+        b.titleLabel?.minimumScaleFactor = 0.85
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
         b.layer.cornerRadius = 11
         b.layer.cornerCurve = .continuous
         b.clipsToBounds = true
@@ -690,13 +699,19 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 11, bottom: 4, trailing: 11)
+        cfg.titleLineBreakMode = .byTruncatingTail
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
             copy.font = .systemFont(ofSize: 12, weight: .semibold)
             return copy
         }
         b.configuration = cfg
+        b.titleLabel?.numberOfLines = 1
+        b.titleLabel?.adjustsFontSizeToFitWidth = true
+        b.titleLabel?.minimumScaleFactor = 0.85
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        b.setContentHuggingPriority(.required, for: .horizontal)
         b.heightAnchor.constraint(equalToConstant: 28).isActive = true
         b.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -721,6 +736,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         cfg.imagePadding = 6
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        cfg.titleLineBreakMode = .byTruncatingTail
         cfg.baseForegroundColor = .label
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -728,6 +744,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
             return copy
         }
         b.configuration = cfg
+        b.titleLabel?.numberOfLines = 1
+        b.titleLabel?.adjustsFontSizeToFitWidth = true
+        b.titleLabel?.minimumScaleFactor = 0.85
+        b.setContentCompressionResistancePriority(.required, for: .horizontal)
         b.imageView?.tintColor = tint
         b.tintColor = tint
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -739,14 +759,28 @@ private final class DashedGuideButton: UIButton {
     private let borderLayer = CAShapeLayer()
     private let guideLabel = UILabel()
 
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.12) {
+                self.alpha = self.isHighlighted ? 0.65 : 1.0
+            }
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = SFDesignTokens.surfaceSecondary.withAlphaComponent(0.45)
+        backgroundColor = UIColor { traits in
+            let base = traits.userInterfaceStyle == .dark ? UIColor.tertiarySystemFill : UIColor.secondarySystemFill
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            base.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            let factor: CGFloat = traits.userInterfaceStyle == .dark ? 0.45 : 0.35
+            return UIColor(red: r, green: g, blue: b, alpha: max(0.04, a * factor))
+        }
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
 
         borderLayer.fillColor = UIColor.clear.cgColor
-        borderLayer.lineWidth = 1.0
+        borderLayer.lineWidth = 1.25
         borderLayer.lineDashPattern = [5, 4]
         layer.addSublayer(borderLayer)
 
@@ -754,6 +788,9 @@ private final class DashedGuideButton: UIButton {
         guideLabel.font = .systemFont(ofSize: 13, weight: .medium)
         guideLabel.textColor = .secondaryLabel
         guideLabel.textAlignment = .center
+        guideLabel.numberOfLines = 1
+        guideLabel.adjustsFontSizeToFitWidth = true
+        guideLabel.minimumScaleFactor = 0.85
         guideLabel.isUserInteractionEnabled = false
         guideLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(guideLabel)
@@ -768,11 +805,23 @@ private final class DashedGuideButton: UIButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private func updateStrokeColor() {
+        let color = traitCollection.userInterfaceStyle == .dark ? UIColor.tertiaryLabel : UIColor.separator
+        borderLayer.strokeColor = color.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            updateStrokeColor()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        borderLayer.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        updateStrokeColor()
         borderLayer.frame = bounds
-        borderLayer.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 14).cgPath
+        borderLayer.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.625, dy: 0.625), cornerRadius: 14).cgPath
     }
 }
 
@@ -1772,6 +1821,7 @@ final class MathToolboxHubViewController: UIViewController {
         case toggleScratchpad
         case openScientificCalc
         case openExcalidraw
+        case toggleBrowser
     }
 
     var isEmbedded = false
@@ -1779,6 +1829,7 @@ final class MathToolboxHubViewController: UIViewController {
     var bookmarked = false
     var geoActive = false
     var scratchpadActive = false
+    var browserActive = false
     var onAction: ((Action) -> Void)?
 
     private let scrollView = UIScrollView()
@@ -1833,7 +1884,7 @@ final class MathToolboxHubViewController: UIViewController {
         let aiCard = makeCompactCard(title: "AI 数学助教", symbol: "sparkles", active: false) { [weak self] in
             self?.dispatch(.openAI)
         }
-        let geoCard = makeCompactCard(title: "GeoGebra", symbol: "globe", active: geoActive) { [weak self] in
+        let geoCard = makeCompactCard(title: "GeoGebra", symbol: "point.3.connected.trianglepath.dotted", active: geoActive) { [weak self] in
             self?.dispatch(.toggleGeoGebra)
         }
         let scratchCard = makeCompactCard(title: "随堂草稿纸", symbol: "note.text", active: scratchpadActive) { [weak self] in
@@ -1845,7 +1896,9 @@ final class MathToolboxHubViewController: UIViewController {
         let excalCard = makeCompactCard(title: "图形元件库", symbol: "square.on.circle", active: false) { [weak self] in
             self?.dispatch(.openExcalidraw)
         }
-        let spacer = UIView()
+        let browserCard = makeCompactCard(title: "内置浏览器", symbol: "globe", active: browserActive) { [weak self] in
+            self?.dispatch(.toggleBrowser)
+        }
         let winRow1 = UIStackView(arrangedSubviews: [aiCard, geoCard])
         winRow1.axis = .horizontal
         winRow1.spacing = 8
@@ -1854,7 +1907,7 @@ final class MathToolboxHubViewController: UIViewController {
         winRow2.axis = .horizontal
         winRow2.spacing = 8
         winRow2.distribution = .fillEqually
-        let winRow3 = UIStackView(arrangedSubviews: [excalCard, spacer])
+        let winRow3 = UIStackView(arrangedSubviews: [excalCard, browserCard])
         winRow3.axis = .horizontal
         winRow3.spacing = 8
         winRow3.distribution = .fillEqually

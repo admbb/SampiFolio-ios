@@ -410,6 +410,22 @@
     {
       "name": "line.3.horizontal.decrease.circle",
       "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "aspectratio",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "arrow.clockwise",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "crop",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "safari",
+      "sf_symbols_version": "SF Symbols 1.0"
     }
   ]
 }

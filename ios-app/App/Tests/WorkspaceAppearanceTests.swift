@@ -1326,6 +1326,107 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertEqual(captured?.1.ggbBase64, "UEsDBAoBBBBB")
     }
 
+    func testBookshelfDrawerWidthAndGuideStyling() throws {
+        XCTAssertEqual(BookshelfDrawerView.dockedWidth, 320)
+        let drawer = BookshelfDrawerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        drawer.presentDrawer()
+        drawer.layoutIfNeeded()
+
+        let buttons = descendants(drawer).compactMap { $0 as? UIButton }
+        let newBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "新建笔记" })
+        let importBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "导入" })
+        XCTAssertEqual(newBtn.titleLabel?.numberOfLines, 1)
+        XCTAssertEqual(importBtn.titleLabel?.numberOfLines, 1)
+        XCTAssertEqual(newBtn.titleLabel?.adjustsFontSizeToFitWidth, true)
+        XCTAssertEqual(importBtn.titleLabel?.adjustsFontSizeToFitWidth, true)
+
+        let titleLabel = try XCTUnwrap(descendants(drawer).compactMap { $0 as? UILabel }.first { $0.text == "SampiFolio" })
+        XCTAssertEqual(titleLabel.numberOfLines, 1)
+        XCTAssertEqual(titleLabel.adjustsFontSizeToFitWidth, true)
+        drawer.translatesAutoresizingMaskIntoConstraints = true
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        host.addSubview(drawer)
+        host.layoutIfNeeded()
+        if let panel = drawer.subviews.dropFirst().first {
+            XCTAssertEqual(panel.bounds.width, 320, accuracy: 0.5)
+        }
+    }
+
+    func testFloatingWindowDualCornerResizeAndPencilSupport() throws {
+        let win = SFFloatingToolWindow(
+            id: SFFloatingWindowID(workspaceId: "resize-test", kind: .calculator),
+            title: "科学计算器",
+            record: SFFloatingWindowRecord(
+                mode: .expanded,
+                isMaximized: true,
+                lastExpandedFrame: CGRect(x: 16, y: 64, width: 900, height: 640)
+            )
+        )
+        win.layoutIfNeeded()
+
+        let badges = descendants(win).compactMap { $0 as? SFResizeArcBadgeView }
+        XCTAssertEqual(badges.count, 2)
+        XCTAssertTrue(badges.contains { $0.corner == .bottomRight })
+        XCTAssertTrue(badges.contains { $0.corner == .bottomLeft })
+        for badge in badges {
+            XCTAssertFalse(badge.isHidden, "Resize badge must stay visible even while maximized")
+        }
+
+        let pencilRaw = NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        let resizePans = descendants(win)
+            .flatMap { $0.gestureRecognizers ?? [] }
+            .compactMap { $0 as? UIPanGestureRecognizer }
+        XCTAssertGreaterThanOrEqual(resizePans.count, 6) // titleBar drag + 5 resize regions
+        for pan in resizePans {
+            XCTAssertTrue(pan.allowedTouchTypes.contains(pencilRaw), "Expected Apple Pencil allowed on \(pan)")
+        }
+    }
+
+    func testGeoGebraAspectPresetPersistenceCropAndLegacyDecode() throws {
+        let defaults = UserDefaults(suiteName: "sf.geogebra.aspect.test")!
+        defaults.removePersistentDomain(forName: "sf.geogebra.aspect.test")
+        XCTAssertEqual(GeoGebraAspectPreset.loadPreferred(from: defaults), .window)
+        GeoGebraAspectPreset.ratio16x9.savePreferred(to: defaults)
+        XCTAssertEqual(GeoGebraAspectPreset.loadPreferred(from: defaults), .ratio16x9)
+        defaults.removePersistentDomain(forName: "sf.geogebra.aspect.test")
+
+        let guide = GeoGebraCropGuideView(frame: CGRect(x: 0, y: 0, width: 600, height: 500))
+        guide.preset = .ratio16x9
+        guide.layoutIfNeeded()
+        XCTAssertFalse(guide.isHidden)
+        let crop = guide.currentCropRect
+        XCTAssertEqual(crop.width / crop.height, 16.0 / 9.0, accuracy: 0.02)
+        let norm = try XCTUnwrap(guide.normalizedCropRect)
+        XCTAssertGreaterThan(norm.width, 0.5)
+        XCTAssertGreaterThan(norm.height, 0.3)
+
+        // Legacy SFGeoGebraCard JSON without aspectPreset or updatedAt must decode cleanly.
+        let legacyJSON = """
+        {"id":"legacy-1","worldRect":[[10,20],[320,240]],"title":"旧卡片","mode":"geometry","ggbBase64":"UEsDBAo="}
+        """
+        let decoded = try JSONDecoder().decode(SFGeoGebraCard.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.id, "legacy-1")
+        XCTAssertEqual(decoded.mode, "geometry")
+        XCTAssertEqual(decoded.aspectPreset, "window")
+        XCTAssertEqual(decoded.updatedAt, 0)
+    }
+
+    func testFloatingBrowserWindowPersistentStoreAndToolboxEntry() throws {
+        XCTAssertEqual(SFFloatingWindowKind.browser.defaultSymbol, "globe")
+        XCTAssertEqual(SFFloatingWindowKind.browser.defaultTitle, "浏览器")
+
+        let browser = FloatingBrowserWindowView(initialURL: URL(string: "https://example.com"), frame: CGRect(x: 0, y: 0, width: 640, height: 520))
+        let cfg = browser.webViewForTesting.configuration
+        XCTAssertTrue(cfg.websiteDataStore.isPersistent)
+        XCTAssertEqual(cfg.defaultWebpagePreferences.preferredContentMode, .desktop)
+
+        let toolbox = MathToolboxHubViewController()
+        toolbox.isEmbedded = true
+        toolbox.loadViewIfNeeded()
+        let tbButtons = descendants(toolbox.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
+        XCTAssertTrue(tbButtons.contains("内置浏览器"))
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

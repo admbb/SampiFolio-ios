@@ -144,7 +144,8 @@ final class WorkspaceOverlayStore {
                     worldRect: v.worldRect.offsetBy(dx: delta, dy: delta),
                     title: v.title,
                     mode: v.mode,
-                    ggbBase64: v.ggbBase64
+                    ggbBase64: v.ggbBase64,
+                    aspectPreset: v.aspectPreset
                 ),
                 data
             )
