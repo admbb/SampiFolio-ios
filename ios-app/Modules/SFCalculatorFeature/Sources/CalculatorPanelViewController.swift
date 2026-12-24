@@ -403,8 +403,8 @@ public final class GraphViewportView: UIView {
                 out.append(y0.map { CGPoint(x: x0, y: $0) })
             }
             guard let a = y0, let b = y1 else {
-                if out.last != nil { out.append(nil) }
-                if let b { out.append(CGPoint(x: x1, y: b)) }
+                if (out.last ?? nil) != nil { out.append(nil) }
+                if let y1 { out.append(CGPoint(x: x1, y: y1)) }
                 continue
             }
             if (out.last ?? nil) == nil {
