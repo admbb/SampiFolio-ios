@@ -109,18 +109,33 @@ public final class MetalContext {
         blending: Bool
     ) throws -> MTLRenderPipelineState {
         let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: vertex)
-        desc.fragmentFunction = library.makeFunction(name: fragment)
-        let att = desc.colorAttachments[0]!
-        att.pixelFormat = pixelFormat
-        if blending {
-            att.isBlendingEnabled = true
-            att.rgbBlendOperation = .add
-            att.alphaBlendOperation = .add
-            att.sourceRGBBlendFactor = .one
-            att.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            att.sourceAlphaBlendFactor = .one
-            att.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        guard let vFn = library.makeFunction(name: vertex) else {
+            throw NSError(
+                domain: "SFMetalRenderer",
+                code: 1001,
+                userInfo: [NSLocalizedDescriptionKey: "Missing vertex shader: \(vertex)"]
+            )
+        }
+        guard let fFn = library.makeFunction(name: fragment) else {
+            throw NSError(
+                domain: "SFMetalRenderer",
+                code: 1002,
+                userInfo: [NSLocalizedDescriptionKey: "Missing fragment shader: \(fragment)"]
+            )
+        }
+        desc.vertexFunction = vFn
+        desc.fragmentFunction = fFn
+        if let att = desc.colorAttachments[0] {
+            att.pixelFormat = pixelFormat
+            if blending {
+                att.isBlendingEnabled = true
+                att.rgbBlendOperation = .add
+                att.alphaBlendOperation = .add
+                att.sourceRGBBlendFactor = .one
+                att.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                att.sourceAlphaBlendFactor = .one
+                att.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
         }
         return try device.makeRenderPipelineState(descriptor: desc)
     }

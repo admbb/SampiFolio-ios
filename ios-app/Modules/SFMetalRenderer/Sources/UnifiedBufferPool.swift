@@ -3,7 +3,7 @@ import Metal
 import CSampiFolioCore
 
 /// Ring-buffered 16KB page-aligned `storageModeShared` unified memory pool.
-/// - Triple-buffered Layer A live vertex buffers (zero-copy active stroke, preview, laser).
+/// - Double-buffered Layer A live vertex buffers (zero-copy active stroke, preview, laser).
 /// - Quad-buffered Compute staging sets (`maxBatchTiles = 4`) so up to 4 dirty tiles
 ///   encode into a single async `MTLCommandBuffer` without CPU/GPU stalls.
 public final class UnifiedBufferPool {
@@ -91,7 +91,7 @@ public final class UnifiedBufferPool {
         )
     }
 
-    public func resetComputeCounters(stageIndex: Int = 0) {
+    internal func resetComputeCounters(stageIndex: Int = 0) {
         computeStages[stageIndex % Self.maxBatchTiles].resetCounters()
     }
 

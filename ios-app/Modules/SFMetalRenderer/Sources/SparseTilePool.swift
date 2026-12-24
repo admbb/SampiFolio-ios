@@ -16,6 +16,7 @@ public final class SparseTilePool {
     public let tileSize: Int = Int(SF_SHADER_TILE_SIZE_PX)
     private let device: MTLDevice
     private var heap: MTLHeap?
+    private let lock = NSLock()
     private var textures: [MTLTexture?]
 
     public init(device: MTLDevice, capacity: Int = 256, hotHeapSlots: Int = 64) {
@@ -42,9 +43,13 @@ public final class SparseTilePool {
 
     public func texture(forSlot slot: Int) -> MTLTexture? {
         guard slot >= 0 && slot < capacity else { return nil }
+        lock.lock()
         if let existing = textures[slot] {
+            lock.unlock()
             return existing
         }
+        lock.unlock()
+
         let desc = Self.makeTileDescriptor(size: tileSize)
         let created: MTLTexture?
         if slot < hotHeapSlots, let heap = self.heap {
@@ -53,7 +58,14 @@ public final class SparseTilePool {
             // Overflow slots use standalone textures so iOS can truly reclaim them under pressure.
             created = device.makeTexture(descriptor: desc)
         }
+
+        lock.lock()
+        if let existing = textures[slot] {
+            lock.unlock()
+            return existing
+        }
         textures[slot] = created
+        lock.unlock()
         return created
     }
 
@@ -64,6 +76,8 @@ public final class SparseTilePool {
 
     /// Current count of allocated 512×512 Metal tile textures (for Performance HUD).
     public var allocatedSlotCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
         var count = 0
         for tex in textures where tex != nil { count += 1 }
         return count
@@ -72,9 +86,17 @@ public final class SparseTilePool {
     /// Truly frees all standalone overflow textures (`hotHeapSlots..<capacity`) plus references past `keepCount`.
     public func releaseMemoryUnderPressure(keepCount: Int) {
         let keep = max(16, min(keepCount, hotHeapSlots))
+        var dropped: [MTLTexture] = []
+        lock.lock()
         for i in keep..<capacity {
-            textures[i] = nil
+            if let tex = textures[i] {
+                dropped.append(tex)
+                textures[i] = nil
+            }
         }
+        lock.unlock()
+        // Release Metal texture references outside the lock.
+        dropped.removeAll()
     }
 
     public func trim() {

@@ -19,6 +19,10 @@ public final class FrameCompositor {
 
     private let frameSemaphore = DispatchSemaphore(value: UnifiedBufferPool.inFlightFrames)
     private var frameIndex = 0
+    private var isTornDown = false
+    private var teardownGeneration: UInt64 = 0
+    private var pendingOffscreenWorkItems: [UUID: DispatchWorkItem] = [:]
+    private var pendingOffscreenCompletions: [UUID: () -> Void] = [:]
     private var visibleTileScratch = [SFGpuTileDescriptor](repeating: SFGpuTileDescriptor(), count: 512)
     private let renderPassDescriptor = MTLRenderPassDescriptor()
     private let offscreenRenderPassDescriptor = MTLRenderPassDescriptor()
@@ -59,6 +63,23 @@ public final class FrameCompositor {
         pdfRasterizer.clearCache()
         formulaBridge.clear()
         underInkCardCache.clear()
+    }
+
+    /// Cancels all in-flight offscreen work items and invalidates compute baking before engine teardown.
+    public func tearDown() {
+        isTornDown = true
+        teardownGeneration &+= 1
+        bakeScheduler.invalidate()
+        let items = Array(pendingOffscreenWorkItems.values)
+        pendingOffscreenWorkItems.removeAll()
+        for item in items {
+            item.cancel()
+        }
+        let completions = Array(pendingOffscreenCompletions.values)
+        pendingOffscreenCompletions.removeAll()
+        for cancelCompletion in completions {
+            cancelCompletion()
+        }
     }
 
     public func renderFrame(
@@ -355,6 +376,45 @@ public final class FrameCompositor {
         completion: @escaping (CGImage?) -> Void
     ) {
         assert(Thread.isMainThread, "renderOffscreenPageImageAsync must be called on the main thread")
+        if isTornDown {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        let requestID = UUID()
+        let expectedGen = self.teardownGeneration
+        var finished = false
+        let finish: (CGImage?) -> Void = { [weak self] image in
+            DispatchQueue.main.async {
+                guard !finished else { return }
+                finished = true
+                self?.pendingOffscreenCompletions.removeValue(forKey: requestID)
+                completion(image)
+            }
+        }
+        pendingOffscreenCompletions[requestID] = { finish(nil) }
+
+        func scheduleTracked(after delay: TimeInterval, _ work: @escaping () -> Void) {
+            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                finish(nil)
+                return
+            }
+            let itemID = UUID()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else {
+                    finish(nil)
+                    return
+                }
+                self.pendingOffscreenWorkItems.removeValue(forKey: itemID)
+                guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                    finish(nil)
+                    return
+                }
+                work()
+            }
+            self.pendingOffscreenWorkItems[itemID] = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+
         let effectiveDark = darkMode ?? self.isDarkAppearance
         let effectiveFollow = followSystemDark ?? SFPaperAppearance.followSystemDark()
         let frozenThemeColors = theme.resolvedColors(darkMode: effectiveDark, followSystemDark: effectiveFollow)
@@ -370,13 +430,11 @@ public final class FrameCompositor {
             timestamp_ns: UInt64(CACurrentMediaTime() * 1e9)
         )
 
-        func finish(_ image: CGImage?) {
-            DispatchQueue.main.async {
-                completion(image)
-            }
-        }
-
         func encodeAndBlit(targetLod: Int32) {
+            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                finish(nil)
+                return
+            }
             let pxW = max(64, Int((pageSize.width * renderScale).rounded()))
             let pxH = max(64, Int((pageSize.height * renderScale).rounded()))
             let texDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -610,7 +668,7 @@ public final class FrameCompositor {
                 }
             }
             if waiting {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                scheduleTracked(after: 0.05) {
                     waitForAssets(targetLod: targetLod)
                 }
             } else {
@@ -619,20 +677,47 @@ public final class FrameCompositor {
         }
 
         func waitForBake() {
-            let output = sf_engine_step_frame(engine, req)
-            if output.has_pending_bake != 0 && Date() < deadline {
-                var continued = false
-                let resume = {
-                    guard !continued else { return }
-                    continued = true
-                    waitForBake()
+            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                finish(nil)
+                return
+            }
+            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+                if Date() < deadline {
+                    scheduleTracked(after: 0.05) { waitForBake() }
+                } else {
+                    finish(nil)
                 }
-                self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: 0) {
-                    DispatchQueue.main.async(execute: resume)
+                return
+            }
+            let output: SFFrameOutput
+            let needsBake: Bool
+            let slotIdx: Int
+            do {
+                defer { self.frameSemaphore.signal() }
+                slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
+                self.frameIndex &+= 1
+                sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
+                output = sf_engine_step_frame(engine, req)
+                needsBake = output.has_pending_bake != 0 && Date() < deadline
+                if needsBake {
+                    var continued = false
+                    let resume = { [weak self] in
+                        guard !continued else { return }
+                        continued = true
+                        guard let self, !self.isTornDown, self.teardownGeneration == expectedGen else {
+                            finish(nil)
+                            return
+                        }
+                        waitForBake()
+                    }
+                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx) {
+                        DispatchQueue.main.async(execute: resume)
+                    }
+                    // Fallback poll in case an earlier GPU batch was still in-flight when scheduleIfIdle was called.
+                    scheduleTracked(after: 0.06, resume)
                 }
-                // Fallback poll in case an earlier GPU batch was still in-flight when scheduleIfIdle was called.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: resume)
-            } else {
+            }
+            if !needsBake {
                 waitForAssets(targetLod: output.target_lod)
             }
         }
@@ -655,10 +740,49 @@ public final class FrameCompositor {
         completion: @escaping (CGImage?) -> Void
     ) {
         assert(Thread.isMainThread, "renderOffscreenCleanRegionAsync must be called on the main thread")
+        if isTornDown {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
         let safeRect = worldRect.standardized
         guard safeRect.width >= 4, safeRect.height >= 4 else {
             DispatchQueue.main.async { completion(nil) }
             return
+        }
+
+        let requestID = UUID()
+        let expectedGen = self.teardownGeneration
+        var finished = false
+        let finish: (CGImage?) -> Void = { [weak self] image in
+            DispatchQueue.main.async {
+                guard !finished else { return }
+                finished = true
+                self?.pendingOffscreenCompletions.removeValue(forKey: requestID)
+                completion(image)
+            }
+        }
+        pendingOffscreenCompletions[requestID] = { finish(nil) }
+
+        func scheduleTracked(after delay: TimeInterval, _ work: @escaping () -> Void) {
+            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                finish(nil)
+                return
+            }
+            let itemID = UUID()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else {
+                    finish(nil)
+                    return
+                }
+                self.pendingOffscreenWorkItems.removeValue(forKey: itemID)
+                guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                    finish(nil)
+                    return
+                }
+                work()
+            }
+            self.pendingOffscreenWorkItems[itemID] = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
         }
 
         let longEdge = max(safeRect.width, safeRect.height)
@@ -681,13 +805,11 @@ public final class FrameCompositor {
             timestamp_ns: UInt64(CACurrentMediaTime() * 1e9)
         )
 
-        func finish(_ image: CGImage?) {
-            DispatchQueue.main.async {
-                completion(image)
-            }
-        }
-
         func encodeAndBlit(targetLod: Int32) {
+            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                finish(nil)
+                return
+            }
             let texDesc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .bgra8Unorm,
                 width: pxW,
@@ -869,19 +991,45 @@ public final class FrameCompositor {
         }
 
         func waitForBake() {
-            let output = sf_engine_step_frame(engine, req)
-            if output.has_pending_bake != 0 && Date() < deadline {
-                var continued = false
-                let resume = {
-                    guard !continued else { return }
-                    continued = true
-                    waitForBake()
+            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                finish(nil)
+                return
+            }
+            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+                if Date() < deadline {
+                    scheduleTracked(after: 0.05) { waitForBake() }
+                } else {
+                    finish(nil)
                 }
-                self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: 0) {
-                    DispatchQueue.main.async(execute: resume)
+                return
+            }
+            let output: SFFrameOutput
+            let needsBake: Bool
+            do {
+                defer { self.frameSemaphore.signal() }
+                let slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
+                self.frameIndex &+= 1
+                sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
+                output = sf_engine_step_frame(engine, req)
+                needsBake = output.has_pending_bake != 0 && Date() < deadline
+                if needsBake {
+                    var continued = false
+                    let resume = { [weak self] in
+                        guard !continued else { return }
+                        continued = true
+                        guard let self, !self.isTornDown, self.teardownGeneration == expectedGen else {
+                            finish(nil)
+                            return
+                        }
+                        waitForBake()
+                    }
+                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx) {
+                        DispatchQueue.main.async(execute: resume)
+                    }
+                    scheduleTracked(after: 0.05, resume)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: resume)
-            } else {
+            }
+            if !needsBake {
                 encodeAndBlit(targetLod: output.target_lod)
             }
         }

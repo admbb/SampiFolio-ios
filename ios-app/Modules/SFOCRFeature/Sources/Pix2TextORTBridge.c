@@ -331,13 +331,13 @@ int32_t sf_p2t_run(
     char* err_buf,
     size_t err_buf_len
 ) {
-    if (!s || !pixel_values_chw || !out_tokens || out_tokens_capacity <= 0 || input_size <= 0) {
+    if (!s || !pixel_values_chw || !out_tokens || out_tokens_capacity <= 0 || input_size <= 0 || input_size > 4096) {
         set_err(err_buf, err_buf_len, "invalid sf_p2t_run arguments");
         return -1;
     }
     size_t expected_pixels = (size_t)3 * (size_t)input_size * (size_t)input_size;
-    if (pixel_count != expected_pixels) {
-        set_err(err_buf, err_buf_len, "pixel_values size mismatch");
+    if (pixel_count != expected_pixels || pixel_count > SIZE_MAX / sizeof(float)) {
+        set_err(err_buf, err_buf_len, "pixel_values size mismatch or overflow");
         return -1;
     }
 
