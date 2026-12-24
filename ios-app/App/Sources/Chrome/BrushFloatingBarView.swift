@@ -43,6 +43,13 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
 
     // Collapsed 44pt bubble
     private let toggleBtn = UIButton(type: .system)
+    private var toggleGlass: UIVisualEffectView!
+    private let toggleForeground = CollapsedBrushForegroundView()
+
+    var toggleButtonForTesting: UIButton { toggleBtn }
+    var toggleGlassForTesting: UIVisualEffectView { toggleGlass }
+    var toggleDotViewForTesting: UIView { toggleForeground.dotView }
+    var toggleEraserIconForTesting: UIImageView { toggleForeground.eraserImageView }
 
     private var brush = SFBrushState()
     private var paletteSlots: [SFInkPaletteSlot] = SFInkPaletteStore.loadSlots()
@@ -188,8 +195,14 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         // Collapsed 44pt bubble
         toggleBtn.frame = CGRect(x: 0, y: 0, width: SFBrushWheelGeometry.collapsedBubbleSize, height: SFBrushWheelGeometry.collapsedBubbleSize)
         toggleBtn.backgroundColor = .clear
+        toggleBtn.configuration = nil
+        toggleBtn.setImage(nil, for: .normal)
         toggleBtn.layer.cornerRadius = SFBrushWheelGeometry.collapsedBubbleSize * 0.5
-        SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: true)
+        let glass = SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: false)
+        self.toggleGlass = glass
+        toggleForeground.frame = glass.contentView.bounds
+        toggleForeground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        glass.contentView.addSubview(toggleForeground)
         toggleBtn.accessibilityLabel = "展开悬浮玻璃栏"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
         toggleBtn.isHidden = true
@@ -709,20 +722,10 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             b.setTitleColor(selected ? SFDesignTokens.brandAccent : .label, for: .normal)
         }
 
-        // Collapsed bubble icon
-        if isEraser {
-            toggleBtn.setImage(UIImage(systemName: "eraser.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
-            toggleBtn.tintColor = SFDesignTokens.brandAccent
-        } else {
-            let dot = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { ctx in
-                tint.setFill()
-                ctx.cgContext.fillEllipse(in: CGRect(x: 1, y: 1, width: 20, height: 20))
-                UIColor.label.withAlphaComponent(0.16).setStroke()
-                ctx.cgContext.setLineWidth(1)
-                ctx.cgContext.strokeEllipse(in: CGRect(x: 1, y: 1, width: 20, height: 20))
-            }.withRenderingMode(.alwaysOriginal)
-            toggleBtn.setImage(dot, for: .normal)
-        }
+        // Collapsed bubble foreground (raw RGB solid dot or eraser.fill icon inside toggleGlass.contentView)
+        toggleBtn.configuration = nil
+        toggleBtn.setImage(nil, for: .normal)
+        toggleForeground.update(colorARGB: brush.colorARGB, isEraser: isEraser)
     }
 
     // MARK: - Thickness Segments Interaction
@@ -911,6 +914,142 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     }
 
     private static func color(argb: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat((argb >> 16) & 0xFF) / 255.0,
+            green: CGFloat((argb >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(argb & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+    }
+}
+
+/// Shared pure-UIKit foreground content for the 44pt collapsed brush toggle button
+/// in both `BrushFloatingBarView` and `BrushQuickWheelView` (V18 §29.2).
+/// Installed inside `toggleGlass.contentView` so raw ink RGB is never masked,
+/// template-tinted, or obscured by button image state or glass interaction effects.
+internal final class CollapsedBrushForegroundView: UIView {
+    let dotView = UIView()
+    let eraserImageView = UIImageView()
+
+    private var currentColorARGB: UInt32 = 0xFF0F172A
+    private var currentIsEraser = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        dotView.isUserInteractionEnabled = false
+        dotView.isAccessibilityElement = false
+        dotView.layer.cornerRadius = 10
+        dotView.layer.cornerCurve = .circular
+        dotView.layer.borderWidth = 1.5
+        dotView.clipsToBounds = true
+        addSubview(dotView)
+
+        eraserImageView.translatesAutoresizingMaskIntoConstraints = false
+        eraserImageView.isUserInteractionEnabled = false
+        eraserImageView.isAccessibilityElement = false
+        eraserImageView.contentMode = .scaleAspectFit
+        eraserImageView.image = UIImage(
+            systemName: "eraser.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        )
+        eraserImageView.isHidden = true
+        addSubview(eraserImageView)
+
+        NSLayoutConstraint.activate([
+            dotView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dotView.widthAnchor.constraint(equalToConstant: 20),
+            dotView.heightAnchor.constraint(equalToConstant: 20),
+
+            eraserImageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            eraserImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            eraserImageView.widthAnchor.constraint(equalToConstant: 22),
+            eraserImageView.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAccessibilityChanged),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil
+        )
+        update(colorARGB: currentColorARGB, isEraser: currentIsEraser)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+            || previousTraitCollection?.accessibilityContrast != traitCollection.accessibilityContrast {
+            refreshDynamicAppearance()
+        }
+    }
+
+    @objc private func handleAccessibilityChanged() {
+        refreshDynamicAppearance()
+    }
+
+    func update(colorARGB: UInt32, isEraser: Bool) {
+        currentColorARGB = colorARGB
+        currentIsEraser = isEraser
+        dotView.isHidden = isEraser
+        eraserImageView.isHidden = !isEraser
+        dotView.backgroundColor = Self.solidColor(argb: colorARGB)
+        refreshDynamicAppearance()
+    }
+
+    func refreshDynamicAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let highContrast = traitCollection.accessibilityContrast == .high
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+
+        let r = CGFloat((currentColorARGB >> 16) & 0xFF) / 255.0
+        let g = CGFloat((currentColorARGB >> 8) & 0xFF) / 255.0
+        let b = CGFloat(currentColorARGB & 0xFF) / 255.0
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        let borderColor: UIColor
+        if isDark {
+            if luminance < 0.28 {
+                let alpha: CGFloat = highContrast ? 0.62 : (reduceTransparency ? 0.46 : 0.40)
+                borderColor = UIColor.white.withAlphaComponent(alpha)
+            } else if luminance > 0.72 {
+                let alpha: CGFloat = highContrast ? 0.48 : 0.34
+                borderColor = UIColor.black.withAlphaComponent(alpha)
+            } else {
+                let alpha: CGFloat = highContrast ? 0.46 : 0.32
+                borderColor = UIColor.white.withAlphaComponent(alpha)
+            }
+        } else {
+            let ink = UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+            if luminance > 0.72 {
+                let alpha: CGFloat = highContrast ? 0.55 : (reduceTransparency ? 0.42 : 0.36)
+                borderColor = ink.withAlphaComponent(alpha)
+            } else if luminance < 0.20 {
+                let alpha: CGFloat = highContrast ? 0.45 : 0.28
+                borderColor = ink.withAlphaComponent(alpha)
+            } else {
+                let alpha: CGFloat = highContrast ? 0.42 : 0.27
+                borderColor = ink.withAlphaComponent(alpha)
+            }
+        }
+        dotView.layer.borderColor = borderColor.resolvedColor(with: traitCollection).cgColor
+        eraserImageView.tintColor = UIColor.label.resolvedColor(with: traitCollection)
+    }
+
+    static func solidColor(argb: UInt32) -> UIColor {
         UIColor(
             red: CGFloat((argb >> 16) & 0xFF) / 255.0,
             green: CGFloat((argb >> 8) & 0xFF) / 255.0,

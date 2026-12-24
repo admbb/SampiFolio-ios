@@ -1392,6 +1392,10 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
         let guide = GeoGebraCropGuideView(frame: CGRect(x: 0, y: 0, width: 600, height: 500))
         guide.preset = .ratio16x9
+        guide.showsGuide = true
+        // Without a valid plot rect, guide must stay hidden (no whole-WebView fallback).
+        XCTAssertTrue(guide.isHidden)
+        guide.hasValidPlotRect = true
         guide.layoutIfNeeded()
         XCTAssertFalse(guide.isHidden)
         let crop = guide.currentCropRect
@@ -1399,6 +1403,17 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let norm = try XCTUnwrap(guide.normalizedCropRect)
         XCTAssertGreaterThan(norm.width, 0.5)
         XCTAssertGreaterThan(norm.height, 0.3)
+        // Pure-line overlay invariants (V18 §30.2): 2 shape layers, clear background, nil hitTest.
+        XCTAssertEqual(guide.layerCountForTesting, 2)
+        XCTAssertFalse(guide.isOpaque)
+        XCTAssertEqual(guide.dashedLayerForTesting.fillColor, UIColor.clear.cgColor)
+        XCTAssertEqual(guide.cornerLayerForTesting.fillColor, UIColor.clear.cgColor)
+        XCTAssertEqual(guide.dashedLayerForTesting.lineWidth, 0.75, accuracy: 0.01)
+        XCTAssertEqual(guide.cornerLayerForTesting.lineWidth, 1.4, accuracy: 0.01)
+        XCTAssertNil(guide.hitTest(CGPoint(x: crop.midX, y: crop.midY), with: nil))
+        XCTAssertNil(guide.hitTest(CGPoint(x: crop.minX, y: crop.minY), with: nil))
+        XCTAssertFalse(guide.isUserInteractionEnabled)
+        XCTAssertFalse(guide.isAccessibilityElement)
 
         // Legacy SFGeoGebraCard JSON without aspectPreset or updatedAt must decode cleanly.
         let legacyJSON = """
@@ -1616,6 +1631,317 @@ final class WorkspaceAppearanceTests: XCTestCase {
         settings.loadViewIfNeeded()
         let labels = descendants(settings.view).compactMap { ($0 as? UILabel)?.text }
         XCTAssertTrue(labels.contains("悬浮窗尺寸提示"))
+    }
+
+    func testV18CollapsedBrushForegroundColorAccuracyAndEraserToggle() throws {
+        func averageCenterSRGB(_ view: UIView) throws -> (Double, Double, Double) {
+            let scale = 2
+            let w = max(1, Int((view.bounds.width * CGFloat(scale)).rounded()))
+            let h = max(1, Int((view.bounds.height * CGFloat(scale)).rounded()))
+            let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            var pixels = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &pixels,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(origin: .zero, size: view.bounds.size))
+            view.layer.render(in: ctx)
+
+            // Sample central 6×6 pt (12×12 px at 2x), well inside the 20pt dot and away from the 1.5pt border.
+            let sampleSize = 6 * scale
+            let startX = max(0, (w - sampleSize) / 2)
+            let startY = max(0, (h - sampleSize) / 2)
+            var sumR = 0.0, sumG = 0.0, sumB = 0.0, count = 0.0
+            for y in startY..<(startY + sampleSize) {
+                for x in startX..<(startX + sampleSize) {
+                    let i = (y * w + x) * 4
+                    sumR += Double(pixels[i])
+                    sumG += Double(pixels[i + 1])
+                    sumB += Double(pixels[i + 2])
+                    count += 1.0
+                }
+            }
+            return (sumR / count, sumG / count, sumB / count)
+        }
+
+        let bar = BrushFloatingBarView(workspaceId: "v18-brush-bar")
+        bar.setExpanded(false)
+        bar.layoutIfNeeded()
+        let wheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: 224, height: 224))
+        wheel.setExpanded(false, animated: false)
+        wheel.layoutIfNeeded()
+
+        let controls: [(String, UIButton, UIVisualEffectView, UIView, UIImageView, (SFBrushState) -> Void, (Bool) -> Void)] = [
+            ("bar", bar.toggleButtonForTesting, bar.toggleGlassForTesting, bar.toggleDotViewForTesting, bar.toggleEraserIconForTesting, { bar.syncBrush($0) }, { bar.setExpanded($0) }),
+            ("wheel", wheel.toggleButtonForTesting, wheel.toggleGlassForTesting, wheel.toggleDotViewForTesting, wheel.toggleEraserIconForTesting, { wheel.syncBrush($0) }, { wheel.setExpanded($0, animated: false) })
+        ]
+
+        let defaultColors = SFInkPaletteStore.loadSlots().map { $0.argb }
+        XCTAssertEqual(defaultColors.count, 6)
+
+        let refView = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        for (name, btn, glass, dot, eraser, sync, setExpanded) in controls {
+            XCTAssertNil(btn.image(for: .normal), "\(name) must not keep legacy setImage")
+            XCTAssertNil(btn.configuration?.image, "\(name) must not keep configuration image")
+            XCTAssertTrue(dot.isDescendant(of: glass.contentView), "\(name) dot must live in toggleGlass.contentView")
+            XCTAssertTrue(eraser.isDescendant(of: glass.contentView), "\(name) eraser must live in toggleGlass.contentView")
+            XCTAssertFalse(dot.isUserInteractionEnabled)
+            XCTAssertFalse(eraser.isUserInteractionEnabled)
+            XCTAssertFalse(dot.isAccessibilityElement)
+            XCTAssertFalse(eraser.isAccessibilityElement)
+            if #available(iOS 26.0, *), let ge = glass.effect as? UIGlassEffect {
+                XCTAssertFalse(ge.isInteractive, "\(name) toggleGlass must set isInteractive = false")
+            }
+
+            let initialGlassCount = btn.subviews.filter { $0 is UIVisualEffectView }.count
+            XCTAssertEqual(initialGlassCount, 1, "\(name) must install toggleGlass exactly once")
+
+            // 2 themes × 6 palette colors = 12 per control (24 total)
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                btn.overrideUserInterfaceStyle = style
+                for argb in defaultColors {
+                    var state = SFBrushState()
+                    state.tool = .pen
+                    state.colorARGB = argb
+                    sync(state)
+                    btn.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
+                    btn.layoutIfNeeded()
+                    XCTAssertFalse(dot.isHidden)
+                    XCTAssertTrue(eraser.isHidden)
+
+                    refView.backgroundColor = UIColor(
+                        red: CGFloat((argb >> 16) & 0xFF) / 255.0,
+                        green: CGFloat((argb >> 8) & 0xFF) / 255.0,
+                        blue: CGFloat(argb & 0xFF) / 255.0,
+                        alpha: 1.0
+                    )
+                    let actual = try averageCenterSRGB(btn)
+                    let expected = try averageCenterSRGB(refView)
+                    let maxErr = max(abs(actual.0 - expected.0), max(abs(actual.1 - expected.1), abs(actual.2 - expected.2)))
+                    XCTAssertLessThanOrEqual(maxErr, 2.0, "\(name) style=\(style.rawValue) argb=\(String(argb, radix: 16)) RGB error \(maxErr) > 2")
+                }
+            }
+
+            // Edge colors (near-white, pure black, light gray, deep blue) + translucent highlighter keeps raw ARGB intact
+            var borderLight: CGColor?
+            var borderDark: CGColor?
+            for edgeARGB: UInt32 in [0xFFF8FAFC, 0xFF000000, 0xFFCBD5E1, 0xFF1D273B, 0x66F59E0B] {
+                var state = SFBrushState()
+                state.tool = (edgeARGB == 0x66F59E0B) ? .highlighter : .pen
+                state.colorARGB = edgeARGB
+                btn.overrideUserInterfaceStyle = .light
+                sync(state)
+                btn.layoutIfNeeded()
+                XCTAssertEqual(state.colorARGB, edgeARGB, "Original ARGB must never be mutated")
+                let expectedSolid = UIColor(
+                    red: CGFloat((edgeARGB >> 16) & 0xFF) / 255.0,
+                    green: CGFloat((edgeARGB >> 8) & 0xFF) / 255.0,
+                    blue: CGFloat(edgeARGB & 0xFF) / 255.0,
+                    alpha: 1.0
+                )
+                refView.backgroundColor = expectedSolid
+                let actual = try averageCenterSRGB(btn)
+                let expected = try averageCenterSRGB(refView)
+                XCTAssertLessThanOrEqual(abs(actual.0 - expected.0), 2.0)
+                XCTAssertLessThanOrEqual(abs(actual.1 - expected.1), 2.0)
+                XCTAssertLessThanOrEqual(abs(actual.2 - expected.2), 2.0)
+                if edgeARGB == 0xFF000000 {
+                    borderLight = dot.layer.borderColor
+                    btn.overrideUserInterfaceStyle = .dark
+                    sync(state)
+                    btn.layoutIfNeeded()
+                    borderDark = dot.layer.borderColor
+                }
+            }
+            XCTAssertNotNil(borderLight)
+            XCTAssertNotNil(borderDark)
+            XCTAssertNotEqual(borderLight, borderDark, "\(name) border CGColor must refresh on light/dark switch")
+
+            // Eraser round-trip & repeated expand/collapse
+            var eraserState = SFBrushState()
+            eraserState.tool = .eraser
+            sync(eraserState)
+            XCTAssertTrue(dot.isHidden)
+            XCTAssertFalse(eraser.isHidden)
+            XCTAssertNil(btn.image(for: .normal))
+
+            var penAgain = SFBrushState()
+            penAgain.tool = .pen
+            penAgain.colorARGB = defaultColors[1]
+            sync(penAgain)
+            XCTAssertFalse(dot.isHidden)
+            XCTAssertTrue(eraser.isHidden)
+
+            setExpanded(true)
+            setExpanded(false)
+            setExpanded(true)
+            setExpanded(false)
+            XCTAssertEqual(btn.subviews.filter { $0 is UIVisualEffectView }.count, 1)
+            XCTAssertTrue(btn.hitTest(CGPoint(x: 22, y: 22), with: nil) === btn)
+        }
+    }
+
+    func testV18GeoGebraPlotRectMappingHiddenGuideCropAndStaleRejection() throws {
+        let suiteName = "sf.geogebra.v18.test"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Preference defaults & isolation
+        XCTAssertTrue(GeoGebraAspectPreset.loadShowAspectGuide(from: defaults))
+        GeoGebraAspectPreset.saveShowAspectGuide(false, to: defaults)
+        XCTAssertFalse(GeoGebraAspectPreset.loadShowAspectGuide(from: defaults))
+        GeoGebraAspectPreset.ratio4x3.savePreferred(to: defaults)
+        XCTAssertEqual(GeoGebraAspectPreset.loadPreferred(from: defaults), .ratio4x3)
+        XCTAssertFalse(GeoGebraAspectPreset.loadShowAspectGuide(from: defaults), "Changing aspect must not force guide on")
+        GeoGebraAspectPreset.saveShowAspectGuide(true, to: defaults)
+        XCTAssertEqual(GeoGebraAspectPreset.loadPreferred(from: defaults), .ratio4x3, "Toggling guide must not reset aspect")
+
+        // Reject invalid / non-finite / expired plot rect reports
+        XCTAssertNil(GeoGebraPlotRectReport.decode(from: #"{"valid":true,"viewportWidth":0,"viewportHeight":500,"x":100,"y":0,"width":400,"height":500,"mode":"graphing","generation":1}"#))
+        XCTAssertNil(GeoGebraPlotRectReport.decode(from: #"{"valid":true,"viewportWidth":600,"viewportHeight":500,"x":100,"y":0,"width":10,"height":500,"mode":"graphing","generation":1}"#))
+        let validJSON = #"{"valid":true,"viewportWidth":600,"viewportHeight":500,"x":150,"y":0,"width":450,"height":500,"mode":"graphing","generation":2}"#
+        let report = try XCTUnwrap(GeoGebraPlotRectReport.decode(from: validJSON))
+        let overlayRect = try XCTUnwrap(GeoGebraAspectPreset.convertPlotRectToOverlay(report, webViewFrame: CGRect(x: 8, y: 8, width: 600, height: 500)))
+        XCTAssertEqual(overlayRect, CGRect(x: 158, y: 8, width: 450, height: 500))
+
+        // GeoGebraWindowView stale generation & mode rejection + display/crop separation
+        let gv = GeoGebraWindowView(frame: CGRect(x: 0, y: 0, width: 616, height: 516))
+        gv.layoutIfNeeded()
+        gv.setAspectPreset(.ratio16x9, persist: false)
+        gv.setShowAspectGuide(true, persist: false)
+        XCTAssertTrue(gv.cropGuideViewForTesting.isHidden, "Hidden before plotRect arrives")
+
+        gv.applyPlotRectReport(report)
+        XCTAssertFalse(gv.cropGuideViewForTesting.isHidden)
+        XCTAssertEqual(gv.cropGuideViewForTesting.frame, overlayRect)
+
+        // Older generation ignored
+        let staleReport = GeoGebraPlotRectReport(valid: true, viewportWidth: 600, viewportHeight: 500, x: 0, y: 0, width: 600, height: 500, mode: "graphing", generation: 1)
+        gv.applyPlotRectReport(staleReport)
+        XCTAssertEqual(gv.cropGuideViewForTesting.frame, overlayRect)
+
+        // Hiding guide keeps aspect preset untouched
+        gv.setShowAspectGuide(false, persist: false)
+        XCTAssertTrue(gv.cropGuideViewForTesting.isHidden)
+        XCTAssertEqual(gv.currentAspectPresetForTesting, .ratio16x9)
+
+        // All 6 aspect ratios: identical cropped output dimensions & pixel data whether guide is visible or hidden
+        let plotW = 450, plotH = 500
+        let plotRenderer = UIGraphicsImageRenderer(size: CGSize(width: plotW, height: plotH), format: {
+            let f = UIGraphicsImageRendererFormat()
+            f.scale = 1
+            return f
+        }())
+        let syntheticPlot = plotRenderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: plotW, height: plotH))
+            // Red cross at exact plot center to verify zero double algebra-bar offset
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: plotW / 2 - 4, y: plotH / 2 - 4, width: 8, height: 8))
+            // Blue bar on left edge of plot area
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: plotH))
+        }
+        let syntheticData = try XCTUnwrap(syntheticPlot.pngData())
+        let plotSize = CGSize(width: plotW, height: plotH)
+
+        for preset in GeoGebraAspectPreset.allCases {
+            let frozenNorm = GeoGebraAspectPreset.normalizedCropRect(in: plotSize, preset: preset, inset: 12)
+            let resVisible = GeoGebraAspectPreset.cropExportedImage(
+                syntheticPlot, rawData: syntheticData, preset: preset,
+                plotSize: plotSize, viewportSize: CGSize(width: 600, height: 500),
+                plotOriginInViewport: CGPoint(x: 150, y: 0), frozenNormalizedRect: frozenNorm
+            )
+            let resHidden = GeoGebraAspectPreset.cropExportedImage(
+                syntheticPlot, rawData: syntheticData, preset: preset,
+                plotSize: plotSize, viewportSize: CGSize(width: 600, height: 500),
+                plotOriginInViewport: CGPoint(x: 150, y: 0), frozenNormalizedRect: frozenNorm
+            )
+            guard case let .success(imgA, dataA) = resVisible,
+                  case let .success(imgB, dataB) = resHidden,
+                  let decodedA = UIImage(data: dataA)?.cgImage,
+                  let decodedB = UIImage(data: dataB)?.cgImage else {
+                XCTFail("Expected crop success for \(preset)")
+                return
+            }
+            XCTAssertEqual(imgA.cgImage?.width, decodedA.width)
+            XCTAssertEqual(imgA.cgImage?.height, decodedA.height)
+            XCTAssertEqual(decodedA.width, decodedB.width)
+            XCTAssertEqual(decodedA.height, decodedB.height)
+            XCTAssertEqual(dataA, dataB)
+            if let r = preset.aspectRatio {
+                let err = abs(CGFloat(decodedA.width) - CGFloat(decodedA.height) * r)
+                XCTAssertLessThanOrEqual(err, max(1.0, r), "Ratio error > 1px for \(preset)")
+            }
+        }
+
+        // Aspect mismatch between exported image and plot/viewport must fail explicitly (no silent wrong crop)
+        let weirdImg = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 600)).image { ctx in
+            UIColor.gray.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 600))
+        }
+        let mismatch = GeoGebraAspectPreset.cropExportedImage(
+            weirdImg, rawData: try XCTUnwrap(weirdImg.pngData()), preset: .ratio16x9,
+            plotSize: plotSize, viewportSize: CGSize(width: 600, height: 500),
+            plotOriginInViewport: CGPoint(x: 150, y: 0),
+            frozenNormalizedRect: GeoGebraAspectPreset.normalizedCropRect(in: plotSize, preset: .ratio16x9)
+        )
+        if case .mappingMismatch = mismatch {
+            // expected
+        } else {
+            XCTFail("Expected .mappingMismatch when exported image aspect matches neither plot nor viewport")
+        }
+    }
+
+    func testV18GeoGebraHeaderBreakpointsAndInsertButtonAppearance() throws {
+        let gv = GeoGebraWindowView(frame: CGRect(x: 0, y: 0, width: 760, height: 520))
+        gv.setAspectPreset(.ratio16x9, persist: false)
+        let aspect = gv.aspectButtonForTesting
+        let insert = gv.insertButtonForTesting
+
+        // Verify breakpoints 399/400, 519/520, 719/720 and header widths 289/290
+        for (shellW, headerW) in [(399, 289), (399, 290), (400, 310), (519, 430), (520, 400), (719, 599), (720, 600)] as [(CGFloat, CGFloat)] {
+            gv.headerViewForTesting.frame = CGRect(x: 0, y: 0, width: headerW, height: 52)
+            gv.layoutHeaderForTesting(shellWidth: shellW)
+            let shownText = aspect.configuration?.title ?? aspect.configuration?.attributedTitle.map { String($0.characters) } ?? ""
+            XCTAssertTrue(shownText.contains("16:9"), "Full shortTitle must stay visible at shell=\(shellW) header=\(headerW), got '\(shownText)'")
+            XCTAssertLessThanOrEqual(aspect.frame.maxX, insert.frame.minX + 0.5, "aspectBtn must not overlap insertBtn at shell=\(shellW) header=\(headerW)")
+            XCTAssertLessThanOrEqual(insert.frame.maxX, headerW, "insertBtn must fit inside header at shell=\(shellW) header=\(headerW)")
+            XCTAssertEqual(aspect.titleLabel?.numberOfLines, 1)
+        }
+
+        // Insert button color: Light #1D273B, Dark SFDesignTokens.brandAccent
+        let lightWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        lightWindow.overrideUserInterfaceStyle = .light
+        lightWindow.addSubview(gv)
+        gv.overrideUserInterfaceStyle = .light
+        gv.headerViewForTesting.frame = CGRect(x: 0, y: 0, width: 600, height: 52)
+        gv.layoutHeaderForTesting(shellWidth: 720)
+        var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
+        insert.configuration?.baseBackgroundColor?.resolvedColor(with: gv.traitCollection).getRed(&lr, green: &lg, blue: &lb, alpha: &la)
+        XCTAssertEqual(lr, 0x1D / 255.0, accuracy: 0.02)
+        XCTAssertEqual(lg, 0x27 / 255.0, accuracy: 0.02)
+        XCTAssertEqual(lb, 0x3B / 255.0, accuracy: 0.02)
+
+        lightWindow.overrideUserInterfaceStyle = .dark
+        gv.overrideUserInterfaceStyle = .dark
+        gv.traitCollectionDidChange(UITraitCollection(userInterfaceStyle: .light))
+        var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
+        var er: CGFloat = 0, eg: CGFloat = 0, eb: CGFloat = 0, ea: CGFloat = 0
+        insert.configuration?.baseBackgroundColor?.resolvedColor(with: gv.traitCollection).getRed(&dr, green: &dg, blue: &db, alpha: &da)
+        SFDesignTokens.brandAccent.resolvedColor(with: gv.traitCollection).getRed(&er, green: &eg, blue: &eb, alpha: &ea)
+        XCTAssertEqual(dr, er, accuracy: 0.02)
+        XCTAssertEqual(dg, eg, accuracy: 0.02)
+        XCTAssertEqual(db, eb, accuracy: 0.02)
+        gv.removeFromSuperview()
     }
 
     private func attachPreview(_ view: UIView, name: String) {

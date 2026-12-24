@@ -986,7 +986,14 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private static let outerRadius: CGFloat = SFBrushWheelGeometry.discRadius
 
     private let toggleBtn = UIButton(type: .system)
+    private var toggleGlass: UIVisualEffectView!
+    private let toggleForeground = CollapsedBrushForegroundView()
     private let discContainer = UIView()
+
+    var toggleButtonForTesting: UIButton { toggleBtn }
+    var toggleGlassForTesting: UIVisualEffectView { toggleGlass }
+    var toggleDotViewForTesting: UIView { toggleForeground.dotView }
+    var toggleEraserIconForTesting: UIImageView { toggleForeground.eraserImageView }
     private let discContent = UIView()
     private var wheelGlass: SFGlassMaterialView!
     private var widthConstraint: NSLayoutConstraint!
@@ -1050,8 +1057,14 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         // Collapsed 44pt circular single-layer glass bubble at (16, H - 16 - 44)
         toggleBtn.translatesAutoresizingMaskIntoConstraints = false
         toggleBtn.backgroundColor = .clear
+        toggleBtn.configuration = nil
+        toggleBtn.setImage(nil, for: .normal)
         toggleBtn.layer.cornerRadius = SFBrushWheelGeometry.collapsedBubbleSize * 0.5
-        SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: true)
+        let glass = SFDesignTokens.addGlass(to: toggleBtn, shape: .capsule, interactive: false)
+        self.toggleGlass = glass
+        toggleForeground.frame = glass.contentView.bounds
+        toggleForeground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        glass.contentView.addSubview(toggleForeground)
         toggleBtn.accessibilityLabel = "展开画笔圆盘"
         toggleBtn.addAction(UIAction { [weak self] _ in self?.setExpanded(true) }, for: .touchUpInside)
 
@@ -1720,20 +1733,10 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             readoutLabel.frame = sfSnappedFrame(center: CGPoint(x: optCenter.x, y: optCenter.y + 12 * scale), size: readoutSize, scale: px)
         }
 
-        // Collapsed 44pt bubble preview
-        if isEraser {
-            toggleBtn.setImage(UIImage(systemName: "eraser.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
-            toggleBtn.tintColor = SFDesignTokens.brandAccent
-        } else {
-            let dot = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { ctx in
-                tint.setFill()
-                ctx.cgContext.fillEllipse(in: CGRect(x: 1, y: 1, width: 20, height: 20))
-                UIColor.label.withAlphaComponent(0.16).setStroke()
-                ctx.cgContext.setLineWidth(1)
-                ctx.cgContext.strokeEllipse(in: CGRect(x: 1, y: 1, width: 20, height: 20))
-            }.withRenderingMode(.alwaysOriginal)
-            toggleBtn.setImage(dot, for: .normal)
-        }
+        // Collapsed 44pt bubble preview (raw RGB solid dot or eraser.fill icon inside toggleGlass.contentView)
+        toggleBtn.configuration = nil
+        toggleBtn.setImage(nil, for: .normal)
+        toggleForeground.update(colorARGB: brush.colorARGB, isEraser: isEraser)
 
         // Layer 1 state highlight — NEVER changes outer diameter, center, or border width!
         for b in colorButtons {

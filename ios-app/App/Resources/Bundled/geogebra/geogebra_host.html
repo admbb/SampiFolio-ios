@@ -115,11 +115,250 @@
 
     let generation = 0;
     let loadingFile = false;
+    let plotLayoutGeneration = 0;
+    let plotResizeObserver = null;
+    let plotMutationObserver = null;
+    let plotRafId = 0;
+    let plotForcePending = false;
+    let lastPlotKey = "";
+    let observedPlotEl = null;
+
+    const EXCLUDED_PLOT_SELECTOR = [
+      ".algebraPanel",
+      ".algebraView",
+      ".avPanel",
+      ".toolbar",
+      ".toolbarPanel",
+      ".headerbar",
+      ".dockPanelHeader",
+      ".TitleBarPanel",
+      ".graphicsControlsPanel",
+      ".quickStylebar",
+      ".keyboard",
+      ".gwt-PopupPanel"
+    ].join(",");
+
+    function isElementVisibleForPlot(el) {
+      if (!el || !el.isConnected) return false;
+      if (el.closest(EXCLUDED_PLOT_SELECTOR)) return false;
+      let node = el;
+      while (node && node !== document.documentElement) {
+        if (node.hidden) return false;
+        const st = window.getComputedStyle(node);
+        if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") === 0) {
+          return false;
+        }
+        node = node.parentElement;
+      }
+      const r = el.getBoundingClientRect();
+      return Number.isFinite(r.left) && Number.isFinite(r.top) && Number.isFinite(r.width) && Number.isFinite(r.height)
+        && r.width >= 24 && r.height >= 24;
+    }
+
+    function clippedViewportRect(el, vw, vh) {
+      const r = el.getBoundingClientRect();
+      const left = Math.max(0, Math.min(vw, r.left));
+      const top = Math.max(0, Math.min(vh, r.top));
+      const right = Math.max(0, Math.min(vw, r.right));
+      const bottom = Math.max(0, Math.min(vh, r.bottom));
+      const width = right - left;
+      const height = bottom - top;
+      if (![left, top, width, height].every(Number.isFinite) || width < 24 || height < 24) return null;
+      return { x: left, y: top, width: width, height: height };
+    }
+
+    function findActivePlotElement() {
+      const stage = document.getElementById("stage");
+      if (!stage) return null;
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (vw <= 0 || vh <= 0) return null;
+
+      // Prefer visible .EuclidianPanel primary graphics canvas matching getPNGBase64 output.
+      const panels = Array.from(stage.querySelectorAll(".EuclidianPanel")).filter(isElementVisibleForPlot);
+      const candidates = [];
+      for (const panel of panels) {
+        const canvases = Array.from(panel.querySelectorAll("canvas")).filter(isElementVisibleForPlot);
+        const target = canvases.length > 0
+          ? canvases.sort((a, b) => {
+              const ra = a.getBoundingClientRect();
+              const rb = b.getBoundingClientRect();
+              return (rb.width * rb.height) - (ra.width * ra.height);
+            })[0]
+          : panel;
+        const clipped = clippedViewportRect(target, vw, vh);
+        if (!clipped) continue;
+        const dock = panel.closest(".dockPanelParent");
+        const isActiveDock = dock && (dock.classList.contains("active") || dock.getAttribute("aria-hidden") !== "true");
+        const isPrimaryView = panel.id === "euclidianView1" || !!(panel.closest("[data-view='1']"));
+        candidates.push({
+          el: target,
+          area: clipped.width * clipped.height,
+          score: (isPrimaryView ? 10 : 0) + (isActiveDock ? 2 : 0)
+        });
+      }
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => (b.score - a.score) || (b.area - a.area));
+        return candidates[0].el;
+      }
+
+      // 3D mode / fallback when .EuclidianPanel is absent: choose primary visible graphics canvas inside #stage.
+      const fallbackCanvases = Array.from(stage.querySelectorAll("canvas")).filter(el => {
+        if (!isElementVisibleForPlot(el)) return false;
+        const clipped = clippedViewportRect(el, vw, vh);
+        return clipped && clipped.width >= 40 && clipped.height >= 40;
+      });
+      if (fallbackCanvases.length > 0) {
+        fallbackCanvases.sort((a, b) => {
+          const ca = clippedViewportRect(a, vw, vh);
+          const cb = clippedViewportRect(b, vw, vh);
+          return ((cb ? cb.width * cb.height : 0) - (ca ? ca.width * ca.height : 0));
+        });
+        return fallbackCanvases[0];
+      }
+
+      return null;
+    }
+
+    function emitPlotRect(payloadObj, force) {
+      const key = [
+        payloadObj.valid ? 1 : 0,
+        payloadObj.mode,
+        payloadObj.generation,
+        Math.round((payloadObj.viewportWidth || 0) * 2),
+        Math.round((payloadObj.viewportHeight || 0) * 2),
+        Math.round((payloadObj.x || 0) * 2),
+        Math.round((payloadObj.y || 0) * 2),
+        Math.round((payloadObj.width || 0) * 2),
+        Math.round((payloadObj.height || 0) * 2)
+      ].join("|");
+      if (!force && key === lastPlotKey) return;
+      lastPlotKey = key;
+      notify("plotRect", JSON.stringify(payloadObj));
+    }
+
+    function emitInvalidPlotRect(force) {
+      const vw = Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
+      const vh = Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+      emitPlotRect({
+        valid: false,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        mode: currentMode,
+        generation: plotLayoutGeneration
+      }, force);
+    }
+
+    function cleanupPlotObservers() {
+      if (plotRafId) {
+        cancelAnimationFrame(plotRafId);
+        plotRafId = 0;
+      }
+      plotForcePending = false;
+      if (plotResizeObserver) {
+        plotResizeObserver.disconnect();
+        plotResizeObserver = null;
+      }
+      if (plotMutationObserver) {
+        plotMutationObserver.disconnect();
+        plotMutationObserver = null;
+      }
+      observedPlotEl = null;
+    }
+
+    function bindPlotElementResizeObserver(el) {
+      if (typeof ResizeObserver !== "function") return;
+      if (!plotResizeObserver) {
+        plotResizeObserver = new ResizeObserver(function () {
+          schedulePlotRectReport(false);
+        });
+      }
+      if (el !== observedPlotEl) {
+        plotResizeObserver.disconnect();
+        const stage = document.getElementById("stage");
+        if (stage) plotResizeObserver.observe(stage);
+        if (el) {
+          plotResizeObserver.observe(el);
+          const dock = el.closest(".dockPanelParent");
+          if (dock && dock !== stage) plotResizeObserver.observe(dock);
+        }
+        observedPlotEl = el;
+      }
+    }
+
+    function installPlotObservers() {
+      const stage = document.getElementById("stage");
+      if (!stage) return;
+      if (!plotMutationObserver && typeof MutationObserver === "function") {
+        plotMutationObserver = new MutationObserver(function () {
+          schedulePlotRectReport(false);
+        });
+        plotMutationObserver.observe(stage, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["style", "class", "hidden"]
+        });
+      }
+      bindPlotElementResizeObserver(findActivePlotElement());
+    }
+
+    function measurePlotRect(force) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      if (!api || loadingFile || !(Number.isFinite(vw) && Number.isFinite(vh) && vw > 0 && vh > 0)) {
+        emitInvalidPlotRect(force);
+        return;
+      }
+      const el = findActivePlotElement();
+      bindPlotElementResizeObserver(el);
+      if (!el) {
+        emitInvalidPlotRect(force);
+        return;
+      }
+      const clipped = clippedViewportRect(el, vw, vh);
+      if (!clipped) {
+        emitInvalidPlotRect(force);
+        return;
+      }
+      emitPlotRect({
+        valid: true,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        x: clipped.x,
+        y: clipped.y,
+        width: clipped.width,
+        height: clipped.height,
+        mode: currentMode,
+        generation: plotLayoutGeneration
+      }, force);
+    }
+
+    function schedulePlotRectReport(force) {
+      if (force) plotForcePending = true;
+      if (plotRafId) return;
+      plotRafId = requestAnimationFrame(function () {
+        const shouldForce = plotForcePending;
+        plotForcePending = false;
+        plotRafId = 0;
+        measurePlotRect(shouldForce);
+      });
+    }
+
     function mountGeoGebra(mode, initialBase64, loaded) {
+      cleanupPlotObservers();
       loadingFile = false;
       const epoch = ++generation;
+      plotLayoutGeneration++;
+      lastPlotKey = "";
       currentMode = mode || "graphing";
       api = null;
+      emitInvalidPlotRect(true);
       const st = document.getElementById("status");
       const stTxt = document.getElementById("statusText");
       if (st) st.style.display = "flex";
@@ -158,6 +397,8 @@
           resizeStage();
           if (st) st.style.display = "none";
           notify("ready", currentMode);
+          installPlotObservers();
+          schedulePlotRectReport(true);
           if (loaded) loaded();
           flushPending();
         }
@@ -205,12 +446,17 @@
         }
         if (mode === currentMode && api && !loadingFile) {
           const epoch = ++generation;
+          plotLayoutGeneration++;
+          lastPlotKey = "";
           loadingFile = true;
+          emitInvalidPlotRect(true);
           try {
             api.setBase64(b64, function () {
               if (epoch !== generation) return;
               loadingFile = false;
               notify("ready", currentMode);
+              installPlotObservers();
+              schedulePlotRectReport(true);
               loaded();
             });
           } catch (e) {
@@ -279,13 +525,13 @@
           notify("toast", "已加载 .ggb 构造文件");
         });
       },
-      exportPngToCanvas: function () {
+      exportPngToCanvas: function (tag) {
         if (!api) { notify("error", "GeoGebra 尚未加载完成"); return; }
         try {
           if (typeof api.getPNGBase64 === "function") {
             const b64 = api.getPNGBase64(2.0, false, 300);
             if (b64 && b64.length > 50) {
-              notify("png", b64);
+              notify(tag || "png", b64);
             } else {
               notify("error", "未获取到有效图像，请先在画布中构造图形");
             }
@@ -293,6 +539,9 @@
         } catch (e) {
           notify("error", "导出图片失败：" + (e.message || e));
         }
+      },
+      reportPlotRect: function () {
+        schedulePlotRectReport(true);
       },
       exportGgbBase64: function (tag) {
         if (!api) { notify("error", "GeoGebra 尚未加载完成"); return; }
@@ -313,8 +562,13 @@
       if (api && typeof api.setSize === "function") {
         api.setSize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight));
       }
+      schedulePlotRectReport(false);
     }
     window.addEventListener("resize", resizeStage);
+    window.addEventListener("transitionend", function () { schedulePlotRectReport(false); }, true);
+    window.addEventListener("pointerup", function () { schedulePlotRectReport(false); }, true);
+    window.addEventListener("pagehide", cleanupPlotObservers);
+    window.addEventListener("unload", cleanupPlotObservers);
 
     window.addEventListener("load", function () {
       mountGeoGebra("graphing", null);
