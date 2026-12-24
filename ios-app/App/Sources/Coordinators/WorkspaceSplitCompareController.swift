@@ -225,10 +225,10 @@ final class WorkspaceSplitCompareController {
         compareOverlayView.display([])
     }
 
-    func flushWAL(using walStore: WALNotebookStore) {
-        if let eng = compareEngine {
-            walStore.flush(engine: eng)
-        }
+    @discardableResult
+    func flushWAL(using walStore: WALNotebookStore) -> Bool {
+        guard let eng = compareEngine else { return true }
+        return walStore.flush(engine: eng)
     }
 
     func handleMemoryWarning() {

@@ -43,16 +43,43 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        _ = (window?.rootViewController as? WorkspaceViewController)?.flushWAL()
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
         let workspace = window?.rootViewController as? WorkspaceViewController
         releasePresentationSourceIfNeeded(for: workspace, excluding: scene)
-        workspace?.flushWAL()
+        flushWorkspaceWithBackgroundTask(workspace, name: "SampiFolioBackgroundFlush")
         workspace?.triggerAutoBackupIfEnabled(reason: "后台自动备份")
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
         let workspace = window?.rootViewController as? WorkspaceViewController
+        flushWorkspaceWithBackgroundTask(workspace, name: "SampiFolioDisconnectFlush")
         releasePresentationSourceIfNeeded(for: workspace, excluding: scene)
+    }
+
+    @MainActor
+    private final class BackgroundTaskToken {
+        var id: UIBackgroundTaskIdentifier = .invalid
+        func end() {
+            if id != .invalid {
+                UIApplication.shared.endBackgroundTask(id)
+                id = .invalid
+            }
+        }
+    }
+
+    @MainActor
+    private func flushWorkspaceWithBackgroundTask(_ workspace: WorkspaceViewController?, name: String) {
+        guard let workspace else { return }
+        let token = BackgroundTaskToken()
+        token.id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            token.end()
+        }
+        defer { token.end() }
+        _ = workspace.flushWAL()
     }
 
     private func releasePresentationSourceIfNeeded(for workspace: WorkspaceViewController?, excluding scene: UIScene) {

@@ -78,6 +78,7 @@ final class SFWorkspaceUndoCoordinator {
                 self.push(.composite(.init(pageIndex: pageIndex, before: before, after: after), label: label))
             } else {
                 _ = self.backend.undoInk()
+                self.observedSequence = self.backend.inkPushSeq()
             }
             self.isBusy = false
             self.backend.wakeCanvas()

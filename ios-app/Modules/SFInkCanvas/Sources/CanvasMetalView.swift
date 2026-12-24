@@ -244,7 +244,7 @@ public final class CanvasMetalView: UIView {
         cancelHoldSnap()
         displayLink?.invalidate()
         displayLink = nil
-        compositor.bakeScheduler.invalidate()
+        compositor.tearDown()
     }
 
     public override func willMove(toWindow newWindow: UIWindow?) {
@@ -833,15 +833,22 @@ public final class CanvasMetalView: UIView {
             holdSnapAnchor = curPt
             scheduleHoldSnap()
         }
-        if let coalesced = event?.coalescedTouches(for: touch) {
+        if let coalesced = event?.coalescedTouches(for: touch), !coalesced.isEmpty {
             for c in coalesced {
+                let rawCW = physics.screenToWorld(c.preciseLocation(in: self))
+                let cW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
+                    ? Self.clampWorldPointToPage(rawCW, pageSize: physics.pageSize, isPagedA4: true)
+                    : rawCW
+                strokeEndWorld = cW
+                strokeMinY = min(strokeMinY, cW.y)
+                strokeMaxY = max(strokeMaxY, cW.y)
                 pushTouchSample(c, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_COALESCED))
             }
         } else {
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: 0)
         }
         if let predicted = event?.predictedTouches(for: touch) {
-            for p in predicted {
+            for p in predicted.prefix(3) {
                 pushTouchSample(p, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_PREDICTED))
             }
         }
@@ -858,14 +865,28 @@ public final class CanvasMetalView: UIView {
             wakeDisplayLink()
             return
         }
-        let rawEndW = physics.screenToWorld(touch.preciseLocation(in: self))
-        let endW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
-            ? Self.clampWorldPointToPage(rawEndW, pageSize: physics.pageSize, isPagedA4: true)
-            : rawEndW
-        strokeEndWorld = endW
-        strokeMinY = min(strokeMinY, endW.y)
-        strokeMaxY = max(strokeMaxY, endW.y)
-        pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
+        if let coalesced = event?.coalescedTouches(for: touch), !coalesced.isEmpty {
+            let phases = Self.coalescedEndPhases(count: coalesced.count)
+            for (idx, c) in coalesced.enumerated() {
+                let rawW = physics.screenToWorld(c.preciseLocation(in: self))
+                let ptW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
+                    ? Self.clampWorldPointToPage(rawW, pageSize: physics.pageSize, isPagedA4: true)
+                    : rawW
+                strokeEndWorld = ptW
+                strokeMinY = min(strokeMinY, ptW.y)
+                strokeMaxY = max(strokeMaxY, ptW.y)
+                pushTouchSample(c, phase: phases[idx].phase, extraFlags: phases[idx].extraFlags)
+            }
+        } else {
+            let rawEndW = physics.screenToWorld(touch.preciseLocation(in: self))
+            let endW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
+                ? Self.clampWorldPointToPage(rawEndW, pageSize: physics.pageSize, isPagedA4: true)
+                : rawEndW
+            strokeEndWorld = endW
+            strokeMinY = min(strokeMinY, endW.y)
+            strokeMaxY = max(strokeMaxY, endW.y)
+            pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
+        }
         if touch === activePencilTouch {
             activePencilTouch = nil
             latestTouchTimestamp = 0
@@ -943,6 +964,69 @@ public final class CanvasMetalView: UIView {
         }
     }
 
+    /// Maps a coalesced `touchesEnded` sequence so earlier samples are `MOVED | IS_COALESCED`
+    /// and only the final sample is `ENDED`.
+    public static func coalescedEndPhases(count: Int) -> [(phase: UInt8, extraFlags: UInt8)] {
+        guard count > 0 else { return [] }
+        return (0..<count).map { idx in
+            let isLast = (idx == count - 1)
+            return (
+                phase: isLast ? UInt8(SF_SAMPLE_PHASE_ENDED) : UInt8(SF_SAMPLE_PHASE_MOVED),
+                extraFlags: isLast ? 0 : UInt8(SF_SAMPLE_FLAG_IS_COALESCED)
+            )
+        }
+    }
+
+    /// Sanitizes raw touch telemetry so non-finite / out-of-range values never trap or poison Rust Core.
+    public static func makeSanitizedInputSample(
+        x: Float,
+        y: Float,
+        force: CGFloat,
+        maxForce: CGFloat,
+        altitude: CGFloat,
+        azimuth: CGVector,
+        timestamp: TimeInterval,
+        fallbackTimestamp: TimeInterval,
+        estimationIndex: UInt64,
+        strokeSeq: UInt32,
+        phase: UInt8,
+        flags: UInt8
+    ) -> SFRawInputSample {
+        let rawForce: Float = maxForce > 0 ? Float(force / maxForce) : 0.5
+        let safeForce: Float = rawForce.isFinite ? min(max(rawForce, 0.0), 1.0) : 0.5
+
+        let rawAlt = Float(altitude)
+        let safeAlt: Float = rawAlt.isFinite ? min(max(rawAlt, 0.0), Float.pi * 0.5) : (Float.pi * 0.5)
+
+        let rawAzX = Float(azimuth.dx)
+        let rawAzY = Float(azimuth.dy)
+        let safeAzX: Float = rawAzX.isFinite ? rawAzX : 0.0
+        let safeAzY: Float = rawAzY.isFinite ? rawAzY : 0.0
+
+        let safeTs: TimeInterval = (timestamp.isFinite && timestamp > 0)
+            ? timestamp
+            : ((fallbackTimestamp.isFinite && fallbackTimestamp > 0) ? fallbackTimestamp : 0)
+        let scaledNs = safeTs * 1e9
+        let timestampNs: UInt64 = (scaledNs.isFinite && scaledNs >= 0 && scaledNs < Double(UInt64.max))
+            ? UInt64(scaledNs)
+            : 0
+
+        return SFRawInputSample(
+            x: x.isFinite ? x : 0.0,
+            y: y.isFinite ? y : 0.0,
+            force: safeForce,
+            altitude: safeAlt,
+            azimuth_x: safeAzX,
+            azimuth_y: safeAzY,
+            timestamp_ns: timestampNs,
+            estimation_index: estimationIndex,
+            stroke_seq: strokeSeq,
+            phase: phase,
+            flags: flags,
+            _pad: 0
+        )
+    }
+
     @inline(__always)
     private func pushTouchSample(_ touch: UITouch, phase: UInt8, extraFlags: UInt8) {
         let loc = touch.preciseLocation(in: self)
@@ -950,30 +1034,35 @@ public final class CanvasMetalView: UIView {
         if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
             w = Self.clampWorldPointToPage(w, pageSize: physics.pageSize, isPagedA4: true)
         }
-        let maxF = touch.maximumPossibleForce
-        let force: Float = maxF > 0 ? Float(touch.force / maxF) : 0.5
-        let az = touch.azimuthUnitVector(in: self)
         let estIdx = UInt64(truncatingIfNeeded: touch.estimationUpdateIndex?.uint64Value ?? 0)
         let pencilFlag: UInt8 = touch.type == .pencil ? UInt8(SF_SAMPLE_FLAG_IS_PENCIL) : 0
+        let now = CACurrentMediaTime()
+        let safeTs = (touch.timestamp.isFinite && touch.timestamp > 0) ? touch.timestamp : now
 
-        let sample = SFRawInputSample(
+        let sample = Self.makeSanitizedInputSample(
             x: Float(w.x),
             y: Float(w.y),
-            force: force,
-            altitude: Float(touch.altitudeAngle),
-            azimuth_x: Float(az.dx),
-            azimuth_y: Float(az.dy),
-            timestamp_ns: UInt64(touch.timestamp * 1e9),
-            estimation_index: estIdx,
-            stroke_seq: strokeSeq,
+            force: touch.force,
+            maxForce: touch.maximumPossibleForce,
+            altitude: touch.altitudeAngle,
+            azimuth: touch.azimuthUnitVector(in: self),
+            timestamp: touch.timestamp,
+            fallbackTimestamp: now,
+            estimationIndex: estIdx,
+            strokeSeq: strokeSeq,
             phase: phase,
-            flags: pencilFlag | extraFlags,
-            _pad: 0
+            flags: pencilFlag | extraFlags
         )
         if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0 {
-            latestTouchTimestamp = touch.timestamp
+            latestTouchTimestamp = safeTs
         }
-        _ = sf_input_push_sample(engine, sample)
+        let pushed = sf_input_push_sample(engine, sample)
+        if !pushed && (phase == UInt8(SF_SAMPLE_PHASE_BEGAN)
+            || phase == UInt8(SF_SAMPLE_PHASE_ENDED)
+            || phase == UInt8(SF_SAMPLE_PHASE_CANCELLED)) {
+            NSLog("CanvasMetalView: ring buffer full while pushing critical phase=%u seq=%u", phase, strokeSeq)
+            wakeDisplayLink()
+        }
         if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
            let liveCB = onLiveStrokeEvent,
            activeTool == .pen || activeTool == .pencil || activeTool == .highlighter || activeTool == .eraser || activeTool == .laser {

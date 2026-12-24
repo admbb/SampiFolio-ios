@@ -15,7 +15,8 @@ public final class NotebookLibraryStore {
         if let r = rootURL {
             self.rootURL = r
         } else {
-            let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
             self.rootURL = base.appendingPathComponent("SampiFolioNotebooks", isDirectory: true)
         }
         self.coversRootURL = self.rootURL.appendingPathComponent("covers", isDirectory: true)
@@ -24,7 +25,8 @@ public final class NotebookLibraryStore {
         } else if let r = rootURL {
             self.problemImagesRootURL = r.appendingPathComponent("SampiFolioProblems/images", isDirectory: true)
         } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
             self.problemImagesRootURL = appSupport.appendingPathComponent("SampiFolioProblems/images", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.rootURL, withIntermediateDirectories: true)
@@ -237,19 +239,23 @@ public final class NotebookLibraryStore {
         }
     }
 
-    public func deleteNotebook(id: String) {
-        guard WALNotebookStore.isSafeIdentifier(id) else { return }
+    @available(*, deprecated, message: "请统一通过 TrashStore 软删除，避免绕过回收站直接物理删除")
+    @discardableResult
+    public func deleteNotebook(id: String) -> Bool {
+        guard WALNotebookStore.isSafeIdentifier(id), !isCatalogReadOnlyDueToCorruption else { return false }
         var list = loadNotebooks()
+        guard !isCatalogReadOnlyDueToCorruption else { return false }
         let removed = list.filter { $0.id == id }
-        for item in removed {
-            deleteCoverImage(fileName: item.customCoverImageName)
-        }
         list.removeAll { $0.id == id }
         if list.isEmpty {
             list.append(SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义"))
         }
-        saveNotebooks(list)
+        guard saveNotebooks(list) else { return false }
+        for item in removed {
+            deleteCoverImage(fileName: item.customCoverImageName)
+        }
         permanentlyPurgeNotebookFiles(id: id)
+        return true
     }
 
     private func problemURL(notebookId: String) -> URL? {
@@ -430,6 +436,11 @@ public final class NotebookLibraryStore {
             NSLog("NotebookLibraryStore: failed to save problem image %@: %@", fileName, error.localizedDescription)
             return nil
         }
+    }
+
+    /// Returns a validated local file URL for a saved problem image (Sendable-safe for async loading).
+    public func problemImageURL(fileName: String) -> URL? {
+        validatedProblemImageURL(fileName: fileName)
     }
 
     /// Loads a previously saved problem image by safe fileName.

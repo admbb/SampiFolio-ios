@@ -66,14 +66,23 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private var thumbRendering = false
     private var thumbCache: [String: UIImage] = [:]
 
+    private static let latexCmdRegex = try? NSRegularExpression(pattern: "\\\\[A-Za-z]+")
+    private static let latexSymRegex = try? NSRegularExpression(pattern: "[{}_^]")
+
     private var previewReady = false
     private var previewDebounce: DispatchWorkItem?
     private var lastMeasuredSize = CGSize(width: 440, height: 84)
     private var isApplyingHighlight = false
+    private var handledTextChangeInSnippet = false
+    private(set) public var highlightInvocationCountForTesting = 0
 
     public var thumbWebViewAlphaForTesting: CGFloat { thumbWebView.alpha }
     public var selectedFontSizeForTesting: Int { selectedFontSize }
     public var selectedBackgroundARGBForTesting: UInt32 { bgPicker.selectedARGB }
+    public var latexTextViewForTesting: UITextView { latexView }
+    public func insertSnippetForTesting(_ text: String, cursorBack: Int = 0) {
+        insertSnippet(text, cursorBack: cursorBack)
+    }
 
     public override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
         let config = WKWebViewConfiguration()
@@ -818,15 +827,21 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     }
 
     private func insertSnippet(_ text: String, cursorBack: Int) {
+        if latexView.markedTextRange != nil {
+            latexView.unmarkText()
+        }
+        handledTextChangeInSnippet = false
         latexView.insertText(text)
         if cursorBack > 0, let range = latexView.selectedTextRange {
             if let target = latexView.position(from: range.start, offset: -cursorBack) {
                 latexView.selectedTextRange = latexView.textRange(from: target, to: target)
             }
         }
-        applySyntaxHighlight()
-        updateClearButtonVisibility()
-        schedulePreviewUpdate()
+        if !handledTextChangeInSnippet {
+            applySyntaxHighlight()
+            updateClearButtonVisibility()
+            schedulePreviewUpdate()
+        }
     }
 
     private func updateClearButtonVisibility() {
@@ -835,38 +850,33 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
     private func applySyntaxHighlight() {
         guard !isApplyingHighlight, latexView.markedTextRange == nil else { return }
-        let raw = latexView.text ?? ""
-        let selected = latexView.selectedRange
+        let storage = latexView.textStorage
+        let fullRange = NSRange(location: 0, length: storage.length)
         isApplyingHighlight = true
         defer { isApplyingHighlight = false }
+        highlightInvocationCountForTesting += 1
 
         let baseFont = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-        let attr = NSMutableAttributedString(string: raw, attributes: [
-            .font: baseFont,
-            .foregroundColor: UIColor.label
-        ])
-        let fullRange = NSRange(location: 0, length: (raw as NSString).length)
-
-        if let cmdRegex = try? NSRegularExpression(pattern: "\\\\[A-Za-z]+") {
+        storage.beginEditing()
+        storage.setAttributes([.font: baseFont, .foregroundColor: UIColor.label], range: fullRange)
+        if let cmdRegex = Self.latexCmdRegex {
             let color = SFDesignTokens.brandAccent
-            for m in cmdRegex.matches(in: raw, range: fullRange) {
-                attr.addAttribute(.foregroundColor, value: color, range: m.range)
+            for m in cmdRegex.matches(in: storage.string, range: fullRange) {
+                storage.addAttribute(.foregroundColor, value: color, range: m.range)
             }
         }
-        if let symRegex = try? NSRegularExpression(pattern: "[{}_^]") {
+        if let symRegex = Self.latexSymRegex {
             let color = UIColor.secondaryLabel
-            for m in symRegex.matches(in: raw, range: fullRange) {
-                attr.addAttribute(.foregroundColor, value: color, range: m.range)
+            for m in symRegex.matches(in: storage.string, range: fullRange) {
+                storage.addAttribute(.foregroundColor, value: color, range: m.range)
             }
         }
-
-        latexView.attributedText = attr
-        if selected.location + selected.length <= attr.length {
-            latexView.selectedRange = selected
-        }
+        storage.endEditing()
+        latexView.typingAttributes = [.font: baseFont, .foregroundColor: UIColor.label]
     }
 
     public func textViewDidChange(_ textView: UITextView) {
+        handledTextChangeInSnippet = true
         applySyntaxHighlight()
         updateClearButtonVisibility()
         schedulePreviewUpdate()

@@ -251,6 +251,7 @@ public final class TrashStore {
     public var nowProvider: () -> Date
 
     private var index = SFTrashIndexFile()
+    public private(set) var isIndexReadOnlyDueToCorruption = false
     public private(set) var clockAnomalyDetected = false
 
     public init(
@@ -282,17 +283,45 @@ public final class TrashStore {
     }
 
     private func loadIndexLocked() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let decoded = try? JSONDecoder().decode(SFTrashIndexFile.self, from: data) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: indexURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            isIndexReadOnlyDueToCorruption = false
             index = SFTrashIndexFile()
             return
+        } catch {
+            preserveCorruptIndexBackupLocked()
+            isIndexReadOnlyDueToCorruption = true
+            index = SFTrashIndexFile()
+            NSLog("TrashStore: failed to read index.json: %@", error.localizedDescription)
+            return
         }
-        index = decoded
-        updateClockAnomalyLocked(now: nowProvider().timeIntervalSince1970)
+        do {
+            index = try JSONDecoder().decode(SFTrashIndexFile.self, from: data)
+            isIndexReadOnlyDueToCorruption = false
+            updateClockAnomalyLocked(now: nowProvider().timeIntervalSince1970)
+        } catch {
+            preserveCorruptIndexBackupLocked()
+            isIndexReadOnlyDueToCorruption = true
+            index = SFTrashIndexFile()
+            NSLog("TrashStore: failed to decode index.json: %@", error.localizedDescription)
+        }
+    }
+
+    private func preserveCorruptIndexBackupLocked() {
+        let backupURL = trashDir.appendingPathComponent("index.json.corrupt-backup")
+        if !FileManager.default.fileExists(atPath: backupURL.path) {
+            try? FileManager.default.copyItem(at: indexURL, to: backupURL)
+        }
     }
 
     @discardableResult
     private func saveIndexLocked() -> Bool {
+        guard !isIndexReadOnlyDueToCorruption else {
+            NSLog("TrashStore: refusing to overwrite corrupt index.json")
+            return false
+        }
         let now = nowProvider().timeIntervalSince1970
         updateClockAnomalyLocked(now: now)
         if !clockAnomalyDetected && now > index.highWaterUTC {
@@ -335,6 +364,7 @@ public final class TrashStore {
     /// Reconciles any incomplete soft-delete intent left behind by a crash or process kill (`T13`).
     public func recoverPendingIntents() {
         queue.sync {
+            guard !isIndexReadOnlyDueToCorruption else { return }
             guard let data = try? Data(contentsOf: intentURL),
                   let intent = try? JSONDecoder().decode(SFTrashIntent.self, from: data) else {
                 return
@@ -413,7 +443,7 @@ public final class TrashStore {
     /// Pages belonging to a trashed parent notebook remain individually listed ONLY if trashed earlier with their own deadline (`T07`).
     public func activeTrashItems(filter: SFTrashFilter = .all, searchQuery: String = "") -> [SFTrashItem] {
         queue.sync {
-            let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             return index.items
                 .filter { item in
                     guard item.lifecycle == .trashed else { return false }
@@ -423,8 +453,8 @@ public final class TrashStore {
                     case .pages: if item.kind != .page { return false }
                     }
                     if !trimmed.isEmpty {
-                        let hay = "\(item.title) \(item.subject) \(item.notebookID)".lowercased()
-                        if !hay.contains(trimmed) { return false }
+                        let hay = "\(item.title) \(item.subject) \(item.notebookID)"
+                        if !hay.localizedStandardContains(trimmed) { return false }
                     }
                     return true
                 }
@@ -446,9 +476,15 @@ public final class TrashStore {
         return data
     }
 
-    public func thumbnailData(for item: SFTrashItem) -> Data? {
+    /// Returns a validated local file URL for a trash thumbnail (Sendable-safe for async loading).
+    public func thumbnailURL(for item: SFTrashItem) -> URL? {
         guard let name = item.thumbnailFileName, !name.contains("/"), !name.contains("..") else { return nil }
-        return try? Data(contentsOf: thumbsDir.appendingPathComponent(name))
+        return thumbsDir.appendingPathComponent(name)
+    }
+
+    public func thumbnailData(for item: SFTrashItem) -> Data? {
+        guard let url = thumbnailURL(for: item) else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     // MARK: - Soft Delete Notebook
@@ -704,12 +740,19 @@ public final class TrashStore {
             )
 
             // Resolve same-ID collision by cloning files to a brand new safe ID (never overwrite existing book, `T09`).
+            var clonedWalURL: URL?
             if existing.contains(where: { $0.id == meta.id }) {
                 let newID = "nb-restored-\(Int(nowProvider().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
                 if let srcWal = walStore.walURL(for: meta.id),
                    FileManager.default.fileExists(atPath: srcWal.path),
                    let dstWal = walStore.walURL(for: newID) {
-                    try? FileManager.default.copyItem(at: srcWal, to: dstWal)
+                    do {
+                        try FileManager.default.copyItem(at: srcWal, to: dstWal)
+                        clonedWalURL = dstWal
+                    } catch {
+                        try? FileManager.default.removeItem(at: dstWal)
+                        return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
+                    }
                 }
                 if let srcCover = library.coverImageURL(fileName: meta.customCoverImageName),
                    let data = try? Data(contentsOf: srcCover) {
@@ -737,6 +780,9 @@ public final class TrashStore {
             }
 
             guard library.insertRestoredNotebook(meta) else {
+                if let clonedWalURL {
+                    try? FileManager.default.removeItem(at: clonedWalURL)
+                }
                 return .failure(SFTrashError.duplicateIDBlocked)
             }
             if let d = item.savedPaperDensity {

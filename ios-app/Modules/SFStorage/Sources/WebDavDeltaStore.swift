@@ -135,6 +135,7 @@ public struct SFShelfEventsHead: Codable, Equatable {
 public enum SFSyncErrorKind: String, Equatable {
     case auth
     case storageFull
+    case storage
     case corrupt
     case network
     case gapDetected
@@ -199,11 +200,31 @@ public final class SFSyncCursorStore {
 
     public func load(scope: SFSyncAccountScope, notebookID: String) -> SFSyncBookCursor {
         queue.sync {
-            guard let data = try? Data(contentsOf: fileURL(scope: scope, notebookID: notebookID)),
-                  let cursor = try? JSONDecoder().decode(SFSyncBookCursor.self, from: data) else {
+            let url = fileURL(scope: scope, notebookID: notebookID)
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return SFSyncBookCursor()
+            } catch {
+                preserveCorruptBackup(at: url)
+                NSLog("SFSyncCursorStore: failed to read %@: %@", url.lastPathComponent, error.localizedDescription)
                 return SFSyncBookCursor()
             }
-            return cursor
+            do {
+                return try JSONDecoder().decode(SFSyncBookCursor.self, from: data)
+            } catch {
+                preserveCorruptBackup(at: url)
+                NSLog("SFSyncCursorStore: failed to decode %@: %@", url.lastPathComponent, error.localizedDescription)
+                return SFSyncBookCursor()
+            }
+        }
+    }
+
+    private func preserveCorruptBackup(at url: URL) {
+        let backupURL = URL(fileURLWithPath: url.path + ".corrupt-backup")
+        if !FileManager.default.fileExists(atPath: backupURL.path) {
+            try? FileManager.default.copyItem(at: url, to: backupURL)
         }
     }
 
@@ -284,8 +305,8 @@ public final class SFWebDavSyncCoordinator {
         password: String?,
         trashStore: TrashStore,
         library: NotebookLibraryStore,
-        exportLocalDelta: (_ deviceBytes: [UInt8], _ afterClock: UInt64, _ afterSeq: UInt64) -> (data: Data, lastClock: UInt64, lastSeq: UInt64, recordCount: Int),
-        mergeRemoteDelta: (_ data: Data) -> Int,
+        exportLocalDelta: (_ deviceBytes: [UInt8], _ afterClock: UInt64, _ afterSeq: UInt64) async -> (data: Data, lastClock: UInt64, lastSeq: UInt64, recordCount: Int),
+        mergeRemoteDelta: (_ data: Data) async throws -> Int,
         localBlobsToUpload: [String: Data] = [:],
         nowProvider: () -> Date = { Date() }
     ) async -> SFSyncStatusSnapshot {
@@ -437,12 +458,23 @@ public final class SFWebDavSyncCoordinator {
                         lastStatus = status
                         return status
                     }
-                    let appliedCount = mergeRemoteDelta(rawDelta)
+                    let appliedCount: Int
+                    do {
+                        appliedCount = try await mergeRemoteDelta(rawDelta)
+                    } catch {
+                        status.phase = .needsAttention(.corrupt, "远端批次合并失败（seq \(seq)）：\(error.localizedDescription)")
+                        lastStatus = status
+                        return status
+                    }
                     status.logicalRecordsApplied += appliedCount
                     devCursor.appliedSeq = seq
                     devCursor.lastBatchSHA256 = Self.sha256Hex(bResp.data)
                     cursor.remoteDevices[remoteDev] = devCursor
-                    _ = cursorStore.save(cursor, scope: scope, notebookID: notebookID)
+                    guard cursorStore.save(cursor, scope: scope, notebookID: notebookID) else {
+                        status.phase = .needsAttention(.storage, "同步游标保存失败，已暂停游标推进")
+                        lastStatus = status
+                        return status
+                    }
                     seq += 1
                 }
             }
@@ -453,7 +485,7 @@ public final class SFWebDavSyncCoordinator {
         }
 
         // 3. Export strictly local delta (0 B when unchanged -> skip batch & head upload completely, `S02`).
-        let localDelta = exportLocalDelta(devBytes, cursor.uploadAckClock, cursor.uploadAckOpSeq)
+        let localDelta = await exportLocalDelta(devBytes, cursor.uploadAckClock, cursor.uploadAckOpSeq)
         if localDelta.recordCount > 0 && !localDelta.data.isEmpty {
             do {
                 // Content-addressed blob dedup: upload each unique blob ONLY if HEAD says missing (`S04`).
@@ -576,7 +608,11 @@ public final class SFWebDavSyncCoordinator {
                 cursor.uploadAckClock = localDelta.lastClock
                 cursor.uploadAckOpSeq = localDelta.lastSeq
                 cursor.uploadLastBatchSHA256 = batchSHA
-                _ = cursorStore.save(cursor, scope: scope, notebookID: notebookID)
+                guard cursorStore.save(cursor, scope: scope, notebookID: notebookID) else {
+                    status.phase = .needsAttention(.storage, "同步游标保存失败，已暂停游标推进")
+                    lastStatus = status
+                    return status
+                }
                 status.logicalRecordsUploaded = localDelta.recordCount
             } catch {
                 status.phase = .needsAttention(.network, error.localizedDescription)
