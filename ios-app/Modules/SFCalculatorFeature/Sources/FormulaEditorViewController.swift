@@ -271,29 +271,34 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         symStack.translatesAutoresizingMaskIntoConstraints = false
         symScroll.addSubview(symStack)
 
-        let mappedSymbols: [(display: String, latex: String, cursorBack: Int)] = [
-            ("a/b", "\\frac{}{}", 3),
-            ("√□", "\\sqrt{}", 1),
-            ("x²", "^2", 0),
-            ("xₙ", "_{n}", 0),
-            ("∫", "\\int_{a}^{b}", 0),
-            ("∑", "\\sum_{i=1}^{n}", 0),
-            ("lim", "\\lim_{x\\to 0}", 0),
-            ("sin", "\\sin", 0),
-            ("cos", "\\cos", 0),
-            ("tan", "\\tan", 0),
-            ("ln", "\\ln", 0),
-            ("π", "\\pi", 0),
-            ("α", "\\alpha", 0),
-            ("β", "\\beta", 0),
-            ("θ", "\\theta", 0),
-            ("λ", "\\lambda", 0),
-            ("±", "\\pm", 0),
-            ("≥", "\\ge", 0),
-            ("≤", "\\le", 0),
-            ("≠", "\\neq", 0),
-            ("∞", "\\infty", 0),
-            ("→", "\\to", 0)
+        struct SymbolChip {
+            let display: String
+            let latex: String
+            let cursorBack: Int
+        }
+        let mappedSymbols: [SymbolChip] = [
+            SymbolChip(display: "a/b", latex: "\\frac{}{}", cursorBack: 3),
+            SymbolChip(display: "√□", latex: "\\sqrt{}", cursorBack: 1),
+            SymbolChip(display: "x²", latex: "^2", cursorBack: 0),
+            SymbolChip(display: "xₙ", latex: "_{n}", cursorBack: 0),
+            SymbolChip(display: "∫", latex: "\\int_{a}^{b}", cursorBack: 0),
+            SymbolChip(display: "∑", latex: "\\sum_{i=1}^{n}", cursorBack: 0),
+            SymbolChip(display: "lim", latex: "\\lim_{x\\to 0}", cursorBack: 0),
+            SymbolChip(display: "sin", latex: "\\sin", cursorBack: 0),
+            SymbolChip(display: "cos", latex: "\\cos", cursorBack: 0),
+            SymbolChip(display: "tan", latex: "\\tan", cursorBack: 0),
+            SymbolChip(display: "ln", latex: "\\ln", cursorBack: 0),
+            SymbolChip(display: "π", latex: "\\pi", cursorBack: 0),
+            SymbolChip(display: "α", latex: "\\alpha", cursorBack: 0),
+            SymbolChip(display: "β", latex: "\\beta", cursorBack: 0),
+            SymbolChip(display: "θ", latex: "\\theta", cursorBack: 0),
+            SymbolChip(display: "λ", latex: "\\lambda", cursorBack: 0),
+            SymbolChip(display: "±", latex: "\\pm", cursorBack: 0),
+            SymbolChip(display: "≥", latex: "\\ge", cursorBack: 0),
+            SymbolChip(display: "≤", latex: "\\le", cursorBack: 0),
+            SymbolChip(display: "≠", latex: "\\neq", cursorBack: 0),
+            SymbolChip(display: "∞", latex: "\\infty", cursorBack: 0),
+            SymbolChip(display: "→", latex: "\\to", cursorBack: 0)
         ]
 
         for entry in mappedSymbols {

@@ -134,10 +134,7 @@ final class NotebookCoverThumbnailView: UIView {
         let baseColor = Self.coverColor(cover)
         baseView.backgroundColor = baseColor
         spineView.backgroundColor = Self.darkerSpineColor(cover)
-        paperPatternIcon.image = UIImage(
-            systemName: Self.patternSymbol(paperStyle),
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
-        )
+        paperPatternIcon.image = Self.patternImage(paperStyle)
 
         if let customImage {
             loadedFileKey = nil
@@ -219,13 +216,14 @@ final class NotebookCoverThumbnailView: UIView {
         return UIColor(hue: h, saturation: min(1, s * 1.1), brightness: max(0.08, b * 0.72), alpha: 1.0)
     }
 
-    private static func patternSymbol(_ style: SFPaperStyle) -> String {
+    private static func patternImage(_ style: SFPaperStyle) -> UIImage? {
+        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
         switch style {
-        case .grid, .engineering, .trigonometric, .oblique, .polar: return "squareshape.split.2x2"
-        case .lined, .cornell, .threeColumns: return "text.alignleft"
-        case .dot: return "circle.grid.2x2"
-        case .numberLines: return "ruler"
-        case .blank: return "doc"
+        case .grid, .engineering, .trigonometric, .oblique, .polar: return UIImage(systemName: "squareshape.split.2x2", withConfiguration: cfg)
+        case .lined, .cornell, .threeColumns: return UIImage(systemName: "text.alignleft", withConfiguration: cfg)
+        case .dot: return UIImage(systemName: "circle.grid.2x2", withConfiguration: cfg)
+        case .numberLines: return UIImage(systemName: "ruler", withConfiguration: cfg)
+        case .blank: return UIImage(systemName: "doc", withConfiguration: cfg)
         }
     }
 }
