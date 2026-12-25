@@ -69,6 +69,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     public var onSendToCalculator: ((String) -> Void)?
     public var isEmbedded = false
     public var onClosePanel: (() -> Void)?
+    public var currentMode: SFOCRMode { mode }
+    public var onModeChanged: ((SFOCRMode) -> Void)?
 
     public var selectedBackgroundARGBForTesting: UInt32 { bgPicker.selectedARGB }
     public var isPreviewHiddenForTesting: Bool { previewHost.isHidden }
@@ -194,10 +196,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         modeControl.addAction(UIAction { [weak self] _ in
             guard let self,
                   let next = SFOCRMode(rawValue: self.modeControl.selectedSegmentIndex) else { return }
-            self.mode = next
-            self.updateTitle()
-            self.applyModeLayout()
-            self.runRecognition()
+            self.switchMode(next)
         }, for: .valueChanged)
 
         var onlineCfg = UIButton.Configuration.filled()
@@ -674,6 +673,18 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     // MARK: - Actions & Mode Sync
+
+    public func switchMode(_ next: SFOCRMode) {
+        guard mode != next else { return }
+        mode = next
+        updateTitle()
+        if isViewLoaded {
+            modeControl.selectedSegmentIndex = next.rawValue
+            applyModeLayout()
+            runRecognition()
+        }
+        onModeChanged?(next)
+    }
 
     private func applyModeLayout() {
         let isFormula = (mode == .formula)

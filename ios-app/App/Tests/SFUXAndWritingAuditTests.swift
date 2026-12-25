@@ -5,6 +5,7 @@ import SFInkCanvas
 import SFMetalRenderer
 import SFOCRFeature
 import SFCalculatorFeature
+import SFUIKitDesign
 import CSampiFolioCore
 @testable import SampiFolioApp
 
@@ -343,5 +344,169 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         let resetBP = sf_engine_reset_feel_config(engine, bp)
         XCTAssertEqual(resetBP.one_euro_min_cutoff, defaultBP.one_euro_min_cutoff, accuracy: 0.01)
         XCTAssertEqual(resetBP.pred_max_count, defaultBP.pred_max_count)
+    }
+
+    // MARK: - Quick Action Toggle & Keep-Alive
+
+    func testQuickActionThreeTapToggleKeepAliveAndKeyboardDismissal() throws {
+        let host = UIViewController()
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        host.view = container
+        container.layoutIfNeeded()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let coordinator = FloatingWindowCoordinator(
+            workspaceId: "test-toggle-\(UUID().uuidString)",
+            host: host,
+            containerView: container
+        )
+
+        let textField = UITextField(frame: CGRect(x: 12, y: 12, width: 160, height: 34))
+        let calcID = coordinator.openOrRecall(kind: .calculator) {
+            let vc = UIViewController()
+            vc.view.addSubview(textField)
+            return vc
+        }
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(calcID.storageKey)")
+        }
+
+        let initialVC = try XCTUnwrap(coordinator.entries[calcID]?.controller)
+        let initialPtr = ObjectIdentifier(initialVC)
+        XCTAssertTrue(coordinator.expandedKinds().contains(.calculator))
+        XCTAssertFalse(coordinator.collapsedKinds().contains(.calculator))
+
+        container.layoutIfNeeded()
+        textField.becomeFirstResponder()
+        XCTAssertTrue(textField.isFirstResponder)
+
+        XCTAssertTrue(coordinator.minimizeExpanded(kind: .calculator))
+        XCTAssertFalse(textField.isFirstResponder, "Minimizing should resign keyboard focus inside the window")
+        XCTAssertFalse(coordinator.expandedKinds().contains(.calculator))
+        XCTAssertTrue(coordinator.collapsedKinds().contains(.calculator))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[calcID]?.controller)), initialPtr)
+
+        XCTAssertFalse(coordinator.minimizeExpanded(kind: .calculator), "Second minimize on collapsed window must return false")
+
+        XCTAssertTrue(coordinator.recallCollapsed(kind: .calculator))
+        XCTAssertTrue(coordinator.expandedKinds().contains(.calculator))
+        XCTAssertFalse(coordinator.collapsedKinds().contains(.calculator))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[calcID]?.controller)), initialPtr)
+    }
+
+    func testOCRDualQuickActionsToggleSameModeAndSwitchCrossMode() throws {
+        let vc = WorkspaceViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        vc.view.layoutIfNeeded()
+
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let coordinator = vc.floatingWindowsForTesting
+        let ocrID = coordinator.openOrRecall(kind: .ocrResult, title: "公式识别") { [weak vc] in
+            let ocr = OCRResultViewController(sourceImage: img, mode: .formula)
+            ocr.isEmbedded = true
+            ocr.onModeChanged = { [weak vc] nextMode in
+                guard let vc else { return }
+                let id = SFFloatingWindowID(workspaceId: vc.floatingWindowsForTesting.workspaceId, kind: .ocrResult)
+                vc.floatingWindowsForTesting.updateWindowTitle(nextMode == .formula ? "公式识别" : "文字识别", for: id)
+            }
+            return ocr
+        }
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(ocrID.storageKey)")
+        }
+
+        let initialOCR = try XCTUnwrap(coordinator.entries[ocrID]?.controller as? OCRResultViewController)
+        let initialPtr = ObjectIdentifier(initialOCR)
+        XCTAssertEqual(coordinator.activeOCRMode(), "formula")
+        XCTAssertTrue(coordinator.expandedKinds().contains(.ocrResult))
+
+        // Cross-mode tap (.ocrText while in .formula) must switch to text without collapsing.
+        vc.triggerQuickToolActionForTesting(.ocrText)
+        XCTAssertEqual(coordinator.activeOCRMode(), "text")
+        XCTAssertTrue(coordinator.expandedKinds().contains(.ocrResult))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[ocrID]?.controller)), initialPtr)
+
+        // Same-mode tap (.ocrText while in .text) must collapse while keeping controller alive.
+        vc.triggerQuickToolActionForTesting(.ocrText)
+        XCTAssertFalse(coordinator.expandedKinds().contains(.ocrResult))
+        XCTAssertTrue(coordinator.collapsedKinds().contains(.ocrResult))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[ocrID]?.controller)), initialPtr)
+
+        // Third tap on same mode (.ocrText) must recall the exact same controller instance.
+        vc.triggerQuickToolActionForTesting(.ocrText)
+        XCTAssertTrue(coordinator.expandedKinds().contains(.ocrResult))
+        XCTAssertFalse(coordinator.collapsedKinds().contains(.ocrResult))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[ocrID]?.controller)), initialPtr)
+
+        // Switch back to .formula via OCR segmented control sync, then tap .ocrFormula to collapse.
+        initialOCR.switchMode(.formula)
+        XCTAssertEqual(coordinator.activeOCRMode(), "formula")
+        vc.triggerQuickToolActionForTesting(.ocrFormula)
+        XCTAssertFalse(coordinator.expandedKinds().contains(.ocrResult))
+        XCTAssertTrue(coordinator.collapsedKinds().contains(.ocrResult))
+    }
+
+    func testWorkspaceLeftAndRightQuickActionHighlightsAndGeoGebraToggle() throws {
+        let savedRightLayout = SFQuickToolsPreferences.layout()
+        SFQuickToolsPreferences.setLayout(.wheel)
+        defer { SFQuickToolsPreferences.setLayout(savedRightLayout) }
+
+        let vc = WorkspaceViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        vc.view.layoutIfNeeded()
+
+        let coordinator = vc.floatingWindowsForTesting
+        let calcID = SFFloatingWindowID(workspaceId: coordinator.workspaceId, kind: .calculator)
+        let geoID = SFFloatingWindowID(workspaceId: coordinator.workspaceId, kind: .geogebra)
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(calcID.storageKey)")
+            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(geoID.storageKey)")
+        }
+
+        // Left-side brush quick action three-tap cycle and highlight state parity
+        vc.triggerBrushQuickActionForTesting(.calculator)
+        let wheelCalcBtn = allDescendants(of: vc.brushWheelForTesting).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == SFBrushQuickAction.calculator.displayName }
+        let barCalcBtn = allDescendants(of: vc.brushBarForTesting).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == SFBrushQuickAction.calculator.displayName }
+        XCTAssertEqual(wheelCalcBtn?.accessibilityValue, "已展开")
+        XCTAssertEqual(barCalcBtn?.accessibilityValue, "已展开")
+        XCTAssertEqual(wheelCalcBtn?.tintColor, SFDesignTokens.brandAccent)
+
+        vc.triggerBrushQuickActionForTesting(.calculator)
+        XCTAssertEqual(wheelCalcBtn?.accessibilityValue, "已收起")
+        XCTAssertEqual(barCalcBtn?.accessibilityValue, "已收起")
+        XCTAssertNotEqual(wheelCalcBtn?.tintColor, SFDesignTokens.brandAccent)
+        XCTAssertNotEqual(barCalcBtn?.tintColor, SFDesignTokens.brandAccent)
+
+        vc.triggerBrushQuickActionForTesting(.calculator)
+        XCTAssertEqual(wheelCalcBtn?.accessibilityValue, "已展开")
+        XCTAssertEqual(barCalcBtn?.accessibilityValue, "已展开")
+
+        // Right-side GeoGebra toggle must NOT hide right quick tools when expanded
+        vc.quickWheelForTesting.setExpanded(true, animated: false)
+        vc.triggerQuickToolActionForTesting(.geogebra)
+        let initialGeo = try XCTUnwrap(coordinator.entries[geoID]?.controller)
+        let geoPtr = ObjectIdentifier(initialGeo)
+        XCTAssertTrue(coordinator.expandedKinds().contains(.geogebra))
+        XCTAssertFalse(vc.quickWheelForTesting.isHidden, "Right quick wheel must remain accessible while GeoGebra is expanded")
+
+        vc.triggerQuickToolActionForTesting(.geogebra)
+        XCTAssertFalse(coordinator.expandedKinds().contains(.geogebra))
+        XCTAssertTrue(coordinator.collapsedKinds().contains(.geogebra))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[geoID]?.controller)), geoPtr)
+
+        vc.triggerQuickToolActionForTesting(.geogebra)
+        XCTAssertTrue(coordinator.expandedKinds().contains(.geogebra))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[geoID]?.controller)), geoPtr)
     }
 }

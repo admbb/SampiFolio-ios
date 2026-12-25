@@ -26,7 +26,7 @@ struct SFAsyncTaskContext: Equatable {
 final class FloatingWindowCoordinator {
     struct Entry {
         let id: SFFloatingWindowID
-        let title: String
+        var title: String
         let symbol: String
         let controller: UIViewController?
         let windowView: SFFloatingToolWindow
@@ -179,6 +179,10 @@ final class FloatingWindowCoordinator {
 
     func activeOCRMode() -> String? {
         guard let e = entries.values.first(where: { $0.id.kind == .ocrResult }) else { return nil }
+        if let vcTitle = e.controller?.title {
+            if vcTitle.contains("公式") { return "formula" }
+            if vcTitle.contains("文字") { return "text" }
+        }
         if e.title.contains("公式") { return "formula" }
         if e.title.contains("文字") { return "text" }
         return nil
@@ -299,6 +303,48 @@ final class FloatingWindowCoordinator {
         }
         let outcome = SFFloatingStateMachine.apply(.minimize(available: usableBounds()), to: entry.record)
         applyTransition(id, outcome: outcome)
+    }
+
+    /// Minimizes all currently expanded (non-externally-docked) windows matching `kind`,
+    /// preserving their controller/state in the last collapsed form (edge tab or floating bubble).
+    /// - Returns: `true` if at least one expanded window of `kind` was minimized.
+    @discardableResult
+    func minimizeExpanded(kind: SFFloatingWindowKind) -> Bool {
+        let targets = order.filter { id in
+            guard let entry = entries[id] else { return false }
+            return id.kind == kind && !entry.isExternallyDocked && entry.record.mode == .expanded
+        }
+        guard !targets.isEmpty else { return false }
+        for id in targets {
+            minimize(id)
+        }
+        return true
+    }
+
+    /// Recalls (expands and brings to front) all currently collapsed (`.bubble` / `.tab`) windows matching `kind`
+    /// without recreating controllers or re-running async canvas capture.
+    /// - Returns: `true` if at least one collapsed window of `kind` was recalled.
+    @discardableResult
+    func recallCollapsed(kind: SFFloatingWindowKind) -> Bool {
+        let targets = order.filter { id in
+            guard let entry = entries[id] else { return false }
+            return id.kind == kind && !entry.isExternallyDocked && entry.record.mode != .expanded
+        }
+        guard !targets.isEmpty else { return false }
+        for id in targets {
+            expand(id)
+        }
+        return true
+    }
+
+    func updateWindowTitle(_ newTitle: String, for id: SFFloatingWindowID) {
+        guard var entry = entries[id], entry.title != newTitle else { return }
+        entry.title = newTitle
+        entry.windowView.titleText = newTitle
+        entry.bubbleView?.accessibilityLabel = "\(newTitle)，已折叠悬浮球"
+        entry.tabView?.accessibilityLabel = "\(newTitle)，PiP 收纳标签"
+        entries[id] = entry
+        onRegistryChanged?()
     }
 
     /// Collapses a window directly to a unified edge PiP tab (leaving external splitDock if needed).

@@ -352,7 +352,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             brushBar.fit(in: barArea)
         }
         let rightLayout = SFQuickToolsPreferences.layout()
-        let temporarilySuppressed = focusMode || geoExpanded || sidePanel.isShowing
+        let temporarilySuppressed = focusMode || sidePanel.isShowing
         var effectiveRightClearance: CGFloat = 0
         if rightLayout == .bar && !temporarilySuppressed && !quickToolsManuallyCollapsed {
             let fits = quickBar.fit(
@@ -1631,6 +1631,26 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func handleQuickToolAction(_ tool: SFQuickToolID) {
+        if let kind = tool.windowKind {
+            switch tool {
+            case .ocrFormula, .ocrText:
+                let targetMode: SFOCRMode = (tool == .ocrFormula) ? .formula : .text
+                let targetModeKey = (tool == .ocrFormula) ? "formula" : "text"
+                let ocrID = SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .ocrResult)
+                if floatingWindows.activeOCRMode() == targetModeKey {
+                    if floatingWindows.minimizeExpanded(kind: .ocrResult) { return }
+                    if floatingWindows.recallCollapsed(kind: .ocrResult) { return }
+                } else if let existing = floatingWindows.entries[ocrID]?.controller as? OCRResultViewController {
+                    existing.switchMode(targetMode)
+                    floatingWindows.updateWindowTitle(targetMode == .formula ? "公式识别" : "文字识别", for: ocrID)
+                    floatingWindows.expand(ocrID)
+                    return
+                }
+            default:
+                if floatingWindows.minimizeExpanded(kind: kind) { return }
+                if floatingWindows.recallCollapsed(kind: kind) { return }
+            }
+        }
         switch tool {
         case .image:
             picking = .image
@@ -1679,7 +1699,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func updateRightQuickTools() {
         let layout = SFQuickToolsPreferences.layout()
-        let temporarilySuppressed = focusMode || geoExpanded || sidePanel.isShowing
+        let temporarilySuppressed = focusMode || sidePanel.isShowing
         let expandedKinds = floatingWindows.expandedKinds()
         let collapsedKinds = floatingWindows.collapsedKinds()
         let ocrMode = floatingWindows.activeOCRMode()
@@ -2168,6 +2188,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let vc = OCRResultViewController(sourceImage: sourceImage, mode: mode, sourceTag: tag)
             vc.canReplaceOriginal = selection != nil
             vc.isEmbedded = true
+            vc.onModeChanged = { [weak self] nextMode in
+                guard let self else { return }
+                let ocrID = SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .ocrResult)
+                self.floatingWindows.updateWindowTitle(nextMode == .formula ? "公式识别" : "文字识别", for: ocrID)
+            }
             vc.onClosePanel = { [weak self] in
                 guard let self else { return }
                 self.floatingWindows.minimize(SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .ocrResult))
@@ -2351,8 +2376,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             selection = (rect, selectionGeneration, sf_engine_undo_push_seq(engine))
         } else { selection = nil }
         captureCleanForOCR(preferSelection: preferSelection) { [weak self] img in
-            guard let self = self, let img = img else { return }
-            self.openOCRWindow(sourceImage: img, mode: mode, sourceLabel: selection != nil ? "套索选区" : "当前画布", selection: selection)
+            guard let self = self else { return }
+            if let img {
+                self.openOCRWindow(sourceImage: img, mode: mode, sourceLabel: selection != nil ? "套索选区" : "当前画布", selection: selection)
+            } else {
+                let ocrID = SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .ocrResult)
+                if let existing = self.floatingWindows.entries[ocrID]?.controller as? OCRResultViewController {
+                    existing.switchMode(mode)
+                    self.floatingWindows.updateWindowTitle(mode == .formula ? "公式识别" : "文字识别", for: ocrID)
+                    self.floatingWindows.expand(ocrID)
+                }
+            }
         }
     }
 
@@ -4352,15 +4386,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func syncBrushQuickActionHighlights() {
-        var active = Set<SFFloatingWindowKind>()
-        for (_, entry) in floatingWindows.entries {
-            active.insert(entry.id.kind)
-        }
-        brushWheel.setActiveQuickActionKinds(active)
-        brushBar.setActiveQuickActionKinds(active)
+        let expanded = floatingWindows.expandedKinds()
+        let collapsed = floatingWindows.collapsedKinds()
+        brushWheel.setActiveQuickActionKinds(expanded, collapsedKinds: collapsed)
+        brushBar.setActiveQuickActionKinds(expanded, collapsedKinds: collapsed)
     }
 
     private func handleBrushQuickAction(_ action: SFBrushQuickAction) {
+        if floatingWindows.minimizeExpanded(kind: action.windowKind) {
+            return
+        }
+        if floatingWindows.recallCollapsed(kind: action.windowKind) {
+            return
+        }
         switch action {
         case .formulaLibrary: presentFormulaLibrary()
         case .geogebra: openOfflineGeoGebraWindow(initialCommands: nil)
@@ -5833,4 +5871,14 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
             }
         }
     }
+
+    // MARK: - Internal Testing Accessors
+
+    var floatingWindowsForTesting: FloatingWindowCoordinator { floatingWindows }
+    var brushWheelForTesting: BrushQuickWheelView { brushWheel }
+    var brushBarForTesting: BrushFloatingBarView { brushBar }
+    var quickWheelForTesting: QuickActionWheelView { quickWheel }
+    var quickBarForTesting: QuickToolsBarView { quickBar }
+    func triggerBrushQuickActionForTesting(_ action: SFBrushQuickAction) { handleBrushQuickAction(action) }
+    func triggerQuickToolActionForTesting(_ tool: SFQuickToolID) { handleQuickToolAction(tool) }
 }

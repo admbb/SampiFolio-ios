@@ -1036,6 +1036,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private var quickActionButtons: [UIButton] = []
     private var quickSlots: [SFBrushQuickAction] = SFBrushControlPreferences.quickSlots()
     private var activeActionKinds = Set<SFFloatingWindowKind>()
+    private var collapsedActionKinds = Set<SFFloatingWindowKind>()
     private var lastPrecisionEraserStep: Int = 2
     private var canvasScale: CGFloat = 1.0
 
@@ -1427,9 +1428,10 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         }
     }
 
-    func setActiveQuickActionKinds(_ kinds: Set<SFFloatingWindowKind>) {
-        guard activeActionKinds != kinds else { return }
+    func setActiveQuickActionKinds(_ kinds: Set<SFFloatingWindowKind>, collapsedKinds: Set<SFFloatingWindowKind> = []) {
+        guard activeActionKinds != kinds || collapsedActionKinds != collapsedKinds else { return }
         activeActionKinds = kinds
+        collapsedActionKinds = collapsedKinds
         refreshQuickActionHighlights()
     }
 
@@ -1681,7 +1683,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             b.layer.borderWidth = 1.2
             b.setImage(UIImage(systemName: action.sfSymbolName, withConfiguration: iconCfg), for: .normal)
             b.accessibilityLabel = action.displayName
-            b.accessibilityHint = "轻点打开或召回，长按替换快捷动作"
+            b.accessibilityHint = "轻点打开、收起或召回，长按替换快捷动作"
             b.tag = 500 + i
             b.addAction(UIAction { [weak self] _ in
                 guard let self, self.quickSlots.indices.contains(i) else { return }
@@ -1697,12 +1699,20 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private func refreshQuickActionHighlights() {
         for (i, b) in quickActionButtons.enumerated() where quickSlots.indices.contains(i) {
             let action = quickSlots[i]
-            let active = activeActionKinds.contains(action.windowKind)
-            let tint = active ? SFDesignTokens.brandAccent : UIColor.label.withAlphaComponent(0.78)
-            let border = active ? SFDesignTokens.brandAccent : UIColor.separator
+            let isExpanded = activeActionKinds.contains(action.windowKind)
+            let isCollapsed = !isExpanded && collapsedActionKinds.contains(action.windowKind)
+            let tint = isExpanded ? SFDesignTokens.brandAccent : UIColor.label.withAlphaComponent(0.78)
+            let border: UIColor
+            if isExpanded {
+                border = SFDesignTokens.brandAccent
+            } else if isCollapsed {
+                border = SFDesignTokens.brandAccent.withAlphaComponent(0.42)
+            } else {
+                border = UIColor.separator
+            }
             b.tintColor = tint
             b.layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
-            b.accessibilityValue = active ? "已打开" : "未打开"
+            b.accessibilityValue = isExpanded ? "已展开" : (isCollapsed ? "已收起" : "未打开")
         }
     }
 
