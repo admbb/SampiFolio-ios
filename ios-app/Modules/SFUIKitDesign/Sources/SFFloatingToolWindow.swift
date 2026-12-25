@@ -1066,32 +1066,11 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
         idleTimer?.invalidate()
         let anim = !UIAccessibility.isReduceMotionEnabled
         if anim {
-            UIView.animate(withDuration: 0.16) {
-                self.iconView.alpha = 1.0
-                self.badgeLabel.alpha = 1.0
-            }
+            UIView.animate(withDuration: 0.16) { self.iconView.alpha = 1.0 }
         } else {
             iconView.alpha = 1.0
-            badgeLabel.alpha = 1.0
         }
         scheduleIdleFade()
-    }
-
-    private func updateBadgeLayout() {
-        let visualW = SFFloatingThresholds.tabProtrusion
-        let text = badgeText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if text.isEmpty {
-            badgeLabel.text = nil
-            badgeLabel.isHidden = true
-            accessibilityValue = nil
-            iconView.center = CGPoint(x: visualW * 0.5, y: bounds.height * 0.5)
-        } else {
-            badgeLabel.text = text
-            badgeLabel.isHidden = false
-            badgeLabel.frame = CGRect(x: 2, y: 35, width: max(16, visualW - 4), height: 15)
-            accessibilityValue = text
-            iconView.center = CGPoint(x: visualW * 0.5, y: 19)
-        }
     }
 
     private func scheduleIdleFade() {
