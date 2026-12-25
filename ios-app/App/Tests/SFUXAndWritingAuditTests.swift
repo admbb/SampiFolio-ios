@@ -276,7 +276,7 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         wheel.syncBrush(eraserBrush, allowedByLayout: true)
         wheel.setExpanded(true, animated: false)
         wheel.layoutIfNeeded()
-        let wheelBtn = allDescendants(wheel).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "brushWheel.eraser.clearPage" }
+        let wheelBtn = allDescendants(of: wheel).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "brushWheel.eraser.clearPage" }
         XCTAssertNotNil(wheelBtn)
         wheelBtn?.sendActions(for: .touchUpInside)
         XCTAssertTrue(wheelCleared)
@@ -287,7 +287,7 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         bar.onClearCurrentPage = { barCleared = true }
         bar.syncBrush(eraserBrush, allowedByLayout: true)
         bar.layoutIfNeeded()
-        let barBtn = allDescendants(bar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "brushBar.eraser.clearPage" }
+        let barBtn = allDescendants(of: bar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "brushBar.eraser.clearPage" }
         XCTAssertNotNil(barBtn)
         barBtn?.sendActions(for: .touchUpInside)
         XCTAssertTrue(barCleared)
@@ -298,7 +298,7 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         quick.onBrushIntent = { quickIntent = $0 }
         quick.syncBrush(eraserBrush)
         quick.layoutIfNeeded()
-        let clearAction = allDescendants(quick).compactMap(\.accessibilityCustomActions).flatMap { $0 }.first { $0.name == "清空本页" }
+        let clearAction = allDescendants(of: quick).compactMap(\.accessibilityCustomActions).flatMap { $0 }.first { $0.name == "清空本页" }
         XCTAssertNotNil(clearAction)
         if let action = clearAction, let handler = action.actionHandler {
             _ = handler(action)
