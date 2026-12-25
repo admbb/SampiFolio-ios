@@ -238,11 +238,21 @@ impl AsyncWalWriter {
         }
         record.validate_frame()?;
         let bytes = record.payload.len();
-        self.queued_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n + bytes <= 32 * 1024 * 1024).then_some(n + bytes)
-            })
-            .map_err(|_| "WAL pending bytes limit reached".to_string())?;
+        let mut pending = self.queued_bytes.load(Ordering::Relaxed);
+        loop {
+            if pending + bytes > 32 * 1024 * 1024 {
+                return Err("WAL pending bytes limit reached".into());
+            }
+            match self.queued_bytes.compare_exchange_weak(
+                pending,
+                pending + bytes,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(current) => pending = current,
+            }
+        }
         self.tx.try_send(WriterMsg::Append(record)).map_err(|e| {
             self.queued_bytes.fetch_sub(bytes, Ordering::Relaxed);
             format!("WAL append rejected: {e}")
