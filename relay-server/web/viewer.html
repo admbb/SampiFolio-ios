@@ -171,7 +171,11 @@
 
   let pageW = 1190, pageH = 1684;
   let currentPage = 0;
+  let currentEpoch = 0;
+  let imageLoadSeq = 0;
   let loadedRevByPage = new Map();
+  let latestRequestedRevByPage = new Map();
+  let latestReqSeqByPage = new Map();
   let pageMetas = new Map();
   let hostPage = 0;
   let hostViewport = null;
@@ -263,14 +267,48 @@
     return `${url}${url.includes('?') ? '&' : '?'}t=${encodeURIComponent(viewToken)}`;
   }
 
+  function resetNotebookSession(nextEpoch) {
+    currentEpoch = nextEpoch;
+    imageLoadSeq += 1;
+    currentPage = 0;
+    hostPage = 0;
+    hostViewport = null;
+    lastImg = null;
+    loadedRevByPage.clear();
+    latestRequestedRevByPage.clear();
+    latestReqSeqByPage.clear();
+    pageMetas.clear();
+    liveStrokes.clear();
+    laserTrail = [];
+    baseCtx.clearRect(0, 0, pageW, pageH);
+    liveCtx.clearRect(0, 0, pageW, pageH);
+    emptyHint.style.display = 'flex';
+    updatePageButtons();
+  }
+
   function loadPageSnapshot(meta) {
     if (!meta || meta.page !== currentPage) return;
-    const rawUrl = meta.url || `/api/rooms/${encodeURIComponent(room)}/pages/${meta.page}?rev=${meta.rev}`;
+    if (meta.epoch != null && meta.epoch !== currentEpoch && currentEpoch !== 0) return;
+    const rev = meta.rev ?? 0;
+    const knownLoaded = loadedRevByPage.get(meta.page) ?? -1;
+    if (rev < knownLoaded) return;
+    const reqEpoch = currentEpoch;
+    const reqSeq = ++imageLoadSeq;
+    latestReqSeqByPage.set(meta.page, reqSeq);
+    const prevRequested = latestRequestedRevByPage.get(meta.page) ?? -1;
+    latestRequestedRevByPage.set(meta.page, Math.max(prevRequested, rev));
+
+    const epochParam = meta.epoch != null ? `&e=${encodeURIComponent(meta.epoch)}` : '';
+    const rawUrl = meta.url || `/api/rooms/${encodeURIComponent(room)}/pages/${meta.page}?rev=${rev}${epochParam}`;
     const url = withToken(rawUrl);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (meta.page !== currentPage) return;
+      const alreadyLoaded = loadedRevByPage.get(meta.page) ?? -1;
+      const newestRequested = latestRequestedRevByPage.get(meta.page) ?? -1;
+      const activeSeq = latestReqSeqByPage.get(meta.page) ?? -1;
+      if (reqEpoch !== currentEpoch || meta.page !== currentPage || rev < alreadyLoaded || rev < newestRequested) return;
+      if (rev === newestRequested && reqSeq < activeSeq) return;
       pageW = Math.max(1, Math.round(meta.width || img.naturalWidth || 1190));
       pageH = Math.max(1, Math.round(meta.height || img.naturalHeight || 1684));
       lastImg = img;
@@ -279,17 +317,15 @@
       baseCtx.clearRect(0, 0, pageW, pageH);
       baseCtx.drawImage(img, 0, 0, pageW, pageH);
 
-      const prevRev = loadedRevByPage.get(meta.page) || -1;
-      const newRev = Math.max(prevRev, meta.rev || 0);
-      loadedRevByPage.set(meta.page, newRev);
+      loadedRevByPage.set(meta.page, rev);
 
       // Deduplicate: drop live strokes already baked into loadedRev.
       for (const [seq, st] of liveStrokes.entries()) {
-        if (st.page === meta.page && st.ended && (st.rev || 0) <= newRev) {
+        if (st.page === meta.page && st.ended && (st.rev || 0) <= rev) {
           liveStrokes.delete(seq);
         }
       }
-      if (prevRev < 0 && !hostViewport) {
+      if (alreadyLoaded < 0 && !hostViewport) {
         fitPageToStage();
       }
     };
@@ -314,6 +350,9 @@
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (!data || !Array.isArray(data.pages)) return;
+        if (typeof data.epoch === 'number' && data.epoch !== currentEpoch) {
+          resetNotebookSession(data.epoch);
+        }
         for (const p of data.pages) {
           pageMetas.set(p.page, p);
         }
@@ -554,10 +593,21 @@
       case 'members':
         viewerCountEl.textContent = `观看 ${msg.webViewers ?? 0}`;
         break;
+      case 'web_notebook_reset': {
+        const nextEpoch = typeof msg.epoch === 'number' ? msg.epoch : (currentEpoch + 1);
+        if (nextEpoch !== currentEpoch) {
+          resetNotebookSession(nextEpoch);
+        }
+        break;
+      }
       case 'web_page_meta': {
+        if (typeof msg.epoch === 'number' && msg.epoch !== currentEpoch) {
+          resetNotebookSession(msg.epoch);
+        }
         const meta = {
           page: msg.page | 0,
-          rev: msg.rev | 0,
+          rev: Number(msg.rev ?? 0),
+          epoch: typeof msg.epoch === 'number' ? msg.epoch : currentEpoch,
           width: msg.width || 1190,
           height: msg.height || 1684,
           url: msg.url

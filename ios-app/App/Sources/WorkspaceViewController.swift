@@ -1210,14 +1210,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         bookshelfDrawer.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
         bookshelfDrawer.onCreateNotebook = { [weak self] title, subject, cover, customCoverJPEG, style in
             guard let self else { return }
-            var meta = self.library.createNotebook(title: title, subject: subject, cover: cover, style: style, theme: self.paperTheme)
-            if let jpeg = customCoverJPEG, let savedName = self.library.saveCoverImageData(jpeg, for: meta.id) {
-                meta.customCoverImageName = savedName
-                _ = self.library.updateNotebook(meta)
-                NotebookCoverThumbnailView.invalidateCache(for: self.library.coverImageURL(fileName: savedName))
+            switch self.library.createNotebookChecked(title: title, subject: subject, cover: cover, style: style, theme: self.paperTheme) {
+            case .success(var meta):
+                if let jpeg = customCoverJPEG, let savedName = self.library.saveCoverImageData(jpeg, for: meta.id) {
+                    meta.customCoverImageName = savedName
+                    _ = self.library.updateNotebook(meta)
+                    NotebookCoverThumbnailView.invalidateCache(for: self.library.coverImageURL(fileName: savedName))
+                }
+                self.switchNotebook(to: meta)
+                self.refreshNotebookLists()
+            case .failure(let err):
+                self.report("创建笔记失败：\(err.localizedDescription)")
             }
-            self.switchNotebook(to: meta)
-            self.refreshNotebookLists()
         }
         bookshelfDrawer.onUpdateNotebookMeta = { [weak self] _ in
             self?.syncTopChrome()
@@ -2172,14 +2176,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 let sheet = NewNotebookSheetViewController(mode: .create(defaultStyle: self.paperStyle))
                 sheet.onCreate = { [weak self] title, subject, cover, customJPEG, style in
                     guard let self else { return }
-                    var meta = self.library.createNotebook(title: title, subject: subject, cover: cover, style: style, theme: self.paperTheme)
-                    if let jpeg = customJPEG, let savedName = self.library.saveCoverImageData(jpeg, for: meta.id) {
-                        meta.customCoverImageName = savedName
-                        _ = self.library.updateNotebook(meta)
-                        NotebookCoverThumbnailView.invalidateCache(for: self.library.coverImageURL(fileName: savedName))
+                    switch self.library.createNotebookChecked(title: title, subject: subject, cover: cover, style: style, theme: self.paperTheme) {
+                    case .success(var meta):
+                        if let jpeg = customJPEG, let savedName = self.library.saveCoverImageData(jpeg, for: meta.id) {
+                            meta.customCoverImageName = savedName
+                            _ = self.library.updateNotebook(meta)
+                            NotebookCoverThumbnailView.invalidateCache(for: self.library.coverImageURL(fileName: savedName))
+                        }
+                        self.switchNotebook(to: meta)
+                        self.refreshNotebookLists()
+                    case .failure(let err):
+                        self.report("创建笔记失败：\(err.localizedDescription)")
                     }
-                    self.switchNotebook(to: meta)
-                    self.refreshNotebookLists()
                 }
                 self.present(SFGlassPanelController(root: sheet, width: 460, keepBackground: true), animated: true)
             }
@@ -2662,6 +2670,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         let snapJSON = String(cString: snapPtr)
         let nbTitle = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? activeNotebookId
+        let activeSyncScope = currentDeltaSyncScope(for: activeNotebookId)
         let deleteResult = trashStore.softDeletePage(
             notebookID: activeNotebookId,
             notebookTitle: nbTitle,
@@ -2670,6 +2679,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             nextPageID: nextPageID,
             originalIndex: liveIndex,
             snapshotJSON: snapJSON,
+            accountScope: activeSyncScope?.scopeKey ?? "local",
+            isSynced: activeSyncScope != nil,
             deviceID: deviceID.uuidString,
             flushAfterDelete: { sf_wal_flush_interactive(eng) },
             commitEngineDelete: {
@@ -2707,15 +2718,31 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             return
         }
         if wasActive {
-            let next = library.loadNotebooks().first {
+            let existingCandidate = library.loadNotebooks().first {
                 $0.id != meta.id && !trashStore.isNotebookTrashed($0.id) && !Self.isOpen($0.id)
-            } ?? library.createNotebook(title: "新建笔记")
+            }
+            let next: SFNotebookMeta
+            if let existingCandidate {
+                next = existingCandidate
+            } else {
+                switch library.createNotebookChecked(title: "新建笔记") {
+                case .success(let created):
+                    next = created
+                case .failure(let err):
+                    report("无法创建替补笔记，已取消删除：\(err.localizedDescription)")
+                    return
+                }
+            }
             switchNotebook(to: next)
             guard activeNotebookId == next.id else { return }
         }
+        let activeSyncScope = currentDeltaSyncScope(for: meta.id)
         let res = trashStore.softDeleteNotebook(
             meta: meta,
             library: library,
+            walStore: walStore,
+            accountScope: activeSyncScope?.scopeKey ?? "local",
+            isSynced: activeSyncScope != nil,
             deviceID: deviceID.uuidString
         )
         switch res {
@@ -2740,9 +2767,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func restoreTrashedPage(_ item: SFTrashItem) {
+    private func restoreTrashedPage(_ item: SFTrashItem, forceStandaloneNewNotebook: Bool = false) {
         let outcome = trashStore.restorePage(
-            deleteID: item.deleteID, library: library, deviceID: deviceID.uuidString,
+            deleteID: item.deleteID,
+            library: library,
+            forceStandaloneNewNotebook: forceStandaloneNewNotebook,
+            deviceID: deviceID.uuidString,
+            existingPageIndex: { [weak self] notebookID, pageID in
+                guard let self, let eng = self.engine, notebookID == self.activeNotebookId else { return nil }
+                let count = Int(sf_engine_page_count(eng))
+                return (0..<count).first { self.pageIDString(at: $0) == pageID }
+            },
             commitToNewNotebook: { [weak self] meta, snapshot in
                 guard let self, let temporary = sf_engine_create(self.engineConfiguration()) else { return false }
                 defer { sf_engine_destroy(temporary) }
@@ -2802,6 +2837,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let vc = TrashViewController(trashStore: trashStore, library: library, walStore: walStore)
         vc.onRestoreNotebook = { [weak self] item in self?.restoreTrashedNotebook(item) }
         vc.onRestorePage = { [weak self] item in self?.restoreTrashedPage(item) }
+        vc.onSavePageAsNewNotebook = { [weak self] item in self?.restoreTrashedPage(item, forceStandaloneNewNotebook: true) }
         let nav = UINavigationController(rootViewController: vc)
         nav.modalPresentationStyle = .formSheet
         nav.preferredContentSize = CGSize(width: 760, height: 620)
@@ -2992,16 +3028,30 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                         return (Data(bytes: p, count: res.len), outClock, outSeq, Int(outCount))
                     }
                 },
-                mergeRemoteDelta: { data in
-                    try await MainActor.run {
-                        guard let self, self.activeNotebookId == book, self.engine != nil, !self.overlayStore.hasPendingWrites else {
-                            throw NSError(
-                                domain: "SampiFolio.Sync",
-                                code: 1,
-                                userInfo: [NSLocalizedDescriptionKey: "笔记已切换或正在保存，请稍后重新同步。"]
-                            )
+                mergeRemoteDeltaConfirmed: { data in
+                    await MainActor.run {
+                        guard let self, self.activeNotebookId == book, let liveEng = self.engine, !self.overlayStore.hasPendingWrites else {
+                            return .retryNeeded("笔记已切换或正在保存，请稍后重新同步。")
                         }
-                        return Int(self.merge(data))
+                        guard data.count >= 64 else {
+                            return .incompatible("增量 WAL 长度不足 64 字节")
+                        }
+                        let headerBytes = Array(data.prefix(64))
+                        let magicOK = headerBytes[0] == 0x53 && headerBytes[1] == 0x46 && headerBytes[2] == 0x57 && headerBytes[3] == 0x4C
+                        let version = UInt32(headerBytes[4]) | (UInt32(headerBytes[5]) << 8) | (UInt32(headerBytes[6]) << 16) | (UInt32(headerBytes[7]) << 24)
+                        let expectedBookID = WALNotebookStore.notebookIDBytes16(book)
+                        guard magicOK, version == 1, Array(headerBytes[8..<24]) == expectedBookID else {
+                            return .incompatible("增量批次头或笔记本身份不匹配")
+                        }
+                        let errBefore = sf_engine_wal_error_count(liveEng)
+                        let applied = Int(self.merge(data))
+                        if sf_engine_wal_error_count(liveEng) > errBefore {
+                            return .retryNeeded("本地 WAL 追加暂未成功，请稍后重试")
+                        }
+                        guard sf_wal_flush_interactive(liveEng) else {
+                            return .retryNeeded("本地 WAL 持久化刷盘失败")
+                        }
+                        return applied > 0 ? .persisted(appliedCount: applied) : .alreadyPresent
                     }
                 }
             )
@@ -3012,7 +3062,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             enum PrepResult {
                 case missingFile
                 case flushFailed
-                case ready(url: URL, notebookId: String, deviceId: String)
+                case snapshotFailed(String)
+                case ready(snapshotURL: URL, notebookId: String, deviceId: String)
             }
             let prep: PrepResult = await MainActor.run {
                 guard let self,
@@ -3022,21 +3073,29 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 guard let engine = self.engine, sf_wal_flush_interactive(engine) else {
                     return .flushFailed
                 }
-                return .ready(url: url, notebookId: self.activeNotebookId, deviceId: self.deviceID.uuidString)
+                do {
+                    let snap = try WebDavSyncClient.makeImmutableBackupSnapshot(of: url)
+                    return .ready(snapshotURL: snap, notebookId: self.activeNotebookId, deviceId: self.deviceID.uuidString)
+                } catch {
+                    return .snapshotFailed(error.localizedDescription)
+                }
             }
             switch prep {
             case .missingFile: return "未找到当前 `.sfwal` 文件"
             case .flushFailed: return "笔记保存失败，已停止上传"
-            case .ready(let url, let notebookId, let deviceId):
+            case .snapshotFailed(let msg): return "无法创建一致性备份快照：\(msg)"
+            case .ready(let snapshotURL, let notebookId, let deviceId):
+                defer { try? FileManager.default.removeItem(at: snapshotURL) }
                 do {
                     let res = try await client.uploadContentAddressedBackup(
-                        localURL: url,
+                        localURL: snapshotURL,
                         notebookId: notebookId,
                         deviceId: deviceId,
+                        assumeImmutableSnapshot: true,
                         username: user,
                         password: pass
                     )
-                    try await client.uploadFile(localURL: url, remotePath: "notebooks/\(notebookId)/wal/\(deviceId).sfwal", username: user, password: pass)
+                    try await client.uploadFile(localURL: snapshotURL, remotePath: "notebooks/\(notebookId)/wal/\(deviceId).sfwal", username: user, password: pass)
                     return res.deduplicated
                         ? "✅ 内容未变化（SHA-256 去重命中，已刷新 manifest）"
                         : "✅ 已增量上传 blob (\(res.manifest.byteCount) B) 与设备日志"
@@ -3061,12 +3120,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         wv.onMergeRequested = { [weak self] client, user, pass, device in
             let book: String? = await MainActor.run { self?.activeNotebookId }
             guard let book else { return "笔记已关闭" }
+            let staging = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sf-merge-remote-\(UUID().uuidString).sfwal")
+            defer { try? FileManager.default.removeItem(at: staging) }
             do {
-                let data = try await client.downloadFile(remotePath: "notebooks/\(book)/wal/\(device).sfwal", username: user, password: pass)
+                try await client.downloadFile(
+                    remotePath: "notebooks/\(book)/wal/\(device).sfwal",
+                    to: staging,
+                    username: user,
+                    password: pass
+                )
                 return await MainActor.run {
                     guard let self, book == self.activeNotebookId else { return "当前笔记已改变" }
                     guard !self.overlayStore.hasPendingWrites else { return "页面正在保存，请稍后重新合并。" }
-                    let count = self.merge(data)
+                    let count = self.mergeFile(at: staging)
                     return count > 0 ? "已合并 \(count) 条记录" : "没有可合并的更新，请确认备份有效且属于当前笔记。"
                 }
             } catch { return "下载失败：\(error.localizedDescription)" }
@@ -3246,9 +3313,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         sheet.addAction(SFDialogAction(title: "新建对照草稿笔记", style: .default) { [weak self] _ in
             guard let self = self else { return }
-            let meta = self.library.createNotebook(title: "对照草稿", subject: "草稿", style: self.paperStyle, theme: self.paperTheme)
-            self.refreshNotebookLists()
-            self.openSplitCompare(notebook: meta)
+            switch self.library.createNotebookChecked(title: "对照草稿", subject: "草稿", style: self.paperStyle, theme: self.paperTheme) {
+            case .success(let meta):
+                self.refreshNotebookLists()
+                self.openSplitCompare(notebook: meta)
+            case .failure(let err):
+                self.report("创建对照草稿失败：\(err.localizedDescription)")
+            }
         })
         sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
         present(sheet, animated: true)
@@ -3440,16 +3511,59 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 guard written == count else { return nil }
                 return (sf_wal_revision(engine), data)
             }
-            roomSync.receive = { [weak self] data in
-                guard let self else { return }
+            roomSync.receiveAndConfirm = { [weak self] data, confirm in
+                guard let self else {
+                    confirm(.failed)
+                    return
+                }
+                let expectedBook = self.activeNotebookId
+                let applyAndVerify: (Data) -> RoomSync.MergeReceiptOutcome = { [weak self] payload in
+                    guard let self, self.activeNotebookId == expectedBook, let liveEng = self.engine else {
+                        return .failed
+                    }
+                    guard payload.count >= 64 else { return .failed }
+                    let hdr = Array(payload.prefix(64))
+                    let magicOK = hdr[0] == 0x53 && hdr[1] == 0x46 && hdr[2] == 0x57 && hdr[3] == 0x4C
+                    let version = UInt32(hdr[4]) | (UInt32(hdr[5]) << 8) | (UInt32(hdr[6]) << 16) | (UInt32(hdr[7]) << 24)
+                    guard magicOK, version == 1, Array(hdr[8..<24]) == WALNotebookStore.notebookIDBytes16(expectedBook) else {
+                        return .failed
+                    }
+                    let errBefore = sf_engine_wal_error_count(liveEng)
+                    _ = self.merge(payload)
+                    guard sf_engine_wal_error_count(liveEng) == errBefore,
+                          sf_wal_flush_interactive(liveEng) else {
+                        return .failed
+                    }
+                    return .merged
+                }
                 if !self.view.isUserInteractionEnabled {
                     let needsDrain = self.overlayStore.deferRemote(data)
-                    guard needsDrain else { return }
                     WorkspaceInteractionLock.whenUnlocked(self.view) { [weak self] in
-                        guard let self else { return }
-                        for payload in self.overlayStore.consumeDeferredRemote() { _ = self.merge(payload) }
+                        guard let self else {
+                            confirm(.failed)
+                            return
+                        }
+                        if needsDrain {
+                            var allOK = true
+                            for payload in self.overlayStore.consumeDeferredRemote() {
+                                if applyAndVerify(payload) != .merged {
+                                    allOK = false
+                                }
+                            }
+                            confirm(allOK ? .merged : .failed)
+                        } else {
+                            guard let liveEng = self.engine,
+                                  self.activeNotebookId == expectedBook,
+                                  sf_wal_flush_interactive(liveEng) else {
+                                confirm(.failed)
+                                return
+                            }
+                            confirm(.merged)
+                        }
                     }
-                } else { _ = self.merge(data) }
+                } else {
+                    confirm(applyAndVerify(data))
+                }
             }
             roomSync.onReceiveViewport = { [weak self] vp in
                 guard let self else { return }
@@ -3668,10 +3782,31 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    private func currentDeltaSyncScope(for notebookID: String) -> SFSyncAccountScope? {
+        guard let rawURL = UserDefaults.standard.string(forKey: "sf.webdav.url"),
+              let ep = URL(string: rawURL) else { return nil }
+        let user = UserDefaults.standard.string(forKey: "sf.webdav.user") ?? ""
+        let scope = SFSyncAccountScope(endpoint: ep, username: user)
+        return syncCoordinator.cursorStore.enabledNotebookIDs(scope: scope).contains(notebookID) ? scope : nil
+    }
+
     private func merge(_ data: Data) -> UInt32 {
         guard let engine, !data.isEmpty else { return 0 }
         let count = data.withUnsafeBytes { raw in
             sf_wal_merge_bytes(engine, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        }
+        if count > 0 {
+            canvasView?.compositor.bakeScheduler.invalidatePending()
+            canvasView?.compositor.clearCaches()
+            switchPage(to: Int(canvasView?.currentPageIndex ?? 0))
+        }
+        return count
+    }
+
+    private func mergeFile(at url: URL) -> UInt32 {
+        guard let engine else { return 0 }
+        let count = url.path.withCString { cPath in
+            sf_wal_merge_file(engine, cPath)
         }
         if count > 0 {
             canvasView?.compositor.bakeScheduler.invalidatePending()
@@ -3769,21 +3904,33 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             backupTask?.cancel()
             endTask()
         }
+        let snapshotURL: URL
+        do {
+            snapshotURL = try WebDavSyncClient.makeImmutableBackupSnapshot(of: localURL)
+        } catch {
+            isAutoBackupRunning = false
+            endTask()
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
+            UserDefaults.standard.set("❌ \(reason)失败：\(error.localizedDescription)", forKey: "sf.webdav.lastBackupStatus")
+            return
+        }
         backupTask = Task { @MainActor [weak self] in
             defer {
+                try? FileManager.default.removeItem(at: snapshotURL)
                 self?.isAutoBackupRunning = false
                 endTask()
             }
             do {
                 let res = try await client.uploadContentAddressedBackup(
-                    localURL: localURL,
+                    localURL: snapshotURL,
                     notebookId: bookId,
                     deviceId: devId,
+                    assumeImmutableSnapshot: true,
                     username: user,
                     password: pass
                 )
                 try await client.uploadFile(
-                    localURL: localURL,
+                    localURL: snapshotURL,
                     remotePath: "notebooks/\(bookId)/wal/\(devId).sfwal",
                     username: user,
                     password: pass
@@ -4657,7 +4804,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     return
                 }
                 let meta = SFNotebookMeta(id: id, title: title)
-                self.library.saveNotebooks([meta] + self.library.loadNotebooks())
+                guard self.library.saveNotebooks([meta] + self.library.loadNotebooks()) else {
+                    if let file = store.walURL(for: id) { try? FileManager.default.removeItem(at: file) }
+                    self.report("书架目录保存失败，未能完成导入。")
+                    return
+                }
                 self.switchNotebook(to: meta)
             }
         }

@@ -35,7 +35,8 @@ pub(crate) fn sync_dir(_dir: &Path) -> Result<(), String> {
 pub struct AsyncWalWriter {
     tx: SyncSender<WriterMsg>,
     queued_bytes: Arc<AtomicUsize>,
-    rejected: AtomicBool,
+    lease: Option<crate::PathLease>,
+    rejected: Mutex<std::collections::BTreeSet<sf_protocol::crdt::OpId>>,
     handle: Option<JoinHandle<()>>,
     poisoned: Arc<AtomicBool>,
     last_err: Arc<Mutex<Option<String>>>,
@@ -49,6 +50,25 @@ impl AsyncWalWriter {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("create WAL dir failed: {e}"))?;
             }
+        }
+        let lease = crate::PathLease::acquire(path)?;
+        Self::open_with_lease(path, header, lease)
+    }
+
+    /// Opens or creates an append-only `.sfwal` file under an already-acquired `PathLease`.
+    pub fn open_with_lease(
+        path: &Path,
+        header: WalFileHeader,
+        lease: crate::PathLease,
+    ) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create WAL dir failed: {e}"))?;
+            }
+        }
+        if !lease.matches(path) {
+            return Err("WAL lease does not match open target".into());
         }
         let mut file: File = OpenOptions::new()
             .create(true)
@@ -74,7 +94,19 @@ impl AsyncWalWriter {
             }
         }
 
-        Self::spawn_with_file(file)
+        let mut writer = Self::spawn_with_file(file)?;
+        writer.lease = Some(lease);
+        Ok(writer)
+    }
+
+    /// Drains and joins the background writer thread, returning its `PathLease` without
+    /// releasing exclusive ownership of the path (used across atomic compaction rotation).
+    pub fn close_keep_lease(mut self) -> Option<crate::PathLease> {
+        let _ = self.tx.send(WriterMsg::Shutdown);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.lease.take()
     }
 
     fn spawn_with_file(mut file: File) -> Result<Self, String> {
@@ -204,7 +236,8 @@ impl AsyncWalWriter {
         Ok(Self {
             tx,
             queued_bytes,
-            rejected: AtomicBool::new(false),
+            lease: None,
+            rejected: Mutex::new(Default::default()),
             handle: Some(handle),
             poisoned,
             last_err,
@@ -222,10 +255,16 @@ impl AsyncWalWriter {
     /// Enqueues a record for asynchronous append (never blocks on disk I/O).
     #[inline]
     pub fn append_async(&self, record: WalRecord) -> Result<(), String> {
+        let mut missing = self
+            .rejected
+            .lock()
+            .map_err(|_| "WAL rejection state unavailable")?;
+        let id = record.header.op_id;
         let result = self.try_append(record);
         if result.is_err() {
-            // Existing queued writes still drain. A later flush must not hide this rejection.
-            self.rejected.store(true, Ordering::Release);
+            missing.insert(id);
+        } else {
+            missing.remove(&id);
         }
         result
     }
@@ -261,15 +300,21 @@ impl AsyncWalWriter {
 
     /// Flushes and fsyncs all previously enqueued records, surfacing any earlier write error.
     pub fn flush(&self) -> Result<(), String> {
+        let missing = self
+            .rejected
+            .lock()
+            .map_err(|_| "WAL rejection state unavailable")?;
         let (ack_tx, ack_rx) = mpsc::channel();
         self.tx
             .send(WriterMsg::Flush(ack_tx))
             .map_err(|_| String::from("WAL writer channel closed"))?;
+        let has_gap = !missing.is_empty();
+        drop(missing);
         ack_rx
             .recv()
             .map_err(|_| String::from("WAL flush ack dropped"))??;
-        if self.rejected.swap(false, Ordering::AcqRel) {
-            return Err("one or more WAL appends were rejected since the last flush".into());
+        if has_gap {
+            return Err("WAL contains unresolved rejected operations".into());
         }
         Ok(())
     }
@@ -383,10 +428,12 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(crate::reader::recover_wal(&path, true).is_err());
         writer.append_async(sample_record(1)).unwrap();
         let mut oversized = sample_record(2);
         oversized.payload.resize(crate::format::MAX_FRAME_LEN, 0);
         assert!(writer.append_async(oversized).is_err());
+        assert!(writer.flush().is_err());
         assert!(writer.flush().is_err());
         writer.append_async(sample_record(2)).unwrap();
         writer.flush().unwrap();
@@ -430,5 +477,53 @@ mod tests {
         assert_eq!(wal_path.metadata().unwrap().len(), initial_len);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_append_blocks_truncating_recovery_and_preserves_all_records() {
+        let path = std::env::temp_dir().join(format!(
+            "sf-wal-r05-{}-{}.wal",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let hdr = WalFileHeader {
+            notebook_id: [9; 16],
+            created_at_ms: 0,
+            base_clock: 0,
+            flags: 0,
+        };
+        let writer = Arc::new(AsyncWalWriter::open(&path, hdr).unwrap());
+        // Second writer on the same path must also be rejected while lease is active.
+        assert!(AsyncWalWriter::open(&path, hdr).is_err());
+
+        let writer_bg = Arc::clone(&writer);
+        let path_bg = path.clone();
+        let append_handle = thread::spawn(move || {
+            for clock in 1..=64 {
+                writer_bg.append_async(sample_record(clock)).unwrap();
+            }
+        });
+        let recover_handle = thread::spawn(move || {
+            for _ in 0..16 {
+                assert!(crate::reader::recover_wal(&path_bg, true).is_err());
+            }
+        });
+        append_handle.join().unwrap();
+        recover_handle.join().unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        // Conversely, holding a recovery lease blocks opening a new writer.
+        let held = crate::PathLease::acquire(&path).unwrap();
+        assert!(AsyncWalWriter::open(&path, hdr).is_err());
+        let report = crate::reader::recover_wal_with_lease(&path, &held).unwrap();
+        assert_eq!(report.records.len(), 64);
+        assert_eq!(report.max_clock, 64);
+        drop(held);
+
+        let _ = std::fs::remove_file(path);
     }
 }

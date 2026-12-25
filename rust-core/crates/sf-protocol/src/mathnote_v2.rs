@@ -5,9 +5,13 @@ use std::collections::BTreeMap;
 use crate::json::{self, JsonValue};
 use crate::model::*;
 
+pub const MAX_MATHNOTE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_MATHNOTE_PAGES: usize = 2_000;
 pub const MAX_STROKES_PER_PAGE: usize = 200_000;
 pub const MAX_POINTS_PER_STROKE: usize = 100_000;
+pub const MAX_DOC_TOTAL_POINTS: usize = 2_000_000;
+pub const MAX_DOC_OVERLAY_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DOC_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn stroke_to_json(s: &InkStroke) -> JsonValue {
     let mut m = BTreeMap::new();
@@ -302,7 +306,7 @@ pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
                     .and_then(|x| x.as_bool())
                     .unwrap_or(false)
                 {
-                    "{\"bookmarked\":true,\"cards\":[]}".into()
+                    "{\"bookmarked\":true}".into()
                 } else {
                     "{}".into()
                 }
@@ -376,72 +380,106 @@ mod workspace_cards;
 
 /// Translate native v2 cards before the page extension is journaled.
 pub fn import_for_workspace(raw: &str) -> Result<NotebookDoc, String> {
-    import_root(json::parse(raw)?, true)
+    import_streaming(raw, true)
 }
 
 /// Import an Android `.mathnote` v2 JSON string into `NotebookDoc`.
 pub fn import_mathnote_v2(raw: &str) -> Result<NotebookDoc, String> {
-    import_root(json::parse(raw)?, false)
+    import_streaming(raw, false)
 }
 
-fn import_root(v: JsonValue, workspace: bool) -> Result<NotebookDoc, String> {
-    if let Some(ver) = v.get("sampifolioVersion").and_then(|x| x.as_i64()) {
-        if ver != 2 {
-            return Err(format!("unsupported sampifolioVersion: {ver}"));
-        }
-    }
-    let id = v
-        .get("id")
-        .and_then(|x| x.as_str())
-        .ok_or("missing notebook id")?
-        .to_string();
-    let title = v
-        .get("title")
-        .and_then(|x| x.as_str())
-        .unwrap_or("数学讲义笔记")
-        .to_string();
-    let subject = v
-        .get("subject")
-        .and_then(|x| x.as_str())
-        .unwrap_or("数学")
-        .to_string();
-    let mode =
-        CanvasMode::from_android_name(v.get("mode").and_then(|x| x.as_str()).unwrap_or("A4_PAGED"));
-    let paper_theme = PaperTheme::from_android_name(
-        v.get("paperTheme")
-            .and_then(|x| x.as_str())
-            .unwrap_or("WARM_IVORY"),
-    );
-    let active_page_index = v
-        .get("activePageIndex")
-        .and_then(|x| x.as_i64())
-        .unwrap_or(0)
-        .max(0) as usize;
-    let updated_at_ms = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
+fn import_streaming(raw: &str, workspace: bool) -> Result<NotebookDoc, String> {
     let mut pages = Vec::new();
-    let JsonValue::Object(mut root) = v else {
-        return Err("invalid notebook".into());
-    };
-    // Drop each page's JSON tree as soon as its model and overlay are built.
-    if let Some(JsonValue::Array(arr)) = root.remove("pages") {
-        if arr.len() > MAX_MATHNOTE_PAGES {
-            return Err("notebook page count exceeds limit".into());
-        }
-        let mut seen = std::collections::HashSet::new();
-        for pv in arr {
+    let mut seen = std::collections::HashSet::new();
+    let mut total_points = 0usize;
+    let mut total_overlay_bytes = 0usize;
+    let mut total_media_bytes = 0usize;
+    let mut checked_blob_table = false;
+
+    let (root, had_pages) =
+        json::parse_object_streaming_array(raw, MAX_MATHNOTE_BYTES, "pages", |root_map, pv| {
+            if !checked_blob_table {
+                checked_blob_table = true;
+                if let Some(JsonValue::Object(blobs)) = root_map.get("media_blobs") {
+                    let mut table_bytes = 0usize;
+                    for val in blobs.values() {
+                        if let Some(s) = val.as_str() {
+                            table_bytes =
+                                table_bytes.saturating_add(crate::base64::validate_decoded_len(s)?);
+                            if table_bytes > MAX_DOC_MEDIA_BYTES {
+                                return Err("document media budget exceeded".into());
+                            }
+                        }
+                    }
+                }
+            }
+            if pages.len() >= MAX_MATHNOTE_PAGES {
+                return Err("notebook page count exceeds limit".into());
+            }
             let mut page = page_from_json(&pv)?;
+            let page_points: usize = page.strokes.iter().map(|s| s.points.len()).sum();
+            total_points = total_points.saturating_add(page_points);
+            if total_points > MAX_DOC_TOTAL_POINTS {
+                return Err("document stroke point budget exceeded".into());
+            }
             if workspace {
                 if !is_safe_id(&page.id)
                     || !seen.insert(crate::crdt::string_id_to_bytes16(&page.id))
                 {
                     return Err("unsafe or duplicate page id".into());
                 }
-                workspace_cards::import(&mut page, &pv, root.get("media_blobs"))?;
+                let page_media =
+                    workspace_cards::import(&mut page, &pv, root_map.get("media_blobs"))?;
+                total_media_bytes = total_media_bytes.saturating_add(page_media);
+                if total_media_bytes > MAX_DOC_MEDIA_BYTES {
+                    return Err("document media budget exceeded".into());
+                }
+            }
+            total_overlay_bytes = total_overlay_bytes.saturating_add(page.overlay_json.len());
+            if total_overlay_bytes > MAX_DOC_OVERLAY_BYTES {
+                return Err("document overlay budget exceeded".into());
             }
             pages.push(page);
+            Ok(())
+        })?;
+
+    if let Some(ver) = root.get("sampifolioVersion").and_then(|x| x.as_i64()) {
+        if ver != 2 {
+            return Err(format!("unsupported sampifolioVersion: {ver}"));
         }
     }
-    if pages.is_empty() {
+    let id = root
+        .get("id")
+        .and_then(|x| x.as_str())
+        .ok_or("missing notebook id")?
+        .to_string();
+    let title = root
+        .get("title")
+        .and_then(|x| x.as_str())
+        .unwrap_or("数学讲义笔记")
+        .to_string();
+    let subject = root
+        .get("subject")
+        .and_then(|x| x.as_str())
+        .unwrap_or("数学")
+        .to_string();
+    let mode = CanvasMode::from_android_name(
+        root.get("mode")
+            .and_then(|x| x.as_str())
+            .unwrap_or("A4_PAGED"),
+    );
+    let paper_theme = PaperTheme::from_android_name(
+        root.get("paperTheme")
+            .and_then(|x| x.as_str())
+            .unwrap_or("WARM_IVORY"),
+    );
+    let active_page_index = root
+        .get("activePageIndex")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0)
+        .max(0) as usize;
+    let updated_at_ms = root.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
+    if !had_pages || pages.is_empty() {
         return Err("notebook has no pages".into());
     }
     Ok(NotebookDoc {
@@ -527,5 +565,36 @@ mod tests {
         assert!(raw.contains("\"ENGINEERING\""));
         let decoded = import_mathnote_v2(&raw).unwrap();
         assert_eq!(decoded, doc);
+    }
+
+    #[test]
+    fn legacy_bookmark_does_not_erase_formulas() {
+        let raw = r#"{"id":"b","pages":[{"id":"p","bookmarked":true,"formulas":[{"id":"f","latex":"x","x":12,"y":34}]}]}"#;
+        let original = import_mathnote_v2(raw).unwrap();
+        let restored = import_mathnote_v2(&export_mathnote_v2(&original)).unwrap();
+        assert!(restored.pages[0].bookmarked);
+        assert_eq!(restored.pages[0].formulas.len(), 1);
+        assert_eq!(restored.pages[0].formulas, original.pages[0].formulas);
+    }
+
+    #[test]
+    fn streaming_multipage_import_supports_trailing_media_blobs_and_enforces_budgets() {
+        // Put "pages" BEFORE "media_blobs" to verify two-pass streaming resolves blob references cleanly.
+        let mut pages_json = String::new();
+        for i in 0..120 {
+            if i > 0 {
+                pages_json.push(',');
+            }
+            pages_json.push_str(&format!(
+                r#"{{"id":"p-{i}","images":[{{"id":"img-{i}","blobKey":"b1"}}],"strokes":[{{"id":"s-{i}","width":2.5,"points":[{{"x":10,"y":20}},{{"x":30,"y":40}}]}}]}}"#
+            ));
+        }
+        let raw = format!(
+            r#"{{"pages":[{pages_json}],"id":"stream-book","title":"百页讲义","media_blobs":{{"b1":"AQIDBA=="}}}}"#
+        );
+        let doc = import_for_workspace(&raw).unwrap();
+        assert_eq!(doc.pages.len(), 120);
+        assert_eq!(doc.title, "百页讲义");
+        assert!(doc.pages[119].overlay_json.contains("AQIDBA=="));
     }
 }

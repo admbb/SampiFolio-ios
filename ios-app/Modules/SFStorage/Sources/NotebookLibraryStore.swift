@@ -9,6 +9,20 @@ final class SFStorageTransactions: @unchecked Sendable {
     var unreadableProblems = Set<URL>()
 }
 
+public enum SFNotebookCatalogError: LocalizedError, Equatable {
+    case catalogReadOnlyDueToCorruption
+    case persistenceFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .catalogReadOnlyDueToCorruption:
+            return "书架目录处于损坏保护只读模式，无法新建笔记。"
+        case .persistenceFailed:
+            return "无法保存书架目录，请检查设备剩余存储空间。"
+        }
+    }
+}
+
 /// Persistent multi-notebook library catalog backed by JSON inside Documents/SampiFolioNotebooks.
 public final class NotebookLibraryStore {
     private let transactions = SFStorageTransactions.shared
@@ -126,8 +140,8 @@ public final class NotebookLibraryStore {
         return saveNotebooks(list)
     }
 
-    @discardableResult
-    public func createNotebook(
+    /// Creates and persists a new notebook entry, failing explicitly if catalog persistence does not succeed (`P1-01`).
+    public func createNotebookChecked(
         title: String,
         subject: String = "数学",
         cover: SFBookCover = .navy,
@@ -135,10 +149,16 @@ public final class NotebookLibraryStore {
         theme: SFPaperTheme = .warmIvory,
         customCoverImageName: String? = nil,
         isFavorite: Bool = false
-    ) -> SFNotebookMeta {
+    ) -> Result<SFNotebookMeta, Error> {
         transactions.lock.lock()
         defer { transactions.lock.unlock() }
+        if isCatalogReadOnlyDueToCorruption {
+            return .failure(SFNotebookCatalogError.catalogReadOnlyDueToCorruption)
+        }
         var list = loadNotebooks()
+        if isCatalogReadOnlyDueToCorruption {
+            return .failure(SFNotebookCatalogError.catalogReadOnlyDueToCorruption)
+        }
         let safeId = "nb-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
         let meta = SFNotebookMeta(
             id: safeId,
@@ -153,10 +173,47 @@ public final class NotebookLibraryStore {
             isFavorite: isFavorite
         )
         list.insert(meta, at: 0)
-        if !saveNotebooks(list) {
+        guard saveNotebooks(list) else {
             NSLog("NotebookLibraryStore: notebook metadata was not persisted")
+            return .failure(SFNotebookCatalogError.persistenceFailed)
         }
-        return meta
+        return .success(meta)
+    }
+
+    @discardableResult
+    public func createNotebook(
+        title: String,
+        subject: String = "数学",
+        cover: SFBookCover = .navy,
+        style: SFPaperStyle = .grid,
+        theme: SFPaperTheme = .warmIvory,
+        customCoverImageName: String? = nil,
+        isFavorite: Bool = false
+    ) -> SFNotebookMeta {
+        if case .success(let meta) = createNotebookChecked(
+            title: title,
+            subject: subject,
+            cover: cover,
+            style: style,
+            theme: theme,
+            customCoverImageName: customCoverImageName,
+            isFavorite: isFavorite
+        ) {
+            return meta
+        }
+        let safeId = "nb-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
+        return SFNotebookMeta(
+            id: safeId,
+            title: title.isEmpty ? "新建笔记" : title,
+            subject: subject,
+            cover: cover,
+            pageCount: 1,
+            updatedAt: Date(),
+            paperTheme: theme,
+            paperStyle: style,
+            customCoverImageName: customCoverImageName,
+            isFavorite: isFavorite
+        )
     }
 
     @discardableResult
@@ -225,35 +282,70 @@ public final class NotebookLibraryStore {
     }
 
     /// Internal / permanent physical cleanup skipping any cover or blob filename still referenced elsewhere.
-    public func permanentlyPurgeNotebookFiles(id: String, preservingSharedBlobs: Set<String> = []) {
+    /// Returns `true` only when every target file is confirmed deleted or already absent (`P1-06`).
+    @discardableResult
+    public func permanentlyPurgeNotebookFiles(
+        id: String,
+        preservingSharedBlobs: Set<String> = [],
+        customCoverFileName: String? = nil
+    ) -> Bool {
         transactions.lock.lock()
         defer { transactions.lock.unlock() }
-        guard WALNotebookStore.isSafeIdentifier(id) else { return }
+        guard WALNotebookStore.isSafeIdentifier(id) else { return false }
         let list = loadNotebooks()
-        guard !isCatalogReadOnlyDueToCorruption, !list.contains(where: { $0.id == id }) else { return }
+        guard !isCatalogReadOnlyDueToCorruption, !list.contains(where: { $0.id == id }) else { return false }
+        let fm = FileManager.default
+        var allRemoved = true
+
+        func removeEnsuringAbsent(_ url: URL) {
+            guard fm.fileExists(atPath: url.path) else { return }
+            do {
+                try fm.removeItem(at: url)
+            } catch let err as CocoaError where err.code == .fileNoSuchFile {
+                return
+            } catch {
+                NSLog("NotebookLibraryStore: failed to remove %@: %@", url.lastPathComponent, error.localizedDescription)
+                allRemoved = false
+                return
+            }
+            if fm.fileExists(atPath: url.path) {
+                allRemoved = false
+            }
+        }
+
         let defaultCover = "cover-\(id).jpg"
-        if !preservingSharedBlobs.contains(defaultCover) {
-            deleteCoverImage(fileName: defaultCover)
+        if !preservingSharedBlobs.contains(defaultCover), let coverURL = coverImageURL(fileName: defaultCover) {
+            removeEnsuringAbsent(coverURL)
+        }
+        if let customCoverFileName, customCoverFileName != defaultCover,
+           !preservingSharedBlobs.contains(customCoverFileName),
+           let customURL = coverImageURL(fileName: customCoverFileName) {
+            removeEnsuringAbsent(customURL)
         }
         let wal = rootURL.appendingPathComponent("\(id).sfwal")
         for suffix in ["", ".precompact-backup", ".compact-tmp", ".corrupt-backup"] {
-            try? FileManager.default.removeItem(at: URL(fileURLWithPath: wal.path + suffix))
+            removeEnsuringAbsent(URL(fileURLWithPath: wal.path + suffix))
         }
         let corruptPrefix = "\(id).sfwal.corrupt-backup"
-        if let files = try? FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
+        if let files = try? fm.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
             for file in files where file.lastPathComponent.hasPrefix(corruptPrefix) {
-                try? FileManager.default.removeItem(at: file)
+                removeEnsuringAbsent(file)
             }
         }
-        if let file = problemURL(notebookId: id) { try? FileManager.default.removeItem(at: file) }
-        let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: "sf.paper.density.\(id)")
-        defaults.removeObject(forKey: "sf.paper.hideGridInPdf.\(id)")
-        defaults.removeObject(forKey: "sf.webdav.lastBlobHash.\(id)")
-        let scopedHashPrefix = "sf.webdav.lastBlobHash.\(id)."
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(scopedHashPrefix) {
-            defaults.removeObject(forKey: key)
+        if let file = problemURL(notebookId: id) {
+            removeEnsuringAbsent(file)
         }
+        if allRemoved {
+            let defaults = UserDefaults.standard
+            defaults.removeObject(forKey: "sf.paper.density.\(id)")
+            defaults.removeObject(forKey: "sf.paper.hideGridInPdf.\(id)")
+            defaults.removeObject(forKey: "sf.webdav.lastBlobHash.\(id)")
+            let scopedHashPrefix = "sf.webdav.lastBlobHash.\(id)."
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(scopedHashPrefix) {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        return allRemoved
     }
 
     @available(*, deprecated, message: "请统一通过 TrashStore 软删除，避免绕过回收站直接物理删除")
@@ -272,6 +364,10 @@ public final class NotebookLibraryStore {
         }
         permanentlyPurgeNotebookFiles(id: id)
         return true
+    }
+
+    public func problemFileURL(notebookId: String) -> URL? {
+        problemURL(notebookId: notebookId)
     }
 
     private func problemURL(notebookId: String) -> URL? {
@@ -348,35 +444,56 @@ public final class NotebookLibraryStore {
         return normalized
     }
 
-    /// Scans all known notebooks (catalog + any `problems-*.json` files on disk) for cross-notebook search.
-    public func loadAllProblems() -> [SFProblemMeta] {
-        transactions.lock.lock()
-        defer { transactions.lock.unlock() }
-        var orderedNotebookIds: [String] = []
-        var seen: Set<String> = []
-
-        func appendNotebookId(_ id: String) {
-            guard WALNotebookStore.isSafeIdentifier(id), !seen.contains(id) else { return }
-            seen.insert(id)
-            orderedNotebookIds.append(id)
+    private struct MinimalTrashIndexProbe: Decodable {
+        struct Entry: Decodable {
+            let kind: SFTrashItemKind
+            let lifecycle: SFTrashLifecycle
+            let notebookID: String
         }
+        let items: [Entry]
+    }
 
-        for nb in loadNotebooks() {
-            appendNotebookId(nb.id)
+    private func inactiveTrashNotebookIDsLocked(activeIDs: Set<String>) -> Set<String> {
+        let trashIndexURL = rootURL.appendingPathComponent("trash/index.json")
+        guard let data = try? Data(contentsOf: trashIndexURL),
+              let decoded = try? JSONDecoder().decode(MinimalTrashIndexProbe.self, from: data) else {
+            return []
         }
-        appendNotebookId("default-ipad-notebook")
-
-        if let files = try? FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
-            for file in files {
-                let name = file.lastPathComponent
-                if name.hasPrefix("problems-"), name.hasSuffix(".json") {
-                    let start = name.index(name.startIndex, offsetBy: "problems-".count)
-                    let end = name.index(name.endIndex, offsetBy: -".json".count)
-                    let nbId = String(name[start..<end])
-                    appendNotebookId(nbId)
-                }
+        var excluded: Set<String> = []
+        for entry in decoded.items where entry.kind == .notebook && !activeIDs.contains(entry.notebookID) {
+            if entry.lifecycle == .trashed || entry.lifecycle == .purged {
+                excluded.insert(entry.notebookID)
             }
         }
+        return excluded
+    }
+
+    /// Loads problems strictly from active catalog notebooks (plus non-trashed default notebook) so soft-deleted
+    /// notebooks in Trash never leak back into cross-notebook problem queries (`P1-07`).
+    public func loadAllProblems() -> [SFProblemMeta] {
+        let orderedNotebookIds: [String] = {
+            transactions.lock.lock()
+            defer { transactions.lock.unlock() }
+            var ids: [String] = []
+            var seen: Set<String> = []
+            let active = loadNotebooks()
+            let activeSet = Set(active.map(\.id))
+            let inactiveTrash = inactiveTrashNotebookIDsLocked(activeIDs: activeSet)
+
+            func appendNotebookId(_ id: String) {
+                guard WALNotebookStore.isSafeIdentifier(id),
+                      !seen.contains(id),
+                      !inactiveTrash.contains(id) else { return }
+                seen.insert(id)
+                ids.append(id)
+            }
+
+            for nb in active {
+                appendNotebookId(nb.id)
+            }
+            appendNotebookId("default-ipad-notebook")
+            return ids
+        }()
 
         var all: [SFProblemMeta] = []
         for nbId in orderedNotebookIds {
@@ -390,6 +507,41 @@ public final class NotebookLibraryStore {
             all.append(contentsOf: items)
         }
         return all.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Explicit recovery scan for orphaned `problems-*.json` files on disk, excluding active catalog books
+    /// and any trashed/purged notebooks recorded in Trash (`P1-07`).
+    public func recoverOrphanedProblems(excludingNotebookIDs: Set<String> = []) -> [SFProblemMeta] {
+        let orphanIds: [String] = {
+            transactions.lock.lock()
+            defer { transactions.lock.unlock() }
+            let activeSet = Set(loadNotebooks().map(\.id)).union(["default-ipad-notebook"])
+            let excluded = activeSet
+                .union(inactiveTrashNotebookIDsLocked(activeIDs: activeSet))
+                .union(excludingNotebookIDs)
+            guard let files = try? FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) else {
+                return []
+            }
+            var ids: [String] = []
+            for file in files {
+                let name = file.lastPathComponent
+                if name.hasPrefix("problems-"), name.hasSuffix(".json") {
+                    let start = name.index(name.startIndex, offsetBy: "problems-".count)
+                    let end = name.index(name.endIndex, offsetBy: -".json".count)
+                    let nbId = String(name[start..<end])
+                    if WALNotebookStore.isSafeIdentifier(nbId), !excluded.contains(nbId) {
+                        ids.append(nbId)
+                    }
+                }
+            }
+            return ids.sorted()
+        }()
+
+        var recovered: [SFProblemMeta] = []
+        for nbId in orphanIds {
+            recovered.append(contentsOf: loadProblems(notebookId: nbId))
+        }
+        return recovered.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     @discardableResult

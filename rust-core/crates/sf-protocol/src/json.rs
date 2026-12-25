@@ -142,6 +142,91 @@ pub fn parse(input: &str) -> Result<JsonValue, String> {
     Ok(val)
 }
 
+/// Parses a root JSON object while streaming elements of a designated top-level array key (`stream_key`,
+/// e.g. `"pages"`) one element at a time so multi-hundred-page documents never materialize all page ASTs at once.
+pub fn parse_object_streaming_array<F>(
+    input: &str,
+    max_bytes: usize,
+    stream_key: &str,
+    mut on_element: F,
+) -> Result<(BTreeMap<String, JsonValue>, bool), String>
+where
+    F: FnMut(&BTreeMap<String, JsonValue>, JsonValue) -> Result<(), String>,
+{
+    if input.len() > max_bytes {
+        return Err("JSON payload exceeds maximum allowed size".into());
+    }
+    let mut parser = Parser {
+        bytes: input.as_bytes(),
+        pos: 0,
+        node_count: 0,
+    };
+    parser.skip_ws();
+    parser.expect(b'{')?;
+    let mut root = BTreeMap::new();
+    let mut stream_span: Option<(usize, usize)> = None;
+    parser.skip_ws();
+    if parser.peek() == Some(b'}') {
+        parser.pos += 1;
+    } else {
+        loop {
+            parser.skip_ws();
+            let key = parser.parse_string()?;
+            parser.skip_ws();
+            parser.expect(b':')?;
+            if key == stream_key {
+                parser.skip_ws();
+                let start = parser.pos;
+                parser.skip_value(1)?;
+                stream_span = Some((start, parser.pos));
+            } else {
+                let val = parser.parse_value(1)?;
+                root.insert(key, val);
+            }
+            parser.skip_ws();
+            match parser.peek() {
+                Some(b',') => parser.pos += 1,
+                Some(b'}') => {
+                    parser.pos += 1;
+                    break;
+                }
+                _ => return Err("expected ',' or '}'".into()),
+            }
+        }
+    }
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!("trailing bytes at offset {}", parser.pos));
+    }
+
+    let Some((start, end)) = stream_span else {
+        return Ok((root, false));
+    };
+    let mut arr_parser = Parser {
+        bytes: &input.as_bytes()[start..end],
+        pos: 0,
+        node_count: 0,
+    };
+    arr_parser.skip_ws();
+    arr_parser.expect(b'[')?;
+    arr_parser.skip_ws();
+    if arr_parser.peek() == Some(b']') {
+        return Ok((root, true));
+    }
+    loop {
+        arr_parser.node_count = 0;
+        let item = arr_parser.parse_value(1)?;
+        on_element(&root, item)?;
+        arr_parser.skip_ws();
+        match arr_parser.peek() {
+            Some(b',') => arr_parser.pos += 1,
+            Some(b']') => break,
+            _ => return Err("expected ',' or ']'".into()),
+        }
+    }
+    Ok((root, true))
+}
+
 const MAX_DEPTH: usize = 64;
 
 struct Parser<'a> {
@@ -377,6 +462,124 @@ impl<'a> Parser<'a> {
                 _ => return Err("expected ',' or '}'".into()),
             }
         }
+    }
+
+    fn skip_value(&mut self, depth: usize) -> Result<(), String> {
+        if depth > MAX_DEPTH {
+            return Err("JSON nesting depth exceeded".into());
+        }
+        self.skip_ws();
+        match self.peek().ok_or("unexpected EOF")? {
+            b'n' => self.consume_lit(b"null"),
+            b't' => self.consume_lit(b"true"),
+            b'f' => self.consume_lit(b"false"),
+            b'"' => self.skip_string(),
+            b'-' | b'0'..=b'9' => self.parse_number().map(|_| ()),
+            b'[' => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_value(depth + 1)?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err("expected ',' or ']'".into()),
+                    }
+                }
+            }
+            b'{' => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_ws();
+                    self.skip_string()?;
+                    self.skip_ws();
+                    self.expect(b':')?;
+                    self.skip_value(depth + 1)?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err("expected ',' or '}'".into()),
+                    }
+                }
+            }
+            c => Err(format!("unexpected byte {} at {}", c, self.pos)),
+        }
+    }
+
+    fn skip_string(&mut self) -> Result<(), String> {
+        self.expect(b'"')?;
+        while let Some(b) = self.peek() {
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(()),
+                b'\\' => {
+                    let esc = self.peek().ok_or("unterminated escape")?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                if self.bytes[self.pos..].starts_with(b"\\u") {
+                                    self.pos += 2;
+                                    let low = self.parse_hex4()?;
+                                    if !(0xDC00..=0xDFFF).contains(&low) {
+                                        return Err("invalid low surrogate".into());
+                                    }
+                                } else {
+                                    return Err("missing low surrogate".into());
+                                }
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err("unexpected low surrogate".into());
+                            }
+                        }
+                        _ => return Err("invalid escape sequence".into()),
+                    }
+                }
+                c if c < 0x20 => {
+                    return Err(format!(
+                        "unescaped control character 0x{c:02x} in JSON string"
+                    ));
+                }
+                c if c < 0x80 => {}
+                _ => {
+                    let start = self.pos - 1;
+                    let remaining = &self.bytes[start..];
+                    let width = if b & 0xE0 == 0xC0 {
+                        2
+                    } else if b & 0xF0 == 0xE0 {
+                        3
+                    } else if b & 0xF8 == 0xF0 {
+                        4
+                    } else {
+                        return Err("invalid utf8 byte".into());
+                    };
+                    if remaining.len() < width {
+                        return Err("truncated utf8 sequence".into());
+                    }
+                    core::str::from_utf8(&remaining[..width]).map_err(|_| "invalid utf8")?;
+                    self.pos = start + width;
+                }
+            }
+        }
+        Err("unterminated string".into())
     }
 }
 

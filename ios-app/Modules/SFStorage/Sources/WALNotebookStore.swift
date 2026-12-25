@@ -59,8 +59,111 @@ public final class WALNotebookStore {
         return String(cString: ptr)
     }
 
+    @discardableResult
     public func importMathnoteV2(engine: OpaquePointer, json: String) -> Bool {
         json.withCString { sf_import_mathnote_v2(engine, $0) }
+    }
+
+    private static let crc32cTable: [UInt32] = {
+        (0..<256).map { i -> UInt32 in
+            var crc = UInt32(i)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0x82F6_3B78) : (crc >> 1)
+            }
+            return crc
+        }
+    }()
+
+    public static func crc32c<S: Sequence>(_ bytes: S) -> UInt32 where S.Element == UInt8 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in bytes {
+            let idx = Int((crc ^ UInt32(b)) & 0xFF)
+            crc = crc32cTable[idx] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    /// Mirrors Rust `sf_protocol::crdt::string_id_to_bytes16` byte-for-byte.
+    public static func notebookIDBytes16(_ id: String) -> [UInt8] {
+        let compact = id.filter { $0 != "-" }
+        if compact.utf8.count == 32 {
+            var decoded: [UInt8] = []
+            decoded.reserveCapacity(16)
+            let utf8 = Array(compact.utf8)
+            var ok = true
+            for i in 0..<16 {
+                func nibble(_ c: UInt8) -> UInt8? {
+                    switch c {
+                    case 0x30...0x39: return c - 0x30
+                    case 0x61...0x66: return c - 0x61 + 10
+                    case 0x41...0x46: return c - 0x41 + 10
+                    default: return nil
+                    }
+                }
+                guard let hi = nibble(utf8[i * 2]), let lo = nibble(utf8[i * 2 + 1]) else {
+                    ok = false
+                    break
+                }
+                decoded.append((hi << 4) | lo)
+            }
+            if ok && decoded.count == 16 {
+                return decoded
+            }
+        }
+        return Array(SHA256.hash(data: Data(id.utf8)).prefix(16))
+    }
+
+    /// Atomically clones a `.sfwal` file to `dstURL` and rewrites its 64-byte `WalFileHeader`
+    /// (`notebook_id` + Castagnoli CRC32C) so `sf_wal_open` accepts the new notebook identity.
+    public static func cloneWalRewritingNotebookID(
+        from srcURL: URL,
+        to dstURL: URL,
+        newNotebookId: String
+    ) throws {
+        guard isSafeIdentifier(newNotebookId) else {
+            throw URLError(.badURL)
+        }
+        let fm = FileManager.default
+        let parent = dstURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let stagedURL = parent.appendingPathComponent(".\(dstURL.lastPathComponent).\(UUID().uuidString).clone")
+        defer { try? fm.removeItem(at: stagedURL) }
+        try fm.copyItem(at: srcURL, to: stagedURL)
+
+        let handle = try FileHandle(forUpdating: stagedURL)
+        do {
+            let hdrData = try handle.read(upToCount: 64) ?? Data()
+            if hdrData.count == 64 {
+                var hdr = Array(hdrData)
+                let magicMatches = hdr[0] == 0x53 && hdr[1] == 0x46 && hdr[2] == 0x57 && hdr[3] == 0x4C // "SFWL"
+                let version = UInt32(hdr[4]) | (UInt32(hdr[5]) << 8) | (UInt32(hdr[6]) << 16) | (UInt32(hdr[7]) << 24)
+                let expectedCRC = UInt32(hdr[60]) | (UInt32(hdr[61]) << 8) | (UInt32(hdr[62]) << 16) | (UInt32(hdr[63]) << 24)
+                if magicMatches && version == 1 && crc32c(hdr[0..<60]) == expectedCRC {
+                    let nb16 = notebookIDBytes16(newNotebookId)
+                    for i in 0..<16 {
+                        hdr[8 + i] = nb16[i]
+                    }
+                    let updatedCRC = crc32c(hdr[0..<60])
+                    hdr[60] = UInt8(updatedCRC & 0xFF)
+                    hdr[61] = UInt8((updatedCRC >> 8) & 0xFF)
+                    hdr[62] = UInt8((updatedCRC >> 16) & 0xFF)
+                    hdr[63] = UInt8((updatedCRC >> 24) & 0xFF)
+                    try handle.seek(toOffset: 0)
+                    try handle.write(contentsOf: Data(hdr))
+                    try handle.synchronize()
+                }
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+
+        if fm.fileExists(atPath: dstURL.path) {
+            _ = try fm.replaceItemAt(dstURL, withItemAt: stagedURL)
+        } else {
+            try fm.moveItem(at: stagedURL, to: dstURL)
+        }
     }
 }
 
@@ -119,6 +222,9 @@ public protocol WebDavTransport: AnyObject {
 /// WebDAV sync client aligned with Android `WebDavBackupManager` paths
 /// (`blobs/<sha256>`, `notebooks/<id>/manifest.json`, `notebooks/<id>/wal/<device_id>.sfwal`).
 public final class WebDavSyncClient: WebDavTransport {
+    /// Symmetric capacity limit shared by full-backup upload, blob verification, and file restore (512 MiB).
+    public static let maxFullBackupBytes: Int = 512 * 1024 * 1024
+
     public let endpoint: URL
     private let session: URLSession
 
@@ -238,43 +344,111 @@ public final class WebDavSyncClient: WebDavTransport {
         }
     }
 
-    public func uploadFile(localURL: URL, remotePath: String, username: String?, password: String?) async throws {
+    public static func makeImmutableBackupSnapshot(of localURL: URL) throws -> URL {
+        let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard (1...maxFullBackupBytes).contains(size) else {
+            throw URLError(size <= 0 ? .zeroByteResource : .dataLengthExceedsMaximum)
+        }
+        let snapDir = FileManager.default.temporaryDirectory.appendingPathComponent("sf-backup-snapshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: snapDir, withIntermediateDirectories: true)
+        let snapURL = snapDir.appendingPathComponent("snap-\(UUID().uuidString).sfwal")
+        try FileManager.default.copyItem(at: localURL, to: snapURL)
+        return snapURL
+    }
+
+    public static func replaceFileAtomically(from sourceURL: URL, to destinationURL: URL) throws {
+        let fm = FileManager.default
+        let parent = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let stagedURL = parent.appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).part")
+        defer { try? fm.removeItem(at: stagedURL) }
+        try fm.copyItem(at: sourceURL, to: stagedURL)
+        if fm.fileExists(atPath: destinationURL.path) {
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: stagedURL)
+        } else {
+            try fm.moveItem(at: stagedURL, to: destinationURL)
+        }
+    }
+
+    @discardableResult
+    public func uploadFileWithResponse(
+        localURL: URL,
+        remotePath: String,
+        ifMatch: String? = nil,
+        ifNoneMatch: String? = nil,
+        username: String?,
+        password: String?
+    ) async throws -> WebDavPutResponse {
         guard let target = remoteURL(remotePath) else {
             throw URLError(.badURL)
         }
+        let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard (0...Self.maxFullBackupBytes).contains(size) else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
         let components = remotePath.split(separator: "/")
         if components.count > 1 {
-            var directory = ""
-            for component in components.dropLast() {
-                directory += String(component) + "/"
-                guard let url = remoteURL(directory) else { throw URLError(.badURL) }
-                var mkdir = URLRequest(url: url)
-                mkdir.httpMethod = "MKCOL"
-                mkdir.timeoutInterval = 30
-                applyAuth(&mkdir, username: username, password: password)
-                let (_, response) = try await session.data(for: mkdir)
-                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 405 else {
-                    throw URLError(.badServerResponse)
-                }
-            }
+            try await ensureDirectory(
+                remotePath: components.dropLast().joined(separator: "/"),
+                username: username,
+                password: password
+            )
         }
         var req = URLRequest(url: target)
         req.httpMethod = "PUT"
-        req.timeoutInterval = 60
+        req.timeoutInterval = max(60, TimeInterval(size / (256 * 1024)) + 60)
+        if let ifMatch, !ifMatch.isEmpty {
+            req.setValue(ifMatch, forHTTPHeaderField: "If-Match")
+        }
+        if let ifNoneMatch, !ifNoneMatch.isEmpty {
+            req.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match")
+        }
         applyAuth(&req, username: username, password: password)
         let (_, resp) = try await session.upload(for: req, fromFile: localURL)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+        guard let http = resp as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return WebDavPutResponse(statusCode: http.statusCode, etag: http.value(forHTTPHeaderField: "ETag"))
+    }
+
+    public func uploadFile(localURL: URL, remotePath: String, username: String?, password: String?) async throws {
+        let resp = try await uploadFileWithResponse(
+            localURL: localURL,
+            remotePath: remotePath,
+            username: username,
+            password: password
+        )
+        guard (200...299).contains(resp.statusCode) else {
             throw URLError(.badServerResponse)
         }
     }
 
-    public func downloadFile(remotePath: String, username: String?, password: String?) async throws -> Data {
+    /// Streams a remote file to disk, verifies byte length and optional SHA-256 without whole-file RAM buffering,
+    /// and atomically replaces `destinationURL`.
+    public func downloadFile(
+        remotePath: String,
+        to destinationURL: URL,
+        expectedSHA256: String? = nil,
+        expectedByteCount: Int? = nil,
+        username: String?,
+        password: String?
+    ) async throws {
+        if let expectedByteCount {
+            guard (1...Self.maxFullBackupBytes).contains(expectedByteCount) else {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+        }
+        if let expectedSHA256 {
+            guard expectedSHA256.count == 64, expectedSHA256.allSatisfy({ $0.isHexDigit }) else {
+                throw URLError(.badURL)
+            }
+        }
         guard let target = remoteURL(remotePath) else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: target)
         req.httpMethod = "GET"
-        req.timeoutInterval = 60
+        req.timeoutInterval = 300
         applyAuth(&req, username: username, password: password)
         let (temporary, resp) = try await session.download(for: req)
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -282,8 +456,27 @@ public final class WebDavSyncClient: WebDavTransport {
             throw URLError(.badServerResponse)
         }
         let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard (1...64 * 1024 * 1024).contains(size) else { throw URLError(.dataLengthExceedsMaximum) }
-        return try Data(contentsOf: temporary, options: .mappedIfSafe)
+        guard (1...Self.maxFullBackupBytes).contains(size) else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        if let expectedByteCount, size != expectedByteCount {
+            throw URLError(.cannotDecodeRawData)
+        }
+        if let expectedSHA256 {
+            let (actualHex, actualBytes) = try Self.sha256Stream(fileURL: temporary)
+            guard actualBytes == size, actualHex == expectedSHA256.lowercased() else {
+                throw URLError(.cannotDecodeRawData)
+            }
+        }
+        try Self.replaceFileAtomically(from: temporary, to: destinationURL)
+    }
+
+    public func downloadFile(remotePath: String, username: String?, password: String?) async throws -> Data {
+        let staging = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sf-dl-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try await downloadFile(remotePath: remotePath, to: staging, username: username, password: password)
+        return try Data(contentsOf: staging, options: .mappedIfSafe)
     }
 
     /// Lists direct child entry names inside a WebDAV directory using `PROPFIND` `Depth: 1`.
@@ -378,30 +571,91 @@ public final class WebDavSyncClient: WebDavTransport {
     }
 
     /// Content-addressed incremental backup aligned with Android `WebDavBackupManager.kt`:
-    /// uploads `blobs/<sha256>` only if missing or changed, then writes `notebooks/<id>/manifest.json`.
+    /// snapshots `localURL` before hashing so concurrent appends cannot skew `blobs/<sha256>`,
+    /// performs non-overwriting blob upload/verification, then commits `notebooks/<id>/manifest.json`.
     @discardableResult
     public func uploadContentAddressedBackup(
         localURL: URL,
         notebookId: String,
         deviceId: String,
+        assumeImmutableSnapshot: Bool = false,
         username: String?,
         password: String?
     ) async throws -> (manifest: BackupManifest, deduplicated: Bool) {
         guard WALNotebookStore.isSafeIdentifier(notebookId), WALNotebookStore.isSafeIdentifier(deviceId) else {
             throw URLError(.badURL)
         }
-        let (hash, byteCount) = try Self.sha256Stream(fileURL: localURL)
+        let ownedSnapshot: URL?
+        let sourceURL: URL
+        if assumeImmutableSnapshot {
+            let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard (1...Self.maxFullBackupBytes).contains(size) else {
+                throw URLError(size <= 0 ? .zeroByteResource : .dataLengthExceedsMaximum)
+            }
+            ownedSnapshot = nil
+            sourceURL = localURL
+        } else {
+            let snap = try Self.makeImmutableBackupSnapshot(of: localURL)
+            ownedSnapshot = snap
+            sourceURL = snap
+        }
+        defer {
+            if let ownedSnapshot {
+                try? FileManager.default.removeItem(at: ownedSnapshot)
+            }
+        }
+
+        let (hash, byteCount) = try Self.sha256Stream(fileURL: sourceURL)
+        guard (1...Self.maxFullBackupBytes).contains(byteCount) else {
+            throw URLError(byteCount <= 0 ? .zeroByteResource : .dataLengthExceedsMaximum)
+        }
         let blobPath = "blobs/\(hash)"
         let endpointHash = SHA256.hash(data: Data(endpoint.absoluteString.lowercased().utf8))
             .prefix(8)
             .map { String(format: "%02x", $0) }
             .joined()
         let lastHashKey = "sf.webdav.lastBlobHash.\(notebookId).\(endpointHash)"
-        let previouslyUploaded = UserDefaults.standard.string(forKey: lastHashKey) == hash
-        if !previouslyUploaded {
-            try await uploadFile(localURL: localURL, remotePath: blobPath, username: username, password: password)
-            UserDefaults.standard.set(hash, forKey: lastHashKey)
+
+        var deduplicated = false
+        let existingHead = try await head(remotePath: blobPath, username: username, password: password)
+        if existingHead.exists {
+            if let remoteLen = existingHead.contentLength, remoteLen != byteCount {
+                throw URLError(.cannotDecodeRawData)
+            }
+            deduplicated = true
+        } else {
+            let putResp = try await uploadFileWithResponse(
+                localURL: sourceURL,
+                remotePath: blobPath,
+                ifNoneMatch: "*",
+                username: username,
+                password: password
+            )
+            if (200...299).contains(putResp.statusCode) {
+                deduplicated = false
+            } else if putResp.statusCode == 412 {
+                let verifyHead = try await head(remotePath: blobPath, username: username, password: password)
+                guard verifyHead.exists, verifyHead.contentLength == nil || verifyHead.contentLength == byteCount else {
+                    throw URLError(.cannotDecodeRawData)
+                }
+                deduplicated = true
+            } else if putResp.statusCode == 400 || putResp.statusCode == 501 {
+                // Fallback for WebDAV servers that reject If-None-Match on PUT: re-check HEAD before uploading immutable snapshot.
+                let recheck = try await head(remotePath: blobPath, username: username, password: password)
+                if recheck.exists {
+                    if let remoteLen = recheck.contentLength, remoteLen != byteCount {
+                        throw URLError(.cannotDecodeRawData)
+                    }
+                    deduplicated = true
+                } else {
+                    try await uploadFile(localURL: sourceURL, remotePath: blobPath, username: username, password: password)
+                }
+            } else {
+                throw URLError(.badServerResponse)
+            }
         }
+        UserDefaults.standard.set(hash, forKey: lastHashKey)
+
         let manifest = BackupManifest(
             notebookId: notebookId,
             deviceId: deviceId,
@@ -412,22 +666,72 @@ public final class WebDavSyncClient: WebDavTransport {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try JSONEncoder().encode(manifest).write(to: tmp, options: .atomic)
-        // Upload manifest strictly after blob upload succeeds so readers never observe a 404 blob.
+        // Upload manifest strictly after blob upload/verification succeeds so readers never observe a 404 or mismatched blob.
         try await uploadFile(localURL: tmp, remotePath: "notebooks/\(notebookId)/manifest.json", username: username, password: password)
-        return (manifest, previouslyUploaded)
+        return (manifest, deduplicated)
+    }
+
+    /// Streams and verifies SHA-256 + optional byteCount of a content-addressed blob directly into `destinationURL`.
+    public func downloadVerifiedBlob(
+        sha256: String,
+        expectedByteCount: Int? = nil,
+        to destinationURL: URL,
+        username: String?,
+        password: String?
+    ) async throws {
+        guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }) else {
+            throw URLError(.badURL)
+        }
+        try await downloadFile(
+            remotePath: "blobs/\(sha256.lowercased())",
+            to: destinationURL,
+            expectedSHA256: sha256.lowercased(),
+            expectedByteCount: expectedByteCount,
+            username: username,
+            password: password
+        )
+    }
+
+    /// Downloads `notebooks/<notebookId>/manifest.json` and streams + verifies its content-addressed blob atomically to `destinationURL`.
+    @discardableResult
+    public func downloadVerifiedBackup(
+        notebookId: String,
+        to destinationURL: URL,
+        username: String?,
+        password: String?
+    ) async throws -> BackupManifest {
+        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
+            throw URLError(.badURL)
+        }
+        let manifestResp = try await get(
+            remotePath: "notebooks/\(notebookId)/manifest.json",
+            username: username,
+            password: password
+        )
+        guard (200...299).contains(manifestResp.statusCode),
+              manifestResp.data.count <= 1_048_576,
+              let manifest = try? JSONDecoder().decode(BackupManifest.self, from: manifestResp.data),
+              manifest.notebookId == notebookId,
+              (1...Self.maxFullBackupBytes).contains(manifest.byteCount) else {
+            throw URLError(.cannotDecodeRawData)
+        }
+        try await downloadVerifiedBlob(
+            sha256: manifest.sha256,
+            expectedByteCount: manifest.byteCount,
+            to: destinationURL,
+            username: username,
+            password: password
+        )
+        return manifest
     }
 
     /// Downloads and verifies SHA-256 integrity of a content-addressed backup referenced by `manifest.json`.
     public func downloadVerifiedBlob(sha256: String, username: String?, password: String?) async throws -> Data {
-        guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }) else {
-            throw URLError(.badURL)
-        }
-        let data = try await downloadFile(remotePath: "blobs/\(sha256.lowercased())", username: username, password: password)
-        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard actual == sha256.lowercased() else {
-            throw URLError(.cannotDecodeRawData)
-        }
-        return data
+        let staging = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sf-verified-blob-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try await downloadVerifiedBlob(sha256: sha256, to: staging, username: username, password: password)
+        return try Data(contentsOf: staging, options: .mappedIfSafe)
     }
 }
 

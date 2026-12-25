@@ -1,4 +1,6 @@
 import XCTest
+import CryptoKit
+import Network
 @testable import SFCollabFeature
 @testable import SampiFolioApp
 
@@ -141,5 +143,177 @@ final class CollabLiveViewerTests: XCTestCase {
         try await ws.send(.string("{\"type\":\"policy\",\"edit\":true}"))
         try await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertFalse(server.allowEdits)
+    }
+
+    func testR20AndP203HostSwitchNotebookEpochAndHttpRetry() async throws {
+        // Occupy HTTP port 18898 temporarily to verify P2-03 independent WS readiness + HTTP retry.
+        let blocker = try NWListener(using: .tcp, on: 18898)
+        let blockerReady = expectation(description: "blocker ready")
+        blocker.stateUpdateHandler = { state in
+            if case .ready = state { blockerReady.fulfill() }
+        }
+        blocker.start(queue: .global())
+        await fulfillment(of: [blockerReady], timeout: 5)
+
+        let server = EmbeddedCollabHostServer()
+        let started = expectation(description: "ws host started")
+        var hostInfo: EmbeddedCollabHostServer.HostInfo?
+        server.onStarted = { info in
+            hostInfo = info
+            started.fulfill()
+        }
+        server.start(port: 18897, httpPort: 18898)
+        defer {
+            blocker.cancel()
+            server.stop()
+        }
+        await fulfillment(of: [started], timeout: 10)
+        let info = try XCTUnwrap(hostInfo)
+        XCTAssertTrue(server.isWebSocketReady)
+
+        if !server.isHTTPViewerReady {
+            let httpRecovered = expectation(description: "http viewer recovered")
+            server.onHTTPViewerStateChanged = { ready, _, _ in
+                if ready { httpRecovered.fulfill() }
+            }
+            blocker.cancel()
+            try await Task.sleep(nanoseconds: 150_000_000)
+            server.retryHTTPViewerServer(httpPort: 18898)
+            await fulfillment(of: [httpRecovered], timeout: 10)
+        } else {
+            blocker.cancel()
+        }
+        XCTAssertTrue(server.isHTTPViewerReady)
+
+        // R20 / P1-14: Notebook A publishes page 0 at rev = 100, then switches to Notebook B with page 0 at rev = 20.
+        let epochA = server.switchNotebookSession(notebookID: "book-A")
+        let jpegA = Data([0xFF, 0xD8, 0xAA, 0xFF, 0xD9])
+        server.updatePageSnapshot(pageIndex: 0, revision: 100, worldWidth: 1190, worldHeight: 1684, jpegData: jpegA, notebookEpoch: epochA)
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let epochB = server.switchNotebookSession(notebookID: "book-B")
+        XCTAssertGreaterThan(epochB, epochA)
+
+        // Old Notebook A pages must be purged immediately after switching.
+        let listAfterSwitchURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18898/api/rooms/\(info.roomCode)/pages?t=\(info.viewToken)"))
+        let (emptyListData, _) = try await URLSession.shared.data(from: listAfterSwitchURL)
+        XCTAssertTrue(String(decoding: emptyListData, as: UTF8.self).contains("\"pages\":[]"))
+
+        // Stale render from epochA must be rejected; lower revision (rev = 20) in epochB must be accepted!
+        server.updatePageSnapshot(pageIndex: 0, revision: 101, worldWidth: 1190, worldHeight: 1684, jpegData: jpegA, notebookEpoch: epochA)
+        let jpegB = Data([0xFF, 0xD8, 0xBB, 0xFF, 0xD9])
+        server.updatePageSnapshot(pageIndex: 0, revision: 20, worldWidth: 1190, worldHeight: 1684, jpegData: jpegB, notebookEpoch: epochB)
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let oldEpochPageURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18898/api/rooms/\(info.roomCode)/pages/0?e=\(epochA)&t=\(info.viewToken)"))
+        let (_, oldEpochResp) = try await URLSession.shared.data(from: oldEpochPageURL)
+        XCTAssertEqual((oldEpochResp as? HTTPURLResponse)?.statusCode, 404)
+
+        let newPageURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18898/api/rooms/\(info.roomCode)/pages/0?e=\(epochB)&t=\(info.viewToken)"))
+        let (newPageData, newPageResp) = try await URLSession.shared.data(from: newPageURL)
+        XCTAssertEqual((newPageResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(newPageData, jpegB)
+    }
+
+    func testP204ViewerHTMLIncludesEpochResetAndOutOfOrderImageGuard() {
+        let html = CollabWebViewerHTML.content
+        XCTAssertTrue(html.contains("web_notebook_reset"))
+        XCTAssertTrue(html.contains("latestRequestedRevByPage"))
+        XCTAssertTrue(html.contains("reqEpoch !== currentEpoch"))
+        XCTAssertTrue(html.contains("rev < newestRequested"))
+    }
+
+    func testR19AndR23RoomSyncTwoStageReceiptAndAssetSpillBeyondEight() async throws {
+        let server = EmbeddedCollabHostServer()
+        let started = expectation(description: "relay server started")
+        var hostInfo: EmbeddedCollabHostServer.HostInfo?
+        server.onStarted = { info in
+            hostInfo = info
+            started.fulfill()
+        }
+        server.start(port: 18907, httpPort: 18908)
+        defer { server.stop() }
+        await fulfillment(of: [started], timeout: 10)
+        let info = try XCTUnwrap(hostInfo)
+        server.allowEdits = true
+
+        // Spin up Host panel + RoomSync via localhost WS
+        let hostPanel = CollabRoomViewController()
+        hostPanel.loadViewIfNeeded()
+        let hostSync = RoomSync(hostPanel)
+        defer {
+            hostSync.stop()
+            hostPanel.disconnect()
+        }
+        hostSync.configure(notebook: "nb-collab-suite")
+
+        var hostRev: UInt64 = 1
+        let sampleSnapshot = Data("SAMPLE-WAL-PAYLOAD".utf8)
+        hostSync.revision = { hostRev }
+        hostSync.snapshot = { (hostRev, sampleSnapshot) }
+
+        let hostJoined = expectation(description: "host joined")
+        hostSync.onRoomJoined = { _, _ in hostJoined.fulfill() }
+        hostPanel.applyJoinPayloadForTesting("http://127.0.0.1:18908/r/\(info.roomCode)?ws=18907")
+        await fulfillment(of: [hostJoined], timeout: 10)
+        // Wait until the initial `members` frame grants EDITOR writer role before broadcasting assets.
+        let writerReadyDeadline = Date().addingTimeInterval(5.0)
+        while Date() < writerReadyDeadline {
+            if case .connectedMember(_, let memberCount, _) = hostPanel.sessionState, memberCount != nil {
+                break
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+
+        // R23 / P2-06: Broadcast 10 distinct assets (> 8 in-memory LRU limit) BEFORE peer joins!
+        var expectedAssets: [String: Data] = [:]
+        for idx in 0..<10 {
+            let bytes = Data("ASSET-IMAGE-\(idx)".utf8)
+            let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            expectedAssets[hash] = bytes
+            hostSync.broadcastAsset(hash: hash, name: "img-\(idx).png", data: bytes)
+        }
+
+        // Now connect late-joining Peer panel + RoomSync:
+        // 1) First delta merge attempt returns `.failed` (R19 / P1-13) -> host MUST retry!
+        // 2) Second delta merge attempt returns `.merged` -> host marks peer synced!
+        // 3) Peer must also receive all 10 historical assets despite 8-slot RAM cache!
+        let peerPanel = CollabRoomViewController()
+        peerPanel.loadViewIfNeeded()
+        let peerSync = RoomSync(peerPanel)
+        defer {
+            peerSync.stop()
+            peerPanel.disconnect()
+        }
+        peerSync.configure(notebook: "nb-collab-suite")
+
+        var mergeCalls = 0
+        let secondMergeConfirmed = expectation(description: "peer retried and merged after initial failure")
+        peerSync.receiveAndConfirm = { data, confirm in
+            XCTAssertEqual(data, sampleSnapshot)
+            mergeCalls += 1
+            if mergeCalls == 1 {
+                confirm(.failed)
+            } else {
+                confirm(.merged)
+                if mergeCalls == 2 {
+                    secondMergeConfirmed.fulfill()
+                }
+            }
+        }
+
+        var receivedAssets: [String: Data] = [:]
+        let allTenAssetsReceived = expectation(description: "late peer received all 10 assets")
+        peerSync.onReceiveAsset = { hash, _, data in
+            receivedAssets[hash] = data
+            if receivedAssets.count == 10 {
+                allTenAssetsReceived.fulfill()
+            }
+        }
+
+        peerPanel.applyJoinPayloadForTesting("http://127.0.0.1:18908/r/\(info.roomCode)?ws=18907")
+        await fulfillment(of: [secondMergeConfirmed, allTenAssetsReceived], timeout: 15)
+        XCTAssertGreaterThanOrEqual(mergeCalls, 2)
+        XCTAssertEqual(receivedAssets, expectedAssets)
     }
 }

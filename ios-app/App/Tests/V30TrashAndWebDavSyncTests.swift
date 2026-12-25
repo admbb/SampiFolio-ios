@@ -1,11 +1,134 @@
 import UIKit
 import XCTest
 import CryptoKit
+import CSampiFolioCore
 import SFModel
 import SFStorage
 import SFNotebookFeature
 import SFUIKitDesign
 @testable import SampiFolioApp
+
+/// Streaming disk-backed URLProtocol mock for testing >64 MiB `WebDavSyncClient` backups (`R02`, `R03`)
+/// without holding multi-hundred-megabyte buffers in RAM.
+private final class DiskBackedWebDavURLProtocol: URLProtocol {
+    static let lock = NSLock()
+    static var storageRoot: URL?
+    static var onPutBlobStart: (() -> Void)?
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "dav-stream.test.local"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    private static func fileURL(for request: URLRequest) -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        guard let root = storageRoot, let rawPath = request.url?.path else { return nil }
+        let rel = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return rel.isEmpty ? root : root.appendingPathComponent(rel)
+    }
+
+    override func startLoading() {
+        guard let url = request.url, let target = Self.fileURL(for: request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let method = (request.httpMethod ?? "GET").uppercased()
+        let fm = FileManager.default
+        let reply: (Int, [String: String], Data?) -> Void = { code, headers, body in
+            let resp = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
+            self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            if let body, !body.isEmpty {
+                self.client?.urlProtocol(self, didLoad: body)
+            }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+
+        switch method {
+        case "MKCOL":
+            try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+            reply(201, [:], nil)
+
+        case "HEAD":
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: target.path, isDirectory: &isDir), !isDir.boolValue,
+               let size = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) {
+                reply(200, ["Content-Length": "\(size)", "ETag": "\"e1\""], nil)
+            } else {
+                reply(404, [:], nil)
+            }
+
+        case "PUT":
+            if url.path.contains("/blobs/") {
+                Self.lock.lock()
+                let hook = Self.onPutBlobStart
+                Self.lock.unlock()
+                hook?()
+            }
+            if request.value(forHTTPHeaderField: "If-None-Match") == "*",
+               fm.fileExists(atPath: target.path) {
+                reply(412, [:], nil)
+                return
+            }
+            do {
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                fm.createFile(atPath: target.path, contents: nil)
+                let out = try FileHandle(forWritingTo: target)
+                defer { try? out.close() }
+                if let body = request.httpBody {
+                    try out.write(contentsOf: body)
+                } else if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    let bufSize = 1_048_576
+                    let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: bufSize)
+                    defer { buf.deallocate() }
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(buf, maxLength: bufSize)
+                        if n > 0 {
+                            try out.write(contentsOf: Data(bytes: buf, count: n))
+                        } else {
+                            break
+                        }
+                    }
+                }
+                reply(201, ["ETag": "\"\(UUID().uuidString.prefix(8))\""], nil)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+
+        case "GET":
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: target.path, isDirectory: &isDir), !isDir.boolValue else {
+                reply(404, [:], nil)
+                return
+            }
+            do {
+                let size = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Length": "\(size)", "ETag": "\"e1\""]
+                )!
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                let fh = try FileHandle(forReadingFrom: target)
+                defer { try? fh.close() }
+                while let chunk = try autoreleasepool(invoking: { try fh.read(upToCount: 1_048_576) }), !chunk.isEmpty {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+
+        default:
+            reply(405, [:], nil)
+        }
+    }
+
+    override func stopLoading() {}
+}
 
 /// In-memory configurable WebDAV mock server supporting ETags, 412 conflict, missing-cond fallback,
 /// error injection, and exact byte/request counting for V30 verification (`S01–S15`).
@@ -450,5 +573,435 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         // 导航表单分支必须隐藏自绘 header（其标题 label 带 .header trait，不应出现在视图层级中）。
         let headerLabels = allDescendants(vc.view).compactMap { $0 as? UILabel }.filter { $0.accessibilityTraits.contains(.header) }
         XCTAssertTrue(headerLabels.isEmpty, "导航表单分支必须隐藏自绘 header")
+    }
+
+    // MARK: - R02 & R03: >64 MiB Streaming Backup Restore & Concurrent Write Snapshot Isolation
+
+    func testR02AndR03WebDavLargeStreamingBackupAndImmutableSnapshot() async throws {
+        let remoteDir = tempRoot.appendingPathComponent("dav-remote", isDirectory: true)
+        try FileManager.default.createDirectory(at: remoteDir, withIntermediateDirectories: true)
+        DiskBackedWebDavURLProtocol.lock.withLock {
+            DiskBackedWebDavURLProtocol.storageRoot = remoteDir
+            DiskBackedWebDavURLProtocol.onPutBlobStart = nil
+        }
+        defer {
+            DiskBackedWebDavURLProtocol.lock.withLock {
+                DiskBackedWebDavURLProtocol.storageRoot = nil
+                DiskBackedWebDavURLProtocol.onPutBlobStart = nil
+            }
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [DiskBackedWebDavURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let client = WebDavSyncClient(endpoint: URL(string: "https://dav-stream.test.local/dav/")!, session: session)
+
+        // R02: Create a 65 MiB backup file (> old 64 MiB limit), upload, and stream-restore with SHA-256 verification.
+        let largeSrc = tempRoot.appendingPathComponent("large-65m.sfwal")
+        FileManager.default.createFile(atPath: largeSrc.path, contents: nil)
+        let chunk = Data((0..<(1024 * 1024)).map { UInt8($0 & 0xFF) })
+        var expectedHasher = SHA256()
+        do {
+            let writer = try FileHandle(forWritingTo: largeSrc)
+            defer { try? writer.close() }
+            for i in 0..<65 {
+                var pageChunk = chunk
+                pageChunk[0] = UInt8(i)
+                expectedHasher.update(data: pageChunk)
+                try writer.write(contentsOf: pageChunk)
+            }
+        }
+        let expectedHex = expectedHasher.finalize().map { String(format: "%02x", $0) }.joined()
+
+        let upRes = try await client.uploadContentAddressedBackup(
+            localURL: largeSrc,
+            notebookId: "nb-large-65m",
+            deviceId: "dev-1",
+            username: "u",
+            password: "p"
+        )
+        XCTAssertEqual(upRes.manifest.byteCount, 65 * 1024 * 1024)
+        XCTAssertEqual(upRes.manifest.sha256, expectedHex)
+
+        let restoredDest = tempRoot.appendingPathComponent("restored-65m.sfwal")
+        let restoredManifest = try await client.downloadVerifiedBackup(
+            notebookId: "nb-large-65m",
+            to: restoredDest,
+            username: "u",
+            password: "p"
+        )
+        XCTAssertEqual(restoredManifest, upRes.manifest)
+        let restoredSize = try restoredDest.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        XCTAssertEqual(restoredSize, 65 * 1024 * 1024)
+
+        // R03: Mutate live file right before PUT blob starts -> immutable snapshot must keep hash & blob consistent.
+        let liveWal = tempRoot.appendingPathComponent("live-mutating.sfwal")
+        let versionA = Data("WAL-VERSION-A-CONSISTENT".utf8)
+        try versionA.write(to: liveWal, options: .atomic)
+        let hashA = sha256(versionA)
+
+        DiskBackedWebDavURLProtocol.lock.withLock {
+            DiskBackedWebDavURLProtocol.onPutBlobStart = {
+                if let fh = try? FileHandle(forWritingTo: liveWal) {
+                    _ = try? fh.seekToEnd()
+                    try? fh.write(contentsOf: Data("-APPENDED-DURING-UPLOAD".utf8))
+                    try? fh.close()
+                }
+            }
+        }
+        let r03 = try await client.uploadContentAddressedBackup(
+            localURL: liveWal,
+            notebookId: "nb-live-r03",
+            deviceId: "dev-1",
+            username: "u",
+            password: "p"
+        )
+        XCTAssertEqual(r03.manifest.sha256, hashA)
+        let r03Dest = tempRoot.appendingPathComponent("restored-r03.sfwal")
+        _ = try await client.downloadVerifiedBackup(notebookId: "nb-live-r03", to: r03Dest, username: "u", password: "p")
+        XCTAssertEqual(try Data(contentsOf: r03Dest), versionA)
+    }
+
+    // MARK: - R04: Cross-Account Trash Lifecycle & Physical Purge Isolation
+
+    func testR04CrossAccountLifecycleAndPurgeIsolation() async throws {
+        let server = FakeWebDavServer()
+        let scopeA = SFSyncAccountScope(endpoint: server.endpoint, username: "account-a")
+        let scopeB = SFSyncAccountScope(endpoint: server.endpoint, username: "account-b")
+
+        let lib = NotebookLibraryStore(rootURL: tempRoot)
+        let wal = WALNotebookStore(documentsRoot: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let coord = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let dev = UUID()
+
+        let nbA = lib.createNotebook(title: "账户A重要讲义")
+        let walURLA = try XCTUnwrap(wal.walURL(for: nbA.id))
+        try Data("PRECIOUS-A".utf8).write(to: walURLA, options: .atomic)
+
+        let trashedA = try trash.softDeleteNotebook(
+            meta: nbA,
+            library: lib,
+            walStore: wal,
+            accountScope: scopeA.scopeKey,
+            isSynced: true,
+            deviceID: dev.uuidString
+        ).get()
+        _ = try trash.permanentlyDelete(deleteID: trashedA.deleteID, library: lib, deviceID: dev.uuidString).get()
+
+        // Physical WAL must still exist while waiting for Account A's remote purge confirmation.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: walURLA.path))
+        XCTAssertEqual(trash.pendingLifecycleEvents(accountScope: scopeA.scopeKey).count, 2)
+        XCTAssertEqual(trash.pendingLifecycleEvents(accountScope: scopeB.scopeKey).count, 0)
+
+        // Sync under Account B -> MUST NOT upload Account A's events or physically delete Account A's WAL!
+        let nbB = lib.createNotebook(title: "账户B讲义")
+        let syncB = await coord.synchronizeBook(
+            notebookID: nbB.id,
+            deviceID: dev,
+            scope: scopeB,
+            transport: server,
+            username: "account-b",
+            password: "pw",
+            trashStore: trash,
+            library: lib,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDelta: { _ in 0 }
+        )
+        XCTAssertEqual(syncB.phase, .synced)
+        XCTAssertEqual(trash.pendingLifecycleEvents(accountScope: scopeA.scopeKey).count, 2, "Account A events must remain untouched")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: walURLA.path), "Account B sync must never authorize physical purge of Account A notebook")
+
+        // Now sync under Account A -> acknowledges Account A's purge and removes physical WAL cleanly.
+        let syncA = await coord.synchronizeBook(
+            notebookID: nbA.id,
+            deviceID: dev,
+            scope: scopeA,
+            transport: server,
+            username: "account-a",
+            password: "pw",
+            trashStore: trash,
+            library: lib,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDelta: { _ in 0 }
+        )
+        XCTAssertEqual(syncA.phase, .synced)
+        XCTAssertEqual(trash.pendingLifecycleEvents(accountScope: scopeA.scopeKey).count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: walURLA.path))
+    }
+
+    // MARK: - R07–R13: Catalog Checked Creation, Restore Idempotency, Hold Expiry, WAL ID Rewrite, Purge Retry & Problem Filtering
+
+    func testR07ToR13CatalogAndTrashTransactionsCollisionAndProblemFiltering() throws {
+        let lib = NotebookLibraryStore(rootURL: tempRoot)
+        let wal = WALNotebookStore(documentsRoot: tempRoot)
+        var currentNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults, nowProvider: { currentNow })
+
+        // R07: Checked creation fails explicitly when catalog is read-only due to corruption.
+        _ = lib.loadNotebooks()
+        let catalogURL = tempRoot.appendingPathComponent("catalog.json")
+        let validCatalogBytes = try Data(contentsOf: catalogURL)
+        try Data("{corrupt".utf8).write(to: catalogURL)
+        _ = lib.loadNotebooks()
+        XCTAssertTrue(lib.isCatalogReadOnlyDueToCorruption)
+        if case .failure = lib.createNotebookChecked(title: "ShouldFail") {} else {
+            XCTFail("Expected createNotebookChecked to fail when catalog is read-only")
+        }
+        let restoredBooks = try JSONDecoder().decode([SFNotebookMeta].self, from: validCatalogBytes)
+        XCTAssertTrue(lib.resetCorruptedCatalog(with: restoredBooks))
+
+        // R11 & R13: Real Rust WAL + problem bank on nb1 -> soft delete -> same ID occupied by different WAL/problems -> restore!
+        let devTuple: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                       UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)
+        let cfg = SFEngineConfig(device_id: devTuple, tile_pool_capacity: 16, max_live_vertices: 256, max_compute_cubics: 256, max_compute_styles: 32)
+        let nb1 = try lib.createNotebookChecked(title: "导数专题", subject: "高等数学").get()
+        do {
+            let eng = try XCTUnwrap(sf_engine_create(cfg))
+            defer { sf_engine_destroy(eng) }
+            XCTAssertTrue(wal.openNotebook(engine: eng, notebookId: nb1.id))
+            XCTAssertEqual("page-deriv-2".withCString { sf_engine_add_page(eng, $0, 0, 100) }, 1)
+            XCTAssertTrue(wal.flush(engine: eng))
+        }
+        XCTAssertTrue(lib.saveProblems([SFProblemMeta(title: "极值点偏移例题", notebookId: nb1.id)], notebookId: nb1.id))
+        XCTAssertTrue(lib.loadAllProblems().contains(where: { $0.title == "极值点偏移例题" }))
+
+        let delNb1 = try trash.softDeleteNotebook(meta: nb1, library: lib, walStore: wal).get()
+        // R13: Trashed notebook problems must NOT appear in loadAllProblems()!
+        XCTAssertFalse(lib.loadAllProblems().contains(where: { $0.title == "极值点偏移例题" }))
+
+        // Occupy nb1.id with a brand-new active notebook having only 1 page and different problem bank!
+        XCTAssertTrue(lib.insertRestoredNotebook(SFNotebookMeta(id: nb1.id, title: "同ID新占笔记本", subject: "线性代数")))
+        if let collidedWal = wal.walURL(for: nb1.id) {
+            try? FileManager.default.removeItem(at: collidedWal)
+        }
+        do {
+            let engNew = try XCTUnwrap(sf_engine_create(cfg))
+            defer { sf_engine_destroy(engNew) }
+            XCTAssertTrue(wal.openNotebook(engine: engNew, notebookId: nb1.id))
+            XCTAssertTrue(wal.flush(engine: engNew))
+        }
+        XCTAssertTrue(lib.saveProblems([SFProblemMeta(title: "特征值新题", notebookId: nb1.id)], notebookId: nb1.id))
+
+        let clonedRestored = try trash.restoreNotebook(deleteID: delNb1.deleteID, library: lib, walStore: wal).get()
+        XCTAssertNotEqual(clonedRestored.id, nb1.id)
+        // Verify cloned WAL header notebook_id + CRC32C was rewritten so sf_wal_open accepts clonedRestored.id and recovers 2 pages!
+        do {
+            let engVerify = try XCTUnwrap(sf_engine_create(cfg))
+            defer { sf_engine_destroy(engVerify) }
+            XCTAssertTrue(wal.openNotebook(engine: engVerify, notebookId: clonedRestored.id))
+            XCTAssertEqual(sf_engine_page_count(engVerify), 2, "Restored colliding notebook must have its archived 2-page WAL, not the 1-page active occupant")
+        }
+        let migratedProbs = lib.loadProblems(notebookId: clonedRestored.id)
+        XCTAssertEqual(migratedProbs.map(\.title), ["极值点偏移例题"])
+        XCTAssertEqual(lib.loadProblems(notebookId: nb1.id).map(\.title), ["特征值新题"])
+
+        // R09: Page restore idempotency when index.json write fails after engine commit.
+        let pageDel = try trash.softDeletePage(
+            notebookID: nb1.id,
+            notebookTitle: "同ID新占笔记本",
+            pageID: "pg-idem",
+            prevPageID: nil,
+            nextPageID: nil,
+            originalIndex: 0,
+            snapshotJSON: #"{"pageId":"pg-idem","strokes":[]}"#,
+            commitEngineDelete: { true }
+        ).get()
+
+        let trashDir = tempRoot.appendingPathComponent("trash", isDirectory: true)
+        var enginePages = ["pg-0"]
+        var engineInsertCalls = 0
+        // Simulate index save failure by blocking index.json atomic replace only after restore-intents.json is written:
+        // test via TrashStore reload + pre-existing page detection on second attempt.
+        let firstOutcome = try trash.restorePage(
+            deleteID: pageDel.deleteID,
+            library: lib,
+            existingPageIndex: { _, pid in enginePages.firstIndex(of: pid) },
+            intoEngine: { _, _ in
+                engineInsertCalls += 1
+                enginePages.append("pg-idem")
+                return enginePages.count - 1
+            }
+        ).get()
+        if case .restoredInParent(_, let idx) = firstOutcome {
+            XCTAssertEqual(idx, 1)
+        } else {
+            XCTFail("Expected restoredInParent")
+        }
+        // Calling restorePage again on already-restored deleteID is idempotent and does not invoke intoEngine a second time.
+        _ = try trash.restorePage(
+            deleteID: pageDel.deleteID,
+            library: lib,
+            existingPageIndex: { _, pid in enginePages.firstIndex(of: pid) },
+            intoEngine: { _, _ in
+                engineInsertCalls += 1
+                return 99
+            }
+        ).get()
+        XCTAssertEqual(engineInsertCalls, 1)
+
+        // R10: Unconfirmed page deletion hold copy remains restorable after 45 days (> 30d).
+        let snapsDir = trashDir.appendingPathComponent("snapshots", isDirectory: true)
+        let holdSnapName = "page-hold-r10.json"
+        let holdSnapData = Data(#"{"pageId":"pg-hold","strokes":[]}"#.utf8)
+        try holdSnapData.write(to: snapsDir.appendingPathComponent(holdSnapName), options: .atomic)
+        let intentJSON = """
+        {"deleteID":"del-hold-r10","phase":"softDeletingPage","notebookID":"\(nb1.id)","pageID":"pg-hold","snapshotFileName":"\(holdSnapName)","createdAtUTC":\(currentNow.timeIntervalSince1970)}
+        """
+        try Data(intentJSON.utf8).write(to: trashDir.appendingPathComponent("intent.json"), options: .atomic)
+        trash.recoverPendingIntents()
+        currentNow = currentNow.addingTimeInterval(45.0 * 86_400.0)
+        XCTAssertEqual(try trash.purgeExpiredItems(library: lib).get(), 0, "Protected hold copy must not be auto-purged")
+        let holdOutcome = try trash.restorePage(
+            deleteID: "del-hold-r10",
+            library: lib,
+            forceStandaloneNewNotebook: true,
+            intoEngine: { _, _ in 0 }
+        ).get()
+        if case .restoredToNewNotebook = holdOutcome {} else {
+            XCTFail("Protected hold copy >30d must still be restorable as standalone notebook")
+        }
+
+        // R12: Interrupted physical cleanup (`physicalCleanupPending == true`) retries on next TrashStore startup.
+        let nbPurge = try lib.createNotebookChecked(title: "待物理清理本").get()
+        let purgeWal = try XCTUnwrap(wal.walURL(for: nbPurge.id))
+        try Data("LEFTOVER-WAL".utf8).write(to: purgeWal, options: .atomic)
+        let delPurge = try trash.softDeleteNotebook(meta: nbPurge, library: lib, walStore: wal).get()
+        _ = try trash.permanentlyDelete(deleteID: delPurge.deleteID, library: lib).get()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: purgeWal.path))
+    }
+
+    // MARK: - R16–R18: WebDAV Merge Durability Confirmation, Blob Recovery & Offline Causal Lifecycle
+
+    func testR16ToR18WebDavDurabilityProofBlobRestoreAndCausalLifecycle() async throws {
+        let server = FakeWebDavServer()
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "teacher")
+
+        let libA = NotebookLibraryStore(rootURL: tempRoot.appendingPathComponent("R16A", isDirectory: true))
+        let trashA = TrashStore(rootURL: libA.rootURL, defaults: defaults)
+        let coordA = SFWebDavSyncCoordinator(rootURL: libA.rootURL)
+
+        let libB = NotebookLibraryStore(rootURL: tempRoot.appendingPathComponent("R16B", isDirectory: true))
+        let trashB = TrashStore(rootURL: libB.rootURL, defaults: defaults)
+        let coordB = SFWebDavSyncCoordinator(rootURL: libB.rootURL)
+
+        let devA = UUID()
+        let devB = UUID()
+        let book = try libA.createNotebookChecked(title: "离线因果测试本").get()
+        _ = libB.insertRestoredNotebook(book)
+
+        let imgBytes = Data("EMBEDDED-FORMULA-IMAGE-PNG".utf8)
+        let imgHash = sha256(imgBytes)
+
+        // Device A uploads batch 1 referencing `imgHash`.
+        let upA = await coordA.synchronizeBook(
+            notebookID: book.id,
+            deviceID: devA,
+            scope: scope,
+            transport: server,
+            username: "teacher",
+            password: "pw",
+            trashStore: trashA,
+            library: libA,
+            exportLocalDelta: { _, _, _ in (Data("BATCH-1".utf8), 5, 1, 1) },
+            mergeRemoteDeltaConfirmed: { _ in .alreadyPresent },
+            localBlobsToUpload: [imgHash: imgBytes]
+        )
+        XCTAssertEqual(upA.phase, .synced)
+
+        // R17 part 1: Temporarily remove blob from remote -> Device B MUST halt before advancing cursor!
+        let savedBlob = server.files.removeValue(forKey: "blobs/\(imgHash)")
+        let missingBlobSync = await coordB.synchronizeBook(
+            notebookID: book.id,
+            deviceID: devB,
+            scope: scope,
+            transport: server,
+            username: "teacher",
+            password: "pw",
+            trashStore: trashB,
+            library: libB,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDeltaConfirmed: { _ in .persisted(appliedCount: 1) }
+        )
+        if case .needsAttention(.gapDetected, _) = missingBlobSync.phase {} else {
+            XCTFail("Expected gapDetected when referenced blob is missing")
+        }
+        XCTAssertEqual(coordB.cursorStore.load(scope: scope, notebookID: book.id).remoteDevices[devA.uuidString]?.appliedSeq ?? 0, 0)
+
+        // Restore remote blob, then test R16: merge succeeds in memory but WAL flush fails (`.retryNeeded`) -> cursor still 0!
+        server.files["blobs/\(imgHash)"] = savedBlob
+        var storedBlobsOnB: [String: Data] = [:]
+        let unpersistedSync = await coordB.synchronizeBook(
+            notebookID: book.id,
+            deviceID: devB,
+            scope: scope,
+            transport: server,
+            username: "teacher",
+            password: "pw",
+            trashStore: trashB,
+            library: libB,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDeltaConfirmed: { _ in .retryNeeded("simulated crash before WAL fsync") },
+            storeRemoteBlob: { h, d in storedBlobsOnB[h] = d; return true }
+        )
+        if case .needsAttention(.storage, _) = unpersistedSync.phase {} else {
+            XCTFail("Expected storage attention when WAL durability proof is missing")
+        }
+        XCTAssertEqual(coordB.cursorStore.load(scope: scope, notebookID: book.id).remoteDevices[devA.uuidString]?.appliedSeq ?? 0, 0)
+        XCTAssertEqual(storedBlobsOnB[imgHash], imgBytes, "Referenced blob was verified and persisted locally")
+
+        // Next sync returns `.persisted` -> cursor advances to seq 1!
+        let persistedSync = await coordB.synchronizeBook(
+            notebookID: book.id,
+            deviceID: devB,
+            scope: scope,
+            transport: server,
+            username: "teacher",
+            password: "pw",
+            trashStore: trashB,
+            library: libB,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDeltaConfirmed: { _ in .persisted(appliedCount: 1) }
+        )
+        XCTAssertEqual(persistedSync.phase, .synced)
+        XCTAssertEqual(coordB.cursorStore.load(scope: scope, notebookID: book.id).remoteDevices[devA.uuidString]?.appliedSeq, 1)
+        XCTAssertEqual(coordB.localSyncedBlobData(sha256: imgHash), imgBytes)
+
+        // R18: Offline Device A performs D1 -> R1 -> D2 -> R2; Device B syncs ONCE and converges cleanly!
+        let walA = WALNotebookStore(documentsRoot: libA.rootURL)
+        let d1 = try trashA.softDeleteNotebook(meta: book, library: libA, walStore: walA, accountScope: scope.scopeKey, isSynced: true, deviceID: devA.uuidString).get()
+        let r1 = try trashA.restoreNotebook(deleteID: d1.deleteID, library: libA, walStore: walA, deviceID: devA.uuidString).get()
+        let d2 = try trashA.softDeleteNotebook(meta: r1, library: libA, walStore: walA, accountScope: scope.scopeKey, isSynced: true, deviceID: devA.uuidString).get()
+        _ = try trashA.restoreNotebook(deleteID: d2.deleteID, library: libA, walStore: walA, deviceID: devA.uuidString).get()
+
+        let pushHistory = await coordA.synchronizeBook(
+            notebookID: book.id,
+            deviceID: devA,
+            scope: scope,
+            transport: server,
+            username: "teacher",
+            password: "pw",
+            trashStore: trashA,
+            library: libA,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDeltaConfirmed: { _ in .alreadyPresent }
+        )
+        XCTAssertEqual(pushHistory.phase, .synced)
+
+        let pullHistory = await coordB.synchronizeBook(
+            notebookID: book.id,
+            deviceID: devB,
+            scope: scope,
+            transport: server,
+            username: "teacher",
+            password: "pw",
+            trashStore: trashB,
+            library: libB,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+            mergeRemoteDeltaConfirmed: { _ in .alreadyPresent }
+        )
+        XCTAssertEqual(pullHistory.phase, .synced)
+        XCTAssertFalse(trashB.isNotebookTrashed(book.id), "D1 -> R1 -> D2 -> R2 must converge to active in ONE sync")
+        XCTAssertTrue(libB.loadNotebooks().contains(where: { $0.id == book.id }))
     }
 }

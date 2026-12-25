@@ -74,6 +74,54 @@ pub fn decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Validates Base64 syntax and returns exact decoded byte length with zero heap allocation (`P1-09`).
+pub fn validate_decoded_len(input: &str) -> Result<usize, String> {
+    let mut quad = [0u8; 4];
+    let mut qlen = 0usize;
+    let mut groups = 0usize;
+    let mut pad_in_last = 0usize;
+    let mut saw_pad = false;
+
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if saw_pad && b != b'=' {
+            return Err("invalid base64 padding".into());
+        }
+        if b == b'=' {
+            saw_pad = true;
+        } else if val(b).is_none() {
+            return Err("invalid base64 char".into());
+        }
+        quad[qlen] = b;
+        qlen += 1;
+        if qlen == 4 {
+            if quad[0] == b'=' || quad[1] == b'=' || (quad[2] == b'=' && quad[3] != b'=') {
+                return Err("invalid base64 padding".into());
+            }
+            pad_in_last = usize::from(quad[2] == b'=') + usize::from(quad[3] == b'=');
+            groups += 1;
+            qlen = 0;
+        }
+    }
+
+    if qlen == 1 {
+        return Err("invalid base64 length".into());
+    }
+    if qlen > 0 {
+        if quad[..qlen].contains(&b'=') {
+            return Err("invalid base64 padding".into());
+        }
+        pad_in_last = 4 - qlen;
+        groups += 1;
+    }
+    if groups == 0 {
+        return Ok(0);
+    }
+    Ok(groups * 3 - pad_in_last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +142,11 @@ mod tests {
         assert_eq!(decode("-_8").unwrap(), vec![0xfb, 0xff]);
         assert_eq!(decode("-_8=").unwrap(), vec![0xfb, 0xff]);
         assert!(decode("a").is_err());
+        assert_eq!(validate_decoded_len("AQID").unwrap(), 3);
+        assert_eq!(validate_decoded_len("-_8").unwrap(), 2);
+        assert_eq!(validate_decoded_len("-_8=").unwrap(), 2);
+        assert_eq!(validate_decoded_len(" \n ").unwrap(), 0);
+        assert!(validate_decoded_len("a").is_err());
+        assert!(validate_decoded_len("ab=c").is_err());
     }
 }

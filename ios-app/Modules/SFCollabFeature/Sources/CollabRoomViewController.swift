@@ -1,4 +1,5 @@
 import UIKit
+import Network
 import SFNetwork
 import SFUIKitDesign
 
@@ -168,12 +169,17 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private let hostRoomCodeLabel = UILabel()
     private let hostAddressLabel = UILabel()
     private let hostCopyBtn = UIButton(type: .system)
+    private let hostRetryHttpBtn = UIButton(type: .system)
     private let hostAllowEdits = UISwitch()
     private let hostToggleBtn = UIButton(type: .system)
     private let hostStatusLabel = UILabel()
 
     private var activePairingURL: String?
     private var lastConnectedEndpoint: URL?
+    private var lastSelectedBonjourService: DiscoveredCollabService?
+    private var autoReconnectAfterResolve = false
+    private var memberPathMonitor: NWPathMonitor?
+    private var lastObservedPathSignature: String?
     private var retryWork: DispatchWorkItem?
     private var retryAttempt = 0
     private var reconnectEnabled = false
@@ -191,8 +197,14 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public var onDisconnected: (() -> Void)?
 
     public var isEmbeddedHostRunning: Bool { hostServer.isRunning }
+    public var isEmbeddedHTTPViewerReady: Bool { hostServer.isHTTPViewerReady }
     public var embeddedHostSecret: String? {
         hostServer.isRunning && !hostServer.hostSecret.isEmpty ? hostServer.hostSecret : nil
+    }
+
+    @discardableResult
+    public func resetHostNotebookSession(notebookID: String) -> UInt64 {
+        hostServer.switchNotebookSession(notebookID: notebookID)
     }
     public var activeRelayHTTPBaseURL: URL? {
         guard let ws = lastConnectedEndpoint,
@@ -204,13 +216,21 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         return comps.url
     }
 
-    public func updateEmbeddedPageSnapshot(pageIndex: Int, revision: UInt64, worldWidth: Int, worldHeight: Int, jpegData: Data) {
+    public func updateEmbeddedPageSnapshot(
+        pageIndex: Int,
+        revision: UInt64,
+        worldWidth: Int,
+        worldHeight: Int,
+        jpegData: Data,
+        notebookEpoch: UInt64? = nil
+    ) {
         hostServer.updatePageSnapshot(
             pageIndex: pageIndex,
             revision: revision,
             worldWidth: worldWidth,
             worldHeight: worldHeight,
-            jpegData: jpegData
+            jpegData: jpegData,
+            notebookEpoch: notebookEpoch
         )
     }
 
@@ -257,6 +277,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             switchMode(animated: false)
         } else {
             sessionState = .connectedMember(room: room, memberCount: memberCount, webViewers: webViewers)
+            startMemberPathMonitorIfNeeded()
         }
     }
 
@@ -288,6 +309,46 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         retryToken = nil
     }
 
+    private func startMemberPathMonitorIfNeeded() {
+        guard memberPathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let sig = "\(path.status)|\(path.availableInterfaces.map(\.name).sorted().joined(separator: ","))|\(EmbeddedCollabHostServer.localIPv4Address() ?? "")"
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let prev = self.lastObservedPathSignature
+                self.lastObservedPathSignature = sig
+                guard let prev, prev != sig, path.status == .satisfied else { return }
+                // Wi-Fi / DHCP transition (`P2-01`): re-resolve selected Bonjour room before reconnecting to stale IP.
+                if !self.hostServer.isRunning,
+                   self.reconnectEnabled || self.sessionState.isActive,
+                   let service = self.lastSelectedBonjourService,
+                   !self.roomCode.isEmpty {
+                    self.retryAttempt = 0
+                    self.reResolveBonjourServiceForReconnect(service)
+                }
+            }
+        }
+        memberPathMonitor = monitor
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    private func stopMemberPathMonitor() {
+        memberPathMonitor?.cancel()
+        memberPathMonitor = nil
+        lastObservedPathSignature = nil
+    }
+
+    private func reResolveBonjourServiceForReconnect(_ service: DiscoveredCollabService) {
+        resolvingService?.stop()
+        autoReconnectAfterResolve = true
+        pendingServiceName = service.name
+        let netService = NetService(domain: service.domain, type: service.type, name: service.name)
+        netService.delegate = self
+        resolvingService = netService
+        netService.resolve(withTimeout: 4.0)
+    }
+
     private func retryLostConnection() {
         guard reconnectEnabled, let endpoint = lastConnectedEndpoint, !roomCode.isEmpty else { return }
         guard retryAttempt < 6 else {
@@ -302,6 +363,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.connectionGeneration == generation, self.reconnectEnabled else { return }
             self.retryWork = nil
+            if !self.hostServer.isRunning, let service = self.lastSelectedBonjourService {
+                self.reResolveBonjourServiceForReconnect(service)
+                return
+            }
             if !self.client.connect(to: endpoint, authToken: self.retryToken) {
                 self.cancelRetries()
                 self.sessionState = .failed(reason: "无法重新连接房间")
@@ -312,6 +377,16 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     public func joinFailed(_ reason: String) {
+        // Keep the embedded host server & connected peers alive if only the local loopback control socket timed out (`P2-02`).
+        if hostServer.isRunning, !roomCode.isEmpty, let port = hostServer.info?.port {
+            client.disconnect()
+            reconnectEnabled = true
+            lastConnectedEndpoint = URL(string: "ws://127.0.0.1:\(port)/")
+            sessionState = .reconnectingHost(room: roomCode, isEmbedded: true)
+            showStatus("本机控制连接异常（\(reason)），已保留房间并正在重连…")
+            retryLostConnection()
+            return
+        }
         disconnect()
         sessionState = .failed(reason: reason)
         showStatus(reason)
@@ -319,6 +394,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     public func disconnect() {
         cancelRetries()
+        stopMemberPathMonitor()
+        autoReconnectAfterResolve = false
+        lastSelectedBonjourService = nil
         resolvingService?.stop()
         resolvingService = nil
         sessionState = .disconnecting
@@ -328,6 +406,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         lastHostMemberCount = nil
         lastWebViewers = 0
         roomCode = ""
+        hostRetryHttpBtn.isHidden = true
         setExternalRelayHostActive(false, roomCode: "")
         sessionState = .idle
         updateIdleTimer()
@@ -808,7 +887,28 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             self.hostStatusLabel.text = "已复制配对链接"
         }, for: .touchUpInside)
 
-        let infoStack = UIStackView(arrangedSubviews: [codeHeading, hostRoomCodeLabel, hostAddressLabel, hostCopyBtn])
+        var retryHttpCfg = UIButton.Configuration.filled()
+        retryHttpCfg.title = "重试网页观看服务"
+        retryHttpCfg.image = UIImage(systemName: "arrow.counterclockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        retryHttpCfg.imagePadding = 5
+        retryHttpCfg.cornerStyle = .capsule
+        retryHttpCfg.baseBackgroundColor = SFDesignTokens.accentAmber.withAlphaComponent(0.16)
+        retryHttpCfg.baseForegroundColor = SFDesignTokens.accentAmber
+        retryHttpCfg.contentInsets = .init(top: 6, leading: 10, bottom: 6, trailing: 10)
+        retryHttpCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { inc in
+            var out = inc; out.font = .systemFont(ofSize: 12, weight: .semibold); return out
+        }
+        hostRetryHttpBtn.configuration = retryHttpCfg
+        hostRetryHttpBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        hostRetryHttpBtn.isHidden = true
+        hostRetryHttpBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.hostRetryHttpBtn.isHidden = true
+            self.hostAddressLabel.text = "正在重启网页观看服务…"
+            self.hostServer.retryHTTPViewerServer()
+        }, for: .touchUpInside)
+
+        let infoStack = UIStackView(arrangedSubviews: [codeHeading, hostRoomCodeLabel, hostAddressLabel, hostCopyBtn, hostRetryHttpBtn])
         infoStack.axis = .vertical
         infoStack.alignment = .leading
         infoStack.spacing = 6
@@ -1332,6 +1432,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     private func resolveAndPopulate(service: DiscoveredCollabService) {
         resolvingService?.stop()
+        autoReconnectAfterResolve = false
+        lastSelectedBonjourService = service
         tokenField.text = nil
         pendingServiceName = service.name
         if service.name.hasPrefix("SampiFolio-"), service.name.count == 17 {
@@ -1346,6 +1448,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     public func netServiceDidResolveAddress(_ sender: NetService) {
         guard resolvingService === sender else { sender.stop(); return }
+        let shouldAutoReconnect = autoReconnectAfterResolve
+        autoReconnectAfterResolve = false
         defer {
             sender.stop()
             if resolvingService === sender { resolvingService = nil }
@@ -1377,30 +1481,64 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         guard let host = resolvedHost,
               let url = URL(string: "ws://\(host):\(port)/"),
               CollabSecurityPolicy.isAllowedEndpoint(url) else {
-            statusLabel.text = "未能解析有效局域网地址"
+            if shouldAutoReconnect, let fallback = lastConnectedEndpoint, reconnectEnabled {
+                _ = client.connect(to: fallback, authToken: retryToken)
+            } else {
+                statusLabel.text = "未能解析有效局域网地址"
+            }
             return
         }
         endpointField.text = url.absoluteString
         refreshTokenStatus()
+        if shouldAutoReconnect && !roomCode.isEmpty {
+            lastConnectedEndpoint = url
+            statusLabel.text = "网络切换后已更新主机地址，正在重新加入房间…"
+            if !client.connect(to: url, authToken: retryToken) {
+                cancelRetries()
+                sessionState = .failed(reason: "无法重新连接房间")
+            }
+            return
+        }
         statusLabel.text = "已解析服务地址，核对房间码后点击加入"
     }
 
     public func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         guard resolvingService === sender else { sender.stop(); return }
+        let shouldAutoReconnect = autoReconnectAfterResolve
+        autoReconnectAfterResolve = false
         sender.stop()
         if resolvingService === sender { resolvingService = nil }
+        if shouldAutoReconnect, let fallback = lastConnectedEndpoint, reconnectEnabled {
+            _ = client.connect(to: fallback, authToken: retryToken)
+            return
+        }
         statusLabel.text = "无法解析「\(sender.name)」地址，请手动输入或扫码加入"
+    }
+
+    private func applyEmbeddedHostPairingUI(info: EmbeddedCollabHostServer.HostInfo, httpReady: Bool, httpError: String?) {
+        hostRoomCodeLabel.text = Self.formattedRoomCode(info.roomCode)
+        pairingCard.isHidden = false
+        if httpReady {
+            activePairingURL = info.webViewerURLString
+            hostAddressLabel.text = Self.sanitizedDisplayURL(info.webViewerURLString)
+            qrImageView.image = CollabQRCodeGenerator.makeImage(from: info.webViewerURLString, size: 180)
+            hostCopyBtn.isEnabled = true
+            hostRetryHttpBtn.isHidden = true
+        } else {
+            // Do not display a broken web-viewer QR code when HTTP 8788 failed or is not ready (`P2-03`).
+            activePairingURL = nil
+            qrImageView.image = nil
+            hostCopyBtn.isEnabled = false
+            hostAddressLabel.text = httpError.map { "网页观看服务未就绪：\($0)" } ?? "正在准备网页观看服务…"
+            hostRetryHttpBtn.isHidden = (httpError == nil)
+        }
+        updatePreferredHeight()
     }
 
     private func wireHostCallbacks() {
         hostServer.onStarted = { [weak self] info in
             guard let self else { return }
-            self.activePairingURL = info.webViewerURLString
-            self.hostRoomCodeLabel.text = Self.formattedRoomCode(info.roomCode)
-            self.hostAddressLabel.text = Self.sanitizedDisplayURL(info.webViewerURLString)
-            self.qrImageView.image = CollabQRCodeGenerator.makeImage(from: info.webViewerURLString, size: 180)
-            self.hostCopyBtn.isEnabled = true
-            self.pairingCard.isHidden = false
+            self.applyEmbeddedHostPairingUI(info: info, httpReady: self.hostServer.isHTTPViewerReady, httpError: nil)
             self.roomCode = info.roomCode
             self.permitRoomEdits = self.hostAllowEdits.isOn
             self.cancelRetries()
@@ -1413,11 +1551,20 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                 }
             }
         }
+        hostServer.onHTTPViewerStateChanged = { [weak self] ready, info, errMsg in
+            guard let self, self.hostServer.isRunning, let info = info ?? self.hostServer.info else { return }
+            self.applyEmbeddedHostPairingUI(info: info, httpReady: ready, httpError: errMsg)
+        }
+        hostServer.onHostAddressChanged = { [weak self] updatedInfo in
+            guard let self, self.hostServer.isRunning else { return }
+            self.applyEmbeddedHostPairingUI(info: updatedInfo, httpReady: self.hostServer.isHTTPViewerReady, httpError: nil)
+        }
         hostServer.onStopped = { [weak self] in
             guard let self else { return }
             self.activePairingURL = nil
             self.qrImageView.image = nil
             self.hostCopyBtn.isEnabled = false
+            self.hostRetryHttpBtn.isHidden = true
             self.pairingCard.isHidden = true
             self.hostRoomCodeLabel.text = "------"
             self.hostAddressLabel.text = "准备中…"
@@ -1510,6 +1657,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         return (wsURL.absoluteString, pathParts[1])
     }
 
+    func applyJoinPayloadForTesting(_ raw: String) {
+        applyJoinPayload(raw, autoConnect: true)
+    }
+
     private func applyJoinPayload(_ raw: String, autoConnect: Bool) {
         guard let parsed = Self.parseJoinPayload(raw) else {
             statusLabel.text = "未检测到有效的房间配对链接或二维码信息"
@@ -1553,6 +1704,11 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                 return
             }
         }
+        if let service = lastSelectedBonjourService,
+           service.name.hasPrefix("SampiFolio-"),
+           service.name.suffix(6) != Substring(code) {
+            lastSelectedBonjourService = nil
+        }
         cancelRetries()
         resolvingService?.stop()
         resolvingService = nil
@@ -1576,6 +1732,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     deinit {
+        memberPathMonitor?.cancel()
         retryWork?.cancel()
         transferTimer?.invalidate()
         resolvingService?.stop()

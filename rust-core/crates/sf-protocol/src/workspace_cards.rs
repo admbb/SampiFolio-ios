@@ -14,7 +14,7 @@ pub(super) fn import(
     page: &mut NotePage,
     input: &JsonValue,
     blobs: Option<&JsonValue>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let mut overlay = json::parse(&page.overlay_json)?
         .as_object()
         .cloned()
@@ -25,12 +25,25 @@ pub(super) fn import(
         if cards.len() > 512 {
             return Err("too many cards".into());
         }
+        let mut inline_media_bytes = 0usize;
+        for card in cards {
+            if let Some(encoded) = card
+                .get("image")
+                .and_then(|v| v.get("_1"))
+                .and_then(JsonValue::as_str)
+            {
+                let decoded_len = crate::base64::validate_decoded_len(encoded)?;
+                inline_media_bytes = inline_media_bytes.saturating_add(decoded_len);
+            }
+        }
         overlay.insert("bookmarked".into(), Bool(page.bookmarked));
         page.overlay_json = Object(overlay).to_json_string();
-        return validate(&page.overlay_json);
+        validate(&page.overlay_json)?;
+        return Ok(inline_media_bytes);
     }
     let mut cards = Vec::new();
     let mut extras = Map::new();
+    let mut media_bytes = 0usize;
     for (list, kind) in KINDS {
         let Some(items) = input.get(list).and_then(JsonValue::as_array) else {
             continue;
@@ -123,9 +136,14 @@ pub(super) fn import(
                         .and_then(|v| v.get(key))
                         .and_then(JsonValue::as_str)
                         .unwrap_or(key);
-                    if encoded.len() > 1_048_576 || crate::base64::decode(encoded)?.is_empty() {
+                    if encoded.len() > 1_048_576 {
                         return Err("invalid image".into());
                     }
+                    let decoded_len = crate::base64::validate_decoded_len(encoded)?;
+                    if decoded_len == 0 {
+                        return Err("invalid image".into());
+                    }
+                    media_bytes = media_bytes.saturating_add(decoded_len);
                     model.insert("caption".into(), string("caption", ""));
                     model.insert("fileName".into(), Text(format!("{id}.image")));
                     args.insert("_1".into(), Text(encoded.into()));
@@ -178,7 +196,8 @@ pub(super) fn import(
     overlay.insert("cards".into(), Array(cards));
     overlay.insert("bookmarked".into(), Bool(page.bookmarked));
     page.overlay_json = Object(overlay).to_json_string();
-    validate(&page.overlay_json)
+    validate(&page.overlay_json)?;
+    Ok(media_bytes)
 }
 
 fn validate(raw: &str) -> Result<(), String> {

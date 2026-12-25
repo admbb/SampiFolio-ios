@@ -11,6 +11,16 @@ use crate::format::{
     OpHeader, WalFileHeader, WalRecord, MAX_FRAME_LEN, OP_HEADER_SIZE, WAL_HEADER_SIZE,
 };
 
+pub struct StreamRecoveryMeta {
+    pub header: WalFileHeader,
+    pub record_count: usize,
+    pub valid_bytes: u64,
+    pub truncated_tail_bytes: u64,
+    pub corrupted_offset: Option<u64>,
+    pub corrupted_reason: Option<String>,
+    pub max_clock: u64,
+}
+
 pub struct RecoveryReport {
     pub header: WalFileHeader,
     pub records: Vec<WalRecord>,
@@ -43,8 +53,85 @@ fn check_torn_body(tail: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Streams valid WAL records one by one without retaining superseded history in a `Vec<WalRecord>` (`P1-09`).
+pub fn replay_wal_streaming<F>(
+    path: &Path,
+    truncate_corrupt_tail: bool,
+    on_record: F,
+) -> Result<StreamRecoveryMeta, String>
+where
+    F: FnMut(WalRecord) -> Result<(), String>,
+{
+    let _lease = if truncate_corrupt_tail {
+        Some(crate::PathLease::acquire(path)?)
+    } else {
+        None
+    };
+    replay_wal_inner(path, truncate_corrupt_tail, on_record)
+}
+
+/// Streaming WAL replay when the caller already holds the exclusive `PathLease` for `path`.
+pub fn replay_wal_streaming_with_lease<F>(
+    path: &Path,
+    lease: &crate::PathLease,
+    on_record: F,
+) -> Result<StreamRecoveryMeta, String>
+where
+    F: FnMut(WalRecord) -> Result<(), String>,
+{
+    if !lease.matches(path) {
+        return Err("WAL lease does not match target path".into());
+    }
+    replay_wal_inner(path, true, on_record)
+}
+
 /// Reads all valid records from `path`, gracefully handling & optionally truncating a torn tail.
 pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryReport, String> {
+    let mut records = Vec::new();
+    let meta = replay_wal_streaming(path, truncate_corrupt_tail, |rec| {
+        records.push(rec);
+        Ok(())
+    })?;
+    Ok(RecoveryReport {
+        header: meta.header,
+        records,
+        valid_bytes: meta.valid_bytes,
+        truncated_tail_bytes: meta.truncated_tail_bytes,
+        corrupted_offset: meta.corrupted_offset,
+        corrupted_reason: meta.corrupted_reason,
+        max_clock: meta.max_clock,
+    })
+}
+
+/// Truncating recovery when the caller already holds the exclusive `PathLease` for `path`.
+pub fn recover_wal_with_lease(
+    path: &Path,
+    lease: &crate::PathLease,
+) -> Result<RecoveryReport, String> {
+    let mut records = Vec::new();
+    let meta = replay_wal_streaming_with_lease(path, lease, |rec| {
+        records.push(rec);
+        Ok(())
+    })?;
+    Ok(RecoveryReport {
+        header: meta.header,
+        records,
+        valid_bytes: meta.valid_bytes,
+        truncated_tail_bytes: meta.truncated_tail_bytes,
+        corrupted_offset: meta.corrupted_offset,
+        corrupted_reason: meta.corrupted_reason,
+        max_clock: meta.max_clock,
+    })
+}
+
+fn replay_wal_inner<F>(
+    path: &Path,
+    truncate_corrupt_tail: bool,
+    mut on_record: F,
+) -> Result<StreamRecoveryMeta, String>
+where
+    F: FnMut(WalRecord) -> Result<(), String>,
+{
     let mut file = OpenOptions::new()
         .read(true)
         .write(truncate_corrupt_tail)
@@ -62,7 +149,7 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
     let header = WalFileHeader::decode(&hdr_buf)?;
 
     let mut offset = WAL_HEADER_SIZE as u64;
-    let mut records = Vec::new();
+    let mut record_count = 0usize;
     let mut max_clock = header.base_clock;
     let mut corrupted_offset = None;
     let mut corrupted_reason = None;
@@ -107,10 +194,11 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
             max_clock = op_hdr.op_id.clock;
         }
         body.drain(..OP_HEADER_SIZE);
-        records.push(WalRecord {
+        on_record(WalRecord {
             header: op_hdr,
             payload: body,
-        });
+        })?;
+        record_count += 1;
         offset += 8 + frame_len as u64;
     }
 
@@ -146,9 +234,9 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
             .map_err(|e| format!("sync truncated WAL failed: {e}"))?;
     }
 
-    Ok(RecoveryReport {
+    Ok(StreamRecoveryMeta {
         header,
-        records,
+        record_count,
         valid_bytes: offset,
         truncated_tail_bytes,
         corrupted_offset,

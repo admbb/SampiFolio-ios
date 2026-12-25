@@ -12,6 +12,7 @@ final class TrashViewController: UIViewController {
 
     var onRestoreNotebook: ((SFTrashItem) -> Void)?
     var onRestorePage: ((SFTrashItem) -> Void)?
+    var onSavePageAsNewNotebook: ((SFTrashItem) -> Void)?
     var onPermanentDeleteItem: ((SFTrashItem) -> Result<Void, Error>)?
     var onEmptyTrash: (([SFTrashItem]) -> (succeeded: Int, failed: Int))?
 
@@ -375,9 +376,10 @@ final class TrashViewController: UIViewController {
         nameLbl.numberOfLines = 1
 
         let days = item.remainingDays(now: now)
-        let expiringSoon = item.isExpiringWithin24Hours(now: now)
-        let expired = item.isExpired(now: now)
-        let daysText = expired ? "已到期" : (expiringSoon ? "即将到期 · 不足 1 天" : "剩余 \(days) 天")
+        let isProtectedHold = item.isProtectedRecoveryHold
+        let expiringSoon = !isProtectedHold && item.isExpiringWithin24Hours(now: now)
+        let expired = !isProtectedHold && item.isExpired(now: now)
+        let daysText = isProtectedHold ? "保护保留（待确认）" : (expired ? "已到期" : (expiringSoon ? "即将到期 · 不足 1 天" : "剩余 \(days) 天"))
         let syncText: String = {
             switch item.syncState {
             case .localOnly: return "仅本机"
@@ -446,7 +448,7 @@ final class TrashViewController: UIViewController {
             infoBtn.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)), for: .normal)
             infoBtn.tintColor = .secondaryLabel
             infoBtn.showsMenuAsPrimaryAction = true
-            infoBtn.menu = UIMenu(children: [
+            var menuActions: [UIMenuElement] = [
                 UIAction(title: "查看详情", image: UIImage(systemName: "doc.text")) { [weak self] _ in
                     self?.showDetails(for: item)
                 },
@@ -454,11 +456,23 @@ final class TrashViewController: UIViewController {
                     guard let self else { return }
                     if item.kind == .notebook { self.onRestoreNotebook?(item) } else { self.onRestorePage?(item) }
                     self.reloadItems()
-                },
-                UIAction(title: "彻底删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                    self?.confirmPermanentDelete(item)
                 }
-            ])
+            ]
+            if item.kind == .page && isProtectedHold {
+                menuActions.append(UIAction(title: "另存为新笔记", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    guard let self else { return }
+                    if let handler = self.onSavePageAsNewNotebook {
+                        handler(item)
+                    } else {
+                        self.onRestorePage?(item)
+                    }
+                    self.reloadItems()
+                })
+            }
+            menuActions.append(UIAction(title: "彻底删除", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.confirmPermanentDelete(item)
+            })
+            infoBtn.menu = UIMenu(children: menuActions)
             infoBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
             infoBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
 

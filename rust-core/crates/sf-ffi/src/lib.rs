@@ -54,8 +54,9 @@ use sf_wal::format::{
     OP_KIND_UPDATE_NOTEBOOK_META, OP_KIND_UPSERT_PAGE, OP_KIND_UPSERT_TEXT,
 };
 use sf_wal::merge::CrdtWalState;
-use sf_wal::reader::recover_wal;
+use sf_wal::reader::{recover_wal, replay_wal_streaming, replay_wal_streaming_with_lease};
 use sf_wal::writer::AsyncWalWriter;
+use sf_wal::PathLease;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -4021,26 +4022,87 @@ pub unsafe extern "C" fn sf_wal_open(
             return false;
         }
     }
-    let report = if wal_path.exists() && wal_path.metadata().map(|m| m.len() > 0).unwrap_or(true) {
-        match recover_wal(wal_path, false) {
-            Ok(r) if r.header.notebook_id == nb_bytes && r.corrupted_offset.is_none() => Some(r),
-            Ok(r)
-                if r.header.notebook_id == nb_bytes
-                    && matches!(
-                        r.corrupted_reason.as_deref(),
-                        Some("truncated trailing frame" | "incomplete trailing header bytes")
-                    ) =>
-            {
-                match recover_wal(wal_path, true) {
-                    Ok(repaired) => Some(repaired),
-                    Err(_) => return false,
-                }
-            }
-            _ => return false,
+    if let Some(parent) = wal_path.parent() {
+        if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
+            return false;
         }
-    } else {
-        None
+    }
+    let reopening_same_path = eng
+        .wal_path
+        .as_deref()
+        .is_some_and(|cur| PathLease::same_target(cur, wal_path));
+    let mut held_lease: Option<PathLease> = None;
+    let cfg = SFEngineConfig {
+        device_id: eng.lamport.device_id().0,
+        tile_pool_capacity: eng.tile_manager.capacity(),
+        max_live_vertices: 0,
+        max_compute_cubics: 0,
+        max_compute_styles: 0,
     };
+    let mut fresh = SFEngine::new(cfg);
+    fresh.doc.id = nb_str.to_owned();
+
+    let stream_meta =
+        if wal_path.exists() && wal_path.metadata().map(|m| m.len() > 0).unwrap_or(true) {
+            let mut provisional = sf_wal::merge::CrdtWalState::new();
+            match replay_wal_streaming(wal_path, false, |rec| {
+                provisional.apply(rec);
+                Ok(())
+            }) {
+                Ok(r) if r.header.notebook_id == nb_bytes && r.corrupted_offset.is_none() => {
+                    if reopening_same_path {
+                        if let Some(job) = eng.compaction.take() {
+                            let _ = job.join();
+                        }
+                        held_lease = eng.wal_writer.take().and_then(|w| w.close_keep_lease());
+                    }
+                    fresh.crdt_state = provisional;
+                    Some(r)
+                }
+                Ok(r)
+                    if r.header.notebook_id == nb_bytes
+                        && matches!(
+                            r.corrupted_reason.as_deref(),
+                            Some("truncated trailing frame" | "incomplete trailing header bytes")
+                        ) =>
+                {
+                    if reopening_same_path {
+                        if let Some(job) = eng.compaction.take() {
+                            let _ = job.join();
+                        }
+                        held_lease = eng.wal_writer.take().and_then(|w| w.close_keep_lease());
+                    }
+                    let mut repaired_state = sf_wal::merge::CrdtWalState::new();
+                    let repair_res = if let Some(ref lease) = held_lease {
+                        replay_wal_streaming_with_lease(wal_path, lease, |rec| {
+                            repaired_state.apply(rec);
+                            Ok(())
+                        })
+                    } else {
+                        replay_wal_streaming(wal_path, true, |rec| {
+                            repaired_state.apply(rec);
+                            Ok(())
+                        })
+                    };
+                    match repair_res {
+                        Ok(repaired) => {
+                            fresh.crdt_state = repaired_state;
+                            Some(repaired)
+                        }
+                        Err(_) => return false,
+                    }
+                }
+                _ => return false,
+            }
+        } else {
+            if reopening_same_path {
+                if let Some(job) = eng.compaction.take() {
+                    let _ = job.join();
+                }
+                held_lease = eng.wal_writer.take().and_then(|w| w.close_keep_lease());
+            }
+            None
+        };
     // Primary WAL is verified (or absent/empty); clean up any interrupted compaction temp file.
     let mut compact_tmp = wal_path.as_os_str().to_os_string();
     compact_tmp.push(".compact-tmp");
@@ -4058,22 +4120,19 @@ pub unsafe extern "C" fn sf_wal_open(
         base_clock: 0,
         flags: 0,
     };
-    let writer = match AsyncWalWriter::open(wal_path, hdr) {
+    let open_res = match held_lease {
+        Some(lease) => AsyncWalWriter::open_with_lease(wal_path, hdr, lease),
+        None => AsyncWalWriter::open(wal_path, hdr),
+    };
+    let writer = match open_res {
         Ok(w) => w,
         Err(_) => return false,
     };
-    let cfg = SFEngineConfig {
-        device_id: eng.lamport.device_id().0,
-        tile_pool_capacity: eng.tile_manager.capacity(),
-        max_live_vertices: 0,
-        max_compute_cubics: 0,
-        max_compute_styles: 0,
-    };
-    let mut fresh = SFEngine::new(cfg);
-    fresh.doc.id = nb_str.to_owned();
-    if let Some(report) = report {
-        fresh.lamport.observe(report.max_clock);
-        fresh.crdt_state.merge_records(report.records);
+    if let Some(job) = eng.compaction.take() {
+        let _ = job.join();
+    }
+    if let Some(meta) = stream_meta {
+        fresh.lamport.observe(meta.max_clock);
         fresh.rebuild_pages_from_crdt();
     }
     fresh.wal_writer = Some(writer);
@@ -4189,14 +4248,18 @@ unsafe fn flush_wal(engine: *mut SFEngine, background: bool) -> bool {
     if Path::new(&backup).exists() && std::fs::remove_file(&backup).is_err() {
         return false;
     }
-    // Drop joins the writer so the OS closes its handle before renames on Windows.
-    eng.wal_writer.take();
+    // Close the writer OS handle before renames on Windows while keeping the PathLease locked.
+    let held_lease = eng.wal_writer.take().and_then(|w| w.close_keep_lease());
+    let reopen_with = |lease: Option<PathLease>| match lease {
+        Some(l) => AsyncWalWriter::open_with_lease(&path, header, l).ok(),
+        None => AsyncWalWriter::open(&path, header).ok(),
+    };
     if let Err(e) = std::fs::rename(&path, &backup) {
         eprintln!(
             "sf_wal_flush: failed to rotate WAL to backup {:?}: {e}",
             backup
         );
-        eng.wal_writer = AsyncWalWriter::open(&path, header).ok();
+        eng.wal_writer = reopen_with(held_lease);
         return false;
     }
     if let Err(rename_err) = std::fs::rename(&tmp, &path) {
@@ -4206,7 +4269,7 @@ unsafe fn flush_wal(engine: *mut SFEngine, background: bool) -> bool {
         );
         match std::fs::copy(&backup, &path) {
             Ok(_) => {
-                eng.wal_writer = AsyncWalWriter::open(&path, header).ok();
+                eng.wal_writer = reopen_with(held_lease);
             }
             Err(copy_err) => {
                 // Leave `eng.wal_writer` as `None` so subsequent `sf_wal_flush` calls continue
@@ -4219,7 +4282,7 @@ unsafe fn flush_wal(engine: *mut SFEngine, background: bool) -> bool {
         }
         return false;
     }
-    eng.wal_writer = AsyncWalWriter::open(&path, header).ok();
+    eng.wal_writer = reopen_with(held_lease);
     if eng.wal_writer.is_none() {
         eprintln!(
             "sf_wal_flush: compacted WAL installed at {:?} but writer reopen failed",
@@ -4230,24 +4293,145 @@ unsafe fn flush_wal(engine: *mut SFEngine, background: bool) -> bool {
     eng.wal_writer.is_some()
 }
 
+fn validate_incoming_wal_record(rec: &WalRecord) -> Option<String> {
+    if rec.header.op_id.clock >= 9_007_199_254_740_990 {
+        return None;
+    }
+    let element = decode_element_id_from_payload(&rec.payload).ok()?;
+    let valid = match rec.header.op_kind {
+        OP_KIND_ADD_STROKE => {
+            sf_protocol::mathnote_v2::is_safe_id(&element)
+                && decode_stroke_payload(&rec.payload).is_ok()
+        }
+        OP_KIND_ERASE_TOMBSTONE => {
+            sf_protocol::mathnote_v2::is_safe_id(&element)
+                && rec.header.flags & OP_FLAG_TOMBSTONE != 0
+        }
+        OP_KIND_UPSERT_PAGE => {
+            element == "$page"
+                && decode_page_payload(&rec.payload).is_ok_and(|(_, id, _, _)| {
+                    sf_protocol::mathnote_v2::is_safe_id(&id)
+                        && rec.header.page_id == string_id_to_bytes16(&id)
+                })
+        }
+        OP_KIND_DELETE_PAGE => element == "$page" && rec.header.flags & OP_FLAG_TOMBSTONE != 0,
+        OP_KIND_UPDATE_NOTEBOOK_META => {
+            element == sf_wal::format::RESERVED_DOC_ELEMENT_ID
+                && decode_notebook_meta_payload(&rec.payload).is_ok()
+        }
+        OP_KIND_UPSERT_TEXT if element == "$overlay" => {
+            rec.payload.get(18..).is_some_and(|bytes| {
+                bytes.len() <= 1_048_576
+                    && core::str::from_utf8(bytes).is_ok_and(|raw| {
+                        sf_protocol::json::parse(raw).is_ok_and(|value| value.as_object().is_some())
+                    })
+            })
+        }
+        OP_KIND_REORDER_PAGES => {
+            element == "$order"
+                && rec.payload.get(16..).is_some_and(|bytes| {
+                    bytes.len() <= 129 * 2000
+                        && core::str::from_utf8(bytes).is_ok_and(|ids| {
+                            ids.lines().count() <= 2000
+                                && ids.lines().all(sf_protocol::mathnote_v2::is_safe_id)
+                        })
+                })
+        }
+        _ => false,
+    };
+    valid.then_some(element)
+}
+
+fn commit_staged_wal_winners(
+    eng: &mut SFEngine,
+    winners: std::collections::BTreeMap<sf_wal::merge::ElementKey, WalRecord>,
+    max_clock: u64,
+) -> u32 {
+    let mut to_apply: Vec<WalRecord> = Vec::with_capacity(winners.len());
+    let mut append_failed = false;
+    for (_, rec) in winners {
+        if let Some(w) = &eng.wal_writer {
+            if let Err(err) = w.append_async(rec.clone()) {
+                eng.record_wal_error(err);
+                append_failed = true;
+                break;
+            }
+        }
+        to_apply.push(rec);
+    }
+
+    let mut applied = 0u32;
+    let mut applied_max_clock = 0u64;
+    for rec in to_apply {
+        let c = rec.header.op_id.clock;
+        if eng.crdt_state.apply(rec) {
+            applied = applied.saturating_add(1);
+            applied_max_clock = applied_max_clock.max(c);
+        }
+    }
+    if applied > 0 {
+        eng.lamport.observe(if append_failed {
+            applied_max_clock
+        } else {
+            max_clock
+        });
+        eng.document_token = sf_scene::tile_manager::next_generation();
+        eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
+        eng.pending_bake_key = None;
+        eng.pending_bake_strokes.clear();
+        eng.rebuild_pages_from_crdt();
+    }
+    applied
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sf_wal_merge_file(engine: *mut SFEngine, path: *const c_char) -> u32 {
-    if engine.is_null() {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
-    }
+    };
+    eng.assert_owner_thread();
     let Some(path_str) = cstr_to_str(path) else {
         return 0;
     };
     let Ok(meta) = std::fs::metadata(path_str) else {
         return 0;
     };
-    if meta.len() > 64 * 1024 * 1024 {
+    if meta.len() > 512 * 1024 * 1024 {
         return 0;
     }
-    let Ok(bytes) = std::fs::read(path_str) else {
+    let expected_nb = string_id_to_bytes16(&eng.doc.id);
+    let mut winners: std::collections::BTreeMap<sf_wal::merge::ElementKey, WalRecord> =
+        std::collections::BTreeMap::new();
+    let Ok(stream_meta) = replay_wal_streaming(Path::new(path_str), false, |rec| {
+        let Some(elem_id) = validate_incoming_wal_record(&rec) else {
+            return Err("invalid incoming WAL record".into());
+        };
+        let key = sf_wal::merge::ElementKey {
+            page_id: rec.header.page_id,
+            element_id: elem_id,
+        };
+        let beats_existing = eng
+            .crdt_state
+            .latest_op_id(&key)
+            .is_none_or(|op| rec.header.op_id > op);
+        if beats_existing
+            && winners
+                .get(&key)
+                .is_none_or(|staged| rec.header.op_id > staged.header.op_id)
+        {
+            winners.insert(key, rec);
+        }
+        Ok(())
+    }) else {
         return 0;
     };
-    sf_wal_merge_bytes(engine, bytes.as_ptr(), bytes.len())
+    if stream_meta.corrupted_offset.is_some()
+        || stream_meta.header.base_clock >= 9_007_199_254_740_990
+        || stream_meta.header.notebook_id != expected_nb
+    {
+        return 0;
+    }
+    commit_staged_wal_winners(eng, winners, stream_meta.max_clock)
 }
 
 /// Monotonically changes after local operations and observed remote clocks.
@@ -4320,22 +4504,39 @@ pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
         })
         .collect();
     delta.sort_by_key(|r| (r.header.op_id.clock, r.header.op_id.seq));
-    let Some(last) = delta.last() else {
+    if delta.is_empty() {
         return SFBytesResult {
             ptr: core::ptr::null_mut(),
             len: 0,
         };
-    };
-    let last_op = last.header.op_id;
+    }
+    // Cap each exported incremental batch at ~2 MiB raw WAL (always including >= 1 record)
+    // so WebDAV incremental sync uploads bounded batches instead of a single unbounded buffer (`P1-09`).
+    const MAX_DELTA_BATCH_WAL_BYTES: usize = 2 * 1024 * 1024;
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut payload_total = 0usize;
+    let mut last_op = delta[0].header.op_id;
+    for rec in &delta {
+        let encoded = rec.encode_frame();
+        if !frames.is_empty()
+            && payload_total.saturating_add(encoded.len()) > MAX_DELTA_BATCH_WAL_BYTES
+        {
+            break;
+        }
+        payload_total = payload_total.saturating_add(encoded.len());
+        last_op = rec.header.op_id;
+        frames.push(encoded);
+    }
     let header = WalFileHeader {
         notebook_id: string_id_to_bytes16(&eng.doc.id),
         created_at_ms: 0,
         base_clock: last_op.clock,
         flags: 0,
     };
-    let mut bytes = header.encode().to_vec();
-    for rec in &delta {
-        bytes.extend_from_slice(&rec.encode_frame());
+    let mut bytes = Vec::with_capacity(sf_wal::format::WAL_HEADER_SIZE + payload_total);
+    bytes.extend_from_slice(&header.encode());
+    for frame in &frames {
+        bytes.extend_from_slice(frame);
     }
     if !out_last_clock.is_null() {
         *out_last_clock = last_op.clock;
@@ -4344,7 +4545,7 @@ pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
         *out_last_seq = last_op.seq;
     }
     if !out_record_count.is_null() {
-        *out_record_count = delta.len() as u32;
+        *out_record_count = frames.len() as u32;
     }
     if bytes.is_empty() {
         return SFBytesResult {
@@ -4384,7 +4585,8 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
         return 0;
     }
     let mut pos = WAL_HEADER_SIZE;
-    let mut records = Vec::new();
+    let mut winners: std::collections::BTreeMap<sf_wal::merge::ElementKey, WalRecord> =
+        std::collections::BTreeMap::new();
     let mut max_clock = header.base_clock;
     while pos < len {
         if len - pos < 8 {
@@ -4409,68 +4611,14 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
         let Ok(hdr) = OpHeader::decode(&body[..OP_HEADER_SIZE]) else {
             return 0;
         };
-        let payload = body[OP_HEADER_SIZE..].to_vec();
-        let Ok(element) = decode_element_id_from_payload(&payload) else {
-            return 0;
-        };
-        let valid = match hdr.op_kind {
-            OP_KIND_ADD_STROKE => {
-                sf_protocol::mathnote_v2::is_safe_id(&element)
-                    && decode_stroke_payload(&payload).is_ok()
-            }
-            OP_KIND_ERASE_TOMBSTONE => {
-                sf_protocol::mathnote_v2::is_safe_id(&element) && hdr.flags & OP_FLAG_TOMBSTONE != 0
-            }
-            OP_KIND_UPSERT_PAGE => {
-                element == "$page"
-                    && decode_page_payload(&payload).is_ok_and(|(_, id, _, _)| {
-                        sf_protocol::mathnote_v2::is_safe_id(&id)
-                            && hdr.page_id == string_id_to_bytes16(&id)
-                    })
-            }
-            OP_KIND_DELETE_PAGE => element == "$page" && hdr.flags & OP_FLAG_TOMBSTONE != 0,
-            OP_KIND_UPDATE_NOTEBOOK_META => {
-                element == sf_wal::format::RESERVED_DOC_ELEMENT_ID
-                    && decode_notebook_meta_payload(&payload).is_ok()
-            }
-            OP_KIND_UPSERT_TEXT if element == "$overlay" => {
-                payload.get(18..).is_some_and(|bytes| {
-                    bytes.len() <= 1_048_576
-                        && core::str::from_utf8(bytes).is_ok_and(|raw| {
-                            sf_protocol::json::parse(raw)
-                                .is_ok_and(|value| value.as_object().is_some())
-                        })
-                })
-            }
-            OP_KIND_REORDER_PAGES => {
-                element == "$order"
-                    && payload.get(16..).is_some_and(|bytes| {
-                        bytes.len() <= 129 * 2000
-                            && core::str::from_utf8(bytes).is_ok_and(|ids| {
-                                ids.lines().count() <= 2000
-                                    && ids.lines().all(sf_protocol::mathnote_v2::is_safe_id)
-                            })
-                    })
-            }
-            _ => false,
-        };
-        if !valid || hdr.op_id.clock >= 9_007_199_254_740_990 {
-            return 0;
-        }
-        max_clock = max_clock.max(hdr.op_id.clock);
-        records.push(WalRecord {
+        let rec = WalRecord {
             header: hdr,
-            payload,
-        });
-        pos += n;
-    }
-    // 1. Determine winning records against current CRDT state without mutating state yet.
-    let mut winners: std::collections::BTreeMap<sf_wal::merge::ElementKey, WalRecord> =
-        std::collections::BTreeMap::new();
-    for rec in records {
-        let Ok(element_id) = decode_element_id_from_payload(&rec.payload) else {
-            continue;
+            payload: body[OP_HEADER_SIZE..].to_vec(),
         };
+        let Some(element_id) = validate_incoming_wal_record(&rec) else {
+            return 0;
+        };
+        max_clock = max_clock.max(rec.header.op_id.clock);
         let key = sf_wal::merge::ElementKey {
             page_id: rec.header.page_id,
             element_id,
@@ -4479,54 +4627,16 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
             .crdt_state
             .latest_op_id(&key)
             .is_none_or(|op| rec.header.op_id > op);
-        if !beats_existing {
-            continue;
-        }
-        let beats_staged = winners
-            .get(&key)
-            .is_none_or(|staged| rec.header.op_id > staged.header.op_id);
-        if beats_staged {
+        if beats_existing
+            && winners
+                .get(&key)
+                .is_none_or(|staged| rec.header.op_id > staged.header.op_id)
+        {
             winners.insert(key, rec);
         }
+        pos += n;
     }
-
-    // 2. Append winning records to WAL first (stopping cleanly on write failure).
-    let mut to_apply: Vec<WalRecord> = Vec::with_capacity(winners.len());
-    let mut append_failed = false;
-    for (_, rec) in winners {
-        if let Some(w) = &eng.wal_writer {
-            if let Err(err) = w.append_async(rec.clone()) {
-                eng.record_wal_error(err);
-                append_failed = true;
-                break;
-            }
-        }
-        to_apply.push(rec);
-    }
-
-    // 3. Apply only durable/accepted records and always rebuild pages if any applied.
-    let mut applied = 0u32;
-    let mut applied_max_clock = 0u64;
-    for rec in to_apply {
-        let c = rec.header.op_id.clock;
-        if eng.crdt_state.apply(rec) {
-            applied = applied.saturating_add(1);
-            applied_max_clock = applied_max_clock.max(c);
-        }
-    }
-    if applied > 0 {
-        eng.lamport.observe(if append_failed {
-            applied_max_clock
-        } else {
-            max_clock
-        });
-        eng.document_token = sf_scene::tile_manager::next_generation();
-        eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
-        eng.pending_bake_key = None;
-        eng.pending_bake_strokes.clear();
-        eng.rebuild_pages_from_crdt();
-    }
-    applied
+    commit_staged_wal_winners(eng, winners, max_clock)
 }
 
 /// Exports the winning CRDT state as a standalone WAL; never overwrites a file.
@@ -4760,15 +4870,36 @@ pub unsafe extern "C" fn sf_engine_wal_recover_snapshot(
         base_clock: eng.lamport.current_clock(),
         flags: 0,
     };
-    let new_writer = match AsyncWalWriter::open(Path::new(wal_str), header) {
+    let target_wal = Path::new(wal_str);
+    let same_wal = eng
+        .wal_path
+        .as_deref()
+        .is_some_and(|cur| PathLease::same_target(cur, target_wal));
+    if same_wal {
+        if let Some(job) = eng.compaction.take() {
+            let _ = job.join();
+        }
+    }
+    let held_lease = if same_wal {
+        eng.wal_writer.take().and_then(|w| w.close_keep_lease())
+    } else {
+        None
+    };
+    let open_res = match held_lease {
+        Some(lease) => AsyncWalWriter::open_with_lease(target_wal, header, lease),
+        None => AsyncWalWriter::open(target_wal, header),
+    };
+    let new_writer = match open_res {
         Ok(w) => w,
         Err(err) => {
             eng.record_wal_error(err);
             return false;
         }
     };
+    if let Some(job) = eng.compaction.take() {
+        let _ = job.join();
+    }
     eng.wal_writer = Some(new_writer);
-    eng.compaction = None;
     eng.wal_path = Some(std::path::PathBuf::from(wal_str));
     eng.wal_error_count = 0;
     eng.last_wal_error = None;
@@ -7162,6 +7293,21 @@ mod tests {
             assert!(!sf_engine_wal_last_error(eng).ok);
             assert!(dir.join("recover.sfsnap").exists());
             assert!(dir.join("recover.sfwal").exists());
+
+            // Reopening and snapshotting onto the currently leased WAL path must also succeed,
+            // while reopening with a mismatched notebook_id must fail without dropping the writer.
+            assert!(!sf_wal_open(eng, wal.as_ptr(), c"wrong-id".as_ptr()));
+            assert!(sf_wal_flush(eng));
+            let current_id = CString::new((*eng).doc.id.clone()).unwrap();
+            assert!(sf_wal_open(eng, wal.as_ptr(), current_id.as_ptr()));
+            let snap2 =
+                CString::new(dir.join("recover2.sfsnap").to_string_lossy().as_ref()).unwrap();
+            assert!(sf_engine_wal_recover_snapshot(
+                eng,
+                snap2.as_ptr(),
+                wal.as_ptr()
+            ));
+            assert!(sf_wal_flush(eng));
 
             sf_engine_destroy(eng);
             let _ = std::fs::remove_dir_all(&dir);
