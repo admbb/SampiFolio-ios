@@ -69,6 +69,9 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
     public var selectedBackgroundARGBForTesting: UInt32 { bgPicker.selectedARGB }
     public var isPreviewHiddenForTesting: Bool { previewHost.isHidden }
+    public var altInsertButtonForTesting: UIButton { altInsertBtn }
+    public var ggbButtonForTesting: UIButton { ggbBtn }
+    public var calcButtonForTesting: UIButton { calcBtn }
 
     public init(sourceImage: UIImage, mode: SFOCRMode = .formula, sourceTag: String? = nil) {
         self.sourceImage = sourceImage
@@ -676,7 +679,11 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
         var altCfg = altInsertBtn.configuration
         altCfg?.title = isFormula ? "替换原文" : "插入公式"
-        altCfg?.image = UIImage(systemName: isFormula ? "arrow.triangle.2.circlepath" : "function")
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        altCfg?.image = UIImage(
+            systemName: isFormula ? "arrow.triangle.2.circlepath" : "function",
+            withConfiguration: symbolConfig
+        )
         altInsertBtn.configuration = altCfg
         altInsertBtn.isEnabled = !isFormula || canReplaceOriginal
         altInsertBtn.accessibilityLabel = isFormula ? "删除原手写并替换为公式" : "插入公式"

@@ -417,6 +417,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         self.metalContext = ctx
         self.canvasView = canvas
+        overlayView.pencilForwardTarget = canvas
+        spotlight.pencilForwardTarget = canvas
         canvas.translatesAutoresizingMaskIntoConstraints = false
         UserDefaults.standard.register(defaults: ["sf.input.pencilOnly": true])
         let pencilOnly = UserDefaults.standard.bool(forKey: "sf.input.pencilOnly")
@@ -505,8 +507,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.syncUndoRedoState()
         }
         canvas.onStrokeBegan = { [weak self] touchType, tool in
+            guard let self else { return }
+            self.webSnapshotWork?.cancel()
+            self.webSnapshotWork = nil
             guard touchType == .pencil, [.pen, .pencil, .highlighter].contains(tool) else { return }
-            self?.pendingWritingAutoCollapse = true
+            self.pendingWritingAutoCollapse = true
         }
         canvas.onStrokeCommitted = { [weak self] in
             guard let self else { return }
@@ -518,7 +523,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     self.brushWheel.setExpanded(false, animated: true)
                 }
             }
-            self.scheduleWebPageSnapshot()
+            self.scheduleWebPageSnapshot(delay: 0.8)
         }
         let blankTap = UITapGestureRecognizer(target: self, action: #selector(handleWorkspaceBlankTap(_:)))
         blankTap.numberOfTapsRequired = 1
@@ -3440,7 +3445,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                   let eng = self.engine, let canvas = self.canvasView else { return }
             // Defer offscreen snapshot while user is actively writing a stroke.
             if canvas.isStrokeActive {
-                self.scheduleWebPageSnapshot(delay: 0.35)
+                self.scheduleWebPageSnapshot(delay: 0.8)
                 return
             }
             self.webPageRevision &+= 1

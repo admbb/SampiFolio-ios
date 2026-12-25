@@ -47,6 +47,24 @@ public final class FormulaAtlasBridge {
         self.maxBytes = max(4 * 1024 * 1024, maxBytes)
     }
 
+    /// Computes the target KaTeX rasterization scale bucket (`2...6`), accounting for both
+    /// viewport zoom (`effectiveScale`) and the formula card's own upscale relative to its natural size.
+    public static func targetBucket(
+        for item: SFFormulaItem,
+        effectiveScale: CGFloat,
+        cachedNaturalSize: CGSize?
+    ) -> Int {
+        let cardZoom: CGFloat
+        if let nat = cachedNaturalSize, nat.width >= 1, nat.height >= 1 {
+            let fitScale = min(item.worldRect.width / nat.width, item.worldRect.height / nat.height)
+            cardZoom = max(1.0, fitScale)
+        } else {
+            let estNaturalH = max(24.0, CGFloat(item.fontSize) * 1.8)
+            cardZoom = max(1.0, min(3.0, item.worldRect.height / estNaturalH))
+        }
+        return max(2, min(6, Int(ceil(max(0.5, effectiveScale) * cardZoom))))
+    }
+
     /// Returns a cached texture and its natural KaTeX size immediately when available.
     /// When `onReady` is supplied, missing or lower-LOD textures are rasterized asynchronously
     /// with in-flight deduplication so the frame loop does not wait for KaTeX layout.
@@ -55,14 +73,15 @@ public final class FormulaAtlasBridge {
         effectiveScale: CGFloat,
         onReady: (() -> Void)? = nil
     ) -> (texture: MTLTexture, naturalSize: CGSize)? {
-        let bucket = max(1, min(4, Int(ceil(effectiveScale))))
         let normalizedLatex = SFLatexSanitizer.sanitize(item.latex)
         let cacheKey = "v23|\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
-        let flightKey = "\(cacheKey)@\(bucket)"
 
         lock.lock()
         tick &+= 1
         let existing = cache[cacheKey]
+        let natForBucket = (existing?.scaleBucket ?? 0) > 0 ? existing?.naturalSize : nil
+        let bucket = Self.targetBucket(for: item, effectiveScale: effectiveScale, cachedNaturalSize: natForBucket)
+        let flightKey = "\(cacheKey)@\(bucket)"
         if let hit = existing, hit.scaleBucket >= bucket {
             cache[cacheKey]?.lastUsedTick = tick
             lock.unlock()

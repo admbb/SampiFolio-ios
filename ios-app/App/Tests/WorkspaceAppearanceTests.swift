@@ -1039,7 +1039,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         moreWithTape.loadViewIfNeeded()
         XCTAssertEqual(moreWithTape.preferredContentSize.height, 418)
 
-        // 3. ReferenceShelfViewController 3-state transitions & auto-collapse when cards empty
+        // 3. ReferenceShelfViewController multi-section transitions & auto-collapse when cards empty
         let shelf = ReferenceShelfViewController()
         shelf.isEmbedded = true
         shelf.pageCount = 5
@@ -1053,23 +1053,30 @@ final class WorkspaceAppearanceTests: XCTestCase {
         shelf.view.frame = CGRect(x: 0, y: 0, width: 360, height: 570)
         shelf.view.layoutIfNeeded()
         XCTAssertEqual(shelf.viewState, .overview)
-        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 3)
+        // imports, pages, formulaCards, geoCards (empty placeholder), otherCards (2 items)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 5)
         XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 3)
         XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 1), 5)
-        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 2), 3)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 2), 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 3), 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 4), 2)
 
         shelf.setViewState(.allPages, animated: false)
         XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 1)
         XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 5)
 
-        shelf.setViewState(.allCards, animated: false)
+        shelf.setViewState(.allFormulaCards, animated: false)
         XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 1)
-        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 3)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 1)
 
-        // Deleting all cards returns cleanly to overview
+        shelf.setViewState(.allOtherCards, animated: false)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 0), 2)
+
+        // Deleting all cards returns cleanly to overview (otherCards section omitted when empty)
         shelf.updateContent(pageCount: 5, currentPageIndex: 2, bookmarkedPages: [], cards: [])
         XCTAssertEqual(shelf.viewState, .overview)
-        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 3)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 4)
 
         // 4. PageThumbnailService caching & targeted revision invalidation
         let thumbs = PageThumbnailService()

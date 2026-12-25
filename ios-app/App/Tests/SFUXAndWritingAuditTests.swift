@@ -1,0 +1,211 @@
+import XCTest
+import UIKit
+import SFModel
+import SFInkCanvas
+import SFMetalRenderer
+import SFOCRFeature
+import SFCalculatorFeature
+@testable import SampiFolioApp
+
+/// Regression tests covering Apple Pencil passthrough, OCR icon parity, vector KaTeX buckets,
+/// math workbench LaTeX legends, formula thumb keys with `|`, Reference Shelf grouping,
+/// and velocity-adaptive predicted touch limits.
+@MainActor
+final class SFUXAndWritingAuditTests: XCTestCase {
+
+    // MARK: - Task 1 & 2: CanvasOverlayLayerView gesture touch types & graph zoom sync
+
+    func testOverlayCardGestureTouchTypesAndGraphZoomScaleSync() {
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        overlay.fingerObjectEditingEnabled = true
+        overlay.editingCards = false
+        overlay.display([
+            .geogebra(
+                SFGeoGebraCard(worldRect: CGRect(x: 50, y: 50, width: 320, height: 220), title: "函数", ggbBase64: "Z2di"),
+                Data()
+            ),
+            .graph(
+                SFGraphCard(worldRect: CGRect(x: 420, y: 50, width: 300, height: 200), expressions: ["x^2"])
+            )
+        ])
+
+        let pencilType = NSNumber(value: UITouch.TouchType.pencil.rawValue)
+        let directType = NSNumber(value: UITouch.TouchType.direct.rawValue)
+
+        let cardViews = overlay.subviews.filter { $0 is GeoGebraCardView || $0 is GraphViewportView }
+        XCTAssertEqual(cardViews.count, 2)
+
+        for v in cardViews {
+            XCTAssertTrue(v.isMultipleTouchEnabled)
+            for gr in v.gestureRecognizers ?? [] {
+                XCTAssertTrue(gr.allowedTouchTypes.contains(directType))
+                XCTAssertFalse(gr.allowedTouchTypes.contains(pencilType), "Pencil must not trigger card gestures when editingCards == false")
+            }
+        }
+
+        overlay.editingCards = true
+        for v in cardViews {
+            for gr in v.gestureRecognizers ?? [] {
+                XCTAssertTrue(gr.allowedTouchTypes.contains(pencilType), "Pencil must trigger card gestures when editingCards == true")
+            }
+        }
+
+        overlay.position(worldToScreen: { CGPoint(x: $0.x * 2.0, y: $0.y * 2.0) }, scale: 2.0)
+        guard let graphView = overlay.subviews.compactMap({ $0 as? GraphViewportView }).first else {
+            XCTFail("Expected GraphViewportView subview")
+            return
+        }
+        XCTAssertEqual(graphView.contentZoomScale, 2.0, accuracy: 0.001)
+    }
+
+    func testPencilForwardTargetIsWeakAndDoesNotRetain() {
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let spotlight = SpotlightOverlayView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+
+        weak var weakTarget: UIView?
+        autoreleasepool {
+            let target = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+            overlay.pencilForwardTarget = target
+            spotlight.pencilForwardTarget = target
+            weakTarget = target
+        }
+
+        XCTAssertNil(weakTarget)
+        XCTAssertNil(overlay.pencilForwardTarget)
+        XCTAssertNil(spotlight.pencilForwardTarget)
+        XCTAssertTrue(overlay.isMultipleTouchEnabled)
+        XCTAssertTrue(spotlight.isMultipleTouchEnabled)
+    }
+
+    // MARK: - Task 4: OCR altInsertBtn symbol configuration parity
+
+    func testOCRAltInsertButtonMatchesSecondaryTransferSymbolSize() {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
+        let sampleImg = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+
+        for mode in [SFOCRMode.formula, SFOCRMode.text] {
+            let vc = OCRResultViewController(sourceImage: sampleImg, mode: mode)
+            vc.onSendToGeoGebra = { _ in }
+            vc.onSendToCalculator = { _ in }
+            vc.loadViewIfNeeded()
+
+            let altCfg = vc.altInsertButtonForTesting.configuration?.image?.configuration as? UIImage.SymbolConfiguration
+            let ggbCfg = vc.ggbButtonForTesting.configuration?.image?.configuration as? UIImage.SymbolConfiguration
+            let calcCfg = vc.calcButtonForTesting.configuration?.image?.configuration as? UIImage.SymbolConfiguration
+
+            XCTAssertNotNil(altCfg, "altInsertBtn must have explicit SymbolConfiguration in \(mode)")
+            XCTAssertEqual(altCfg, ggbCfg)
+            XCTAssertEqual(altCfg, calcCfg)
+        }
+    }
+
+    // MARK: - Task 5: FormulaAtlasBridge bucket elevation & clamping
+
+    func testFormulaAtlasBridgeTargetBucketElevatesAndClamps() {
+        let smallItem = SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 100, height: 40), latex: "x+1", fontSize: 34)
+        XCTAssertEqual(FormulaAtlasBridge.targetBucket(for: smallItem, effectiveScale: 1.0, cachedNaturalSize: nil), 2)
+
+        let upscaledItem = SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 400, height: 160), latex: "x+1", fontSize: 34)
+        let elevated = FormulaAtlasBridge.targetBucket(for: upscaledItem, effectiveScale: 2.0, cachedNaturalSize: CGSize(width: 200, height: 80))
+        XCTAssertEqual(elevated, 4)
+
+        let hugeItem = SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 1600, height: 800), latex: "x+1", fontSize: 34)
+        let clamped = FormulaAtlasBridge.targetBucket(for: hugeItem, effectiveScale: 4.0, cachedNaturalSize: CGSize(width: 200, height: 100))
+        XCTAssertEqual(clamped, 6)
+    }
+
+    // MARK: - Task 6 & 7: CalculatorPanelViewController resultWebView visibility & curveLatexLabels
+
+    func testCalculatorWorkbenchResultWebViewVisibleAndCurveLatexLabelsPopulated() {
+        let vc = CalculatorPanelViewController()
+        vc.isEmbedded = true
+        vc.initialExpression = "x^3 - 3*x"
+        vc.loadViewIfNeeded()
+
+        XCTAssertFalse(vc.resultWebViewForTesting.isHidden, "resultWebView must remain unhidden during loading")
+
+        vc.runCalc(op: 3, autoPlot: true)
+        let derivLabels = vc.graphViewForTesting.curveLatexLabels ?? []
+        XCTAssertEqual(derivLabels.count, 2)
+        XCTAssertTrue(derivLabels[0].contains("x^{3}"))
+        XCTAssertFalse(derivLabels[0].contains("*"))
+        XCTAssertTrue(derivLabels[1].contains("x^{2}"))
+        XCTAssertFalse(derivLabels[1].contains("*"))
+
+        vc.triggerPlotOpForTesting()
+        let plotLabels = vc.graphViewForTesting.curveLatexLabels ?? []
+        XCTAssertEqual(plotLabels.count, 1)
+        XCTAssertTrue(plotLabels[0].contains("x^{3}"))
+    }
+
+    // MARK: - Task 8: FormulaEditor strongly typed thumb cache key preserves `|`
+
+    func testFormulaThumbCacheKeyPreservesPipeCharacters() {
+        let formulas = [
+            "d=\\frac{|Ax_0+By_0+C|}{\\sqrt{A^2+B^2}}",
+            "|AB|=\\sqrt{1+k^2}|x_1-x_2|"
+        ]
+        var cache: [FormulaEditorViewController.SFFormulaThumbCacheKey: Int] = [:]
+        for (idx, tex) in formulas.enumerated() {
+            let lightKey = FormulaEditorViewController.SFFormulaThumbCacheKey(latex: tex, isDark: false)
+            let darkKey = FormulaEditorViewController.SFFormulaThumbCacheKey(latex: tex, isDark: true)
+            XCTAssertEqual(lightKey.latex, tex)
+            XCTAssertEqual(darkKey.latex, tex)
+            XCTAssertNotEqual(lightKey, darkKey)
+            cache[lightKey] = idx
+            cache[darkKey] = idx + 100
+        }
+        XCTAssertEqual(cache[FormulaEditorViewController.SFFormulaThumbCacheKey(latex: formulas[0], isDark: false)], 0)
+        XCTAssertEqual(cache[FormulaEditorViewController.SFFormulaThumbCacheKey(latex: formulas[1], isDark: true)], 101)
+    }
+
+    // MARK: - Task 9: ReferenceShelf grouping and originalIndex callbacks
+
+    func testReferenceShelfSectionOrderAndOriginalIndexMapping() {
+        let shelf = ReferenceShelfViewController()
+        shelf.isEmbedded = true
+        shelf.pageCount = 2
+        shelf.currentCards = [
+            .formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 100, height: 40), latex: "a^2+b^2=c^2")),
+            .image(SFImageCard(worldRect: CGRect(x: 0, y: 50, width: 100, height: 80), fileName: "img.png")),
+            .geogebra(SFGeoGebraCard(worldRect: CGRect(x: 0, y: 140, width: 200, height: 150), title: "抛物线", ggbBase64: "Z2di"), Data())
+        ]
+        shelf.loadViewIfNeeded()
+        shelf.view.frame = CGRect(x: 0, y: 0, width: 360, height: 570)
+        shelf.view.layoutIfNeeded()
+
+        // imports (0), pages (1), formulaCards (2), geoCards (3), otherCards (4)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfSections, 5)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 2), 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 3), 1)
+        XCTAssertEqual(shelf.collectionViewForTesting.numberOfItems(inSection: 4), 1)
+
+        var duplicatedIndices: [Int] = []
+        shelf.onDuplicateCard = { duplicatedIndices.append($0) }
+
+        // Selecting geo card (section 3, item 0) must pass originalIndex == 2.
+        shelf.collectionView(shelf.collectionViewForTesting, didSelectItemAt: IndexPath(item: 0, section: 3))
+        // Selecting image card in otherCards (section 4, item 0) must pass originalIndex == 1.
+        shelf.collectionView(shelf.collectionViewForTesting, didSelectItemAt: IndexPath(item: 0, section: 4))
+        // Selecting formula card (section 2, item 0) must pass originalIndex == 0.
+        shelf.collectionView(shelf.collectionViewForTesting, didSelectItemAt: IndexPath(item: 0, section: 2))
+
+        XCTAssertEqual(duplicatedIndices, [2, 1, 0])
+    }
+
+    // MARK: - Spec 2 Task 1.3: Adaptive predicted touch limit
+
+    func testCanvasMetalViewAdaptivePredictedTouchLimit() {
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 0), 0)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 179.9), 0)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 180.0), 1)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 549.9), 1)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 550.0), 2)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1500.0), 2)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: .nan), 0)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: -50.0), 0)
+    }
+}

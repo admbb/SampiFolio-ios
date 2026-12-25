@@ -115,6 +115,8 @@ final class CanvasOverlayLayerView: UIView {
     /// Pass 2b and formulas) track the gesture frame-locked. Unlike `onChange`, this must NOT
     /// write to WAL — the model is committed once by `onChange` on gesture end.
     var onLiveChange: ((Int, OverlayCard) -> Void)?
+    /// 书写模式下命中卡片正文区域的 `.pencil` 触摸转发目标（指向同级 CanvasMetalView）。
+    weak var pencilForwardTarget: UIView?
     var editingCards = false {
         didSet {
             updateInteractions()
@@ -175,6 +177,7 @@ final class CanvasOverlayLayerView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = true
+        isMultipleTouchEnabled = true
 
         lassoBox.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.8).cgColor
         lassoBox.layer.borderWidth = 1.4
@@ -433,6 +436,50 @@ final class CanvasOverlayLayerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    private func pencilTouches(from touches: Set<UITouch>) -> Set<UITouch> {
+        guard !editingCards else { return [] }
+        return touches.filter { touch in
+            guard touch.type == .pencil, let view = touch.view else { return false }
+            if view is GeoGebraBadgeButton { return false }
+            return cardViews.contains(where: { view.isDescendant(of: $0) })
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesBegan(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesBegan(rest, with: event) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesMoved(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesMoved(rest, with: event) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesEnded(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesEnded(rest, with: event) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesCancelled(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesCancelled(rest, with: event) }
+    }
+
+    override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesEstimatedPropertiesUpdated(pencil) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesEstimatedPropertiesUpdated(rest) }
+    }
+
     // Pass touches through empty canvas areas AND let Apple Pencil write straight through cards (V14 §20.1).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
@@ -589,6 +636,16 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     private func updateInteractions() {
+        let allowedTypes: [NSNumber] = editingCards
+            ? [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
+            ]
+            : [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+            ]
         for (i, v) in cardViews.enumerated() {
             if case .tape = cards[i] {
                 v.isUserInteractionEnabled = true
@@ -597,6 +654,9 @@ final class CanvasOverlayLayerView: UIView {
                 (v as? GeoGebraCardView)?.allowBodyHit = canEditCards
             } else {
                 v.isUserInteractionEnabled = canEditCards
+            }
+            for gr in v.gestureRecognizers ?? [] {
+                gr.allowedTouchTypes = allowedTypes
             }
         }
     }
@@ -675,6 +735,7 @@ final class CanvasOverlayLayerView: UIView {
                 v = UIView()
             }
             v.tag = index
+            v.isMultipleTouchEnabled = true
             v.layer.cornerRadius = 10
             v.layer.cornerCurve = .continuous
             v.clipsToBounds = true
@@ -713,16 +774,17 @@ final class CanvasOverlayLayerView: UIView {
         for (index, v) in cardViews.enumerated() {
             let r = cards[index].rect
             let center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
-            if v is GraphViewportView {
+            if let graph = v as? GraphViewportView {
                 // Keep GraphViewportView transform = .identity at normal zoom so curves/axes/legend redraw crisply (V19 §35.2).
                 let targetW = max(20, r.width * scale)
                 let targetH = max(20, r.height * scale)
                 let cap: CGFloat = 2400
                 let factor = max(1.0, max(targetW / cap, targetH / cap))
-                v.bounds = CGRect(origin: .zero, size: CGSize(width: targetW / factor, height: targetH / factor))
-                v.center = center
-                v.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
-                v.setNeedsDisplay()
+                graph.bounds = CGRect(origin: .zero, size: CGSize(width: targetW / factor, height: targetH / factor))
+                graph.center = center
+                graph.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
+                graph.contentZoomScale = max(0.1, scale / factor)
+                graph.setNeedsDisplay()
             } else {
                 v.bounds = CGRect(origin: .zero, size: r.size)
                 v.center = center
@@ -825,12 +887,13 @@ final class CanvasOverlayLayerView: UIView {
         switch gesture.state {
         case .began, .changed:
             v.center = CGPoint(x: r.midX, y: r.midY)
-            if v is GraphViewportView {
+            if let graph = v as? GraphViewportView {
                 let cap: CGFloat = 2400
                 let factor = max(1.0, max(r.width / cap, r.height / cap))
-                v.bounds.size = CGSize(width: max(20, r.width / factor), height: max(20, r.height / factor))
-                v.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
-                v.setNeedsDisplay()
+                graph.bounds.size = CGSize(width: max(20, r.width / factor), height: max(20, r.height / factor))
+                graph.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
+                graph.contentZoomScale = max(0.1, lastScale / factor)
+                graph.setNeedsDisplay()
             } else {
                 v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
             }
@@ -844,14 +907,15 @@ final class CanvasOverlayLayerView: UIView {
             updateCardBar()
         default:
             v.layer.borderWidth = 0
-            if v is GraphViewportView {
+            if let graph = v as? GraphViewportView {
                 let targetW = max(20, card.rect.width * lastScale)
                 let targetH = max(20, card.rect.height * lastScale)
                 let cap: CGFloat = 2400
                 let factor = max(1.0, max(targetW / cap, targetH / cap))
-                v.bounds.size = CGSize(width: targetW / factor, height: targetH / factor)
-                v.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
-                v.setNeedsDisplay()
+                graph.bounds.size = CGSize(width: targetW / factor, height: targetH / factor)
+                graph.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
+                graph.contentZoomScale = max(0.1, lastScale / factor)
+                graph.setNeedsDisplay()
             } else {
                 v.bounds.size = card.rect.size
             }
@@ -1228,6 +1292,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
     private(set) var isPinnedState: Bool = false
     private(set) var isFollowingPencil: Bool = false
     private var allowWritingThrough: Bool = true
+    weak var pencilForwardTarget: UIView?
     var syncToExternalDisplay: Bool = false
     private var shape: MaskShape = .circle
 
@@ -1278,6 +1343,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: frame)
         backgroundColor = .clear
         overrideUserInterfaceStyle = .dark
+        isMultipleTouchEnabled = true
         loadPreferences()
 
         buildControlBar()
@@ -1572,6 +1638,48 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
     private func cancelActiveGestures() {
         dragMode = .none
         isPinching = false
+    }
+
+    private func pencilTouches(from touches: Set<UITouch>) -> Set<UITouch> {
+        guard allowWritingThrough else { return [] }
+        return touches.filter { touch in
+            touch.type == .pencil && !(touch.view?.isDescendant(of: controlBar) ?? false)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesBegan(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesBegan(rest, with: event) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesMoved(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesMoved(rest, with: event) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesEnded(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesEnded(rest, with: event) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesCancelled(pencil, with: event) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesCancelled(rest, with: event) }
+    }
+
+    override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
+        let pencil = pencilTouches(from: touches)
+        if !pencil.isEmpty { pencilForwardTarget?.touchesEstimatedPropertiesUpdated(pencil) }
+        let rest = touches.subtracting(pencil)
+        if !rest.isEmpty { super.touchesEstimatedPropertiesUpdated(rest) }
     }
 
     // Per-touch routing: controlBar hits real buttons; Pencil passes straight through when allowed (V22 §46.1).

@@ -53,7 +53,19 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private var selectedCategory: PresetCategory = .common
     private let presetScrollView = UIScrollView()
     private let presetStack = UIStackView()
-    private var presetImageViews: [String: [UIImageView]] = [:]
+    /// Strongly typed cache key so LaTeX formulas containing `|` (absolute value, norms, etc.)
+    /// are never truncated by string delimiter splitting.
+    public struct SFFormulaThumbCacheKey: Hashable {
+        public let latex: String
+        public let isDark: Bool
+
+        public init(latex: String, isDark: Bool) {
+            self.latex = latex
+            self.isDark = isDark
+        }
+    }
+
+    private var presetImageViews: [SFFormulaThumbCacheKey: [UIImageView]] = [:]
 
     private let copyBtn = UIButton(type: .system)
     private let ggbBtn = UIButton(type: .system)
@@ -62,9 +74,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     // Single reusable offscreen WKWebView for serial preset card rendering (alpha MUST be 1.0!)
     private let thumbWebView: WKWebView
     private var thumbReady = false
-    private var thumbQueue: [String] = []
+    private var thumbQueue: [SFFormulaThumbCacheKey] = []
     private var thumbRendering = false
-    private var thumbCache: [String: UIImage] = [:]
+    private var thumbCache: [SFFormulaThumbCacheKey: UIImage] = [:]
 
     private static let latexCmdRegex = try? NSRegularExpression(pattern: "\\\\[A-Za-z]+")
     private static let latexSymRegex = try? NSRegularExpression(pattern: "[{}_^]")
@@ -744,7 +756,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         imgView.isUserInteractionEnabled = false
         imgView.translatesAutoresizingMaskIntoConstraints = false
 
-        let cacheKey = "\(preset.latex)|\(isDark)"
+        let cacheKey = SFFormulaThumbCacheKey(latex: preset.latex, isDark: isDark)
         if let cached = thumbCache[cacheKey] {
             imgView.image = cached
         } else {
@@ -778,7 +790,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         return card
     }
 
-    private func enqueueThumbRender(cacheKey: String) {
+    private func enqueueThumbRender(cacheKey: SFFormulaThumbCacheKey) {
         if !thumbQueue.contains(cacheKey) {
             thumbQueue.append(cacheKey)
         }
@@ -791,14 +803,8 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             drainThumbQueue()
             return
         }
-        let parts = key.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else {
-            drainThumbQueue()
-            return
-        }
-        let latex = String(parts[0])
-        let isDark = (parts[1] == "true")
-        let color = isDark ? "#f1f5f9" : "#0f172a"
+        let latex = key.latex
+        let color = key.isDark ? "#f1f5f9" : "#0f172a"
         thumbRendering = true
 
         let script = """

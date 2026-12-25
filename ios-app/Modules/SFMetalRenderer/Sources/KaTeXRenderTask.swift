@@ -145,25 +145,35 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
             let measuredH = max(24.0, min(1024.0, rawH))
             let naturalSize = CGSize(width: measuredW, height: measuredH)
 
-            // Resize WKWebView to the exact measured formula box before snapshotting (zero clipping, zero dead margin).
-            webView.frame = CGRect(origin: .zero, size: naturalSize)
+            let screenScale = max(1.0, webView.window?.screen.scale ?? UIScreen.main.scale)
+            let desiredScale = max(CGFloat(self.bucket), screenScale)
+            let maxByEdge = 4096.0 / max(naturalSize.width, naturalSize.height)
+            let maxByArea = sqrt(4_194_304.0 / max(1.0, naturalSize.width * naturalSize.height))
+            let effectiveScale = max(0.5, min(desiredScale, maxByEdge, maxByArea))
+            let renderZoom = max(1.0, effectiveScale / screenScale)
+            let zoomedSize = CGSize(
+                width: ceil(naturalSize.width * renderZoom),
+                height: ceil(naturalSize.height * renderZoom)
+            )
+
+            // Vector-zoom WebKit via `pageZoom` so glyphs/radicals rasterize at full target DPI,
+            // while still clamping `snapshotWidth` for huge formulas to honor the 4M-pixel budget.
+            webView.pageZoom = renderZoom
+            webView.frame = CGRect(origin: .zero, size: zoomedSize)
             webView.setNeedsLayout()
             webView.layoutIfNeeded()
 
-            // Give WebKit one turn to settle after frame resize before capturing.
-            DispatchQueue.main.async { [weak self, weak webView] in
+            let snapshotWidthPt = (effectiveScale < screenScale)
+                ? (naturalSize.width * effectiveScale / screenScale)
+                : zoomedSize.width
+
+            let takeShot: () -> Void = { [weak self, weak webView] in
                 guard let self = self, !self.finished, let webView = webView else { return }
                 let config = WKSnapshotConfiguration()
-                config.rect = CGRect(origin: .zero, size: naturalSize)
+                config.rect = CGRect(origin: .zero, size: zoomedSize)
                 config.afterScreenUpdates = true
-
-                let screenScale = max(1.0, webView.window?.screen.scale ?? UIScreen.main.scale)
-                let desiredScale = max(CGFloat(self.bucket), screenScale)
-                let maxByEdge = 4096.0 / max(naturalSize.width, naturalSize.height)
-                let maxByArea = sqrt(4_194_304.0 / max(1.0, naturalSize.width * naturalSize.height))
-                let effectiveScale = max(0.5, min(desiredScale, maxByEdge, maxByArea))
                 // `snapshotWidth` is in points and WKWebView multiplies by `screenScale` for pixel output.
-                config.snapshotWidth = NSNumber(value: Double(naturalSize.width * effectiveScale / screenScale))
+                config.snapshotWidth = NSNumber(value: Double(snapshotWidthPt))
 
                 webView.takeSnapshot(with: config) { [weak self] image, _ in
                     guard let self = self, !self.finished else { return }
@@ -173,6 +183,17 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
                     }
                     self.finish(Output(image: cg, naturalSize: naturalSize, parseError: errorStr))
                 }
+            }
+
+            if renderZoom > 1.01 {
+                // Wait one WebContent rAF round-trip so zoomed vector tiles commit before snapshotting.
+                let syncScript = "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return true;"
+                webView.callAsyncJavaScript(syncScript, arguments: [:], in: nil, in: .page) { [weak self] _ in
+                    guard let self = self, !self.finished else { return }
+                    takeShot()
+                }
+            } else {
+                DispatchQueue.main.async(execute: takeShot)
             }
         }
     }

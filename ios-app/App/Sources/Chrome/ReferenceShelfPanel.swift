@@ -1,21 +1,31 @@
 import UIKit
+import WebKit
 import SFModel
 import SFUIKitDesign
 
-/// Three-state Reference Shelf (`overview`, `allPages`, `allCards`) using a single
-/// `UICollectionViewCompositionalLayout`, real page thumbnails, engine page reordering,
-/// and card reuse/focus/delete actions (V15 §23).
-final class ReferenceShelfViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+/// Multi-section Reference Shelf (`overview`, `allPages`, `allFormulaCards`, `allGeoCards`, `allOtherCards`)
+/// using a single `UICollectionViewCompositionalLayout`, real page thumbnails, engine page reordering,
+/// KaTeX formula thumbnails, and card reuse/focus/delete actions (V15 §23).
+final class ReferenceShelfViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate, WKNavigationDelegate {
     enum ViewState: Equatable {
         case overview
         case allPages
-        case allCards
+        case allFormulaCards
+        case allGeoCards
+        case allOtherCards
     }
 
     private enum SectionKind: Int {
         case imports = 0
         case pages = 1
-        case cards = 2
+        case formulaCards = 2
+        case geoCards = 3
+        case otherCards = 4
+    }
+
+    private struct FormulaThumbKey: Hashable {
+        let latex: String
+        let isDark: Bool
     }
 
     private static let importReuseID = "ref.import"
@@ -53,13 +63,28 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     private var pendingCenterPage: Int?
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
+    // Single reusable offscreen WKWebView for serial formula card KaTeX thumbnails (alpha MUST be 1.0!).
+    private var formulaWebView: WKWebView?
+    private var formulaWebReady = false
+    private var formulaThumbQueue: [FormulaThumbKey] = []
+    private var formulaThumbRendering = false
+    private var formulaThumbCache: [FormulaThumbKey: UIImage] = [:]
+
     var collectionViewForTesting: UICollectionView { collectionView }
+
+    deinit {
+        formulaWebView?.stopLoading()
+        formulaWebView?.navigationDelegate = nil
+        formulaWebView?.removeFromSuperview()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "资料预览"
         preferredContentSize = CGSize(width: 360, height: 570)
         view.backgroundColor = .clear
+        view.clipsToBounds = true
+        installFormulaThumbWebView()
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
         collectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -134,6 +159,85 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         }
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle, isViewLoaded {
+            collectionView.reloadData()
+        }
+    }
+
+    private func installFormulaThumbWebView() {
+        guard formulaWebView == nil,
+              let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else { return }
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        let wv = WKWebView(frame: CGRect(x: -4000, y: -4000, width: 200, height: 112), configuration: cfg)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.backgroundColor = .clear
+        wv.scrollView.isScrollEnabled = false
+        wv.isUserInteractionEnabled = false
+        wv.alpha = 1.0
+        wv.navigationDelegate = self
+        view.insertSubview(wv, at: 0)
+        formulaWebView = wv
+        wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        formulaWebReady = true
+        webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
+        drainFormulaThumbQueue()
+    }
+
+    private func enqueueFormulaThumb(_ key: FormulaThumbKey) {
+        guard formulaThumbCache[key] == nil else { return }
+        if !formulaThumbQueue.contains(key) {
+            formulaThumbQueue.append(key)
+        }
+        drainFormulaThumbQueue()
+    }
+
+    private func drainFormulaThumbQueue() {
+        guard formulaWebReady, !formulaThumbRendering, !formulaThumbQueue.isEmpty, let wv = formulaWebView else { return }
+        let key = formulaThumbQueue.removeFirst()
+        guard formulaThumbCache[key] == nil else {
+            drainFormulaThumbQueue()
+            return
+        }
+        let color = key.isDark ? "#f1f5f9" : "#0f172a"
+        let sanitized = SFLatexSanitizer.sanitize(key.latex)
+        formulaThumbRendering = true
+        let script = """
+        if (typeof window.__sfRenderKaTeX === 'function') {
+          return await window.__sfRenderKaTeX(latex, 20, color, true, false);
+        }
+        return null;
+        """
+        wv.callAsyncJavaScript(script, arguments: ["latex": sanitized, "color": color], in: nil, in: .page) { [weak self, weak wv] _ in
+            guard let self, let wv else { return }
+            let snapCfg = WKSnapshotConfiguration()
+            snapCfg.rect = CGRect(origin: .zero, size: wv.bounds.size)
+            snapCfg.afterScreenUpdates = true
+            wv.takeSnapshot(with: snapCfg) { [weak self] img, _ in
+                guard let self else { return }
+                if let img {
+                    self.formulaThumbCache[key] = img
+                    let token = self.formulaToken(for: key)
+                    for case let cell as RefCardCell in self.collectionView.visibleCells where cell.requestToken == token {
+                        cell.setFormulaThumbnail(img)
+                    }
+                }
+                self.formulaThumbRendering = false
+                self.drainFormulaThumbQueue()
+            }
+        }
+    }
+
+    private func formulaToken(for key: FormulaThumbKey) -> String {
+        "formula|\(key.isDark ? "d" : "l")|\(key.latex)"
+    }
+
     func setViewState(_ next: ViewState, animated: Bool = true) {
         guard viewState != next else { return }
         viewState = next
@@ -165,7 +269,11 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         if let pageIDs { self.pageIDs = pageIDs }
         self.bookmarkedPages = bookmarkedPages
         self.currentCards = cards
-        if viewState == .allCards && cards.isEmpty {
+        if viewState == .allFormulaCards && indexedCards(for: .formulaCards).isEmpty {
+            viewState = .overview
+        } else if viewState == .allGeoCards && indexedCards(for: .geoCards).isEmpty {
+            viewState = .overview
+        } else if viewState == .allOtherCards && indexedCards(for: .otherCards).isEmpty {
             viewState = .overview
         }
         if isViewLoaded {
@@ -193,11 +301,39 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
 
     private func return_zero() -> Int { 0 }
 
+    private func indexedCards(for section: SectionKind) -> [(originalIndex: Int, card: OverlayCard)] {
+        var result: [(originalIndex: Int, card: OverlayCard)] = []
+        for (idx, card) in currentCards.enumerated() {
+            switch (section, card) {
+            case (.formulaCards, .formula):
+                result.append((idx, card))
+            case (.geoCards, .geogebra):
+                result.append((idx, card))
+            case (.otherCards, .image), (.otherCards, .graph), (.otherCards, .text), (.otherCards, .tape):
+                result.append((idx, card))
+            default:
+                break
+            }
+        }
+        return result
+    }
+
     private func activeSections() -> [SectionKind] {
         switch viewState {
-        case .overview: return [.imports, .pages, .cards]
-        case .allPages: return [.pages]
-        case .allCards: return [.cards]
+        case .overview:
+            var list: [SectionKind] = [.imports, .pages, .formulaCards, .geoCards]
+            if !indexedCards(for: .otherCards).isEmpty {
+                list.append(.otherCards)
+            }
+            return list
+        case .allPages:
+            return [.pages]
+        case .allFormulaCards:
+            return [.formulaCards]
+        case .allGeoCards:
+            return [.geoCards]
+        case .allOtherCards:
+            return [.otherCards]
         }
     }
 
@@ -256,8 +392,9 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                     return section
                 }
 
-            case .cards:
-                if self.currentCards.isEmpty {
+            case .formulaCards, .geoCards, .otherCards:
+                let items = self.indexedCards(for: sections[sectionIdx])
+                if items.isEmpty {
                     let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(56))
                     let item = NSCollectionLayoutItem(layoutSize: itemSize)
                     let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(56))
@@ -315,16 +452,18 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        switch activeSections()[section] {
+        let kind = activeSections()[section]
+        switch kind {
         case .imports: return 3
         case .pages: return max(1, pageCount)
-        case .cards: return max(1, currentCards.count)
+        case .formulaCards, .geoCards, .otherCards: return max(1, indexedCards(for: kind).count)
         }
     }
 
     func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
         let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: Self.headerReuseID, for: indexPath) as! RefSectionHeaderView
-        switch activeSections()[indexPath.section] {
+        let secKind = activeSections()[indexPath.section]
+        switch secKind {
         case .imports:
             header.configure(title: "", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
         case .pages:
@@ -340,26 +479,44 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                     self.setViewState(self.viewState == .allPages ? .overview : .allPages)
                 }
             )
-        case .cards:
-            if viewState == .allCards {
+        case .formulaCards, .geoCards, .otherCards:
+            let items = indexedCards(for: secKind)
+            let baseTitle: String
+            let expandedTitle: String
+            let expandedState: ViewState
+            switch secKind {
+            case .formulaCards:
+                baseTitle = "公式卡片"
+                expandedTitle = "全部公式卡片"
+                expandedState = .allFormulaCards
+            case .geoCards:
+                baseTitle = "几何卡片"
+                expandedTitle = "全部几何卡片"
+                expandedState = .allGeoCards
+            default:
+                baseTitle = "其他卡片"
+                expandedTitle = "全部其他卡片"
+                expandedState = .allOtherCards
+            }
+            if viewState == expandedState {
                 header.configure(
-                    title: "全部卡片 · 共 \(currentCards.count) 张",
+                    title: "\(expandedTitle) · 共 \(items.count) 张",
                     primaryTitle: nil,
                     primaryAction: nil,
                     secondaryTitle: "收起",
                     secondaryAction: { [weak self] in self?.setViewState(.overview) }
                 )
-            } else if currentCards.isEmpty {
-                header.configure(title: "当前页卡片 (0)", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
-            } else if currentCards.count <= 2 {
-                header.configure(title: "当前页卡片 (\(currentCards.count))", primaryTitle: nil, primaryAction: nil, secondaryTitle: "轻点复用", secondaryAction: nil, secondaryMuted: true)
+            } else if items.isEmpty {
+                header.configure(title: "\(baseTitle) (0)", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
+            } else if items.count <= 2 {
+                header.configure(title: "\(baseTitle) (\(items.count))", primaryTitle: nil, primaryAction: nil, secondaryTitle: "轻点复用", secondaryAction: nil, secondaryMuted: true)
             } else {
                 header.configure(
-                    title: "当前页卡片 (\(currentCards.count))",
+                    title: "\(baseTitle) (\(items.count))",
                     primaryTitle: nil,
                     primaryAction: nil,
                     secondaryTitle: "全部",
-                    secondaryAction: { [weak self] in self?.setViewState(.allCards) }
+                    secondaryAction: { [weak self] in self?.setViewState(expandedState) }
                 )
             }
         }
@@ -367,7 +524,8 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        switch activeSections()[indexPath.section] {
+        let secKind = activeSections()[indexPath.section]
+        switch secKind {
         case .imports:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.importReuseID, for: indexPath) as! RefImportCell
             switch indexPath.item {
@@ -394,24 +552,44 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
             }
             return cell
 
-        case .cards:
-            if currentCards.isEmpty {
-                return collectionView.dequeueReusableCell(withReuseIdentifier: Self.emptyReuseID, for: indexPath)
+        case .formulaCards, .geoCards, .otherCards:
+            let items = indexedCards(for: secKind)
+            if items.isEmpty {
+                let empty = collectionView.dequeueReusableCell(withReuseIdentifier: Self.emptyReuseID, for: indexPath) as! RefEmptyCell
+                let text: String
+                switch secKind {
+                case .formulaCards: text = "本页暂无公式卡片"
+                case .geoCards: text = "本页暂无几何卡片"
+                default: text = "本页暂无其他卡片"
+                }
+                empty.configure(text: text)
+                return empty
             }
+            let entry = items[indexPath.item]
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cardReuseID, for: indexPath) as! RefCardCell
-            let card = currentCards[indexPath.item]
-            cell.configure(with: card)
+            cell.configure(with: entry.card)
+            if case .formula(let f) = entry.card {
+                let isDark = traitCollection.userInterfaceStyle == .dark
+                let key = FormulaThumbKey(latex: f.latex, isDark: isDark)
+                cell.requestToken = formulaToken(for: key)
+                if let cached = formulaThumbCache[key] {
+                    cell.setFormulaThumbnail(cached)
+                } else {
+                    enqueueFormulaThumb(key)
+                }
+            }
+            let originalIndex = entry.originalIndex
             cell.accessibilityCustomActions = [
                 UIAccessibilityCustomAction(name: "复制") { [weak self] _ in
-                    self?.onDuplicateCard?(indexPath.item)
+                    self?.onDuplicateCard?(originalIndex)
                     return true
                 },
                 UIAccessibilityCustomAction(name: "定位到画布") { [weak self] _ in
-                    self?.dismissOrCloseThen { self?.onFocusCard?(indexPath.item) }
+                    self?.dismissOrCloseThen { self?.onFocusCard?(originalIndex) }
                     return true
                 },
                 UIAccessibilityCustomAction(name: "删除") { [weak self] _ in
-                    self?.onDeleteCard?(indexPath.item)
+                    self?.onDeleteCard?(originalIndex)
                     return true
                 }
             ]
@@ -420,7 +598,8 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        switch activeSections()[indexPath.section] {
+        let secKind = activeSections()[indexPath.section]
+        switch secKind {
         case .imports:
             let action: (() -> Void)?
             switch indexPath.item {
@@ -432,9 +611,10 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         case .pages:
             // Stay inside Reference Shelf while browsing pages (V15 §23.1).
             onJumpToPage?(indexPath.item)
-        case .cards:
-            guard !currentCards.isEmpty, currentCards.indices.contains(indexPath.item) else { return }
-            onDuplicateCard?(indexPath.item)
+        case .formulaCards, .geoCards, .otherCards:
+            let items = indexedCards(for: secKind)
+            guard items.indices.contains(indexPath.item) else { return }
+            onDuplicateCard?(items[indexPath.item].originalIndex)
         }
     }
 
@@ -449,7 +629,8 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     // MARK: - Context Menus (Pages & Cards)
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        switch activeSections()[indexPath.section] {
+        let secKind = activeSections()[indexPath.section]
+        switch secKind {
         case .pages:
             guard viewState == .allPages else { return nil }
             let idx = indexPath.item
@@ -468,9 +649,10 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                     }
                 ])
             }
-        case .cards:
-            guard !currentCards.isEmpty, currentCards.indices.contains(indexPath.item) else { return nil }
-            let idx = indexPath.item
+        case .formulaCards, .geoCards, .otherCards:
+            let items = indexedCards(for: secKind)
+            guard items.indices.contains(indexPath.item) else { return nil }
+            let idx = items[indexPath.item].originalIndex
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 guard let self else { return nil }
                 return UIMenu(children: [
@@ -838,7 +1020,26 @@ private final class RefCardCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    var requestToken: String?
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        requestToken = nil
+        previewImage.image = nil
+        previewImage.isHidden = true
+        previewLabel.isHidden = false
+        previewLabel.text = nil
+    }
+
+    func setFormulaThumbnail(_ image: UIImage?) {
+        guard let image else { return }
+        previewLabel.isHidden = true
+        previewImage.isHidden = false
+        previewImage.image = image
+    }
+
     func configure(with item: OverlayCard) {
+        requestToken = nil
         previewImage.image = nil
         previewImage.isHidden = true
         previewLabel.isHidden = false
@@ -877,21 +1078,26 @@ private final class RefCardCell: UICollectionViewCell {
 }
 
 private final class RefEmptyCell: UICollectionViewCell {
+    private let label = UILabel()
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let lbl = UILabel()
-        lbl.text = "本页暂无卡片"
-        lbl.font = .systemFont(ofSize: 13, weight: .regular)
-        lbl.textColor = .secondaryLabel
-        lbl.textAlignment = .center
-        lbl.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(lbl)
+        label.text = "本页暂无卡片"
+        label.font = .systemFont(ofSize: 13, weight: .regular)
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(label)
         NSLayoutConstraint.activate([
-            lbl.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            lbl.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
+            label.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(text: String) {
+        label.text = text
+    }
 }

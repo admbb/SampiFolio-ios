@@ -174,7 +174,7 @@ private final class RightEdgeFadeView: UIView {
 /// - Nice `1/2/5 × 10^k` (including `0.5`) tick steps targeting ~46 pt spacing
 /// - Top-left formula legend (up to 4 curves) with solid/dashed swatch
 /// - Synchronous offscreen renderer for PDF / PNG / thumbnail exports
-public final class GraphViewportView: UIView {
+public final class GraphViewportView: UIView, WKNavigationDelegate {
     private struct SampleCacheKey: Equatable {
         let expressions: [String]
         let xMin: Double
@@ -198,6 +198,7 @@ public final class GraphViewportView: UIView {
         didSet {
             if expressions != oldValue {
                 invalidateCache()
+                refreshLegendIfNeeded()
                 setNeedsDisplay()
             }
         }
@@ -207,14 +208,45 @@ public final class GraphViewportView: UIView {
     public var curveLabels: [String]? = nil {
         didSet {
             if curveLabels != oldValue {
+                refreshLegendIfNeeded()
                 setNeedsDisplay()
+            }
+        }
+    }
+
+    /// Optional LaTeX labels aligned with `expressions` for the KaTeX legend overlay.
+    public var curveLatexLabels: [String]? = nil {
+        didSet {
+            if curveLatexLabels != oldValue {
+                refreshLegendIfNeeded()
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    /// Visual zoom factor relative to card world units (locks legend scale to the graph card).
+    public var contentZoomScale: CGFloat = 1.0 {
+        didSet {
+            let clamped = max(0.1, contentZoomScale.isFinite ? contentZoomScale : 1.0)
+            if clamped != contentZoomScale {
+                contentZoomScale = clamped
+                return
+            }
+            if contentZoomScale != oldValue {
+                layoutLegendContainer()
+                if !legendHasRenderedContent {
+                    setNeedsDisplay()
+                }
             }
         }
     }
 
     public var dashedCurveIndices: Set<Int> = [] {
         didSet {
-            if dashedCurveIndices != oldValue { setNeedsDisplay() }
+            if dashedCurveIndices != oldValue {
+                refreshLegendIfNeeded()
+                setNeedsDisplay()
+            }
         }
     }
 
@@ -246,8 +278,22 @@ public final class GraphViewportView: UIView {
     private var lastSyncedSize: CGSize = .zero
     private var lastSyncedScale: CGFloat = 0
 
+    // Lazily created only when attached to a live window so offscreen export stays pure CoreGraphics.
+    private var legendContainer: UIView?
+    private var legendWebView: WKWebView?
+    private var legendWebReady = false
+    private var legendHasRenderedContent = false
+    private var legendBaseSize: CGSize = .zero
+    private var lastLegendRenderKey: String = ""
+
     public var lastSampleStepsForTesting: Int { cacheKey?.steps ?? 0 }
     public var cachedCurvesForTesting: [[CGPoint?]] { cachedCurves }
+    public var legendContainerForTesting: UIView? { legendContainer }
+
+    deinit {
+        legendWebView?.stopLoading()
+        legendWebView?.navigationDelegate = nil
+    }
 
     private func invalidateCache() {
         cacheKey = nil
@@ -272,19 +318,197 @@ public final class GraphViewportView: UIView {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         syncScaleIfNeeded()
+        if window != nil {
+            installLegendOverlayIfNeeded()
+            refreshLegendIfNeeded()
+        }
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         syncScaleIfNeeded()
+        layoutLegendContainer()
+        refreshLegendIfNeeded()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         syncScaleIfNeeded()
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            updateLegendChromeColors()
+            refreshLegendIfNeeded()
             setNeedsDisplay()
         }
+    }
+
+    private func installLegendOverlayIfNeeded() {
+        guard legendContainer == nil else { return }
+        guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else { return }
+        let container = UIView()
+        container.isUserInteractionEnabled = false
+        container.layer.anchorPoint = CGPoint(x: 0, y: 0)
+        container.layer.cornerRadius = 8
+        container.layer.cornerCurve = .continuous
+        container.layer.borderWidth = 0.5
+        container.clipsToBounds = true
+        container.alpha = 0
+
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 120, height: 24), configuration: cfg)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.backgroundColor = .clear
+        wv.scrollView.isScrollEnabled = false
+        wv.scrollView.showsVerticalScrollIndicator = false
+        wv.scrollView.showsHorizontalScrollIndicator = false
+        wv.isUserInteractionEnabled = false
+        wv.isHidden = false
+        wv.navigationDelegate = self
+        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(wv)
+        addSubview(container)
+
+        legendContainer = container
+        legendWebView = wv
+        updateLegendChromeColors()
+        wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
+
+    private func updateLegendChromeColors() {
+        guard let container = legendContainer else { return }
+        let bg = (backgroundColor ?? SFDesignTokens.surfaceElevated).resolvedColor(with: traitCollection)
+        container.backgroundColor = bg.withAlphaComponent(0.86)
+        container.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor
+    }
+
+    private func layoutLegendContainer() {
+        guard let container = legendContainer else { return }
+        let z = max(0.1, contentZoomScale)
+        container.transform = .identity
+        container.bounds = CGRect(origin: .zero, size: legendBaseSize)
+        container.center = CGPoint(x: 8 * z, y: 8 * z)
+        container.transform = CGAffineTransform(scaleX: z, y: z)
+    }
+
+    private func resolvedLegendLatexItems() -> [(latex: String, hexColor: String, dashed: Bool)] {
+        let shownExprs = Array(expressions.prefix(4)).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !shownExprs.isEmpty else { return [] }
+        let hexPalette = ["#007AFF", "#FF3B30", "#34C759", "#FF9500"]
+        let darkHexPalette = ["#0A84FF", "#FF453A", "#30D158", "#FF9F0A"]
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let pal = isDark ? darkHexPalette : hexPalette
+        return shownExprs.enumerated().map { idx, expr in
+            let latex: String
+            if let customTex = curveLatexLabels, customTex.indices.contains(idx), !customTex[idx].isEmpty {
+                latex = customTex[idx]
+            } else {
+                let converted: String
+                if case .success(let tex) = RustMathBridge.calculate(expr, op: 7), !tex.isEmpty {
+                    converted = tex
+                } else {
+                    converted = expr
+                }
+                latex = (shownExprs.count == 1) ? "f(x) = \(converted)" : converted
+            }
+            return (SFLatexSanitizer.sanitize(latex), pal[idx % pal.count], dashedCurveIndices.contains(idx))
+        }
+    }
+
+    private func refreshLegendIfNeeded() {
+        guard window != nil, let container = legendContainer, let wv = legendWebView, legendWebReady else { return }
+        let items = resolvedLegendLatexItems()
+        let z = max(0.1, contentZoomScale)
+        let logicalMaxW = max(80, bounds.width / z - 16)
+        guard !items.isEmpty, bounds.width >= 90, bounds.height >= 70 else {
+            if legendHasRenderedContent {
+                legendHasRenderedContent = false
+                container.alpha = 0
+                lastLegendRenderKey = ""
+                setNeedsDisplay()
+            }
+            return
+        }
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let key = items.map { "\($0.latex)|\($0.hexColor)|\($0.dashed)" }.joined(separator: ";;") + "::\(isDark)::\(Int(logicalMaxW.rounded()))"
+        guard key != lastLegendRenderKey else { return }
+        lastLegendRenderKey = key
+
+        let payload: [[String: Any]] = items.map { ["latex": $0.latex, "color": $0.hexColor, "dashed": $0.dashed] }
+        let textColor = isDark ? "#f1f5f9" : "#1d273b"
+        let script = """
+        const formulaEl = document.getElementById('formula');
+        if (formulaEl) formulaEl.style.display = 'none';
+        document.body.classList.remove('preview');
+        document.body.style.margin = '0';
+        document.body.style.padding = '0';
+        document.body.style.overflow = 'hidden';
+        let box = document.getElementById('sf-legend');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'sf-legend';
+          box.style.display = 'inline-flex';
+          box.style.flexDirection = 'column';
+          box.style.gap = '3px';
+          box.style.padding = '5px 8px';
+          box.style.boxSizing = 'border-box';
+          box.style.whiteSpace = 'nowrap';
+          document.body.appendChild(box);
+        }
+        box.style.maxWidth = maxW + 'px';
+        box.style.color = textColor;
+        box.style.fontSize = '12px';
+        box.innerHTML = '';
+        for (const it of items) {
+          const row = document.createElement('div');
+          row.style.display = 'flex';
+          row.style.alignItems = 'center';
+          row.style.gap = '6px';
+          row.style.overflow = 'hidden';
+          const bar = document.createElement('span');
+          bar.style.display = 'inline-block';
+          bar.style.width = '16px';
+          bar.style.flex = '0 0 16px';
+          bar.style.height = '0';
+          bar.style.borderTop = (it.dashed ? '2px dashed ' : '2.2px solid ') + it.color;
+          const tex = document.createElement('span');
+          tex.style.display = 'inline-block';
+          tex.style.lineHeight = '1.25';
+          try {
+            tex.innerHTML = katex.renderToString(it.latex, { displayMode: false, throwOnError: false });
+          } catch (e) {
+            tex.textContent = it.latex;
+          }
+          row.appendChild(bar);
+          row.appendChild(tex);
+          box.appendChild(row);
+        }
+        if (document.fonts && document.fonts.ready) {
+          await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 400))]);
+        }
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const r = box.getBoundingClientRect();
+        return { width: Math.ceil(Math.min(maxW, Math.max(24, Math.max(box.scrollWidth, r.width)))), height: Math.ceil(Math.max(18, Math.max(box.scrollHeight, r.height))) };
+        """
+        wv.callAsyncJavaScript(script, arguments: ["items": payload, "textColor": textColor, "maxW": Double(logicalMaxW)], in: nil, in: .page) { [weak self] result in
+            guard let self, self.lastLegendRenderKey == key,
+                  case .success(let raw) = result,
+                  let dict = raw as? [String: Any],
+                  let w = (dict["width"] as? NSNumber)?.doubleValue,
+                  let h = (dict["height"] as? NSNumber)?.doubleValue,
+                  w > 0, h > 0 else { return }
+            self.legendBaseSize = CGSize(width: CGFloat(w), height: CGFloat(h))
+            self.legendHasRenderedContent = true
+            self.layoutLegendContainer()
+            self.legendContainer?.alpha = 1
+            self.setNeedsDisplay()
+        }
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        legendWebReady = true
+        lastLegendRenderKey = ""
+        refreshLegendIfNeeded()
     }
 
     private var effectiveRenderScale: CGFloat {
@@ -652,54 +876,62 @@ public final class GraphViewportView: UIView {
             ctx.restoreGState()
         }
 
-        // Top-left legend (up to 4 curves; 12.5pt narrow / 13.5pt >= 580pt)
+        // Top-left legend fallback (skipped when the KaTeX WKWebView legend is live).
+        let showCGLegend = !(legendHasRenderedContent && legendContainer != nil && window != nil)
         let shownExprs = Array(expressions.prefix(4)).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        if !shownExprs.isEmpty && plotRect.width >= 90 && plotRect.height >= 70 {
-            let legendFont = UIFont.monospacedSystemFont(ofSize: plotRect.width >= 580 ? 13.5 : 12.5, weight: .medium)
+        if showCGLegend && !shownExprs.isEmpty && plotRect.width >= 90 && plotRect.height >= 70 {
+            let z = max(0.1, contentZoomScale)
+            let legendFont = UIFont.monospacedSystemFont(ofSize: 12.5 * z, weight: .medium)
             let textColor = UIColor.label.resolvedColor(with: traitCollection)
             let pillBg = bg.withAlphaComponent(0.84)
-            let rowH: CGFloat = legendFont.lineHeight + 3
-            let maxLegendW = min(plotRect.width - 16, 290)
-            let padX: CGFloat = 8
-            let padY: CGFloat = 4
+            let rowH: CGFloat = legendFont.lineHeight + 3 * z
+            let padX: CGFloat = 8 * z
+            let padY: CGFloat = 4 * z
+            let barW: CGFloat = 16 * z
+            let gap: CGFloat = 6 * z
+            let labelTexts = shownExprs.enumerated().map { i, expr -> String in
+                if let custom = curveLabels, custom.indices.contains(i), !custom[i].isEmpty {
+                    return custom[i]
+                }
+                return expr
+            }
+            let maxTextW = labelTexts.reduce(CGFloat(0)) { acc, s in
+                max(acc, (s as NSString).size(withAttributes: [.font: legendFont]).width)
+            }
+            let naturalW = padX * 2 + barW + gap + ceil(maxTextW)
+            let legendW = min(max(40 * z, plotRect.width - 16 * z), naturalW)
             let legendH = CGFloat(shownExprs.count) * rowH + padY * 2
-            let legendRect = CGRect(x: plotRect.minX + 8, y: plotRect.minY + 8, width: maxLegendW, height: legendH)
-            let pillPath = UIBezierPath(roundedRect: legendRect, cornerRadius: 8)
+            let legendRect = CGRect(x: plotRect.minX + 8 * z, y: plotRect.minY + 8 * z, width: legendW, height: legendH)
+            let pillPath = UIBezierPath(roundedRect: legendRect, cornerRadius: 8 * z)
             ctx.saveGState()
             ctx.setFillColor(pillBg.cgColor)
             ctx.addPath(pillPath.cgPath)
             ctx.fillPath()
             ctx.setStrokeColor(UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor)
-            ctx.setLineWidth(0.5)
+            ctx.setLineWidth(0.5 * z)
             ctx.addPath(pillPath.cgPath)
             ctx.strokePath()
 
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingTail
-            for (i, expr) in shownExprs.enumerated() {
+            for (i, labelText) in labelTexts.enumerated() {
                 let ry = legendRect.minY + padY + CGFloat(i) * rowH + rowH * 0.5
                 let swColor = palette[i % palette.count].resolvedColor(with: traitCollection)
                 ctx.saveGState()
                 ctx.setStrokeColor(swColor.cgColor)
-                ctx.setLineWidth(2.2)
+                ctx.setLineWidth(2.2 * z)
                 if dashedCurveIndices.contains(i) {
-                    ctx.setLineDash(phase: 0, lengths: [4, 3])
+                    ctx.setLineDash(phase: 0, lengths: [4 * z, 3 * z])
                 }
                 ctx.move(to: CGPoint(x: legendRect.minX + padX, y: ry))
-                ctx.addLine(to: CGPoint(x: legendRect.minX + padX + 16, y: ry))
+                ctx.addLine(to: CGPoint(x: legendRect.minX + padX + barW, y: ry))
                 ctx.strokePath()
                 ctx.restoreGState()
 
-                let labelText: String
-                if let custom = curveLabels, custom.indices.contains(i), !custom[i].isEmpty {
-                    labelText = custom[i]
-                } else {
-                    labelText = expr
-                }
                 let textRect = CGRect(
-                    x: legendRect.minX + padX + 22,
-                    y: legendRect.minY + padY + CGFloat(i) * rowH + 1,
-                    width: legendRect.width - padX * 2 - 22,
+                    x: legendRect.minX + padX + barW + gap,
+                    y: legendRect.minY + padY + CGFloat(i) * rowH + 1 * z,
+                    width: max(0, legendRect.width - padX * 2 - barW - gap),
                     height: rowH
                 )
                 (labelText as NSString).draw(
@@ -760,6 +992,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     public var onSendToGeoGebra: ((String) -> Void)?
 
     // Testing accessors
+    public var resultWebViewForTesting: WKWebView { resultWebView }
     public var graphViewForTesting: GraphViewportView { graphView }
     public var lastResultLatexForTesting: String? { lastResultLatex }
     public var symbolCollectionViewForTesting: UICollectionView { symbolCollectionView }
@@ -769,6 +1002,12 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     public var resultCardForTesting: UIView { resultCard }
     public var inputFieldForTesting: UITextField { inputField }
     public func insertSymbolForTesting(_ item: SFMathSymbolItem) { applySymbolItem(item) }
+    public func triggerPlotOpForTesting() { performPlotOperation() }
+
+    deinit {
+        resultWebView.stopLoading()
+        resultWebView.navigationDelegate = nil
+    }
 
     // Unfolded 12 operations preserving original op codes (V19 §33.3).
     private let allOps: [(String, Int32)] = [
@@ -1070,7 +1309,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             opBadgeLabel.text = "输入提示"
             outputLabel.textColor = .secondaryLabel
             outputLabel.text = note
-            resultWebView.isHidden = true
+            resultWebView.alpha = 0
             outputLabel.isHidden = false
         }
     }
@@ -1116,7 +1355,8 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         resultWebView.backgroundColor = .clear
         resultWebView.scrollView.backgroundColor = .clear
         resultWebView.scrollView.isScrollEnabled = false
-        resultWebView.isHidden = true
+        resultWebView.isHidden = false
+        resultWebView.alpha = 0
         resultWebView.translatesAutoresizingMaskIntoConstraints = false
 
         outputLabel.numberOfLines = 0
@@ -1138,7 +1378,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
         resultTopBox.setContentHuggingPriority(.required, for: .vertical)
         resultTopBox.setContentCompressionResistancePriority(.required, for: .vertical)
-        let topPrefH = resultTopBox.heightAnchor.constraint(equalToConstant: 72)
+        let topPrefH = resultTopBox.heightAnchor.constraint(equalToConstant: 84)
         topPrefH.priority = UILayoutPriority(740)
 
         let graphMinH = graphView.heightAnchor.constraint(greaterThanOrEqualToConstant: 210)
@@ -1148,7 +1388,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             resultTopBox.topAnchor.constraint(equalTo: resultCard.topAnchor),
             resultTopBox.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
             resultTopBox.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
-            resultTopBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
+            resultTopBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 84),
             topPrefH,
 
             opBadgeLabel.topAnchor.constraint(equalTo: resultTopBox.topAnchor, constant: 8),
@@ -1168,7 +1408,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             resultWebView.leadingAnchor.constraint(equalTo: resultTopBox.leadingAnchor, constant: 6),
             resultWebView.trailingAnchor.constraint(equalTo: resultTopBox.trailingAnchor, constant: -6),
             resultWebView.bottomAnchor.constraint(equalTo: resultTopBox.bottomAnchor, constant: -6),
-            resultWebView.heightAnchor.constraint(greaterThanOrEqualToConstant: 42),
+            resultWebView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
 
             resultDivider.topAnchor.constraint(equalTo: resultTopBox.bottomAnchor),
             resultDivider.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
@@ -1316,13 +1556,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                 self.activeOpCode = op
                 self.updateOpButtonHighlights()
                 if op == -1 {
-                    let exprs = self.plotExpressions()
-                    guard !exprs.isEmpty else { return }
-                    self.opBadgeLabel.text = "绘函数"
-                    self.graphView.curveLabels = exprs.count > 1 ? exprs : ["f(x) = \(exprs[0])"]
-                    self.graphView.dashedCurveIndices = []
-                    self.graphView.shadedIntegralRange = nil
-                    self.graphView.expressions = exprs
+                    self.performPlotOperation()
                 } else {
                     self.runCalc(op: op, autoPlot: true)
                 }
@@ -1385,12 +1619,34 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         opBadgeLabel.text = asLatex ? "已复制 LaTeX" : "已复制纯文本"
     }
 
+    private func performPlotOperation() {
+        let exprs = plotExpressions()
+        guard !exprs.isEmpty else { return }
+        activeOpCode = -1
+        updateOpButtonHighlights()
+        opBadgeLabel.text = "绘函数"
+        let latexList = exprs.count == 1
+            ? ["f(x) = \(toLatex(exprs[0]))"]
+            : exprs.map { toLatex($0) }
+        let displayLatex = latexList.joined(separator: ",\\quad ")
+        lastResultText = exprs.joined(separator: "; ")
+        lastResultLatex = displayLatex
+        outputLabel.textColor = .label
+        outputLabel.text = exprs.count == 1 ? "f(x) = \(exprs[0])" : lastResultText
+        renderKaTeX(displayLatex)
+        graphView.curveLabels = exprs.count > 1 ? exprs : ["f(x) = \(exprs[0])"]
+        graphView.curveLatexLabels = latexList
+        graphView.dashedCurveIndices = []
+        graphView.shadedIntegralRange = nil
+        graphView.expressions = exprs
+    }
+
     private func expression() -> String? {
         var expr = (inputField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if let unsupported = SFMathSymbolItem.firstUnsupportedToken(in: expr) {
             outputLabel.textColor = .systemRed
             outputLabel.text = unsupported.unsupportedNote ?? "当前引擎暂不支持符号「\(unsupported.title)」"
-            resultWebView.isHidden = true
+            resultWebView.alpha = 0
             outputLabel.isHidden = false
             return nil
         }
@@ -1400,7 +1656,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             } else {
                 outputLabel.textColor = .systemRed
                 outputLabel.text = "错误：无法转换角度表达式"
-                resultWebView.isHidden = true
+                resultWebView.alpha = 0
                 outputLabel.isHidden = false
                 return nil
             }
@@ -1448,6 +1704,33 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         return expr
     }
 
+    private func normalizeResultLatex(_ raw: String) -> String {
+        let sanitized = SFLatexSanitizer.sanitize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sanitized.isEmpty else { return "" }
+        // Wrap contiguous CJK runs in `\text{...}` when outside an existing `\text{`.
+        if sanitized.range(of: "\\text{") != nil { return sanitized }
+        var out = ""
+        var cjkBuf = ""
+        func flushCJK() {
+            if !cjkBuf.isEmpty {
+                out += "\\text{\(cjkBuf)}"
+                cjkBuf.removeAll(keepingCapacity: true)
+            }
+        }
+        for scalar in sanitized.unicodeScalars {
+            let v = scalar.value
+            let isCJK = (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) || (0x3000...0x303F).contains(v) || (0xFF00...0xFFEF).contains(v)
+            if isCJK {
+                cjkBuf.unicodeScalars.append(scalar)
+            } else {
+                flushCJK()
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        flushCJK()
+        return out
+    }
+
     public func runCalc(op: Int32, autoPlot: Bool = false) {
         guard let expr = expression(), !expr.isEmpty else { return }
         activeOpCode = op
@@ -1460,7 +1743,20 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         case .success(let val):
             lastResultText = val
             let exprTex = toLatex(expr)
-            let valTex = (op == 7) ? val : toLatex(val)
+            let trimmedVal = val.trimmingCharacters(in: .whitespacesAndNewlines)
+            let valTex: String
+            if trimmedVal.isEmpty && op == 5 {
+                valTex = "\\text{区间内无零点}"
+            } else if trimmedVal.isEmpty && op == 11 {
+                valTex = "\\text{区间内无极值}"
+            } else if (op == 5 || op == 11) && trimmedVal.contains(",") {
+                valTex = trimmedVal
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .joined(separator: ",\\; ")
+            } else {
+                valTex = (op == 7) ? val : toLatex(val)
+            }
             let displayLatex: String
             switch op {
             case 3: displayLatex = "f'(x) = \(valTex)"
@@ -1472,25 +1768,37 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             }
             lastResultLatex = displayLatex
             outputLabel.textColor = .label
-            outputLabel.text = "= \(val)"
+            outputLabel.text = trimmedVal.isEmpty && op == 5 ? "区间内无零点"
+                : (trimmedVal.isEmpty && op == 11 ? "区间内无极值" : "= \(val)")
             renderKaTeX(displayLatex)
 
             if autoPlot {
                 if [3, 4, 8, 9].contains(op) {
                     let secondLabel: String
+                    let secondLatex: String
                     switch op {
-                    case 3: secondLabel = "f'(x) = \(val)"
-                    case 4: secondLabel = "f''(x) = \(val)"
-                    case 8: secondLabel = "F(x) = \(val)"
-                    default: secondLabel = "切线: \(val)"
+                    case 3:
+                        secondLabel = "f'(x) = \(val)"
+                        secondLatex = "f'(x) = \(valTex)"
+                    case 4:
+                        secondLabel = "f''(x) = \(val)"
+                        secondLatex = "f''(x) = \(valTex)"
+                    case 8:
+                        secondLabel = "F(x) = \(val)"
+                        secondLatex = "F(x) = \(valTex)"
+                    default:
+                        secondLabel = "切线: \(val)"
+                        secondLatex = "\\text{切线: } y = \(valTex)"
                     }
                     graphView.shadedIntegralRange = nil
                     graphView.dashedCurveIndices = [1]
                     graphView.curveLabels = ["f(x) = \(expr)", secondLabel]
+                    graphView.curveLatexLabels = ["f(x) = \(exprTex)", secondLatex]
                     graphView.expressions = [expr, val]
                 } else if op == 6 {
                     graphView.dashedCurveIndices = []
                     graphView.curveLabels = ["f(x) = \(expr)"]
+                    graphView.curveLatexLabels = ["f(x) = \(exprTex)"]
                     graphView.expressions = [expr]
                     graphView.shadedIntegralRange = (expression: expr, a: a, b: b)
                 } else {
@@ -1498,13 +1806,16 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                     graphView.dashedCurveIndices = []
                     graphView.shadedIntegralRange = nil
                     graphView.curveLabels = list.count > 1 ? list : (list.first.map { ["f(x) = \($0)"] })
+                    graphView.curveLatexLabels = list.count > 1
+                        ? list.map { toLatex($0) }
+                        : list.first.map { ["f(x) = \(toLatex($0))"] }
                     graphView.expressions = list
                 }
             }
         case .failure(let err):
             lastResultText = nil
             lastResultLatex = nil
-            resultWebView.isHidden = true
+            resultWebView.alpha = 0
             outputLabel.isHidden = false
             outputLabel.textColor = .systemRed
             outputLabel.text = "错误: \(err)"
@@ -1512,9 +1823,10 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     }
 
     private func renderKaTeX(_ latex: String) {
+        let normalized = normalizeResultLatex(latex)
         guard webReady else {
-            pendingLatex = latex
-            resultWebView.isHidden = true
+            pendingLatex = normalized
+            resultWebView.alpha = 0
             outputLabel.isHidden = false
             return
         }
@@ -1526,16 +1838,17 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         }
         return { ok: false };
         """
-        resultWebView.callAsyncJavaScript(script, arguments: ["latex": latex, "color": color], in: nil, in: .page) { [weak self] result in
+        resultWebView.callAsyncJavaScript(script, arguments: ["latex": normalized, "color": color], in: nil, in: .page) { [weak self] result in
             guard let self else { return }
             if case .success(let raw) = result,
                let dict = raw as? [String: Any],
-               (dict["ok"] as? Bool) != false,
-               ((dict["error"] as? String) ?? "").isEmpty {
-                self.resultWebView.isHidden = false
+               let w = (dict["width"] as? NSNumber)?.doubleValue,
+               let h = (dict["height"] as? NSNumber)?.doubleValue,
+               w > 0, h > 0 {
+                self.resultWebView.alpha = 1
                 self.outputLabel.isHidden = true
             } else {
-                self.resultWebView.isHidden = true
+                self.resultWebView.alpha = 0
                 self.outputLabel.isHidden = false
             }
         }
@@ -1543,6 +1856,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webReady = true
+        webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
         if let latex = pendingLatex ?? lastResultLatex {
             pendingLatex = nil
             renderKaTeX(latex)
