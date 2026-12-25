@@ -298,9 +298,9 @@ final class SFBusinessLayerAuditRegressionTests: XCTestCase {
 
     func testCanvasMetalViewSanitizedSampleAndCoalescedEndPhases() {
         let badSamples: [(CGFloat, CGFloat, CGFloat, CGVector, TimeInterval)] = [
-            (-1, 1, -1, CGVector(dx: .nan, dy: .infinity), -5),
-            (5, 1, 10, CGVector(dx: -.infinity, dy: .nan), .nan),
-            (.nan, 0, .nan, CGVector(dx: 0.5, dy: -0.5), .infinity)
+            (-1, 1, -1, CGVector(dx: CGFloat.nan, dy: CGFloat.infinity), -5),
+            (5, 1, 10, CGVector(dx: -CGFloat.infinity, dy: CGFloat.nan), TimeInterval.nan),
+            (CGFloat.nan, 0, CGFloat.nan, CGVector(dx: 0.5, dy: -0.5), TimeInterval.infinity)
         ]
         for (force, maxF, alt, az, ts) in badSamples {
             let s = CanvasMetalView.makeSanitizedInputSample(
@@ -420,7 +420,7 @@ final class SFBusinessLayerAuditRegressionTests: XCTestCase {
 
     // MARK: - SW-B07: Cover thumbnail cache invalidation
 
-    func testNotebookCoverThumbnailCacheInvalidation() throws {
+    func testNotebookCoverThumbnailCacheInvalidation() async throws {
         let lib = NotebookLibraryStore(rootURL: tempRoot)
         let nb = lib.createNotebook(title: "CoverBook")
 
@@ -439,34 +439,22 @@ final class SFBusinessLayerAuditRegressionTests: XCTestCase {
         let view = NotebookCoverThumbnailView(frame: CGRect(x: 0, y: 0, width: 40, height: 56))
         view.configure(cover: .navy, paperStyle: .grid, customImageFileName: name, library: lib)
 
-        let cachedExp = expectation(description: "Initial cover cached")
-        let deadline = Date().addingTimeInterval(2.0)
-        func pollCache() {
-            if NotebookCoverThumbnailView.cachedImageForTesting(for: url) != nil {
-                cachedExp.fulfill()
-            } else if Date() < deadline {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: pollCache)
-            }
+        let deadline = Date().addingTimeInterval(3.0)
+        while NotebookCoverThumbnailView.cachedImageForTesting(for: url) == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
-        pollCache()
-        wait(for: [cachedExp], timeout: 3.0)
+        XCTAssertNotNil(NotebookCoverThumbnailView.cachedImageForTesting(for: url), "Initial cover should be cached")
 
         _ = try XCTUnwrap(lib.saveCoverImageData(try makeSolidJPEG(.systemBlue), for: nb.id))
         NotebookCoverThumbnailView.invalidateCache(forPath: url.path)
         XCTAssertNil(NotebookCoverThumbnailView.cachedImageForTesting(for: url))
 
         view.configure(cover: .navy, paperStyle: .grid, customImageFileName: name, library: lib)
-        let reloadedExp = expectation(description: "Updated cover cached")
-        let deadline2 = Date().addingTimeInterval(2.0)
-        func pollReload() {
-            if NotebookCoverThumbnailView.cachedImageForTesting(for: url) != nil {
-                reloadedExp.fulfill()
-            } else if Date() < deadline2 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: pollReload)
-            }
+        let deadline2 = Date().addingTimeInterval(3.0)
+        while NotebookCoverThumbnailView.cachedImageForTesting(for: url) == nil && Date() < deadline2 {
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
-        pollReload()
-        wait(for: [reloadedExp], timeout: 3.0)
+        XCTAssertNotNil(NotebookCoverThumbnailView.cachedImageForTesting(for: url), "Updated cover should be cached")
     }
 
     // MARK: - SW-B08: Stable sorting with empty subjects last
