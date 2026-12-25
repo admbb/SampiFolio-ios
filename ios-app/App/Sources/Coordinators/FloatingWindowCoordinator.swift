@@ -33,6 +33,10 @@ final class FloatingWindowCoordinator {
         var bubbleView: SFFloatingBubbleView?
         var tabView: SFFloatingEdgeTabView?
         var record: SFFloatingWindowRecord
+        var isExternallyDocked: Bool = false
+        var tabBadgeText: String? = nil
+        var onCustomExpand: ((SFFloatingWindowID) -> Bool)? = nil
+        var onCustomMinimize: ((SFFloatingWindowID) -> Bool)? = nil
         var onBeforeClose: ((@escaping (Bool) -> Void) -> Void)?
         var onVisibilityChanged: ((Bool) -> Void)?
         var onCloseCleanup: (() -> Void)?
@@ -159,7 +163,7 @@ final class FloatingWindowCoordinator {
 
     func expandedKinds() -> Set<SFFloatingWindowKind> {
         var out = Set<SFFloatingWindowKind>()
-        for (_, e) in entries where e.record.mode == .expanded {
+        for (_, e) in entries where !e.isExternallyDocked && e.record.mode == .expanded {
             out.insert(e.id.kind)
         }
         return out
@@ -167,7 +171,7 @@ final class FloatingWindowCoordinator {
 
     func collapsedKinds() -> Set<SFFloatingWindowKind> {
         var out = Set<SFFloatingWindowKind>()
-        for (_, e) in entries where e.record.mode != .expanded {
+        for (_, e) in entries where !e.isExternallyDocked && e.record.mode != .expanded {
             out.insert(e.id.kind)
         }
         return out
@@ -275,6 +279,12 @@ final class FloatingWindowCoordinator {
 
     func expand(_ id: SFFloatingWindowID) {
         guard let entry = entries[id] else { return }
+        if entry.record.mode != .expanded, entry.onCustomExpand?(id) == true {
+            return
+        }
+        if entry.isExternallyDocked {
+            setExternallyDocked(false, for: id)
+        }
         let outcome = SFFloatingStateMachine.apply(.expand, to: entry.record)
         applyTransition(id, outcome: outcome)
         bringToFront(id)
@@ -284,8 +294,57 @@ final class FloatingWindowCoordinator {
     /// (defaults to free bubble near the window on very first minimize).
     func minimize(_ id: SFFloatingWindowID) {
         guard let entry = entries[id] else { return }
+        if entry.onCustomMinimize?(id) == true {
+            return
+        }
         let outcome = SFFloatingStateMachine.apply(.minimize(available: usableBounds()), to: entry.record)
         applyTransition(id, outcome: outcome)
+    }
+
+    /// Collapses a window directly to a unified edge PiP tab (leaving external splitDock if needed).
+    func collapseToTab(_ id: SFFloatingWindowID, side: SFDockSide? = nil) {
+        guard var entry = entries[id] else { return }
+        entry.isExternallyDocked = false
+        entries[id] = entry
+        let outcome = SFFloatingStateMachine.apply(.minimizeToTab(side: side), to: entry.record)
+        applyTransition(id, outcome: outcome)
+    }
+
+    /// Temporarily lends/reclaims a window's content view to an external container (e.g. Split-Dock)
+    /// without destroying the coordinator entry or persisted geometry record.
+    func setExternallyDocked(_ docked: Bool, for id: SFFloatingWindowID) {
+        guard var entry = entries[id], entry.isExternallyDocked != docked else { return }
+        entry.isExternallyDocked = docked
+        if docked {
+            entry.record.mode = .expanded
+            entry.windowView.isHidden = true
+            entry.bubbleView?.removeFromSuperview()
+            entry.bubbleView = nil
+            entry.tabView?.removeFromSuperview()
+            entry.tabView = nil
+            keyboardOffsets[id] = nil
+        }
+        entries[id] = entry
+        layoutTabs()
+        onRegistryChanged?()
+    }
+
+    func updateTabBadge(_ badgeText: String?, for id: SFFloatingWindowID) {
+        guard var entry = entries[id] else { return }
+        entry.tabBadgeText = badgeText
+        entry.tabView?.badgeText = badgeText
+        entries[id] = entry
+    }
+
+    func setCustomLifecycleHandlers(
+        for id: SFFloatingWindowID,
+        onCustomExpand: ((SFFloatingWindowID) -> Bool)?,
+        onCustomMinimize: ((SFFloatingWindowID) -> Bool)?
+    ) {
+        guard var entry = entries[id] else { return }
+        entry.onCustomExpand = onCustomExpand
+        entry.onCustomMinimize = onCustomMinimize
+        entries[id] = entry
     }
 
     func requestClose(_ id: SFFloatingWindowID) {
@@ -368,7 +427,12 @@ final class FloatingWindowCoordinator {
         if !order.isEmpty {
             let recall = order.compactMap { id -> UIAction? in
                 guard let e = entries[id] else { return nil }
-                let stateTag: String = e.record.mode == .expanded ? "展开" : (e.record.mode == .bubble ? "悬浮球" : "PiP 收纳标签")
+                let stateTag: String
+                if e.isExternallyDocked {
+                    stateTag = "分屏停靠"
+                } else {
+                    stateTag = e.record.mode == .expanded ? "展开" : (e.record.mode == .bubble ? "悬浮球" : "PiP 收纳标签")
+                }
                 return UIAction(title: "\(e.title)（\(stateTag)）", image: UIImage(systemName: e.symbol)) { [weak self] _ in
                     self?.expand(id)
                 }
@@ -389,7 +453,7 @@ final class FloatingWindowCoordinator {
     func relayoutAll() {
         let safe = usableBounds()
         for id in order {
-            guard let entry = entries[id] else { continue }
+            guard let entry = entries[id], !entry.isExternallyDocked else { continue }
             switch entry.record.mode {
             case .expanded:
                 if let offset = keyboardOffsets[id] {
@@ -417,6 +481,11 @@ final class FloatingWindowCoordinator {
 
     private func applyTransition(_ id: SFFloatingWindowID, outcome: SFFloatingStateMachine.Outcome) {
         guard var entry = entries[id] else { return }
+        if entry.record.mode != .expanded && outcome.changedMode
+            && (outcome.record.mode == .expanded || outcome.record.mode == .bubble)
+            && entry.onCustomExpand?(id) == true {
+            return
+        }
         entry.record = outcome.record
         if entry.record.mode == .expanded {
             let safe = usableBounds()
@@ -439,6 +508,15 @@ final class FloatingWindowCoordinator {
 
     private func syncViews(for id: SFFloatingWindowID) {
         guard var entry = entries[id], let containerView else { return }
+        if entry.isExternallyDocked {
+            entry.windowView.isHidden = true
+            entry.bubbleView?.removeFromSuperview()
+            entry.bubbleView = nil
+            entry.tabView?.removeFromSuperview()
+            entry.tabView = nil
+            entries[id] = entry
+            return
+        }
         let safe = usableBounds()
         switch entry.record.mode {
         case .expanded:
@@ -497,6 +575,7 @@ final class FloatingWindowCoordinator {
 
     private func makeTab(for entry: Entry) -> SFFloatingEdgeTabView {
         let tab = SFFloatingEdgeTabView(id: entry.id, title: entry.title, symbol: entry.symbol, side: entry.record.dockSide)
+        tab.badgeText = entry.tabBadgeText
         tab.usableBoundsProvider = { [weak self] in self?.usableBounds() ?? .zero }
         tab.tabBandProvider = { [weak self] in self?.tabBand() ?? .zero }
         tab.onTapExpand = { [weak self] wid in self?.expand(wid) }
@@ -585,7 +664,7 @@ final class FloatingWindowCoordinator {
         for side in [SFDockSide.left, .right] {
 
             let ids = order
-                .filter { entries[$0]?.record.mode == .tab && entries[$0]?.record.dockSide == side }
+                .filter { entries[$0]?.isExternallyDocked == false && entries[$0]?.record.mode == .tab && entries[$0]?.record.dockSide == side }
                 .sorted { (entries[$0]?.record.orderIndex ?? 0) < (entries[$1]?.record.orderIndex ?? 0) }
             guard !ids.isEmpty else {
                 overflowGroups[side]?.isHidden = true
@@ -681,6 +760,10 @@ final class FloatingWindowCoordinator {
         case .browser: size = CGSize(width: 640, height: 520)
         case .aiTutor, .problemBank, .resourceCenter, .excalidraw, .modelManager: size = CGSize(width: 460, height: 540)
         case .ocrResult, .formulaEditor, .formulaLibrary: size = CGSize(width: 420, height: 460)
+        case .slidev:
+            let w = max(SFFloatingThresholds.minWindowWidth, (safe.width * 0.48).rounded())
+            let h = max(SFFloatingThresholds.minWindowHeight, 52 + (w * 9.0 / 16.0).rounded())
+            size = CGSize(width: w, height: h)
         }
         let step = CGFloat((offsetIndex % 5) * 24)
         let origin = CGPoint(x: max(safe.minX + 16, safe.maxX - size.width - 24 - step), y: safe.minY + 72 + step)

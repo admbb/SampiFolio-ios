@@ -251,6 +251,7 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: PDFKit.framework
       - sdk: SafariServices.framework
+      - sdk: PencilKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.mediawindow
@@ -353,6 +354,10 @@ targets:
         embed: false
       - target: SFCalculatorFeature
         embed: false
+      - target: SFMediaWindowFeature
+        embed: false
+      - sdk: PencilKit.framework
+      - sdk: WebKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad.tests

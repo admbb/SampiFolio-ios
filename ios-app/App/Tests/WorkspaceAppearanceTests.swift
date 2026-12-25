@@ -842,26 +842,27 @@ final class WorkspaceAppearanceTests: XCTestCase {
     }
 
     func testV14InsertHubAndA4Swipe() throws {
-        // 1. Catalog completeness (17 unique stable IDs)
-        XCTAssertEqual(SFInsertCatalog.entries.count, 17)
-        XCTAssertEqual(Set(SFInsertCatalog.entries.map(\.id)).count, 17)
+        // 1. Catalog completeness (16 unique stable IDs; Slidev moved to Math Toolbox)
+        XCTAssertEqual(SFInsertCatalog.entries.count, 16)
+        XCTAssertEqual(Set(SFInsertCatalog.entries.map(\.id)).count, 16)
+        XCTAssertNil(SFInsertCatalog.entry(for: "slidev"))
         let def = SFInsertHubLayoutState.defaultState()
         XCTAssertEqual(def.hot.count, 4)
         XCTAssertEqual(def.math.count, 9)
-        XCTAssertEqual(def.media.count, 4)
+        XCTAssertEqual(def.media.count, 3)
 
         // 2. V14 §19.4.6 Example 1: swap GeoGebra into Clipboard
         let afterEx1 = def.swappingAcrossHot(hotID: "paste", otherID: "geogebra")
         XCTAssertEqual(afterEx1.hot, ["tape", "geogebra", "image", "text"])
         XCTAssertEqual(afterEx1.math[1], "paste")
         XCTAssertEqual(afterEx1.math.count, 9)
-        XCTAssertEqual(afterEx1.media.count, 4)
+        XCTAssertEqual(afterEx1.media.count, 3)
 
-        // 3. V14 §19.4.6 Example 2: swap RefPDF into GeoGebra -> 4 + 10 + 3 = 17
+        // 3. V14 §19.4.6 Example 2: swap RefPDF into GeoGebra -> 4 + 10 + 2 = 16
         let afterEx2 = afterEx1.swappingAcrossHot(hotID: "geogebra", otherID: "refPDF")
         XCTAssertEqual(afterEx2.hot, ["tape", "refPDF", "image", "text"])
         XCTAssertEqual(afterEx2.math.count, 10)
-        XCTAssertEqual(afterEx2.media.count, 3)
+        XCTAssertEqual(afterEx2.media.count, 2)
         XCTAssertTrue(afterEx2.math.contains("geogebra"))
         XCTAssertFalse(afterEx2.media.contains("refPDF"))
         XCTAssertEqual(afterEx2.math.firstIndex(of: "geogebra"), (afterEx2.math.firstIndex(of: "formula") ?? -2) + 1)
@@ -872,7 +873,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let corrupt = SFInsertHubLayoutState(version: 1, revision: 0, hot: ["bad", "tape", "tape"], math: [], media: [], returnGroups: [:], returnAnchors: [:], returnIndices: [:])
         let repaired = SFInsertHubLayoutState.sanitize(corrupt)
         XCTAssertEqual(repaired.hot.count, 4)
-        XCTAssertEqual(Set(repaired.hot + repaired.math + repaired.media).count, 17)
+        XCTAssertEqual(Set(repaired.hot + repaired.math + repaired.media).count, 16)
 
         // 5. Store atomic revision check
         let suiteName = "test.v14.insertHub.\(UUID().uuidString)"
@@ -913,12 +914,14 @@ final class WorkspaceAppearanceTests: XCTestCase {
         topRight.toolsButtonForTesting.sendActions(for: .touchUpInside)
         XCTAssertTrue(toolsTapped)
 
-        // Verify MathToolboxHubViewController layout, actions, and compact row
+        // Verify MathToolboxHubViewController layout, actions, height (+56pt for Slidev row), and compact row
         let toolbox = MathToolboxHubViewController()
         toolbox.isEmbedded = true
         toolbox.isCompact = false
         toolbox.geoActive = true
+        toolbox.slidevActive = true
         toolbox.loadViewIfNeeded()
+        XCTAssertEqual(toolbox.preferredContentSize.height, 378)
         let tbButtons = descendants(toolbox.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
         XCTAssertTrue(tbButtons.contains("手写转公式"))
         XCTAssertTrue(tbButtons.contains("手写转文字"))
@@ -927,14 +930,17 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(tbButtons.contains("随堂草稿纸"))
         XCTAssertTrue(tbButtons.contains("科学计算器"))
         XCTAssertTrue(tbButtons.contains("图形元件库"))
+        XCTAssertTrue(tbButtons.contains("Slidev 演示"))
         XCTAssertFalse(tbButtons.contains("资料预览"))
         let tbCompact = MathToolboxHubViewController()
         tbCompact.isEmbedded = true
         tbCompact.isCompact = true
         tbCompact.loadViewIfNeeded()
+        XCTAssertEqual(tbCompact.preferredContentSize.height, 434)
         let tbCompactButtons = descendants(tbCompact.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
         XCTAssertTrue(tbCompactButtons.contains("资料预览"))
         XCTAssertTrue(tbCompactButtons.contains("添加书签"))
+        XCTAssertTrue(tbCompactButtons.contains("Slidev 演示"))
 
         // V16 dark mode token & paper auto-adaptation checks
         let lightResolved = SFPaperTheme.warmIvory.resolvedColors(darkMode: true, followSystemDark: true)

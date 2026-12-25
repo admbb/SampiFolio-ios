@@ -937,7 +937,7 @@ private final class HubColumns: UIStackView {
 /// local drag/drop reordering & 1:1 cross-hot swapping, zero SwiftUI.
 final class InsertHubViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     enum Item: String, CaseIterable {
-        case tape, paste, image, text, excalidraw, formula, formulaLibrary, scientificCalc, calculator, geogebra, ggbFile, pdf, refPDF, video, slidev, ocrFormula, ocrText
+        case tape, paste, image, text, excalidraw, formula, formulaLibrary, scientificCalc, calculator, geogebra, ggbFile, pdf, refPDF, video, ocrFormula, ocrText
     }
 
     private static let hotReuseID = "insert.hot"
@@ -1851,6 +1851,7 @@ final class MathToolboxHubViewController: UIViewController {
         case openScientificCalc
         case openExcalidraw
         case toggleBrowser
+        case toggleSlidev
     }
 
     var isEmbedded = false
@@ -1859,6 +1860,7 @@ final class MathToolboxHubViewController: UIViewController {
     var geoActive = false
     var scratchpadActive = false
     var browserActive = false
+    var slidevActive = false
     var onAction: ((Action) -> Void)?
 
     private let scrollView = UIScrollView()
@@ -1867,7 +1869,7 @@ final class MathToolboxHubViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "数学工具箱"
-        preferredContentSize = CGSize(width: 360, height: isCompact ? 378 : 322)
+        preferredContentSize = CGSize(width: 360, height: isCompact ? 434 : 378)
         view.backgroundColor = .clear
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -1928,6 +1930,9 @@ final class MathToolboxHubViewController: UIViewController {
         let browserCard = makeCompactCard(title: "内置浏览器", symbol: "globe", active: browserActive) { [weak self] in
             self?.dispatch(.toggleBrowser)
         }
+        let slidevCard = makeCompactCard(title: "Slidev 演示", symbol: "rectangle.on.rectangle.angled", active: slidevActive) { [weak self] in
+            self?.dispatch(.toggleSlidev)
+        }
         let winRow1 = UIStackView(arrangedSubviews: [aiCard, geoCard])
         winRow1.axis = .horizontal
         winRow1.spacing = 8
@@ -1940,9 +1945,14 @@ final class MathToolboxHubViewController: UIViewController {
         winRow3.axis = .horizontal
         winRow3.spacing = 8
         winRow3.distribution = .fillEqually
+        let winRow4 = UIStackView(arrangedSubviews: [slidevCard, UIView()])
+        winRow4.axis = .horizontal
+        winRow4.spacing = 8
+        winRow4.distribution = .fillEqually
         contentStack.addArrangedSubview(winRow1)
         contentStack.addArrangedSubview(winRow2)
         contentStack.addArrangedSubview(winRow3)
+        contentStack.addArrangedSubview(winRow4)
 
         if !isEmbedded {
             let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)

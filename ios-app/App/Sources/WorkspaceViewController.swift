@@ -79,6 +79,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var timerTrailingFreeConstraint: NSLayoutConstraint?
     private var timerTrailingBesidePanelConstraint: NSLayoutConstraint?
     private var sidebarWidth: CGFloat = 0
+    private var topInsetOffset: CGFloat = 0
 
     override var prefersStatusBarHidden: Bool {
         AppSettingsViewController.isStatusBarHiddenPreferred()
@@ -216,6 +217,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .scratchpad)
     }
     private var scratchpadExpanded: Bool { floatingWindows.entries[scratchpadWindowID]?.record.mode == .expanded }
+    private var slidevWindowID: SFFloatingWindowID {
+        SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .slidev)
+    }
+    private var slidevExpanded: Bool {
+        slidevSession.state.displayMode == .splitDock || slidevSession.state.displayMode == .float
+    }
+    private lazy var slidevSession = SFSlidevSession()
+    private let slidevHeaderBar = SFSlidevHeaderBar()
+    private let slidevStageView = SFSlidevStageView()
+    private let slidevSplitDockView = SFSlidevSplitDockContainerView()
+    private let slidevSnapPreview = SFSlidevSnapPreviewView()
+    private var slidevHostVC: UIViewController?
+    private var didConfigureSlidev = false
     private weak var geoWindowView: GeoGebraWindowView?
     private weak var browserWindowView: FloatingBrowserWindowView?
     private var autoBackupTimer: Timer?
@@ -283,6 +297,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         if let paperDarkObserver { NotificationCenter.default.removeObserver(paperDarkObserver) }
         splitCompare.tearDown()
+        slidevSession.close()
         canvasView?.tearDown()
         if let engine = engine {
             _ = sf_wal_flush_interactive(engine)
@@ -369,6 +384,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         floatingWindows.relayoutAll()
         layoutSplitPanes()
+        layoutSlidevSplitDock()
         syncOverlayCards()
     }
 
@@ -376,6 +392,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         super.didReceiveMemoryWarning()
         canvasView?.handleMemoryWarning()
         splitCompare.handleMemoryWarning()
+        slidevSession.handleMemoryWarning()
         NotebookCoverThumbnailView.clearCache()
         FormulaRecognitionService.shared.releaseMemory()
     }
@@ -802,7 +819,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             t.colorARGB = 0xFFF8FAFC
             card = .text(t)
         }
-        let center = canvas.physics.screenToWorld(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
+        let center = canvas.physics.screenToWorld(canvas.physics.visibleCenterScreen)
         let delta = CGFloat(pageOverlay.cards.count % 11) * 22 / canvas.physics.scale
         var rect = card.rect
         if let target {
@@ -1184,7 +1201,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         floatingWindows.usableBoundsProvider = { [weak self] in
             guard let self else { return .zero }
             let safe = self.view.safeAreaLayoutGuide.layoutFrame
-            return CGRect(x: safe.minX + self.sidebarWidth, y: safe.minY, width: max(0, safe.width - self.sidebarWidth), height: safe.height)
+            return CGRect(
+                x: safe.minX + self.sidebarWidth,
+                y: safe.minY + self.topInsetOffset,
+                width: max(0, safe.width - self.sidebarWidth),
+                height: max(0, safe.height - self.topInsetOffset)
+            )
         }
         floatingWindows.onRegistryChanged = { [weak self] in
             guard let self else { return }
@@ -1637,6 +1659,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func applyStatusBarPreference() {
         let hide = AppSettingsViewController.isStatusBarHiddenPreferred()
+        let baseHidden: CGFloat = 10 + topInsetOffset
+        let baseShown: CGFloat = 4 + topInsetOffset
+        topLeftTopHiddenConstraint?.constant = baseHidden
+        topLeftTopShownConstraint?.constant = baseShown
+        topRightTopHiddenConstraint?.constant = baseHidden
+        topRightTopShownConstraint?.constant = baseShown
+        focusExitTopHiddenConstraint?.constant = baseHidden
+        focusExitTopShownConstraint?.constant = baseShown
         topLeftTopHiddenConstraint?.isActive = hide
         topLeftTopShownConstraint?.isActive = !hide
         topRightTopHiddenConstraint?.isActive = hide
@@ -1855,8 +1885,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.openFilePicker(types: [.pdf])
             case .video:
                 self.presentVideoLauncher()
-            case .slidev:
-                self.presentSlidevLauncher()
             case .ocrFormula:
                 self.presentOCR(mode: .formula)
             case .ocrText:
@@ -1886,6 +1914,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.geoActive = geoExpanded
         vc.scratchpadActive = scratchpadExpanded
         vc.browserActive = browserExpanded
+        vc.slidevActive = slidevExpanded
         vc.onAction = { [weak self] action in
             guard let self else { return }
             if useSideDock { self.sidePanel.hide() }
@@ -1923,6 +1952,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 } else {
                     self.openFloatingBrowser(initialURL: nil)
                 }
+            case .toggleSlidev:
+                self.toggleSlidevFromToolbox()
             }
         }
         if useSideDock {
@@ -2267,7 +2298,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
             }
             vc.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
-            vc.onOpenSlidev = { [weak self] in self?.presentSlidevLauncher() }
+            vc.onOpenSlidev = { [weak self] in self?.openSlidev(initialURL: nil) }
             vc.onImportPDF = { [weak self] in
                 self?.picking = .pdf
                 self?.openFilePicker(types: [.pdf])
@@ -3354,6 +3385,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             splitCompare.close()
             return
         }
+        if slidevSession.state.displayMode == .splitDock {
+            slidevSession.setDisplayMode(.float)
+        }
         let candidates = library.loadNotebooks().filter { $0.id != activeNotebookId && !Self.isOpen($0.id) }
         let sheet = SFGlassDialog(
             title: "左右双引擎分屏对照",
@@ -3405,6 +3439,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             view.bringSubviewToFront(debugPanel)
         }
         #endif
+        if didConfigureSlidev && !slidevSplitDockView.isHidden {
+            view.bringSubviewToFront(slidevSplitDockView)
+        }
         view.bringSubviewToFront(pagePill)
         view.bringSubviewToFront(dock)
         view.bringSubviewToFront(brushWheel)
@@ -4724,14 +4761,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func launchOnlineMediaURL(_ url: URL, mode: VideoLauncherViewController.LaunchMode) {
         if mode == .slidev {
-            let vc = SlidevCoursewareViewController(url: url)
-            vc.onCaptureToCanvas = { [weak self] img in
-                guard let self = self, let data = img.jpegData(compressionQuality: 0.85) else { return }
-                let card = SFImageCard(worldRect: CGRect(x: 0, y: 0, width: 520, height: 320), fileName: "slidev-capture.jpg", caption: "Slidev 截图")
-                self.insert(.image(card, data), successMessage: "已将 Slidev 画面插入画布")
-            }
-            vc.modalPresentationStyle = .fullScreen
-            present(vc, animated: true)
+            openSlidev(initialURL: url)
             return
         }
         let ext = url.pathExtension.lowercased()
@@ -4779,38 +4809,419 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func presentSlidevLauncher() {
-        let alert = SFGlassDialog(
-            title: "打开 Slidev 课件",
-            message: "输入 HTTPS Slidev 课件链接，每一页将自动绑定独立手写批注层",
-            preferredStyle: .alert
-        )
-        alert.addTextField {
-            $0.placeholder = "https://..."
-            $0.keyboardType = .URL
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
+    // MARK: - Slidev Three-State Presentation Container & Ingestion
+
+    private func preferredSlidevDockPosition() -> SFSlidevDockPosition {
+        let size = view.bounds.size
+        return size.height > size.width ? .top : .left
+    }
+
+    private func configureSlidevIfNeeded() {
+        guard !didConfigureSlidev else { return }
+        didConfigureSlidev = true
+
+        slidevSplitDockView.isHidden = true
+        view.addSubview(slidevSplitDockView)
+        view.addSubview(slidevSnapPreview)
+
+        slidevSplitDockView.onResizeRatioDelta = { [weak self] delta, _ in
+            guard let self, self.slidevSession.state.displayMode == .splitDock else { return }
+            self.slidevSession.setDockRatio(self.slidevSession.state.dockRatio + delta)
+            self.applySlidevViewportAvoidance()
         }
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "打开", style: .default) { [weak self, weak alert] _ in
-            guard let self = self,
-                  let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let url = URL(string: raw),
-                  url.scheme?.lowercased() == "https",
-                  url.host != nil else {
-                self?.report("请输入有效的 HTTPS Slidev 课件链接。")
+        slidevSplitDockView.onHeaderDetachToFloat = { [weak self] in
+            self?.slidevSession.setDisplayMode(.float)
+        }
+        slidevSplitDockView.onHeaderHideToTab = { [weak self] side in
+            self?.collapseSlidevToEdgeTab(side: side)
+        }
+
+        slidevHeaderBar.onTapURLPill = { [weak self] in
+            guard let self else { return }
+            if self.slidevStageView.isAddressPickerVisible {
+                self.slidevStageView.hideAddressPicker()
+            } else {
+                self.slidevStageView.showAddressPicker(
+                    historyStore: self.slidevSession.historyStore,
+                    currentURL: self.slidevSession.state.currentURL,
+                    focusInput: true
+                )
+            }
+        }
+        slidevHeaderBar.onToggleDisplayMode = { [weak self] in
+            guard let self else { return }
+            let next: SFSlidevDisplayMode = (self.slidevSession.state.displayMode == .float) ? .splitDock : .float
+            if next == .splitDock {
+                self.slidevSession.setDockPosition(self.preferredSlidevDockPosition())
+            }
+            self.slidevSession.setDisplayMode(next)
+        }
+        slidevHeaderBar.onToggleAspectLock = { [weak self] in
+            guard let self else { return }
+            let locked = !self.slidevSession.state.aspectRatioLocked
+            self.slidevSession.setAspectRatioLocked(locked)
+            if let entry = self.floatingWindows.entries[self.slidevWindowID] {
+                entry.windowView.lockedContentAspectRatio = locked ? (16.0 / 9.0) : nil
+                if locked {
+                    let safe = self.view.safeAreaLayoutGuide.layoutFrame
+                    entry.windowView.applyAspectRatioLockIfNeeded(within: safe)
+                }
+            }
+        }
+        slidevHeaderBar.onMinimizeToTab = { [weak self] in
+            self?.collapseSlidevToEdgeTab(side: nil)
+        }
+        slidevHeaderBar.onCaptureFull = { [weak self] in
+            self?.captureSlidevToCanvas(normalizedRect: nil, includeInk: false)
+        }
+        slidevHeaderBar.onStartCrop = { [weak self] in
+            guard let self else { return }
+            guard self.slidevSession.state.currentURL != nil else {
+                self.showToast("请先打开 Slidev 课件链接")
                 return
             }
-            let vc = SlidevCoursewareViewController(url: url)
-            vc.onCaptureToCanvas = { [weak self] img in
-                guard let self = self, let data = img.jpegData(compressionQuality: 0.85) else { return }
-                let card = SFImageCard(worldRect: CGRect(x: 0, y: 0, width: 520, height: 320), fileName: "slidev-capture.jpg", caption: "Slidev 截图")
-                self.insert(.image(card, data), successMessage: "已将 Slidev 画面插入画布")
+            self.slidevStageView.setCropMode(true)
+        }
+        slidevHeaderBar.onToggleAnnotation = { [weak self] in
+            guard let self else { return }
+            let enabled = !self.slidevSession.state.isAnnotationEnabled
+            self.slidevSession.setAnnotationEnabled(enabled)
+            self.slidevStageView.isAnnotationEnabled = enabled
+        }
+        slidevHeaderBar.onSelectInkColor = { [weak self] color in
+            self?.slidevStageView.inkOverlay.strokeColor = color
+        }
+        slidevHeaderBar.onBakeWithInk = { [weak self] in
+            self?.captureSlidevToCanvas(normalizedRect: nil, includeInk: true)
+        }
+        slidevHeaderBar.onClearInk = { [weak self] in
+            self?.slidevSession.clearCurrentSlideInk()
+            self?.showToast("已清空当前页临时批注")
+        }
+        slidevHeaderBar.onClose = { [weak self] in
+            self?.closeSlidevCompletely()
+        }
+
+        slidevStageView.inkOverlay.onDrawingChanged = { [weak self] drawing in
+            self?.slidevSession.setDrawing(drawing)
+        }
+        slidevStageView.onSubmitURL = { [weak self] url in
+            self?.slidevSession.loadURL(url)
+        }
+        slidevStageView.onCropConfirmed = { [weak self] normRect in
+            guard let self else { return }
+            let includeInk = self.slidevSession.hasCurrentSlideInk
+            self.captureSlidevToCanvas(normalizedRect: normRect, includeInk: includeInk)
+        }
+
+        slidevSession.onResignFocusRequested = { [weak self] in
+            self?.slidevStageView.resignAnyInput()
+            self?.view.endEditing(true)
+        }
+        slidevSession.onProgressChanged = { [weak self] progress, loading in
+            self?.slidevStageView.updateProgress(progress, isLoading: loading)
+        }
+        slidevSession.onSlideChanged = { [weak self] _, drawing in
+            guard let self else { return }
+            self.slidevStageView.inkOverlay.drawing = drawing
+            self.floatingWindows.updateTabBadge(self.slidevSession.state.badgeText, for: self.slidevWindowID)
+            self.slidevHeaderBar.update(state: self.slidevSession.state)
+        }
+        slidevSession.onStateChanged = { [weak self] state in
+            self?.applySlidevState(state)
+        }
+    }
+
+    private func ensureSlidevCoordinatorEntry() {
+        let id = slidevWindowID
+        if floatingWindows.entries[id] != nil { return }
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let w = max(SFFloatingThresholds.minWindowWidth, (safe.width * 0.48).rounded())
+        let h = max(SFFloatingThresholds.minWindowHeight, 52 + (w * 9.0 / 16.0).rounded())
+        let defaultFrame = CGRect(
+            x: max(safe.minX + 16, safe.midX - w * 0.5),
+            y: max(safe.minY + 64, safe.midY - h * 0.5),
+            width: w,
+            height: h
+        )
+        floatingWindows.openOrRecall(
+            kind: .slidev,
+            title: "Slidev",
+            defaultFrame: defaultFrame,
+            minSize: CGSize(width: 320, height: 232),
+            onVisibilityChanged: { [weak self] isExpanded in
+                guard let self else { return }
+                if !isExpanded && self.slidevSession.state.displayMode == .float {
+                    self.slidevSession.setDisplayMode(.edgeTab)
+                }
+            },
+            onCloseCleanup: { [weak self] in
+                guard let self else { return }
+                self.slidevHostVC = nil
+                if self.slidevSession.state.displayMode != .closed {
+                    self.slidevSession.close()
+                }
+            },
+            onShellCreated: { [weak self] shell, _ in
+                guard let self else { return }
+                shell.lockedContentAspectRatio = self.slidevSession.state.aspectRatioLocked ? (16.0 / 9.0) : nil
+                shell.onDragMoved = { [weak self] _, touch in
+                    guard let self else { return }
+                    if touch == .zero && self.slidevSnapPreview.isHidden == false {
+                        self.slidevSnapPreview.hide()
+                        return
+                    }
+                    if let pos = self.detectSlidevSnapZone(for: touch) {
+                        self.slidevSnapPreview.show(position: pos, in: self.view.bounds, ratio: self.slidevSession.state.dockRatio)
+                        self.view.bringSubviewToFront(self.slidevSnapPreview)
+                    } else {
+                        self.slidevSnapPreview.hide()
+                    }
+                }
+                shell.onDragEndedOverride = { [weak self] _, touch in
+                    guard let self else { return false }
+                    self.slidevSnapPreview.hide()
+                    guard let pos = self.detectSlidevSnapZone(for: touch) else { return false }
+                    self.slidevSession.setDockPosition(pos)
+                    self.slidevSession.setDisplayMode(.splitDock)
+                    return true
+                }
             }
-            vc.modalPresentationStyle = .fullScreen
-            self.present(vc, animated: true)
-        })
-        present(alert, animated: true)
+        ) { [weak self] in
+            let vc = UIViewController()
+            self?.slidevHostVC = vc
+            return vc
+        }
+        floatingWindows.setCustomLifecycleHandlers(
+            for: id,
+            onCustomExpand: { [weak self] _ in
+                guard let self else { return false }
+                self.slidevSession.restoreFromEdgeTab()
+                return true
+            },
+            onCustomMinimize: { [weak self] _ in
+                guard let self else { return false }
+                if self.slidevSession.state.displayMode == .splitDock || self.slidevSession.state.displayMode == .float {
+                    self.collapseSlidevToEdgeTab(side: nil)
+                    return true
+                }
+                return false
+            }
+        )
+        floatingWindows.updateTabBadge(slidevSession.state.badgeText, for: id)
+    }
+
+    private func detectSlidevSnapZone(for touchInHost: CGPoint) -> SFSlidevDockPosition? {
+        guard touchInHost.x.isFinite, touchInHost.y.isFinite else { return nil }
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        guard safe.width > 0, safe.height > 0 else { return nil }
+        if touchInHost.x >= safe.minX - 12 && touchInHost.x <= safe.minX + 36 {
+            return .left
+        }
+        if touchInHost.y >= safe.minY - 8 && touchInHost.y <= safe.minY + 44 {
+            return .top
+        }
+        return nil
+    }
+
+    private func toggleSlidevFromToolbox() {
+        configureSlidevIfNeeded()
+        if slidevSession.state.displayMode == .closed {
+            openSlidev(initialURL: nil)
+        } else {
+            slidevSession.toggleFromToolbox(defaultDockPosition: preferredSlidevDockPosition())
+        }
+    }
+
+    private func openSlidev(initialURL: URL?) {
+        configureSlidevIfNeeded()
+        if splitCompare.isOpen && slidevSession.state.lastExpandedMode == .splitDock {
+            splitCompare.close()
+        }
+        ensureSlidevCoordinatorEntry()
+        slidevSession.open(initialURL: initialURL, defaultDockPosition: preferredSlidevDockPosition())
+        slidevStageView.reparentWebView(slidevSession.webView)
+        slidevStageView.inkOverlay.drawing = slidevSession.currentDrawing
+        if slidevSession.state.currentURL == nil {
+            slidevStageView.showAddressPicker(
+                historyStore: slidevSession.historyStore,
+                currentURL: nil,
+                focusInput: true
+            )
+        } else {
+            slidevStageView.hideAddressPicker()
+        }
+        syncTopChrome()
+    }
+
+    private func collapseSlidevToEdgeTab(side: SFDockSide?) {
+        slidevSnapPreview.hide()
+        slidevStageView.setCropMode(false)
+        slidevStageView.resignAnyInput()
+        slidevSession.setDisplayMode(.edgeTab)
+        floatingWindows.updateTabBadge(slidevSession.state.badgeText, for: slidevWindowID)
+        floatingWindows.collapseToTab(slidevWindowID, side: side)
+    }
+
+    private func closeSlidevCompletely() {
+        slidevSnapPreview.hide()
+        slidevStageView.setCropMode(false)
+        slidevStageView.hideAddressPicker()
+        slidevStageView.removeFromSuperview()
+        slidevHeaderBar.removeFromSuperview()
+        slidevSplitDockView.isHidden = true
+        slidevSession.close()
+        floatingWindows.forceClose(slidevWindowID)
+        applySlidevViewportAvoidance()
+        syncTopChrome()
+    }
+
+    private func applySlidevState(_ state: SFSlidevSessionState) {
+        slidevHeaderBar.update(state: state)
+        slidevStageView.isAnnotationEnabled = state.isAnnotationEnabled
+        slidevStageView.reparentWebView(slidevSession.webView)
+        floatingWindows.updateTabBadge(state.badgeText, for: slidevWindowID)
+
+        switch state.displayMode {
+        case .closed:
+            slidevSplitDockView.isHidden = true
+            slidevSnapPreview.hide()
+        case .splitDock:
+            if splitCompare.isOpen {
+                splitCompare.close()
+            }
+            ensureSlidevCoordinatorEntry()
+            floatingWindows.setExternallyDocked(true, for: slidevWindowID)
+            slidevSplitDockView.mount(headerBar: slidevHeaderBar, stageView: slidevStageView)
+            slidevSplitDockView.isHidden = false
+            layoutSlidevSplitDock()
+            bringChromeToFront()
+        case .float:
+            slidevSplitDockView.isHidden = true
+            ensureSlidevCoordinatorEntry()
+            floatingWindows.setExternallyDocked(false, for: slidevWindowID)
+            if let entry = floatingWindows.entries[slidevWindowID] {
+                entry.windowView.lockedContentAspectRatio = state.aspectRatioLocked ? (16.0 / 9.0) : nil
+                entry.windowView.installCustomHeader(
+                    slidevHeaderBar,
+                    showsMaximizeButton: false,
+                    allowsDoubleTapMaximize: false,
+                    cornerMaskDisabled: false,
+                    hidesBuiltInWindowControls: true
+                )
+                if slidevStageView.superview !== entry.windowView.contentContainer {
+                    slidevStageView.removeFromSuperview()
+                    slidevStageView.translatesAutoresizingMaskIntoConstraints = false
+                    entry.windowView.contentContainer.addSubview(slidevStageView)
+                    NSLayoutConstraint.activate([
+                        slidevStageView.topAnchor.constraint(equalTo: entry.windowView.contentContainer.topAnchor),
+                        slidevStageView.bottomAnchor.constraint(equalTo: entry.windowView.contentContainer.bottomAnchor),
+                        slidevStageView.leadingAnchor.constraint(equalTo: entry.windowView.contentContainer.leadingAnchor),
+                        slidevStageView.trailingAnchor.constraint(equalTo: entry.windowView.contentContainer.trailingAnchor)
+                    ])
+                }
+                floatingWindows.expand(slidevWindowID)
+                if state.aspectRatioLocked {
+                    entry.windowView.applyAspectRatioLockIfNeeded(within: view.safeAreaLayoutGuide.layoutFrame)
+                }
+            }
+        case .edgeTab:
+            slidevSplitDockView.isHidden = true
+            slidevSnapPreview.hide()
+            if floatingWindows.entries[slidevWindowID]?.record.mode != .tab {
+                floatingWindows.collapseToTab(slidevWindowID, side: nil)
+            }
+        }
+        applySlidevViewportAvoidance()
+        syncTopChrome()
+    }
+
+    private func layoutSlidevSplitDock() {
+        guard didConfigureSlidev,
+              slidevSession.state.displayMode == .splitDock,
+              !slidevSplitDockView.isHidden,
+              view.bounds.width > 0, view.bounds.height > 0 else { return }
+        slidevSplitDockView.configure(
+            position: slidevSession.state.dockPosition,
+            hostBounds: view.bounds,
+            ratio: slidevSession.state.dockRatio
+        )
+    }
+
+    /// Updates `CanvasMetalView.visibleContentInsets` and chrome offsets WITHOUT changing
+    /// `CanvasMetalView.frame` or recreating `CAMetalLayer.drawableSize`.
+    private func applySlidevViewportAvoidance() {
+        guard didConfigureSlidev else { return }
+        let state = slidevSession.state
+        if state.displayMode == .splitDock, view.bounds.width > 0, view.bounds.height > 0 {
+            let ratio = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, state.dockRatio))
+            if state.dockPosition == .left {
+                let dockW = (view.bounds.width * ratio).rounded()
+                sidebarWidth = dockW
+                topInsetOffset = 0
+                canvasView?.setVisibleContentInsets(UIEdgeInsets(top: 0, left: dockW, bottom: 0, right: 0))
+                chromeLeadingConstraint?.constant = dockW + 12
+                hudLeadingConstraint?.constant = dockW + 12
+                brushLeadingConstraint?.constant = dockW
+            } else {
+                let dockH = (view.bounds.height * ratio).rounded()
+                sidebarWidth = 0
+                topInsetOffset = dockH
+                canvasView?.setVisibleContentInsets(UIEdgeInsets(top: dockH, left: 0, bottom: 0, right: 0))
+                chromeLeadingConstraint?.constant = 12
+                hudLeadingConstraint?.constant = 12
+                brushLeadingConstraint?.constant = 0
+            }
+            layoutSlidevSplitDock()
+        } else {
+            sidebarWidth = 0
+            topInsetOffset = 0
+            canvasView?.setVisibleContentInsets(.zero)
+            chromeLeadingConstraint?.constant = 12
+            hudLeadingConstraint?.constant = 12
+            brushLeadingConstraint?.constant = 0
+        }
+        applyStatusBarPreference()
+    }
+
+    private func captureSlidevToCanvas(normalizedRect: CGRect?, includeInk: Bool) {
+        let slideIdx = slidevSession.state.currentSlideIndex
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let captured: UIImage?
+            if let norm = normalizedRect {
+                captured = await SFSlidevCanvasIngestion.captureCroppedRegion(
+                    session: self.slidevSession,
+                    normalizedRect: norm,
+                    includeInk: includeInk,
+                    scale: scale
+                )
+            } else {
+                captured = await SFSlidevCanvasIngestion.captureFullSlide(
+                    session: self.slidevSession,
+                    includeInk: includeInk,
+                    scale: scale
+                )
+            }
+            guard let captured,
+                  let payload = SFSlidevCanvasIngestion.prepareCanvasImagePayload(image: captured, slideIndex: slideIdx),
+                  let canvas = self.canvasView else {
+                self.showToast("抓取幻灯片失败，请确认课件已加载完成")
+                return
+            }
+            let visibleCenterWorld = canvas.physics.screenToWorld(canvas.physics.visibleCenterScreen)
+            let card = SFImageCard(
+                worldRect: CGRect(origin: .zero, size: payload.size),
+                fileName: payload.fileName,
+                caption: payload.caption
+            )
+            self.insert(
+                .image(card, payload.jpegData),
+                centeredAt: visibleCenterWorld,
+                successMessage: "已抓取幻灯片到画布"
+            )
+        }
     }
 
     private func openFilePicker(types: [UTType], at point: CGPoint? = nil) {
@@ -5105,14 +5516,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     @objc private func handleZoomInCommand() {
         guard !isEditingTextInput(), let canvas = canvasView else { return }
-        let anchor = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        let anchor = canvas.physics.visibleCenterScreen
         canvas.physics.zoom(factor: 1.2, anchorScreen: anchor)
         canvas.wakeDisplayLink()
     }
 
     @objc private func handleZoomOutCommand() {
         guard !isEditingTextInput(), let canvas = canvasView else { return }
-        let anchor = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        let anchor = canvas.physics.visibleCenterScreen
         canvas.physics.zoom(factor: 1.0 / 1.2, anchorScreen: anchor)
         canvas.wakeDisplayLink()
     }

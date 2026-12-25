@@ -5,7 +5,7 @@ extension Notification.Name {
     static let sfInsertHubLayoutDidChange = Notification.Name("sf.insertHub.layout.didChange")
 }
 
-/// Stable string identifiers for all 17 Insert Hub entries (V14 §19.2 & §19.4).
+/// Stable string identifiers for all 16 Insert Hub entries (Slidev moved to Math Toolbox).
 enum SFInsertItemID: String, CaseIterable, Codable {
     // Default hot 4
     case tape
@@ -22,11 +22,10 @@ enum SFInsertItemID: String, CaseIterable, Codable {
     case ggbFile
     case ocrFormula
     case ocrText
-    // Default media & documents (4)
+    // Default media & documents (3)
     case pdf
     case refPDF
     case video
-    case slidev
 }
 
 enum SFInsertSectionKind: String, Codable, CaseIterable {
@@ -70,11 +69,10 @@ enum SFInsertCatalog {
         .init(id: .ggbFile, fullTitle: "导入 .ggb", shortTitle: "导入 .ggb", symbol: "doc.badge.arrow.up", tint: .systemPurple, nativeSection: .math, hint: "在 GeoGebra 中打开 .ggb 文件"),
         .init(id: .ocrFormula, fullTitle: "手写转公式", shortTitle: "转公式", symbol: "function", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "识别当前画布内容为 LaTeX"),
         .init(id: .ocrText, fullTitle: "手写转文字", shortTitle: "转文字", symbol: "text.viewfinder", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "识别当前画布内容为纯文本"),
-        // Media & Documents (4)
+        // Media & Documents (3)
         .init(id: .pdf, fullTitle: "导入 PDF", shortTitle: "导入 PDF", symbol: "doc.richtext", tint: .systemRed, nativeSection: .media, hint: "在 PDF 讲义页面上书写批注"),
         .init(id: .refPDF, fullTitle: "参考 PDF", shortTitle: "参考 PDF", symbol: "rectangle.stack", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开可缩放的独立参考 PDF 浮窗"),
-        .init(id: .video, fullTitle: "视频笔记", shortTitle: "视频笔记", symbol: "play.circle", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开浮动视频播放窗口"),
-        .init(id: .slidev, fullTitle: "Slidev 批注", shortTitle: "Slidev", symbol: "rectangle.on.rectangle.angled", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "逐页独立手写课件批注层")
+        .init(id: .video, fullTitle: "视频笔记", shortTitle: "视频笔记", symbol: "play.circle", tint: SFDesignTokens.accentIndigo, nativeSection: .media, hint: "打开浮动视频播放窗口")
     ]
 
     static let byID: [String: SFInsertCatalogEntry] = Dictionary(uniqueKeysWithValues: entries.map { ($0.id.rawValue, $0) })
@@ -102,7 +100,7 @@ struct SFInsertHubLayoutState: Equatable, Codable {
             revision: revision,
             hot: [SFInsertItemID.tape, .paste, .image, .text].map(\.rawValue),
             math: [SFInsertItemID.formula, .geogebra, .excalidraw, .scientificCalc, .formulaLibrary, .calculator, .ggbFile, .ocrFormula, .ocrText].map(\.rawValue),
-            media: [SFInsertItemID.pdf, .refPDF, .video, .slidev].map(\.rawValue),
+            media: [SFInsertItemID.pdf, .refPDF, .video].map(\.rawValue),
             returnGroups: [:],
             returnAnchors: [:],
             returnIndices: [:]
@@ -132,7 +130,7 @@ struct SFInsertHubLayoutState: Equatable, Codable {
         return nil
     }
 
-    /// Repairs deleted/unknown/duplicate entries and enforces the exact 4-hot + union-of-17 invariant.
+    /// Repairs deleted/unknown/duplicate entries (including legacy `"slidev"`) and enforces the 4-hot + union-of-16 invariant.
     static func sanitize(_ raw: SFInsertHubLayoutState) -> SFInsertHubLayoutState {
         let defaults = defaultState(revision: max(0, raw.revision))
         var seen = Set<String>()
@@ -185,15 +183,21 @@ struct SFInsertHubLayoutState: Equatable, Codable {
             }
         }
 
+        let cleanReturnGroups = raw.returnGroups.filter { SFInsertCatalog.entry(for: $0.key) != nil }
+        let cleanReturnAnchors = raw.returnAnchors.filter {
+            SFInsertCatalog.entry(for: $0.key) != nil && SFInsertCatalog.entry(for: $0.value) != nil
+        }
+        let cleanReturnIndices = raw.returnIndices.filter { SFInsertCatalog.entry(for: $0.key) != nil }
+
         return SFInsertHubLayoutState(
             version: currentVersion,
             revision: max(0, raw.revision),
             hot: hot,
             math: math,
             media: media,
-            returnGroups: raw.returnGroups,
-            returnAnchors: raw.returnAnchors,
-            returnIndices: raw.returnIndices
+            returnGroups: cleanReturnGroups,
+            returnAnchors: cleanReturnAnchors,
+            returnIndices: cleanReturnIndices
         )
     }
 

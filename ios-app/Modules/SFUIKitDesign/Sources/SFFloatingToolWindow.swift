@@ -137,6 +137,8 @@ public final class SFFloatingToolWindow: UIView {
     private let customHeaderHost = UIView()
     private var contentTopToSepConstraint: NSLayoutConstraint!
     private var contentTopToTitleBarConstraint: NSLayoutConstraint!
+    private var customHeaderTrailingToControlsConstraint: NSLayoutConstraint!
+    private var customHeaderTrailingToTitleBarConstraint: NSLayoutConstraint!
     private var grabberTopConstraint: NSLayoutConstraint!
     private var grabberWidthConstraint: NSLayoutConstraint!
     private var grabberHeightConstraint: NSLayoutConstraint!
@@ -170,6 +172,8 @@ public final class SFFloatingToolWindow: UIView {
 
     public private(set) var record: SFFloatingWindowRecord
     public var minSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
+    /// Optional locked content aspect ratio (width / height, excluding the 52pt title bar).
+    public var lockedContentAspectRatio: CGFloat? = nil
     public var usableBoundsProvider: (() -> CGRect)?
     public var tabBandProvider: (() -> CGRect)?
 
@@ -179,6 +183,8 @@ public final class SFFloatingToolWindow: UIView {
     public var onTransition: ((SFFloatingWindowID, SFFloatingStateMachine.Outcome) -> Void)?
     public var onMaximizeStateChanged: ((Bool) -> Void)?
     public var onResizeEnded: (() -> Void)?
+    public var onDragMoved: ((_ windowFrame: CGRect, _ touchInHost: CGPoint) -> Void)?
+    public var onDragEndedOverride: ((_ windowFrame: CGRect, _ touchInHost: CGPoint) -> Bool)?
 
     private var dragStartFrame = CGRect.zero
     private var resizeStartFrame = CGRect.zero
@@ -410,6 +416,12 @@ public final class SFFloatingToolWindow: UIView {
         contentTopToSepConstraint = topToSep
         contentTopToTitleBarConstraint = topToTitleBar
 
+        let customTrailingControls = customHeaderHost.trailingAnchor.constraint(equalTo: controls.leadingAnchor)
+        let customTrailingTitleBar = customHeaderHost.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor)
+        customTrailingTitleBar.isActive = false
+        customHeaderTrailingToControlsConstraint = customTrailingControls
+        customHeaderTrailingToTitleBarConstraint = customTrailingTitleBar
+
         grabberTopConstraint = grabber.topAnchor.constraint(equalTo: titleBar.topAnchor, constant: 6)
         grabberWidthConstraint = grabber.widthAnchor.constraint(equalToConstant: 36)
         grabberHeightConstraint = grabber.heightAnchor.constraint(equalToConstant: 4)
@@ -444,7 +456,7 @@ public final class SFFloatingToolWindow: UIView {
             customHeaderHost.topAnchor.constraint(equalTo: titleBar.topAnchor),
             customHeaderHost.bottomAnchor.constraint(equalTo: titleBar.bottomAnchor),
             customHeaderHost.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor),
-            customHeaderHost.trailingAnchor.constraint(equalTo: controls.leadingAnchor),
+            customTrailingControls,
 
             controlsTrailingConstraint,
             controlsCenterYConstraint,
@@ -524,7 +536,8 @@ public final class SFFloatingToolWindow: UIView {
         _ customView: UIView,
         showsMaximizeButton: Bool = true,
         allowsDoubleTapMaximize: Bool = false,
-        cornerMaskDisabled: Bool = true
+        cornerMaskDisabled: Bool = true,
+        hidesBuiltInWindowControls: Bool = false
     ) {
         customHeaderHost.subviews.forEach { $0.removeFromSuperview() }
         customView.translatesAutoresizingMaskIntoConstraints = false
@@ -543,6 +556,9 @@ public final class SFFloatingToolWindow: UIView {
         titleLabel.isHidden = true
         sep.isHidden = true
         customHeaderHost.isHidden = false
+        controls.isHidden = hidesBuiltInWindowControls
+        customHeaderTrailingToControlsConstraint.isActive = !hidesBuiltInWindowControls
+        customHeaderTrailingToTitleBarConstraint.isActive = hidesBuiltInWindowControls
         maxBtn.isHidden = !showsMaximizeButton
 
         grabberTopConstraint.constant = 5
@@ -731,6 +747,63 @@ public final class SFFloatingToolWindow: UIView {
         }
     }
 
+    private func applyAspectRatioLock(to rect: CGRect, region: ResizeRegion, safe: CGRect) -> CGRect {
+        guard let ratio = lockedContentAspectRatio, ratio.isFinite, ratio > 0.1 else {
+            return rect
+        }
+        let headerH: CGFloat = 52
+        let maxW = max(minSize.width, safe.maxX - safe.minX)
+        let maxH = max(minSize.height, safe.maxY - safe.minY)
+        var w = max(minSize.width, min(maxW, rect.width))
+        var h: CGFloat
+        if region == .bottomEdge {
+            h = max(minSize.height, min(maxH, rect.height))
+            w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
+            h = min(maxH, max(minSize.height, headerH + (w / ratio).rounded()))
+        } else {
+            h = headerH + (w / ratio).rounded()
+            if h > maxH {
+                h = maxH
+                w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
+            } else if h < minSize.height {
+                h = minSize.height
+                w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
+            }
+        }
+        let maxAllowedHFromBottom = max(minSize.height, safe.maxY - rect.minY)
+        if h > maxAllowedHFromBottom {
+            h = maxAllowedHFromBottom
+            w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
+        }
+        var originX = rect.origin.x
+        switch region {
+        case .bottomLeft, .leftEdge:
+            originX = rect.maxX - w
+            if originX < safe.minX {
+                originX = safe.minX
+                w = max(minSize.width, min(maxW, rect.maxX - safe.minX))
+                h = min(maxAllowedHFromBottom, headerH + (w / ratio).rounded())
+            }
+        default:
+            if originX + w > safe.maxX {
+                w = max(minSize.width, safe.maxX - originX)
+                h = min(maxAllowedHFromBottom, headerH + (w / ratio).rounded())
+            }
+        }
+        return CGRect(x: originX, y: rect.minY, width: w, height: h)
+    }
+
+    public func applyAspectRatioLockIfNeeded(within safe: CGRect) {
+        guard !record.isMaximized, lockedContentAspectRatio != nil else { return }
+        let locked = applyAspectRatioLock(to: frame, region: .bottomRight, safe: safe)
+        let clamped = SFFloatingStateMachine.clampExpanded(locked, within: safe, minSize: minSize)
+        var next = record
+        next.lastExpandedFrame = clamped
+        record = next
+        frame = clamped
+        onRecordChanged?(windowID, next, true)
+    }
+
     private func accessibilityResize(delta: CGSize) -> Bool {
         guard !record.isMaximized else { return false }
         let safe = usableBounds()
@@ -739,7 +812,8 @@ public final class SFFloatingToolWindow: UIView {
             origin: frame.origin,
             size: CGSize(width: frame.width + delta.width, height: frame.height + delta.height)
         )
-        next.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(proposed, within: safe, minSize: minSize)
+        let constrained = applyAspectRatioLock(to: proposed, region: .bottomRight, safe: safe)
+        next.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(constrained, within: safe, minSize: minSize)
         record = next
         frame = next.lastExpandedFrame
         onRecordChanged?(windowID, next, true)
@@ -783,6 +857,7 @@ public final class SFFloatingToolWindow: UIView {
                 width: raw.width,
                 height: raw.height
             )
+            onDragMoved?(frame, gr.location(in: host))
             let willHide = SFFloatingStateMachine.hideOverhangSideIfExceeded(frame: frame, within: safe) != nil
             if willHide != isCrossingHideThreshold {
                 isCrossingHideThreshold = willHide
@@ -800,6 +875,10 @@ public final class SFFloatingToolWindow: UIView {
             isInteracting = false
             isCrossingHideThreshold = false
             alpha = 1.0
+            let touchInHost = gr.location(in: host)
+            if onDragEndedOverride?(frame, touchInHost) == true {
+                return
+            }
             let outcome = SFFloatingStateMachine.apply(.commitExpandedFrame(frame, within: safe, tabBand: band), to: record, minSize: minSize)
             record = outcome.record
             if outcome.snappedToEdge {
@@ -815,6 +894,7 @@ public final class SFFloatingToolWindow: UIView {
             isInteracting = false
             isCrossingHideThreshold = false
             alpha = 1.0
+            onDragMoved?(.null, .zero)
             updateRecord(record, animated: true)
         }
     }
@@ -861,6 +941,7 @@ public final class SFFloatingToolWindow: UIView {
                 let h = min(safe.maxY - resizeStartFrame.minY, max(minSize.height, resizeStartFrame.height + t.y))
                 nextFrame = CGRect(origin: resizeStartFrame.origin, size: CGSize(width: resizeStartFrame.width, height: h))
             }
+            nextFrame = applyAspectRatioLock(to: nextFrame, region: region, safe: safe)
             frame = nextFrame
             showResizeSizePill(nextFrame.size)
         case .ended:
@@ -985,11 +1066,32 @@ public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegat
         idleTimer?.invalidate()
         let anim = !UIAccessibility.isReduceMotionEnabled
         if anim {
-            UIView.animate(withDuration: 0.16) { self.iconView.alpha = 1.0 }
+            UIView.animate(withDuration: 0.16) {
+                self.iconView.alpha = 1.0
+                self.badgeLabel.alpha = 1.0
+            }
         } else {
             iconView.alpha = 1.0
+            badgeLabel.alpha = 1.0
         }
         scheduleIdleFade()
+    }
+
+    private func updateBadgeLayout() {
+        let visualW = SFFloatingThresholds.tabProtrusion
+        let text = badgeText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.isEmpty {
+            badgeLabel.text = nil
+            badgeLabel.isHidden = true
+            accessibilityValue = nil
+            iconView.center = CGPoint(x: visualW * 0.5, y: bounds.height * 0.5)
+        } else {
+            badgeLabel.text = text
+            badgeLabel.isHidden = false
+            badgeLabel.frame = CGRect(x: 2, y: 35, width: max(16, visualW - 4), height: 15)
+            accessibilityValue = text
+            iconView.center = CGPoint(x: visualW * 0.5, y: 19)
+        }
     }
 
     private func scheduleIdleFade() {
@@ -1077,6 +1179,7 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
     public let side: SFDockSide
     private let glass: SFGlassMaterialView
     private let iconView = UIImageView()
+    private let badgeLabel = UILabel()
     private var lockedAxis: SFTabPanAxis = .undecided
     private var startCenter = CGPoint.zero
     private var grabOffsetY: CGFloat = 0
@@ -1085,6 +1188,14 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
     private let popHaptic = UIImpactFeedbackGenerator(style: .light)
     private var idleTimer: Timer?
     public private(set) var isInteracting = false
+
+    public var badgeText: String? {
+        didSet {
+            if oldValue != badgeText {
+                updateBadgeLayout()
+            }
+        }
+    }
 
     public var usableBoundsProvider: (() -> CGRect)?
     public var tabBandProvider: (() -> CGRect)?
@@ -1136,6 +1247,20 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
         iconView.isUserInteractionEnabled = false
         glass.contentView.addSubview(iconView)
 
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+        badgeLabel.textColor = SFDesignTokens.brandText
+        badgeLabel.textAlignment = .center
+        badgeLabel.adjustsFontSizeToFitWidth = true
+        badgeLabel.minimumScaleFactor = 0.68
+        badgeLabel.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.14)
+        badgeLabel.layer.cornerRadius = 5
+        badgeLabel.layer.cornerCurve = .continuous
+        badgeLabel.clipsToBounds = true
+        badgeLabel.isUserInteractionEnabled = false
+        badgeLabel.isHidden = true
+        badgeLabel.frame = CGRect(x: 2, y: 35, width: max(16, visualW - 4), height: 15)
+        glass.contentView.addSubview(badgeLabel)
+
         accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "展开") { [weak self] _ in
                 guard let self else { return false }
@@ -1179,11 +1304,32 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
         idleTimer?.invalidate()
         let anim = !UIAccessibility.isReduceMotionEnabled
         if anim {
-            UIView.animate(withDuration: 0.16) { self.iconView.alpha = 1.0 }
+            UIView.animate(withDuration: 0.16) {
+                self.iconView.alpha = 1.0
+                self.badgeLabel.alpha = 1.0
+            }
         } else {
             iconView.alpha = 1.0
+            badgeLabel.alpha = 1.0
         }
         scheduleIdleFade()
+    }
+
+    private func updateBadgeLayout() {
+        let visualW = SFFloatingThresholds.tabProtrusion
+        let text = badgeText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.isEmpty {
+            badgeLabel.text = nil
+            badgeLabel.isHidden = true
+            accessibilityValue = nil
+            iconView.center = CGPoint(x: visualW * 0.5, y: bounds.height * 0.5)
+        } else {
+            badgeLabel.text = text
+            badgeLabel.isHidden = false
+            badgeLabel.frame = CGRect(x: 2, y: 35, width: max(16, visualW - 4), height: 15)
+            accessibilityValue = text
+            iconView.center = CGPoint(x: visualW * 0.5, y: 19)
+        }
     }
 
     private func scheduleIdleFade() {
@@ -1324,7 +1470,9 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
         glass.bounds = CGRect(x: 0, y: 0, width: w, height: h)
         glass.center = CGPoint(x: glassCX, y: bounds.midY)
         glass.updateShape(shape)
-        iconView.center = CGPoint(x: w * 0.5, y: h * 0.5)
+        let hasBadge = !(badgeLabel.isHidden)
+        iconView.center = CGPoint(x: w * 0.5, y: hasBadge ? (19 + (h * 0.5 - 19) * p) : h * 0.5)
+        badgeLabel.alpha = max(0, 1.0 - p * 1.6)
 
         if SFFloatingStateMachine.shouldPullTabToBubble(inwardDelta: inwardDelta) && !didTriggerPop {
             didTriggerPop = true
@@ -1358,7 +1506,9 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
             self.glass.bounds = CGRect(x: 0, y: 0, width: baseW, height: baseH)
             self.glass.center = CGPoint(x: restCX, y: self.bounds.midY)
             self.glass.updateShape(restShape)
-            self.iconView.center = CGPoint(x: baseW * 0.5, y: baseH * 0.5)
+            let hasBadge = !(self.badgeLabel.isHidden)
+            self.iconView.center = CGPoint(x: baseW * 0.5, y: hasBadge ? 19 : baseH * 0.5)
+            self.badgeLabel.alpha = hasBadge ? 1.0 : 0.0
         }
         if UIAccessibility.isReduceMotionEnabled {
             apply()

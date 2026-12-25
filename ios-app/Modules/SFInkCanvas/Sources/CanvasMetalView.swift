@@ -336,13 +336,15 @@ public final class CanvasMetalView: UIView {
         swipeNewPagePill.frame = CGRect(x: max(12, bounds.width - pillW - 14), y: bounds.midY - pillH * 0.5, width: pillW, height: pillH)
         swipeNewPagePill.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         if bounds.width > 0 && bounds.height > 0 && bounds.size != lastViewport {
-            physics.viewportSize = bounds.size
             if lastViewport == .zero {
+                physics.viewportSize = bounds.size
                 physics.fitPageWidth(viewportSize: bounds.size, pageSize: physics.pageSize)
             } else {
-                let oldCenter = CGPoint(x: lastViewport.width / 2, y: lastViewport.height / 2)
+                let oldCenter = physics.visibleCenterScreen
+                physics.viewportSize = bounds.size
+                let newCenter = physics.visibleCenterScreen
                 physics.zoom(factor: bounds.width / lastViewport.width, anchorScreen: oldCenter)
-                physics.pan(delta: CGPoint(x: bounds.midX - oldCenter.x, y: bounds.midY - oldCenter.y))
+                physics.pan(delta: CGPoint(x: newCenter.x - oldCenter.x, y: newCenter.y - oldCenter.y))
                 physics.clampOffsetToBounds()
             }
             lastViewport = bounds.size
@@ -350,6 +352,19 @@ public final class CanvasMetalView: UIView {
             onZoomChanged?(physics.scale)
             onCameraChanged?()
         }
+        wakeDisplayLink()
+    }
+
+    /// Logical occlusion insets (e.g. Split-Dock panel) applied without resizing `CanvasMetalView.frame`
+    /// or recreating `CAMetalLayer.drawableSize`.
+    public var visibleContentInsets: UIEdgeInsets {
+        physics.visibleContentInsets
+    }
+
+    public func setVisibleContentInsets(_ insets: UIEdgeInsets) {
+        guard physics.updateVisibleContentInsets(insets) else { return }
+        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        onCameraChanged?()
         wakeDisplayLink()
     }
 
@@ -426,7 +441,7 @@ public final class CanvasMetalView: UIView {
     @discardableResult
     public func resetToActualSize() -> Bool {
         guard bounds.width > 0, bounds.height > 0 else { return false }
-        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        let anchor = physics.visibleCenterScreen
         let changed = physics.setScale(1.0, anchorScreen: anchor)
         equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
         if changed {

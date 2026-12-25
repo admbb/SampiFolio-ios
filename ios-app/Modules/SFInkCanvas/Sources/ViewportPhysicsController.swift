@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 import CoreGraphics
 
 /// Evaluates pan, pinch-zoom, and inertia spring physics inside the `CADisplayLink`
@@ -16,6 +16,25 @@ public final class ViewportPhysicsController {
     public var isPagedA4: Bool = true
     public var viewportSize: CGSize = .zero
     public var pageSize: CGSize = CGSize(width: 1190, height: 1684)
+    /// Logical occlusion insets (e.g. Split-Dock Slidev panel) applied without resizing `CanvasMetalView.frame`.
+    public private(set) var visibleContentInsets: UIEdgeInsets = .zero
+
+    public var visibleViewportRect: CGRect {
+        let fullW = max(0, viewportSize.width)
+        let fullH = max(0, viewportSize.height)
+        let left = max(0, visibleContentInsets.left)
+        let top = max(0, visibleContentInsets.top)
+        let right = max(0, visibleContentInsets.right)
+        let bottom = max(0, visibleContentInsets.bottom)
+        let w = max(1, fullW - left - right)
+        let h = max(1, fullH - top - bottom)
+        return CGRect(x: left, y: top, width: w, height: h)
+    }
+
+    public var visibleCenterScreen: CGPoint {
+        let vis = visibleViewportRect
+        return CGPoint(x: vis.midX, y: vis.midY)
+    }
 
     public static let marginX: CGFloat = 48.0
     public static let topMargin: CGFloat = 76.0
@@ -27,22 +46,50 @@ public final class ViewportPhysicsController {
 
     public init() {}
 
+    /// Atomically updates `visibleContentInsets` while locking the world point at the visible center
+    /// so the Metal camera shifts in the same frame with zero jump or stroke offset.
+    @discardableResult
+    public func updateVisibleContentInsets(_ rawInsets: UIEdgeInsets) -> Bool {
+        let clean = UIEdgeInsets(
+            top: rawInsets.top.isFinite ? max(0, rawInsets.top) : 0,
+            left: rawInsets.left.isFinite ? max(0, rawInsets.left) : 0,
+            bottom: rawInsets.bottom.isFinite ? max(0, rawInsets.bottom) : 0,
+            right: rawInsets.right.isFinite ? max(0, rawInsets.right) : 0
+        )
+        guard clean != visibleContentInsets else { return false }
+        if viewportSize.width > 0 && viewportSize.height > 0 {
+            let oldCenter = visibleCenterScreen
+            let anchorWorld = screenToWorld(oldCenter)
+            visibleContentInsets = clean
+            let newCenter = visibleCenterScreen
+            offset = CGPoint(
+                x: newCenter.x - anchorWorld.x * scale,
+                y: newCenter.y - anchorWorld.y * scale
+            )
+            velocity = .zero
+        } else {
+            visibleContentInsets = clean
+        }
+        return true
+    }
+
     public func fitPageWidth(viewportSize: CGSize, pageSize: CGSize = CGSize(width: 1190, height: 1684)) {
         guard viewportSize.width > 0, viewportSize.height > 0 else { return }
         self.viewportSize = viewportSize
         self.pageSize = pageSize
-        let availW = max(120, viewportSize.width - Self.marginX * 2)
-        let availH = max(120, viewportSize.height - Self.topMargin - Self.bottomMargin)
+        let vis = visibleViewportRect
+        let availW = max(120, vis.width - Self.marginX * 2)
+        let availH = max(120, vis.height - Self.topMargin - Self.bottomMargin)
         let fitW = availW / pageSize.width
         let fitH = availH / pageSize.height
-        let chosen = viewportSize.width >= viewportSize.height ? min(fitW, fitH) : fitW
+        let chosen = vis.width >= vis.height ? min(fitW, fitH) : fitW
         let fitScale = max(minScale, min(maxScale, chosen))
         scale = fitScale
         offset = CGPoint(
-            x: (viewportSize.width - pageSize.width * fitScale) * 0.5,
-            y: viewportSize.width >= viewportSize.height
-                ? Self.topMargin + (availH - pageSize.height * fitScale) * 0.5
-                : Self.topMargin
+            x: vis.minX + (vis.width - pageSize.width * fitScale) * 0.5,
+            y: vis.width >= vis.height
+                ? vis.minY + Self.topMargin + (availH - pageSize.height * fitScale) * 0.5
+                : vis.minY + Self.topMargin
         )
         velocity = .zero
     }
@@ -53,29 +100,30 @@ public final class ViewportPhysicsController {
             return nil
         }
         let s = targetScale ?? scale
+        let vis = visibleViewportRect
         let contentW = pageSize.width * s
         let contentH = pageSize.height * s
 
         let minX: CGFloat
         let maxX: CGFloat
-        if contentW + Self.marginX * 2 <= viewportSize.width + 0.5 {
-            let cx = (viewportSize.width - contentW) * 0.5
+        if contentW + Self.marginX * 2 <= vis.width + 0.5 {
+            let cx = vis.minX + (vis.width - contentW) * 0.5
             minX = cx
             maxX = cx
         } else {
-            minX = viewportSize.width - Self.marginX - contentW
-            maxX = Self.marginX
+            minX = vis.maxX - Self.marginX - contentW
+            maxX = vis.minX + Self.marginX
         }
 
         let minY: CGFloat
         let maxY: CGFloat
-        if contentH + Self.topMargin + Self.bottomMargin <= viewportSize.height + 0.5 {
-            let cy = Self.topMargin + (viewportSize.height - Self.topMargin - Self.bottomMargin - contentH) * 0.5
+        if contentH + Self.topMargin + Self.bottomMargin <= vis.height + 0.5 {
+            let cy = vis.minY + Self.topMargin + (vis.height - Self.topMargin - Self.bottomMargin - contentH) * 0.5
             minY = cy
             maxY = cy
         } else {
-            minY = viewportSize.height - Self.bottomMargin - contentH
-            maxY = Self.topMargin
+            minY = vis.maxY - Self.bottomMargin - contentH
+            maxY = vis.minY + Self.topMargin
         }
         return (minX, maxX, minY, maxY)
     }
