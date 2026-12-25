@@ -163,7 +163,7 @@ public final class EmbeddedCollabHostServer {
             wsParams.allowLocalEndpointReuse = true
             wsParams.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
-            guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            guard port > 0, let nwPort = NWEndpoint.Port(rawValue: port) else {
                 self.notifyStatus("端口无效：\(port)/\(httpPort)")
                 return
             }
@@ -231,9 +231,13 @@ public final class EmbeddedCollabHostServer {
         isHTTPViewerReady = false
         httpTerminalFailure = nil
 
-        guard let nwHttpPort = NWEndpoint.Port(rawValue: httpPort) else {
+        guard httpPort > 0, let nwHttpPort = NWEndpoint.Port(rawValue: httpPort) else {
             httpTerminalFailure = "HTTP 端口无效：\(httpPort)"
+            let currentInfo = info
             maybeAnnounceStartedLocked()
+            DispatchQueue.main.async { [weak self] in
+                self?.onHTTPViewerStateChanged?(false, currentInfo, "HTTP 端口无效：\(httpPort)")
+            }
             return
         }
         do {
@@ -246,7 +250,7 @@ public final class EmbeddedCollabHostServer {
                 case .ready:
                     self.isHTTPViewerReady = true
                     self.httpTerminalFailure = nil
-                    let currentInfo = self.info ?? self.buildHostInfoLocked(ip: Self.localIPv4Address() ?? "127.0.0.1")
+                    let currentInfo = self.buildHostInfoLocked(ip: self.info?.lanIP ?? Self.localIPv4Address() ?? "127.0.0.1")
                     self.info = currentInfo
                     self.maybeAnnounceStartedLocked()
                     DispatchQueue.main.async {

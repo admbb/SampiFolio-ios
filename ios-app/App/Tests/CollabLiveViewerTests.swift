@@ -146,44 +146,35 @@ final class CollabLiveViewerTests: XCTestCase {
     }
 
     func testR20AndP203HostSwitchNotebookEpochAndHttpRetry() async throws {
-        // Occupy HTTP port 18898 temporarily to verify P2-03 independent WS readiness + HTTP retry.
-        let blocker = try NWListener(using: .tcp, on: 18898)
-        let blockerReady = expectation(description: "blocker ready")
-        blocker.stateUpdateHandler = { state in
-            if case .ready = state { blockerReady.fulfill() }
-        }
-        blocker.start(queue: .global())
-        await fulfillment(of: [blockerReady], timeout: 5)
-
+        // Start with HTTP port disabled (`0`) so WS 18897 comes up independently while HTTP viewer is unready (`P2-03`),
+        // then recover HTTP live viewer via `retryHTTPViewerServer(httpPort: 18898)` without restarting the room.
         let server = EmbeddedCollabHostServer()
-        let started = expectation(description: "ws host started")
-        var hostInfo: EmbeddedCollabHostServer.HostInfo?
+        let started = expectation(description: "ws host started while http unready")
+        var initialInfo: EmbeddedCollabHostServer.HostInfo?
         server.onStarted = { info in
-            hostInfo = info
+            initialInfo = info
             started.fulfill()
         }
-        server.start(port: 18897, httpPort: 18898)
-        defer {
-            blocker.cancel()
-            server.stop()
-        }
-        await fulfillment(of: [started], timeout: 10)
-        let info = try XCTUnwrap(hostInfo)
+        server.start(port: 18897, httpPort: 0)
+        defer { server.stop() }
+        await fulfillment(of: [started], timeout: 15)
+        let firstInfo = try XCTUnwrap(initialInfo)
         XCTAssertTrue(server.isWebSocketReady)
+        XCTAssertFalse(server.isHTTPViewerReady)
 
-        if !server.isHTTPViewerReady {
-            let httpRecovered = expectation(description: "http viewer recovered")
-            server.onHTTPViewerStateChanged = { ready, _, _ in
-                if ready { httpRecovered.fulfill() }
+        let httpRecovered = expectation(description: "http viewer recovered")
+        var recoveredInfo: EmbeddedCollabHostServer.HostInfo?
+        server.onHTTPViewerStateChanged = { ready, updated, _ in
+            if ready {
+                recoveredInfo = updated
+                httpRecovered.fulfill()
             }
-            blocker.cancel()
-            try await Task.sleep(nanoseconds: 150_000_000)
-            server.retryHTTPViewerServer(httpPort: 18898)
-            await fulfillment(of: [httpRecovered], timeout: 10)
-        } else {
-            blocker.cancel()
         }
+        server.retryHTTPViewerServer(httpPort: 18898)
+        await fulfillment(of: [httpRecovered], timeout: 15)
         XCTAssertTrue(server.isHTTPViewerReady)
+        let info = recoveredInfo ?? server.info ?? firstInfo
+        XCTAssertEqual(info.httpPort, 18898)
 
         // R20 / P1-14: Notebook A publishes page 0 at rev = 100, then switches to Notebook B with page 0 at rev = 20.
         let epochA = server.switchNotebookSession(notebookID: "book-A")
