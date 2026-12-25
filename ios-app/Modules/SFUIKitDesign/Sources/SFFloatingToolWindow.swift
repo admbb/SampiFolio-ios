@@ -182,6 +182,7 @@ public final class SFFloatingToolWindow: UIView {
 
     private var dragStartFrame = CGRect.zero
     private var resizeStartFrame = CGRect.zero
+    private var resizeStartRecord: SFFloatingWindowRecord?
     private var isInteracting = false
     private var isCrossingHideThreshold = false
 
@@ -346,7 +347,6 @@ public final class SFFloatingToolWindow: UIView {
             pan.allowedTouchTypes = [
                 NSNumber(value: UITouch.TouchType.direct.rawValue),
                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
-                NSNumber(value: UITouch.TouchType.pencil.rawValue)
             ]
             pan.delegate = self
             handle.addGestureRecognizer(pan)
@@ -583,7 +583,14 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, alpha > 0.01 else { return nil }
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        if event?.allTouches?.contains(where: { $0.type == .pencil }) == true {
+            let local = convert(point, to: contentContainer)
+            if let target = contentContainer.hitTest(local, with: event) {
+                onActivate?(windowID)
+                return target
+            }
+        }
         // Outermost 18×18pt physical corner always wins for resizing; inner area passes through to underlying UIControl.
         if !resizeHandle.isHidden {
             let handlePt = convert(point, to: resizeHandle)
@@ -642,6 +649,7 @@ public final class SFFloatingToolWindow: UIView {
         } else {
             frame = SFFloatingStateMachine.clampExpanded(frame, within: safe, minSize: minSize)
         }
+        record.lastExpandedFrame = frame
     }
 
     private func usableBounds() -> CGRect {
@@ -710,7 +718,7 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     private func applyEvent(_ event: SFFloatingStateMachine.Event) {
-        let outcome = SFFloatingStateMachine.apply(event, to: record)
+        let outcome = SFFloatingStateMachine.apply(event, to: record, minSize: minSize)
         record = outcome.record
         if outcome.snappedToEdge {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -792,7 +800,7 @@ public final class SFFloatingToolWindow: UIView {
             isInteracting = false
             isCrossingHideThreshold = false
             alpha = 1.0
-            let outcome = SFFloatingStateMachine.apply(.commitExpandedFrame(frame, within: safe, tabBand: band), to: record)
+            let outcome = SFFloatingStateMachine.apply(.commitExpandedFrame(frame, within: safe, tabBand: band), to: record, minSize: minSize)
             record = outcome.record
             if outcome.snappedToEdge {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -819,6 +827,7 @@ public final class SFFloatingToolWindow: UIView {
             isInteracting = true
             isResizing = true
             activeResizeRegion = region
+            resizeStartRecord = record
             if record.isMaximized {
                 record.isMaximized = false
                 record.preMaximizeFrame = nil
@@ -856,6 +865,7 @@ public final class SFFloatingToolWindow: UIView {
             showResizeSizePill(nextFrame.size)
         case .ended:
             isInteracting = false
+            resizeStartRecord = nil
             isResizing = false
             activeResizeRegion = nil
             updateResizeBadgeHighlights()
@@ -875,7 +885,9 @@ public final class SFFloatingToolWindow: UIView {
             activeResizeRegion = nil
             updateResizeBadgeHighlights()
             hideResizeSizePill(immediate: true)
-            updateRecord(record, animated: true)
+            let original = resizeStartRecord ?? record
+            resizeStartRecord = nil
+            updateRecord(original, animated: true)
         }
     }
 
@@ -892,7 +904,7 @@ public final class SFFloatingToolWindow: UIView {
 extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if resizePanMap[ObjectIdentifier(gestureRecognizer)] != nil {
-            return true
+            return touch.type != .pencil
         }
         var current: UIView? = touch.view
         while let v = current, v !== titleBar && v !== self {
@@ -1260,7 +1272,8 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
             }
             lockedAxis = .undecided
             let willPullOut = axis == .horizontalPullOut
-                && (inwardDelta > SFFloatingThresholds.tabPullOutDistance || inwardVelocity >= SFFloatingThresholds.tabFlickVelocity)
+                && (SFFloatingStateMachine.shouldPullTabToBubble(inwardDelta: inwardDelta)
+                    || SFFloatingStateMachine.shouldFlickExpandTab(inwardVelocity: inwardVelocity, verticalVelocity: v.y))
             if axis == .horizontalPullOut && !willPullOut {
                 springResetToRest()
             } else {
@@ -1313,7 +1326,7 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
         glass.updateShape(shape)
         iconView.center = CGPoint(x: w * 0.5, y: h * 0.5)
 
-        if p >= 1.0 && !didTriggerPop {
+        if SFFloatingStateMachine.shouldPullTabToBubble(inwardDelta: inwardDelta) && !didTriggerPop {
             didTriggerPop = true
             popHaptic.impactOccurred()
             if !UIAccessibility.isReduceMotionEnabled {

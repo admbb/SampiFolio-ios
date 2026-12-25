@@ -407,7 +407,10 @@ public enum SFFloatingStateMachine {
 
     // MARK: - Transitions
 
-    public static func apply(_ event: Event, to current: SFFloatingWindowRecord) -> Outcome {
+    public static func apply(
+        _ event: Event, to current: SFFloatingWindowRecord,
+        minSize: CGSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
+    ) -> Outcome {
         var next = current
         switch event {
         case .cancelGesture:
@@ -470,13 +473,13 @@ public enum SFFloatingStateMachine {
             if next.isMaximized {
                 next.isMaximized = false
                 if let pre = next.preMaximizeFrame {
-                    next.lastExpandedFrame = clampExpanded(pre, within: available)
+                    next.lastExpandedFrame = clampExpanded(pre, within: available, minSize: minSize)
                 }
                 next.preMaximizeFrame = nil
             } else {
                 next.preMaximizeFrame = next.lastExpandedFrame
                 next.isMaximized = true
-                next.lastExpandedFrame = clampExpanded(available.insetBy(dx: 8, dy: 8), within: available)
+                next.lastExpandedFrame = clampExpanded(available.insetBy(dx: 8, dy: 8), within: available, minSize: minSize)
             }
             return Outcome(record: next, snappedToEdge: false, changedMode: false)
 
@@ -485,7 +488,7 @@ public enum SFFloatingStateMachine {
             guard !next.isMaximized else {
                 return Outcome(record: current, snappedToEdge: false, changedMode: false)
             }
-            let clamped = clampExpanded(frame, within: safe)
+            let clamped = clampExpanded(frame, within: safe, minSize: minSize)
             if let side = hideOverhangSideIfExceeded(frame: frame, within: safe) {
                 let effectiveBand = tabBand ?? safe
                 next.dockSide = side

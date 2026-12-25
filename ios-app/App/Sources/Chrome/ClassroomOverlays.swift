@@ -102,6 +102,50 @@ final class GeoGebraCardView: UIView {
     }
 }
 
+// Keep ownership for the entire Pencil sequence, including late estimates.
+// UIKit delivers one physical Pencil per screen. Reuse the original set on moves.
+@MainActor
+private final class PencilRoute {
+    private weak var active: UITouch?
+    private weak var ended: UITouch?
+    private weak var receiver: UIView?
+    private weak var estimateReceiver: UIView?
+
+    func begin(_ touches: Set<UITouch>, target: UIView?, accepts: (UITouch) -> Bool) -> Set<UITouch> {
+        guard let target, let touch = touches.first(where: { $0.type == .pencil && accepts($0) }) else { return [] }
+        active = touch
+        receiver = target
+        return touches.count == 1 ? touches : [touch]
+    }
+
+    func owned(_ touches: Set<UITouch>, estimates: Bool = false) -> Set<UITouch> {
+        if let active, touches.contains(active) { return touches.count == 1 ? touches : [active] }
+        if estimates, let ended, touches.contains(ended) { return touches.count == 1 ? touches : [ended] }
+        return []
+    }
+
+    func destination(for touches: Set<UITouch>) -> UIView? {
+        if let active, touches.contains(active) { return receiver }
+        return estimateReceiver
+    }
+
+    func finish(cancelled: Bool) {
+        if !cancelled {
+            ended = active
+            estimateReceiver = receiver
+        }
+        active = nil
+        receiver = nil
+    }
+
+    func cancel() {
+        if let active { receiver?.touchesCancelled([active], with: nil) }
+        finish(cancelled: true)
+        ended = nil
+        estimateReceiver = nil
+    }
+}
+
 final class CanvasOverlayLayerView: UIView {
     private var cards: [OverlayCard] = []
     private var cardViews: [UIView] = []
@@ -440,47 +484,55 @@ final class CanvasOverlayLayerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    private func pencilTouches(from touches: Set<UITouch>) -> Set<UITouch> {
-        guard !editingCards else { return [] }
-        return touches.filter { touch in
-            guard touch.type == .pencil, let view = touch.view else { return false }
-            if view is GeoGebraBadgeButton { return false }
-            return cardViews.contains(where: { view.isDescendant(of: $0) })
-        }
+    private let pencilRoute = PencilRoute()
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil { pencilRoute.cancel() }
+        super.willMove(toWindow: newWindow)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesBegan(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.begin(touches, target: pencilForwardTarget) { touch in
+            guard !editingCards, let view = touch.view, !(view is GeoGebraBadgeButton) else { return false }
+            return cardViews.contains { view.isDescendant(of: $0) }
+        }
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesBegan(pencil, with: event) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesBegan(rest, with: event) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesMoved(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesMoved(pencil, with: event) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesMoved(rest, with: event) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesEnded(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesEnded(pencil, with: event) }
+        if !pencil.isEmpty { pencilRoute.finish(cancelled: false) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesEnded(rest, with: event) }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesCancelled(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesCancelled(pencil, with: event) }
+        if !pencil.isEmpty { pencilRoute.finish(cancelled: true) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesCancelled(rest, with: event) }
     }
 
     override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesEstimatedPropertiesUpdated(pencil) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches, estimates: true)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesEstimatedPropertiesUpdated(pencil) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesEstimatedPropertiesUpdated(rest) }
     }
 
@@ -488,7 +540,7 @@ final class CanvasOverlayLayerView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard hit !== self else { return nil }
-        if let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
+        if !editingCards, let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
             let isActionChrome = hit.map { v in
                 v is GeoGebraBadgeButton
                     || v.isDescendant(of: cardBar)
@@ -1509,6 +1561,7 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
 
     func closeSpotlight() {
         cancelActiveGestures()
+        pencilRoute.cancel()
         isHidden = true
         guard !didFireClose else { return }
         didFireClose = true
@@ -1644,45 +1697,54 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
         isPinching = false
     }
 
-    private func pencilTouches(from touches: Set<UITouch>) -> Set<UITouch> {
-        guard allowWritingThrough else { return [] }
-        return touches.filter { touch in
-            touch.type == .pencil && !(touch.view?.isDescendant(of: controlBar) ?? false)
-        }
+    private let pencilRoute = PencilRoute()
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil { pencilRoute.cancel() }
+        super.willMove(toWindow: newWindow)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesBegan(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.begin(touches, target: pencilForwardTarget) { touch in
+            allowWritingThrough && !(touch.view?.isDescendant(of: controlBar) ?? false)
+        }
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesBegan(pencil, with: event) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesBegan(rest, with: event) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesMoved(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesMoved(pencil, with: event) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesMoved(rest, with: event) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesEnded(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesEnded(pencil, with: event) }
+        if !pencil.isEmpty { pencilRoute.finish(cancelled: false) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesEnded(rest, with: event) }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesCancelled(pencil, with: event) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesCancelled(pencil, with: event) }
+        if !pencil.isEmpty { pencilRoute.finish(cancelled: true) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesCancelled(rest, with: event) }
     }
 
     override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
-        let pencil = pencilTouches(from: touches)
-        if !pencil.isEmpty { pencilForwardTarget?.touchesEstimatedPropertiesUpdated(pencil) }
-        let rest = touches.subtracting(pencil)
+        let pencil = pencilRoute.owned(touches, estimates: true)
+        if !pencil.isEmpty { pencilRoute.destination(for: pencil)?.touchesEstimatedPropertiesUpdated(pencil) }
+        if pencil.count == touches.count { return }
+        let rest = pencil.isEmpty ? touches : touches.subtracting(pencil)
         if !rest.isEmpty { super.touchesEstimatedPropertiesUpdated(rest) }
     }
 

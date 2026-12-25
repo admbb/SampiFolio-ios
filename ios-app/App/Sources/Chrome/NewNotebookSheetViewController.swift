@@ -306,6 +306,13 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
     private var customCoverImage: UIImage?
     private var customCoverJPEG: Data?
     private var clearExistingCustomCover = false
+    private var coverRequest = UUID()
+
+    private func resetCoverRequest(loading: Bool = false) {
+        coverRequest = UUID()
+        confirmBtn.isEnabled = !loading
+        uploadStatusLabel.text = loading ? "正在处理封面图片…" : ""
+    }
 
     private var editingNotebook: SFNotebookMeta? {
         if case let .editCover(nb, _) = mode { return nb }
@@ -418,6 +425,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         restoreDefaultBtn.tintColor = SFDesignTokens.brandAccent
         restoreDefaultBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            self.resetCoverRequest()
             self.customCoverImage = nil
             self.customCoverJPEG = nil
             self.clearExistingCustomCover = true
@@ -627,6 +635,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
 
         control.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            self.resetCoverRequest()
             self.selectedCover = cover
             self.customCoverImage = nil
             self.customCoverJPEG = nil
@@ -718,36 +727,56 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         picker.dismiss(animated: true)
         guard let provider = results.first?.itemProvider,
               provider.canLoadObject(ofClass: UIImage.self) else { return }
-        uploadStatusLabel.text = "正在处理封面图片…"
+        resetCoverRequest(loading: true)
+        let request = coverRequest
         provider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
             guard let image = object as? UIImage else {
-                DispatchQueue.main.async { self?.uploadStatusLabel.text = "无法读取所选图片" }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.coverRequest == request else { return }
+                    self.confirmBtn.isEnabled = true
+                    self.uploadStatusLabel.text = "无法读取所选图片"
+                }
                 return
             }
-            self?.processUploadedCover(image)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.coverRequest == request else { return }
+                self.processUploadedCover(image, request: request)
+            }
         }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        uploadStatusLabel.text = "正在处理封面图片…"
+        resetCoverRequest(loading: true)
+        let request = coverRequest
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else {
-                DispatchQueue.main.async { self?.uploadStatusLabel.text = "无法读取图片文件" }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.coverRequest == request else { return }
+                    self.confirmBtn.isEnabled = true
+                    self.uploadStatusLabel.text = "无法读取所选图片"
+                }
                 return
             }
-            self?.processUploadedCover(image)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.coverRequest == request else { return }
+                self.processUploadedCover(image, request: request)
+            }
         }
     }
 
-    private func processUploadedCover(_ source: UIImage) {
+    private func processUploadedCover(_ source: UIImage, request: UUID) {
+        guard source.size.width > 0, source.size.height > 0 else {
+            confirmBtn.isEnabled = true
+            uploadStatusLabel.text = "图片尺寸无效"
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Downsample safely to max 480×640 px aspect-fill at 1.0 scale.
             let targetSize = CGSize(width: 480, height: 640)
             let srcSize = source.size
-            guard srcSize.width > 0, srcSize.height > 0 else { return }
             let scale = max(targetSize.width / srcSize.width, targetSize.height / srcSize.height)
             let drawSize = CGSize(width: srcSize.width * scale, height: srcSize.height * scale)
             let drawOrigin = CGPoint(x: (targetSize.width - drawSize.width) * 0.5, y: (targetSize.height - drawSize.height) * 0.5)
@@ -756,14 +785,18 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
                 source.draw(in: CGRect(origin: drawOrigin, size: drawSize))
             }) else {
                 DispatchQueue.main.async { [weak self] in
-                    self?.uploadStatusLabel.text = "封面压缩失败"
+                    guard let self, self.coverRequest == request else { return }
+                    self.confirmBtn.isEnabled = true
+                    self.uploadStatusLabel.text = "封面压缩失败"
                 }
                 return
             }
             let jpeg = rendered.jpegData(compressionQuality: 0.82)
             DispatchQueue.main.async { [weak self] in
-                guard let self, let jpeg else {
-                    self?.uploadStatusLabel.text = "封面压缩失败"
+                guard let self, self.coverRequest == request else { return }
+                self.confirmBtn.isEnabled = true
+                guard let jpeg else {
+                    self.uploadStatusLabel.text = "封面压缩失败"
                     return
                 }
                 self.customCoverImage = rendered

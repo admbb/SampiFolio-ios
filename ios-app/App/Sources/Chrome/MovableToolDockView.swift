@@ -1087,7 +1087,8 @@ final class ToolOptionsBubbleView: UIView {
         if tool == .pen {
             let seg = UISegmentedControl(items: SFPenNibStyle.allCases.map(\.displayName))
             seg.selectedSegmentIndex = Int(brush.nibStyle.rawValue)
-            seg.addAction(UIAction { [weak self] _ in
+            seg.addAction(UIAction { [weak self, weak seg] _ in
+                guard let seg else { return }
                 guard let self, let nib = SFPenNibStyle(rawValue: UInt8(seg.selectedSegmentIndex)) else { return }
                 self.brush.nibStyle = nib
                 self.previewView.update(brush: self.brush)
@@ -1097,7 +1098,8 @@ final class ToolOptionsBubbleView: UIView {
         } else if tool == .pencil {
             let seg = UISegmentedControl(items: SFPencilGrade.allCases.map(\.displayName))
             seg.selectedSegmentIndex = Int(brush.pencilGrade)
-            seg.addAction(UIAction { [weak self] _ in
+            seg.addAction(UIAction { [weak self, weak seg] _ in
+                guard let seg else { return }
                 guard let self else { return }
                 self.brush.pencilGrade = UInt8(seg.selectedSegmentIndex)
                 self.previewView.update(brush: self.brush)
@@ -1107,7 +1109,8 @@ final class ToolOptionsBubbleView: UIView {
         } else if tool == .eraser {
             let seg = UISegmentedControl(items: SFEraserMode.allCases.map(\.displayName))
             seg.selectedSegmentIndex = Int(brush.eraserMode)
-            seg.addAction(UIAction { [weak self] _ in
+            seg.addAction(UIAction { [weak self, weak seg] _ in
+                guard let seg else { return }
                 guard let self else { return }
                 self.brush.eraserMode = UInt8(seg.selectedSegmentIndex)
                 self.previewView.update(brush: self.brush)
@@ -1361,7 +1364,9 @@ final class ToolOptionsBubbleView: UIView {
         b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         styleToggleChip(b, active: active)
-        b.addAction(UIAction { _ in onTap(b) }, for: .touchUpInside)
+        b.addAction(UIAction { [weak b] _ in
+            if let b { onTap(b) }
+        }, for: .touchUpInside)
         return b
     }
 

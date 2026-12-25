@@ -89,6 +89,11 @@ final class CompareHeaderBar: UIView {
     var onPrevPage: (() -> Void)?
     var onNextPage: (() -> Void)?
     var onCopyCardsToMain: (() -> Void)?
+    private let copyBtn = UIButton(type: .system)
+    var canCopyCards: Bool {
+        get { copyBtn.isEnabled }
+        set { copyBtn.isEnabled = newValue }
+    }
     var onClose: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -108,7 +113,7 @@ final class CompareHeaderBar: UIView {
         pageLabel.textColor = .secondaryLabel
         let nextBtn = makeIconBtn("chevron.right", label: "对照下一页") { [weak self] in self?.onNextPage?() }
 
-        let copyBtn = UIButton(type: .system)
+        copyBtn.isEnabled = false
         copyBtn.setTitle("复制卡片", for: .normal)
         copyBtn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
         copyBtn.titleLabel?.adjustsFontForContentSizeCategory = true

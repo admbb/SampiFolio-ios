@@ -31,7 +31,8 @@ private func makeSharedTopTabSwitcher(
     ], for: .normal)
     seg.accessibilityLabel = "页面与题库切换"
     seg.translatesAutoresizingMaskIntoConstraints = false
-    seg.addAction(UIAction { _ in
+    seg.addAction(UIAction { [weak seg] _ in
+        guard let seg else { return }
         onSelect(seg.selectedSegmentIndex)
     }, for: .valueChanged)
 
@@ -70,6 +71,8 @@ public final class PageManagerSheetViewController: UIViewController {
     public var onDuplicatePage: ((Int) -> Void)?
     public var onDeletePage: ((Int) -> Void)?
     public var onToggleBookmark: ((Int) -> Void)?
+    public var onSetBookmark: ((Int, Bool, @escaping (Bool) -> Void) -> Void)?
+    private var pendingBookmarks = Set<Int>()
     public var onInsertProblem: ((SFProblemMeta) -> Void)?
     public var onSwitchTab: ((Int) -> Void)?
 
@@ -182,7 +185,7 @@ public final class PageManagerSheetViewController: UIViewController {
         if let onSwitchTab = onSwitchTab {
             if idx != 0 {
                 topSwitcherSeg?.selectedSegmentIndex = 0
-                onSwitchTab(idx)
+                dismiss(animated: true) { onSwitchTab(idx) }
             }
             return
         }
@@ -257,7 +260,7 @@ public final class PageManagerSheetViewController: UIViewController {
                     thumb.heightAnchor.constraint(equalToConstant: 56)
                 ])
                 thumbProvider(idx) { [weak thumb] img in
-                    thumb?.image = img
+                    DispatchQueue.main.async { [weak thumb] in thumb?.image = img }
                 }
                 row.addArrangedSubview(thumb)
             }
@@ -284,15 +287,24 @@ public final class PageManagerSheetViewController: UIViewController {
             starBtn.accessibilityLabel = bookmarkedPages.contains(idx) ? "移除第 \(idx + 1) 页书签" : "为第 \(idx + 1) 页添加书签"
             starBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
             starBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            starBtn.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
-                if self.bookmarkedPages.contains(idx) {
-                    self.bookmarkedPages.remove(idx)
-                } else {
-                    self.bookmarkedPages.insert(idx)
+            starBtn.isEnabled = !pendingBookmarks.contains(idx)
+            starBtn.addAction(UIAction { [weak self, weak starBtn] _ in
+                guard let self,
+                      self.pendingBookmarks.insert(idx).inserted else { return }
+                starBtn?.isEnabled = false
+                let desired = !self.bookmarkedPages.contains(idx)
+                let finish: (Bool) -> Void = { [weak self] ok in
+                    guard let self else { return }
+                    self.pendingBookmarks.remove(idx)
+                    if ok {
+                        if desired { self.bookmarkedPages.insert(idx) }
+                        else { self.bookmarkedPages.remove(idx) }
+                    }
+                    self.reloadPages()
                 }
-                self.onToggleBookmark?(idx)
-                self.reloadPages()
+                if let save = self.onSetBookmark { save(idx, desired, finish) }
+                else if let toggle = self.onToggleBookmark { toggle(idx); finish(true) }
+                else { finish(false) }
             }, for: .touchUpInside)
 
             var pageActions: [UIMenuElement] = [UIAction(title: "复制页面", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
@@ -301,7 +313,8 @@ public final class PageManagerSheetViewController: UIViewController {
             }]
             if pageCount > 1 {
                 pageActions.append(UIAction(title: "删除页面", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                    self?.confirmDeletePage(at: idx)
+                    guard let self, let remove = self.onDeletePage else { return }
+                    self.dismiss(animated: true) { remove(idx) }
                 })
             }
             let menuButton = UIButton(type: .system)
@@ -319,16 +332,6 @@ public final class PageManagerSheetViewController: UIViewController {
         }
     }
 
-    private func confirmDeletePage(at index: Int) {
-        let alert = SFGlassDialog(title: "删除第 \(index + 1) 页？", message: "此页面及其内容将被删除。", preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
-            guard let self = self else { return }
-            self.onDeletePage?(index)
-            self.dismiss(animated: true)
-        })
-        present(alert, animated: true)
-    }
 
     private func promptJumpToPage() {
         let alert = SFGlassDialog(title: "跳转到页面", message: "输入页码（1–\(pageCount)）", preferredStyle: .alert)
@@ -968,6 +971,27 @@ public final class ProblemBankViewController: UIViewController {
         ])
     }
 
+    public func updateContext(notebook: String, page: Int) {
+        currentPageIndex = page
+        guard notebook != notebookId else { return }
+        notebookId = notebook
+        selectedProblemIds.removeAll()
+        refreshLibrary()
+    }
+
+    public func refreshLibrary() {
+        guard isViewLoaded else { return }
+        notebookTitles.removeAll()
+        reloadDataFromStore()
+        rebuildTagChips()
+        updateBatchBar()
+        reloadList()
+    }
+
+    private static func selectionKey(_ item: SFProblemMeta) -> String {
+        "\(item.notebookId.utf8.count):\(item.notebookId)\(item.id)"
+    }
+
     private func reloadDataFromStore() {
         switch scope {
         case .currentNotebook:
@@ -1253,7 +1277,7 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func makeProblemCard(_ item: SFProblemMeta) -> UIView {
-        let selectedIdx = selectedProblemIds.firstIndex(of: item.id)
+        let selectedIdx = selectedProblemIds.firstIndex(of: Self.selectionKey(item))
         let isSelected = (selectedIdx != nil)
 
         let card = UIView()
@@ -1489,7 +1513,7 @@ public final class ProblemBankViewController: UIViewController {
         // Tap card in multi-select mode to toggle ordered selection
         if isMultiSelectMode {
             let tap = UITapGestureRecognizer(target: self, action: #selector(cardTapped(_:)))
-            card.accessibilityValue = item.id
+            card.accessibilityValue = Self.selectionKey(item)
             card.addGestureRecognizer(tap)
             card.isUserInteractionEnabled = true
         }
@@ -1605,7 +1629,7 @@ public final class ProblemBankViewController: UIViewController {
                 self?.mutateProblem(id: item.id, inNotebook: item.notebookId) { $0.isMistake.toggle() }
             },
             UIAction(
-                title: selectedProblemIds.contains(item.id) ? "移出讲义清单" : "加入讲义清单",
+                title: selectedProblemIds.contains(Self.selectionKey(item)) ? "移出讲义清单" : "加入讲义清单",
                 image: UIImage(systemName: "doc.richtext")
             ) { [weak self] _ in
                 guard let self = self else { return }
@@ -1613,7 +1637,7 @@ public final class ProblemBankViewController: UIViewController {
                     self.isMultiSelectMode = true
                     self.updateMultiSelectAppearance()
                 }
-                self.toggleSelection(problemId: item.id)
+                self.toggleSelection(problemId: Self.selectionKey(item))
             }
         ]
 
@@ -1669,7 +1693,7 @@ public final class ProblemBankViewController: UIViewController {
                 return self.library.loadProblemImage(fileName: fileName)
             }
         ) { [weak self] saved in
-            guard let self = self else { return }
+            guard let self, self.notebookId == draft.notebookId else { return }
             var list = self.library.loadProblems(notebookId: self.notebookId)
             var record = saved
             record.notebookId = self.notebookId
@@ -1721,7 +1745,7 @@ public final class ProblemBankViewController: UIViewController {
             var list = self.library.loadProblems(notebookId: targetNb)
             list.removeAll { $0.id == item.id }
             self.library.saveProblems(list, notebookId: targetNb)
-            self.selectedProblemIds.removeAll { $0 == item.id }
+            self.selectedProblemIds.removeAll { $0 == Self.selectionKey(item) }
             self.reloadDataFromStore()
             self.rebuildTagChips()
             self.reloadList()
@@ -1730,7 +1754,7 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func presentHandoutPreview() {
-        let map = Dictionary(uniqueKeysWithValues: problems.map { ($0.id, $0) })
+        let map = Dictionary(problems.map { (Self.selectionKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         let ordered = selectedProblemIds.compactMap { map[$0] }
         guard !ordered.isEmpty else {
             showInfo(title: "尚未选题", message: "请先勾选至少 1 道题目再生成讲义 PDF。")
@@ -1746,7 +1770,7 @@ public final class ProblemBankViewController: UIViewController {
             maskedRegionsProvider: maskedRegionsProvider
         )
         preview.onSelectionUpdated = { [weak self] newOrder in
-            self?.selectedProblemIds = newOrder.map(\.id)
+            self?.selectedProblemIds = newOrder.map(Self.selectionKey)
             self?.updateBatchBar()
             self?.reloadList()
         }
@@ -2327,7 +2351,9 @@ public final class HandoutPreviewSheetViewController: UIViewController {
         expCfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18)
         exportBtn.configuration = expCfg
         exportBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-        exportBtn.addAction(UIAction { [weak self] _ in self?.sharePDF(from: exportBtn) }, for: .touchUpInside)
+        exportBtn.addAction(UIAction { [weak self, weak exportBtn] _ in
+            if let exportBtn { self?.sharePDF(from: exportBtn) }
+        }, for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [
             titleField,

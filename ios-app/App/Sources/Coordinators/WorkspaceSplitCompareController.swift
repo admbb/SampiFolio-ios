@@ -19,6 +19,9 @@ final class WorkspaceSplitCompareController {
     private(set) var comparePageOverlay = PageOverlay()
     private var compareUndoCoordinator: SFWorkspaceUndoCoordinator?
     private var compareOverlayRevision = UUID()
+    private var cardsReady = false {
+        didSet { compareHeader.canCopyCards = cardsReady }
+    }
     private var compareFraction: CGFloat = 0.5
     private var compareLeadingConstraint: NSLayoutConstraint?
     private var dividerLeadingConstraint: NSLayoutConstraint?
@@ -56,6 +59,7 @@ final class WorkspaceSplitCompareController {
         compareHeader.onClose = { [weak self] in self?.close() }
         compareHeader.onCopyCardsToMain = { [weak self] in
             guard let self = self else { return }
+            guard self.cardsReady else { return }
             self.onCopyCardsRequested?(self.comparePageOverlay.cards)
         }
         hostView.addSubview(compareHeader)
@@ -211,6 +215,7 @@ final class WorkspaceSplitCompareController {
     /// before flushing and destroying the Rust engine handle.
     func tearDown() {
         compareOverlayRevision = UUID()
+        cardsReady = false
         compareCanvasView?.tearDown()
         compareUndoCoordinator = nil
         compareCanvasView?.removeFromSuperview()
@@ -261,14 +266,22 @@ final class WorkspaceSplitCompareController {
 
         let rev = UUID()
         compareOverlayRevision = rev
+        cardsReady = false
+        comparePageOverlay = PageOverlay()
+        compareOverlayView.display([])
+        cCanvas.compositor.formulas = []
+        cCanvas.applyUnderInkCards([])
+        cCanvas.wakeDisplayLink()
         let res = sf_engine_page_overlay(eng, page)
         defer { sf_string_free(res.ptr) }
-        let raw = (res.ok && res.ptr != nil) ? String(cString: res.ptr!) : "{}"
+        guard res.ok, let ptr = res.ptr else { return }
+        let raw = String(cString: ptr)
         DispatchQueue.global(qos: .userInitiated).async {
             let decoded = raw == "{}" ? PageOverlay() : (try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)))
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.compareOverlayRevision == rev, let decoded = decoded else { return }
+                guard let self = self, self.compareOverlayRevision == rev, let decoded, decoded.valid else { return }
                 self.comparePageOverlay = decoded
+                self.cardsReady = true
                 self.compareCanvasView?.compositor.formulas = decoded.cards.compactMap {
                     if case .formula(let item) = $0 { return item }
                     return nil

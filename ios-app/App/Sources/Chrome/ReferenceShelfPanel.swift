@@ -42,6 +42,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     var hasPDF: Bool = false
     var bookmarkedPages: Set<Int> = []
     var currentCards: [OverlayCard] = []
+    private var contentRevision = UUID()
     var thumbnailProvider: ((Int, CGSize, @escaping (UIImage?) -> Void) -> Void)?
 
     var onJumpToPage: ((Int) -> Void)?
@@ -59,6 +60,10 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     private(set) var viewState: ViewState = .overview
     private var collectionView: UICollectionView!
     private var isDraggingPage = false
+    private struct PageDrag {
+        let revision: UUID
+        let index: Int
+    }
     private var hasCenteredInitialPage = false
     private var pendingCenterPage: Int?
     private let haptic = UIImpactFeedbackGenerator(style: .light)
@@ -269,6 +274,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         if let pageIDs { self.pageIDs = pageIDs }
         self.bookmarkedPages = bookmarkedPages
         self.currentCards = cards
+        contentRevision = UUID()
         if viewState == .allFormulaCards && indexedCards(for: .formulaCards).isEmpty {
             viewState = .overview
         } else if viewState == .allGeoCards && indexedCards(for: .geoCards).isEmpty {
@@ -452,7 +458,9 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        let kind = activeSections()[section]
+        let sections = activeSections()
+        guard sections.indices.contains(section) else { return 0 }
+        let kind = sections[section]
         switch kind {
         case .imports: return 3
         case .pages: return max(1, pageCount)
@@ -462,7 +470,12 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
 
     func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
         let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: Self.headerReuseID, for: indexPath) as! RefSectionHeaderView
-        let secKind = activeSections()[indexPath.section]
+        let sections = activeSections()
+        guard sections.indices.contains(indexPath.section) else {
+            header.configure(title: "", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
+            return header
+        }
+        let secKind = sections[indexPath.section]
         switch secKind {
         case .imports:
             header.configure(title: "", primaryTitle: nil, primaryAction: nil, secondaryTitle: nil, secondaryAction: nil)
@@ -524,7 +537,11 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let secKind = activeSections()[indexPath.section]
+        let sections = activeSections()
+        guard sections.indices.contains(indexPath.section) else {
+            return collectionView.dequeueReusableCell(withReuseIdentifier: Self.emptyReuseID, for: indexPath)
+        }
+        let secKind = sections[indexPath.section]
         switch secKind {
         case .imports:
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.importReuseID, for: indexPath) as! RefImportCell
@@ -541,20 +558,22 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
             let isCurrent = (idx == currentPageIndex)
             let isBookmarked = bookmarkedPages.contains(idx)
             let thumbSize = viewState == .allPages ? CGSize(width: 108, height: 153) : CGSize(width: 90, height: 127)
-            let token = "\(notebookId)|\(pageIDs.indices.contains(idx) ? pageIDs[idx] : "p\(idx)")|\(idx)"
+            let token = "\(notebookId)|\(pageIDs.indices.contains(idx) ? pageIDs[idx] : "p\(idx)")|\(idx)|\(contentRevision)"
             cell.configure(pageIndex: idx, isCurrent: isCurrent, isBookmarked: isBookmarked, token: token)
             cell.accessibilityCustomActions = makePageAccessibilityActions(for: idx)
             if let provider = thumbnailProvider {
                 provider(idx, thumbSize) { [weak cell] image in
-                    guard let cell, cell.requestToken == token else { return }
-                    cell.setThumbnail(image)
+                    DispatchQueue.main.async { [weak cell] in
+                        guard let cell, cell.requestToken == token else { return }
+                        cell.setThumbnail(image)
+                    }
                 }
             }
             return cell
 
         case .formulaCards, .geoCards, .otherCards:
             let items = indexedCards(for: secKind)
-            if items.isEmpty {
+            if !items.indices.contains(indexPath.item) {
                 let empty = collectionView.dequeueReusableCell(withReuseIdentifier: Self.emptyReuseID, for: indexPath) as! RefEmptyCell
                 let text: String
                 switch secKind {
@@ -579,16 +598,20 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                 }
             }
             let originalIndex = entry.originalIndex
+            let revision = contentRevision
             cell.accessibilityCustomActions = [
                 UIAccessibilityCustomAction(name: "复制") { [weak self] _ in
+                    guard self?.contentRevision == revision else { return false }
                     self?.onDuplicateCard?(originalIndex)
                     return true
                 },
                 UIAccessibilityCustomAction(name: "定位到画布") { [weak self] _ in
+                    guard self?.contentRevision == revision else { return false }
                     self?.dismissOrCloseThen { self?.onFocusCard?(originalIndex) }
                     return true
                 },
                 UIAccessibilityCustomAction(name: "删除") { [weak self] _ in
+                    guard self?.contentRevision == revision else { return false }
                     self?.onDeleteCard?(originalIndex)
                     return true
                 }
@@ -598,7 +621,9 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        let secKind = activeSections()[indexPath.section]
+        let sections = activeSections()
+        guard sections.indices.contains(indexPath.section) else { return }
+        let secKind = sections[indexPath.section]
         switch secKind {
         case .imports:
             let action: (() -> Void)?
@@ -610,6 +635,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
             dismissOrCloseThen { action?() }
         case .pages:
             // Stay inside Reference Shelf while browsing pages (V15 §23.1).
+            guard (0..<pageCount).contains(indexPath.item) else { return }
             onJumpToPage?(indexPath.item)
         case .formulaCards, .geoCards, .otherCards:
             let items = indexedCards(for: secKind)
@@ -622,14 +648,19 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         if isEmbedded {
             work()
         } else {
-            dismiss(animated: true, completion: work)
+            dismiss(animated: true) { [self] in
+                withExtendedLifetime(self) { work() }
+            }
         }
     }
 
     // MARK: - Context Menus (Pages & Cards)
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        let secKind = activeSections()[indexPath.section]
+        let revision = contentRevision
+        let sections = activeSections()
+        guard sections.indices.contains(indexPath.section) else { return nil }
+        let secKind = sections[indexPath.section]
         switch secKind {
         case .pages:
             guard viewState == .allPages else { return nil }
@@ -638,6 +669,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                 guard let self else { return nil }
                 return UIMenu(children: [
                     UIAction(title: "复制页", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                        guard self?.contentRevision == revision else { return }
                         self?.onDuplicatePage?(idx)
                     },
                     UIAction(
@@ -645,7 +677,8 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                         image: UIImage(systemName: "trash"),
                         attributes: self.pageCount <= 1 ? [.destructive, .disabled] : [.destructive]
                     ) { [weak self] _ in
-                        self?.onDeletePage?(idx)
+                        guard let self, self.contentRevision == revision, let remove = self.onDeletePage else { return }
+                        self.dismissOrCloseThen { remove(idx) }
                     }
                 ])
             }
@@ -657,12 +690,15 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                 guard let self else { return nil }
                 return UIMenu(children: [
                     UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                        guard self?.contentRevision == revision else { return }
                         self?.onDuplicateCard?(idx)
                     },
                     UIAction(title: "定位到画布", image: UIImage(systemName: "arrow.up.right")) { [weak self] _ in
+                        guard self?.contentRevision == revision else { return }
                         self?.dismissOrCloseThen { self?.onFocusCard?(idx) }
                     },
                     UIAction(title: "删除", image: UIImage(systemName: "trash"), attributes: [.destructive]) { [weak self] _ in
+                        guard self?.contentRevision == revision else { return }
                         self?.onDeleteCard?(idx)
                     }
                 ])
@@ -675,11 +711,14 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     // MARK: - Local Page Reordering (All Pages mode only, V15 §23.3)
 
     func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
-        guard viewState == .allPages, activeSections()[indexPath.section] == .pages, pageCount > 1 else { return [] }
+        let sections = activeSections()
+        guard viewState == .allPages, sections.indices.contains(indexPath.section),
+              sections[indexPath.section] == .pages, pageCount > 1,
+              pageIDs.indices.contains(indexPath.item) else { return [] }
         isDraggingPage = true
         haptic.impactOccurred()
         let item = UIDragItem(itemProvider: NSItemProvider(object: "\(indexPath.item)" as NSString))
-        item.localObject = indexPath.item
+        item.localObject = PageDrag(revision: contentRevision, index: indexPath.item)
         return [item]
     }
 
@@ -693,7 +732,9 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
-        viewState == .allPages && session.localDragSession != nil && session.items.count == 1 && (session.items.first?.localObject is Int)
+        guard viewState == .allPages, session.localDragSession != nil, session.items.count == 1,
+              let drag = session.items.first?.localObject as? PageDrag else { return false }
+        return drag.revision == contentRevision
     }
 
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
@@ -705,8 +746,10 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         guard let item = coordinator.items.first,
-              let fromIdx = item.dragItem.localObject as? Int,
+              let drag = item.dragItem.localObject as? PageDrag,
+              drag.revision == contentRevision, pageIDs.indices.contains(drag.index),
               let dest = coordinator.destinationIndexPath else { return }
+        let fromIdx = drag.index
         let toIdx = max(0, min(pageCount - 1, dest.item))
         if fromIdx != toIdx {
             _ = onMovePage?(fromIdx, toIdx)
@@ -714,24 +757,29 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     private func makePageAccessibilityActions(for idx: Int) -> [UIAccessibilityCustomAction] {
+        let revision = contentRevision
         var actions: [UIAccessibilityCustomAction] = []
         if idx > 0 {
             actions.append(UIAccessibilityCustomAction(name: "前移页面") { [weak self] _ in
-                self?.onMovePage?(idx, idx - 1) ?? false
+                guard self?.contentRevision == revision else { return false }
+                return self?.onMovePage?(idx, idx - 1) ?? false
             })
         }
         if idx + 1 < pageCount {
             actions.append(UIAccessibilityCustomAction(name: "后移页面") { [weak self] _ in
-                self?.onMovePage?(idx, idx + 1) ?? false
+                guard self?.contentRevision == revision else { return false }
+                return self?.onMovePage?(idx, idx + 1) ?? false
             })
         }
         actions.append(UIAccessibilityCustomAction(name: "复制页") { [weak self] _ in
+            guard self?.contentRevision == revision else { return false }
             self?.onDuplicatePage?(idx)
             return true
         })
         if pageCount > 1 {
             actions.append(UIAccessibilityCustomAction(name: "删除页") { [weak self] _ in
-                self?.onDeletePage?(idx)
+                guard let self, self.contentRevision == revision, let remove = self.onDeletePage else { return false }
+                self.dismissOrCloseThen { remove(idx) }
                 return true
             })
         }

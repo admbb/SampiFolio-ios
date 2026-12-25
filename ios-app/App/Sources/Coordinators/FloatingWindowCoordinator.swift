@@ -44,6 +44,7 @@ final class FloatingWindowCoordinator {
     private(set) var entries: [SFFloatingWindowID: Entry] = [:]
     private var order: [SFFloatingWindowID] = []
     private var overflowGroups: [SFDockSide: SFFloatingTabGroupView] = [:]
+    private var overflowMembers: [SFDockSide: [SFFloatingWindowID]] = [:]
     private var draggingTabID: SFFloatingWindowID?
     private var draggingTabCenterY: CGFloat?
     private var keyboardOffsets: [SFFloatingWindowID: (originalY: CGFloat, shiftedY: CGFloat)] = [:]
@@ -106,26 +107,25 @@ final class FloatingWindowCoordinator {
             return
         }
         let safeTop = containerView.safeAreaInsets.top + 8
+        let safe = usableBounds()
         for (id, entry) in entries where entry.record.mode == .expanded {
-            guard Self.containsFirstResponder(in: entry.windowView) else { continue }
-            let winFrame = entry.windowView.frame
-            let targetMaxY = overlap.minY - 12
-            guard winFrame.maxY > targetMaxY else { continue }
-            let shift = winFrame.maxY - targetMaxY
-            let newY = max(safeTop, winFrame.origin.y - shift)
-            if abs(newY - winFrame.origin.y) < 0.5 { continue }
-            if keyboardOffsets[id] == nil {
-                keyboardOffsets[id] = (originalY: winFrame.origin.y, shiftedY: newY)
-            } else if var saved = keyboardOffsets[id] {
-                if abs(winFrame.origin.y - saved.shiftedY) > 2 {
-                    // User dragged manually during avoidance; adopt their current baseline.
-                    saved.originalY = winFrame.origin.y
-                }
-                saved.shiftedY = newY
-                keyboardOffsets[id] = saved
+            let current = entry.windowView.frame
+            let saved = keyboardOffsets[id]
+            var baseline = current
+            if let saved, abs(current.minY - saved.shiftedY) <= 2 { baseline.origin.y = saved.originalY }
+            baseline = SFFloatingStateMachine.clampExpanded(baseline, within: safe, minSize: entry.windowView.minSize)
+            let needsShift = Self.containsFirstResponder(in: entry.windowView) && baseline.intersects(kbRect)
+            let newY = needsShift ? max(safeTop, overlap.minY - 12 - baseline.height) : baseline.minY
+            if needsShift {
+                keyboardOffsets[id] = (originalY: baseline.minY, shiftedY: newY)
+            } else {
+                keyboardOffsets[id] = nil
             }
+            var target = baseline
+            target.origin.y = newY
+            guard target != current else { continue }
             UIView.animate(withDuration: duration, delay: 0, options: options) {
-                entry.windowView.frame.origin.y = newY
+                entry.windowView.frame = target
             }
         }
     }
@@ -137,8 +137,11 @@ final class FloatingWindowCoordinator {
             guard let entry = entries[id], entry.record.mode == .expanded else { continue }
             // Keep the user's new position if they dragged the window while shifted.
             guard abs(entry.windowView.frame.origin.y - saved.shiftedY) <= 2 else { continue }
+            var target = entry.windowView.frame
+            target.origin.y = saved.originalY
+            let restored = SFFloatingStateMachine.clampExpanded(target, within: usableBounds(), minSize: entry.windowView.minSize)
             UIView.animate(withDuration: duration, delay: 0, options: options) {
-                entry.windowView.frame.origin.y = saved.originalY
+                entry.windowView.frame = restored
             }
         }
     }
@@ -209,7 +212,8 @@ final class FloatingWindowCoordinator {
         let fallback = defaultFrame ?? defaultRect(for: kind, within: safe, offsetIndex: entries.count)
         var rec = loadRecord(for: id, defaultFrame: fallback, resourceKey: resourceKey)
         rec.mode = .expanded
-        rec.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(rec.lastExpandedFrame, within: safe, minSize: minSize)
+        let desired = rec.isMaximized ? safe.insetBy(dx: 8, dy: 8) : rec.lastExpandedFrame
+        rec.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(desired, within: safe, minSize: minSize)
         rec.orderIndex = order.count
 
         let winTitle = title ?? kind.defaultTitle
@@ -222,6 +226,7 @@ final class FloatingWindowCoordinator {
         windowView.onRecordChanged = { [weak self] wid, updated, persist in
             guard let self, var entry = self.entries[wid] else { return }
             entry.record = updated
+            self.keyboardOffsets[wid] = nil
             self.entries[wid] = entry
             if persist { self.saveRecord(updated, for: wid) }
             self.layoutTabs()
@@ -387,7 +392,16 @@ final class FloatingWindowCoordinator {
             guard let entry = entries[id] else { continue }
             switch entry.record.mode {
             case .expanded:
+                if let offset = keyboardOffsets[id] {
+                    var frame = entry.windowView.frame
+                    frame.origin.y = offset.originalY
+                    let baseline = SFFloatingStateMachine.clampExpanded(frame, within: safe, minSize: entry.windowView.minSize)
+                    if baseline == frame { continue }
+                    keyboardOffsets[id] = nil
+                    entry.windowView.frame = baseline
+                }
                 entry.windowView.fitInside(safe)
+                entries[id]?.record.lastExpandedFrame = entry.windowView.record.lastExpandedFrame
             case .bubble:
                 if let b = entry.bubbleView {
                     b.center = SFFloatingStateMachine.denormalizePoint(entry.record.normalizedBubbleCenter, within: safe)
@@ -404,8 +418,18 @@ final class FloatingWindowCoordinator {
     private func applyTransition(_ id: SFFloatingWindowID, outcome: SFFloatingStateMachine.Outcome) {
         guard var entry = entries[id] else { return }
         entry.record = outcome.record
+        if entry.record.mode == .expanded {
+            let safe = usableBounds()
+            let desired = entry.record.isMaximized ? safe.insetBy(dx: 8, dy: 8) : entry.record.lastExpandedFrame
+            entry.record.lastExpandedFrame = SFFloatingStateMachine.clampExpanded(
+                desired, within: safe, minSize: entry.windowView.minSize
+            )
+        } else {
+            keyboardOffsets[id] = nil
+            entry.windowView.endEditing(true)
+        }
         entries[id] = entry
-        saveRecord(outcome.record, for: id)
+        saveRecord(entry.record, for: id)
         syncViews(for: id)
         let isExpanded = outcome.record.mode == .expanded
         entry.onVisibilityChanged?(isExpanded)
@@ -509,10 +533,11 @@ final class FloatingWindowCoordinator {
                 ),
                 to: e.record
             )
+            self.applyTransition(wid, outcome: outcome)
             if axis == .verticalReorder {
                 self.reorderTab(wid, side: e.record.dockSide, targetY: y, band: band)
+                self.layoutTabs()
             }
-            self.applyTransition(wid, outcome: outcome)
         }
         tab.onAccessibilityNudge = { [weak self] wid, deltaY in
             guard let self, var e = self.entries[wid] else { return }
@@ -522,7 +547,6 @@ final class FloatingWindowCoordinator {
             e.record.tabEdgeRatio = SFFloatingStateMachine.tabEdgeRatio(forCenterY: newY, within: band)
             self.entries[wid] = e
             self.reorderTab(wid, side: e.record.dockSide, targetY: newY, band: band)
-            self.saveRecord(e.record, for: wid)
             self.layoutTabs()
         }
         tab.onMenuAction = { [weak self] wid, action in
@@ -559,13 +583,15 @@ final class FloatingWindowCoordinator {
         let band = tabBand()
 
         for side in [SFDockSide.left, .right] {
-            overflowGroups[side]?.removeFromSuperview()
-            overflowGroups[side] = nil
 
             let ids = order
                 .filter { entries[$0]?.record.mode == .tab && entries[$0]?.record.dockSide == side }
                 .sorted { (entries[$0]?.record.orderIndex ?? 0) < (entries[$1]?.record.orderIndex ?? 0) }
-            guard !ids.isEmpty else { continue }
+            guard !ids.isEmpty else {
+                overflowGroups[side]?.isHidden = true
+                if overflowMembers.removeValue(forKey: side) != nil { overflowGroups[side]?.menu = nil }
+                continue
+            }
 
             let inputs: [SFFloatingTabLayout.TabInput] = ids.map { wid in
                 let rec = entries[wid]?.record
@@ -588,28 +614,46 @@ final class FloatingWindowCoordinator {
             for slot in result.slots {
                 let wid = ids[slot.index]
                 guard let tab = entries[wid]?.tabView else { continue }
-                tab.isHidden = false
+                if tab.isHidden {
+                    tab.isHidden = false
+                    containerView.bringSubviewToFront(tab)
+                }
                 // Never overwrite the actively dragged tab's live finger position.
-                if wid != draggingTabID {
+                if wid != draggingTabID && !tab.isInteracting && tab.frame != slot.frame {
                     tab.frame = slot.frame
                 }
-                containerView.bringSubviewToFront(tab)
             }
             for idx in result.overflowIndices {
                 entries[ids[idx]]?.tabView?.isHidden = true
             }
-            if let groupFrame = result.overflowGroupFrame, !result.overflowIndices.isEmpty {
-                let actions = result.overflowIndices.compactMap { idx -> UIAction? in
-                    guard let e = entries[ids[idx]] else { return nil }
-                    return UIAction(title: e.title, image: UIImage(systemName: e.symbol)) { [weak self] _ in
-                        self?.expand(e.id)
+            guard let frame = result.overflowGroupFrame, !result.overflowIndices.isEmpty else {
+                overflowGroups[side]?.isHidden = true
+                if overflowMembers.removeValue(forKey: side) != nil { overflowGroups[side]?.menu = nil }
+                continue
+            }
+            let members = result.overflowIndices.map { ids[$0] }
+            if overflowMembers[side] != members {
+                let actions = members.compactMap { id -> UIAction? in
+                    guard let entry = entries[id] else { return nil }
+                    return UIAction(title: entry.title, image: UIImage(systemName: entry.symbol)) { [weak self] _ in
+                        self?.expand(id)
                     }
                 }
-                let group = SFFloatingTabGroupView(count: result.overflowIndices.count, menu: UIMenu(children: actions))
-                group.frame = groupFrame
-                containerView.addSubview(group)
-                containerView.bringSubviewToFront(group)
-                overflowGroups[side] = group
+                let menu = UIMenu(children: actions)
+                if let group = overflowGroups[side] {
+                    group.menu = menu
+                    group.setTitle("+\(members.count)", for: .normal)
+                    group.accessibilityLabel = "还有 \(members.count) 个折叠的 PiP 收纳标签"
+                } else {
+                    let group = SFFloatingTabGroupView(count: members.count, menu: menu)
+                    containerView.addSubview(group)
+                    overflowGroups[side] = group
+                }
+                overflowMembers[side] = members
+            }
+            if let group = overflowGroups[side] {
+                if group.frame != frame { group.frame = frame }
+                group.isHidden = false
             }
         }
     }

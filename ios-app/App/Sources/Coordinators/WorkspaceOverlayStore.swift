@@ -6,6 +6,19 @@ import CSampiFolioCore
 /// PDF exports never prematurely re-enable user interaction.
 enum WorkspaceInteractionLock {
     private static let counts = NSMapTable<UIView, NSNumber>.weakToStrongObjects()
+    private final class Waiters {
+        var callbacks: [() -> Void] = []
+        var viewport: (() -> Void)?
+    }
+    private static let waiters = NSMapTable<UIView, Waiters>.weakToStrongObjects()
+
+    static func whenUnlocked(_ view: UIView, replacingViewport: Bool = false, perform work: @escaping () -> Void) {
+        guard counts.object(forKey: view) != nil else { work(); return }
+        let pending = waiters.object(forKey: view) ?? Waiters()
+        if replacingViewport { pending.viewport = work }
+        else { pending.callbacks.append(work) }
+        waiters.setObject(pending, forKey: view)
+    }
 
     static func acquire(_ view: UIView) {
         let next = (counts.object(forKey: view)?.intValue ?? 0) + 1
@@ -19,67 +32,97 @@ enum WorkspaceInteractionLock {
         if next == 0 {
             counts.removeObject(forKey: view)
             view.isUserInteractionEnabled = true
+            let pending = waiters.object(forKey: view)
+            waiters.removeObject(forKey: view)
+            pending?.callbacks.forEach { whenUnlocked(view, perform: $0) }
+            if let viewport = pending?.viewport { whenUnlocked(view, replacingViewport: true, perform: viewport) }
         } else {
             counts.setObject(NSNumber(value: next), forKey: view)
         }
     }
 }
 
-/// Serializes `PageOverlay` decode/encode/commit and defers remote CRDT merges
-/// while an async local overlay save is in flight.
+/// Decodes snapshots in the background, serializes encoding and commits on main.
 final class WorkspaceOverlayStore {
-    private(set) var current = PageOverlay()
+    private let encoderQueue = DispatchQueue(label: "sf.overlay.encode", qos: .userInitiated)
+    var hasPendingWrites: Bool { writeCount > 0 }
+    private var writeCount = 0
+    private var committed = PageOverlay()
+    private var staged: PageOverlay?
+    private var generations: [UInt32: UUID] = [:]
+    private var batches: [UInt32: UUID] = [:]
+    var current: PageOverlay { staged ?? committed }
     private(set) var revision = UUID()
-    private(set) var isReadable = true
-    private var deferredRemote: Data?
+    private var pendingPages: [UInt32: PageOverlay] = [:]
+    private enum LoadState { case loading, ready, failed }
+    private var state: LoadState = .ready
+    var isReadable: Bool { state == .ready }
+    private var deferredRemote: [Data] = []
 
     func beginPageSwitch() {
         revision = UUID()
-        isReadable = false
+        state = .loading
+        staged = nil
+        pendingPages.removeAll()
+        generations.removeAll()
+        batches.removeAll()
     }
 
     func markReadable(_ overlay: PageOverlay) {
-        isReadable = true
-        current = overlay
+        state = .ready
+        committed = overlay
     }
 
     func applyTransient(_ overlay: PageOverlay) {
-        current = overlay
+        committed = overlay
     }
 
     func clearDeferredRemote() {
-        deferredRemote = nil
+        deferredRemote.removeAll()
     }
 
-    func deferRemote(_ data: Data) {
-        deferredRemote = data
+    @discardableResult
+    func deferRemote(_ data: Data) -> Bool {
+        deferredRemote.append(data)
+        return deferredRemote.count == 1
     }
 
-    func consumeDeferredRemote() -> Data? {
-        defer { deferredRemote = nil }
+    func consumeDeferredRemote() -> [Data] {
+        defer { deferredRemote.removeAll() }
         return deferredRemote
     }
 
     func read(
         engine: OpaquePointer,
         at index: UInt32,
+        loadingCurrent: Bool = false,
+        onFailure: @escaping () -> Void = {},
         onError: @escaping (String) -> Void,
         completion: @escaping (PageOverlay) -> Void
     ) {
+        if let pending = pendingPages[index], !loadingCurrent {
+            completion(pending)
+            return
+        }
         let result = sf_engine_page_overlay(engine, index)
         defer { sf_string_free(result.ptr) }
         guard result.ok, let ptr = result.ptr else {
-            isReadable = true
+            if loadingCurrent { state = .failed }
+            onFailure()
             onError("无法读取此页卡片数据，请稍后重试或切换页面。")
             return
         }
         let raw = String(cString: ptr)
         let expectedRevision = revision
+        let expectedGeneration = generations[index]
         DispatchQueue.global(qos: .userInitiated).async {
             let page = raw == "{}" ? PageOverlay() : try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8))
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, expectedRevision == self.revision else { return }
+                guard let self, expectedRevision == self.revision,
+                      expectedGeneration == self.generations[index] else { onFailure(); return }
                 guard let page = page, page.valid else {
+                    if loadingCurrent { self.state = .failed }
+                    onFailure()
                     onError("此页卡片格式不受支持，已保留原数据。")
                     return
                 }
@@ -97,41 +140,54 @@ final class WorkspaceOverlayStore {
         onRestoreCurrent: @escaping (PageOverlay) -> Void,
         onAppliedCurrent: @escaping (PageOverlay) -> Void,
         onError: @escaping (String) -> Void,
-        onDeferredRemote: @escaping (Data) -> Void,
         onComplete: @escaping (Bool) -> Void = { _ in }
     ) {
+        guard let engine else { onComplete(false); return }
         guard isReadable else {
-            onError("页面仍在加载中，请稍后再试。")
+            onError(state == .failed ? "卡片读取失败，请重新打开此页后再编辑。" : "页面仍在加载中，请稍后再试。")
             onComplete(false)
             return
         }
         let expectedRevision = revision
+        // Build subsequent same-page edits on the pending snapshot. Reject dependent
+        // snapshots if their predecessor fails, even when encoding has finished.
+        writeCount += 1
+        let token = UUID()
+        let batch = batches[targetPageIndex] ?? UUID()
+        batches[targetPageIndex] = batch
+        generations[targetPageIndex] = token
+        if targetPageIndex == activePageIndex { staged = page }
         WorkspaceInteractionLock.acquire(lockView)
-        DispatchQueue.global(qos: .userInitiated).async {
+        pendingPages[targetPageIndex] = page
+        encoderQueue.async {
             let encoded = page.valid ? try? JSONEncoder().encode(page) : nil
             DispatchQueue.main.async { [weak self, weak lockView] in
-                if let lockView = lockView {
-                    WorkspaceInteractionLock.release(lockView)
-                }
-                guard let self = self else { onComplete(false); return }
                 defer {
-                    if let remote = self.consumeDeferredRemote() {
-                        onDeferredRemote(remote)
-                    }
+                    self?.writeCount -= 1
+                    if let lockView { WorkspaceInteractionLock.release(lockView) }
                 }
-                guard expectedRevision == self.revision, let engine = engine else {
+                guard let self, expectedRevision == self.revision,
+                      self.batches[targetPageIndex] == batch else {
                     onComplete(false)
                     return
                 }
                 guard let encoded = encoded, encoded.count <= 1_048_576,
                       String(decoding: encoded, as: UTF8.self).withCString({ sf_engine_set_page_overlay(engine, targetPageIndex, $0) }) else {
-                    onRestoreCurrent(self.current)
+                    self.batches[targetPageIndex] = nil
+                    self.pendingPages[targetPageIndex] = nil
+                    self.generations[targetPageIndex] = UUID()
+                    if targetPageIndex == activePageIndex {
+                        self.staged = nil
+                        onRestoreCurrent(self.committed)
+                    }
                     onError("无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。")
                     onComplete(false)
                     return
                 }
+                if self.generations[targetPageIndex] == token { self.pendingPages[targetPageIndex] = nil }
                 if targetPageIndex == activePageIndex {
-                    self.current = page
+                    self.committed = page
+                    if self.generations[targetPageIndex] == token { self.staged = nil }
                     onAppliedCurrent(page)
                 }
                 onComplete(true)

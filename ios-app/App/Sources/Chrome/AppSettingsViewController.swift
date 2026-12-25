@@ -619,7 +619,8 @@ final class AppSettingsViewController: UIViewController {
         resetBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
         resetBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
-        let applyUI: (Int) -> Void = { pct in
+        let applyUI: (Int) -> Void = { [weak slider, weak minusBtn, weak plusBtn, weak resetBtn, weak valueLabel] pct in
+            guard let slider, let minusBtn, let plusBtn, let resetBtn, let valueLabel else { return }
             let snapped = SFBrushControlPreferences.sanitizeScalePercent(pct)
             slider.value = Float(snapped)
             valueLabel.text = "\(snapped)%"
@@ -630,7 +631,8 @@ final class AppSettingsViewController: UIViewController {
         }
         applyUI(getPercent())
 
-        slider.addAction(UIAction { _ in
+        slider.addAction(UIAction { [weak slider] _ in
+            guard let slider else { return }
             let snapped = SFBrushControlPreferences.sanitizeScalePercent(Int(slider.value.rounded()))
             applyUI(snapped)
             setPercent(snapped)

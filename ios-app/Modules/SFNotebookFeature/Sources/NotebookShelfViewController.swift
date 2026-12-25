@@ -41,7 +41,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         // Canvas mode toggle
         let modeSeg = UISegmentedControl(items: SFCanvasMode.allCases.map(\.displayName))
         modeSeg.selectedSegmentIndex = Int(currentMode.rawValue)
-        modeSeg.addAction(UIAction { [weak self] _ in
+        modeSeg.addAction(UIAction { [weak self, weak modeSeg] _ in
+            guard let modeSeg else { return }
             guard let mode = SFCanvasMode(rawValue: UInt8(modeSeg.selectedSegmentIndex)) else { return }
             self?.currentMode = mode
             self?.onSelectMode?(mode)
@@ -117,7 +118,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         opSlider.minimumValue = 0
         opSlider.maximumValue = 100
         opSlider.value = Float(currentOpacity)
-        opSlider.addAction(UIAction { [weak self] _ in
+        opSlider.addAction(UIAction { [weak self, weak opSlider] _ in
+            guard let opSlider else { return }
             guard let self = self else { return }
             self.currentOpacity = UInt8(opSlider.value.rounded())
             opacityHeader.text = "网格透明度：\(self.currentOpacity)%"
@@ -129,7 +131,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         let density = UISegmentedControl(items: ["紧凑", "标准", "宽松"])
         let values: [Float] = [0.75, 1.0, 1.25]
         density.selectedSegmentIndex = values.enumerated().min(by: { abs($0.element - storedDensity) < abs($1.element - storedDensity) })?.offset ?? 1
-        density.addAction(UIAction { [weak self] _ in
+        density.addAction(UIAction { [weak self, weak density] _ in
+            guard let density else { return }
             guard values.indices.contains(density.selectedSegmentIndex) else { return }
             let value = values[density.selectedSegmentIndex]
             UserDefaults.standard.set(value, forKey: densityKey)
@@ -139,7 +142,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
 
         let scopeSeg = UISegmentedControl(items: ["仅当前页", "整本笔记"])
         scopeSeg.selectedSegmentIndex = 0
-        scopeSeg.addAction(UIAction { [weak self] _ in
+        scopeSeg.addAction(UIAction { [weak self, weak scopeSeg] _ in
+            guard let scopeSeg else { return }
             self?.applyToWholeBook = (scopeSeg.selectedSegmentIndex == 1)
         }, for: .valueChanged)
         stack.addArrangedSubview(makeHeader("纸张作用范围"))
@@ -154,7 +158,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         followDarkSwitch.onTintColor = SFDesignTokens.switchTint
         followDarkSwitch.accessibilityLabel = "纸张随系统深色模式"
         followDarkSwitch.isOn = SFPaperAppearance.followSystemDark()
-        followDarkSwitch.addAction(UIAction { [weak self] _ in
+        followDarkSwitch.addAction(UIAction { [weak self, weak followDarkSwitch] _ in
+            guard let followDarkSwitch else { return }
             SFPaperAppearance.setFollowSystemDark(followDarkSwitch.isOn)
             self?.refreshThemeSwatches()
             self?.paperGrid?.reloadData()
@@ -172,7 +177,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         hideGridSwitch.onTintColor = SFDesignTokens.switchTint
         hideGridSwitch.accessibilityLabel = "导出 PDF 时隐藏辅助网格"
         hideGridSwitch.isOn = UserDefaults.standard.bool(forKey: hideGridKey)
-        hideGridSwitch.addAction(UIAction { _ in
+        hideGridSwitch.addAction(UIAction { [weak hideGridSwitch] _ in
+            guard let hideGridSwitch else { return }
             UserDefaults.standard.set(hideGridSwitch.isOn, forKey: hideGridKey)
         }, for: .valueChanged)
         let hideGridRow = UIStackView(arrangedSubviews: [hideGridLabel, UIView(), hideGridSwitch])
