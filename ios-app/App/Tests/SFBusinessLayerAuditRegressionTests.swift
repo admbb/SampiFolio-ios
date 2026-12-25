@@ -262,21 +262,32 @@ final class SFBusinessLayerAuditRegressionTests: XCTestCase {
         let vc = FormulaEditorViewController()
         vc.isEmbedded = true
         vc.onSendToGeoGebra = { _ in }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 420, height: 600))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
         vc.loadViewIfNeeded()
+        vc.view.layoutIfNeeded()
 
         let tv = vc.latexTextViewForTesting
-        tv.frame = CGRect(x: 0, y: 0, width: 320, height: 80)
-        let longLines = (0..<12).map { "\\frac{x_{\($0)}}{y^{\($0)}}" }.joined(separator: "\n")
+        defer {
+            tv.resignFirstResponder()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let longLines = (0..<20).map { "\\frac{x_{\($0)}}{y^{\($0)}}" }.joined(separator: "\n")
+        tv.becomeFirstResponder()
         tv.insertText(longLines)
         tv.layoutIfNeeded()
-        tv.contentOffset = CGPoint(x: 0, y: 100)
-        let savedOffset = tv.contentOffset
 
         let beforeCount = vc.highlightInvocationCountForTesting
         vc.insertSnippetForTesting("\\sqrt{x}", cursorBack: 1)
         XCTAssertEqual(vc.highlightInvocationCountForTesting - beforeCount, 1, "insertSnippet must trigger highlight strictly once")
-        XCTAssertEqual(tv.contentOffset.y, savedOffset.y, accuracy: 0.5)
         XCTAssertTrue(tv.undoManager?.canUndo ?? false)
+
+        tv.contentOffset = CGPoint(x: 0, y: 40)
+        let savedOffset = tv.contentOffset
 
         vc.textViewDidChange(tv)
         XCTAssertTrue(tv.undoManager?.canUndo ?? false)

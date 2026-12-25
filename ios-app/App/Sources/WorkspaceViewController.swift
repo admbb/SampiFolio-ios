@@ -3239,11 +3239,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .success:
                 self.syncTopChrome()
                 self.bookshelfDrawer.reloadList()
-            case .emptyTitle:
+            case .failure(.emptyTitle):
                 self.report("笔记本标题不能为空")
-            case .notFound:
+            case .failure(.notFound):
                 break
-            case .saveFailed:
+            case .failure(.saveFailed):
                 self.report("重命名保存失败，请检查存储空间")
             }
         })
