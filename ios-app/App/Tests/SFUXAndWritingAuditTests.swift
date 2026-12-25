@@ -292,8 +292,11 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         barBtn?.sendActions(for: .touchUpInside)
         XCTAssertTrue(barCleared)
 
-        // QuickActionWheelView exposes clear-page intent via eraser custom action
-        let quick = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
+        // QuickActionWheelView exposes clear-page intent via eraser custom action in single-ring mode
+        let savedShowOuter = SFQuickToolsPreferences.showOuterTools()
+        SFQuickToolsPreferences.setShowOuterTools(false)
+        defer { SFQuickToolsPreferences.setShowOuterTools(savedShowOuter) }
+        let quick = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 128, height: 256))
         var quickIntent: QuickActionWheelView.BrushIntent?
         quick.onBrushIntent = { quickIntent = $0 }
         quick.syncBrush(eraserBrush)
