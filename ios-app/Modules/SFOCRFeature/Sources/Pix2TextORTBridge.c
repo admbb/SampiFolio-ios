@@ -47,6 +47,11 @@ static int check_status(const OrtApi* ort, OrtStatus* status, char* err_buf, siz
     return 0;
 }
 
+static void free_name(const OrtApi* ort, OrtAllocator* allocator, char* name) {
+    OrtStatus* status = ort->AllocatorFree(allocator, name);
+    if (status) ort->ReleaseStatus(status);
+}
+
 static char* dup_cstr(const char* src) {
     if (!src) return NULL;
     size_t n = strlen(src);
@@ -216,7 +221,7 @@ SFPix2TextSession* sf_p2t_create(
         return NULL;
     }
     s->enc_input_name = dup_cstr(tmp_name);
-    (void)ort->AllocatorFree(s->allocator, tmp_name);
+    free_name(ort, s->allocator, tmp_name);
     tmp_name = NULL;
     if (!s->enc_input_name) {
         set_err(err_buf, err_buf_len, "out of memory duplicating encoder input name");
@@ -225,11 +230,16 @@ SFPix2TextSession* sf_p2t_create(
     }
     for (size_t i = 0; i < enc_in_count; ++i) {
         char* candidate = NULL;
-        if (ort->SessionGetInputName(s->encoder, i, s->allocator, &candidate) == NULL && candidate) {
+        OrtStatus* probe = ort->SessionGetInputName(s->encoder, i, s->allocator, &candidate);
+        if (probe) {
+            ort->ReleaseStatus(probe);
+            continue;
+        }
+        if (candidate) {
             if (strcmp(candidate, "pixel_values") == 0) {
                 char* dup = dup_cstr(candidate);
                 if (!dup) {
-                    (void)ort->AllocatorFree(s->allocator, candidate);
+                    free_name(ort, s->allocator, candidate);
                     set_err(err_buf, err_buf_len, "out of memory duplicating encoder input name");
                     sf_p2t_destroy(s);
                     return NULL;
@@ -237,7 +247,7 @@ SFPix2TextSession* sf_p2t_create(
                 free(s->enc_input_name);
                 s->enc_input_name = dup;
             }
-            (void)ort->AllocatorFree(s->allocator, candidate);
+            free_name(ort, s->allocator, candidate);
         }
     }
 
@@ -246,7 +256,7 @@ SFPix2TextSession* sf_p2t_create(
         return NULL;
     }
     s->enc_output_name = dup_cstr(tmp_name);
-    (void)ort->AllocatorFree(s->allocator, tmp_name);
+    free_name(ort, s->allocator, tmp_name);
     tmp_name = NULL;
     if (!s->enc_output_name) {
         set_err(err_buf, err_buf_len, "out of memory duplicating encoder output name");
@@ -255,11 +265,16 @@ SFPix2TextSession* sf_p2t_create(
     }
     for (size_t i = 0; i < enc_out_count; ++i) {
         char* candidate = NULL;
-        if (ort->SessionGetOutputName(s->encoder, i, s->allocator, &candidate) == NULL && candidate) {
+        OrtStatus* probe = ort->SessionGetOutputName(s->encoder, i, s->allocator, &candidate);
+        if (probe) {
+            ort->ReleaseStatus(probe);
+            continue;
+        }
+        if (candidate) {
             if (strcmp(candidate, "last_hidden_state") == 0) {
                 char* dup = dup_cstr(candidate);
                 if (!dup) {
-                    (void)ort->AllocatorFree(s->allocator, candidate);
+                    free_name(ort, s->allocator, candidate);
                     set_err(err_buf, err_buf_len, "out of memory duplicating encoder output name");
                     sf_p2t_destroy(s);
                     return NULL;
@@ -267,7 +282,7 @@ SFPix2TextSession* sf_p2t_create(
                 free(s->enc_output_name);
                 s->enc_output_name = dup;
             }
-            (void)ort->AllocatorFree(s->allocator, candidate);
+            free_name(ort, s->allocator, candidate);
         }
     }
 
@@ -292,7 +307,7 @@ SFPix2TextSession* sf_p2t_create(
             return NULL;
         }
         s->dec_input_names[i] = dup_cstr(name);
-        (void)ort->AllocatorFree(s->allocator, name);
+        free_name(ort, s->allocator, name);
         if (!s->dec_input_names[i]) {
             set_err(err_buf, err_buf_len, "out of memory duplicating decoder input name");
             sf_p2t_destroy(s);
@@ -306,7 +321,7 @@ SFPix2TextSession* sf_p2t_create(
             return NULL;
         }
         s->dec_output_names[i] = dup_cstr(name);
-        (void)ort->AllocatorFree(s->allocator, name);
+        free_name(ort, s->allocator, name);
         if (!s->dec_output_names[i]) {
             set_err(err_buf, err_buf_len, "out of memory duplicating decoder output name");
             sf_p2t_destroy(s);

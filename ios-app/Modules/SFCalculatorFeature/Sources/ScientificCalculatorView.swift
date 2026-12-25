@@ -13,6 +13,7 @@ public enum ScientificExpressionEvaluator {
     }
 
     public static func evaluate(_ raw: String, angleUnit: AngleUnit, ans: Double) -> Result<Double, SFMathError> {
+        guard raw.utf8.count <= 16384 else { return .failure(SFMathError("表达式过长")) }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .failure(SFMathError("请输入表达式")) }
 
@@ -38,6 +39,7 @@ public enum ScientificExpressionEvaluator {
         }
         guard !tokens.isEmpty else { return .failure(SFMathError("请输入表达式")) }
 
+        guard tokens.count <= 4096 else { return .failure(SFMathError("表达式过长")) }
         var parser = Parser(tokens: insertImplicitMultiplication(tokens), angleUnit: angleUnit, ans: ans)
         do {
             let value = try parser.parseExpression()
@@ -246,6 +248,7 @@ public enum ScientificExpressionEvaluator {
         let angleUnit: AngleUnit
         let ans: Double
         var index = 0
+        var depth = 0
 
         mutating func parseExpression() throws -> Double {
             var left = try parseTerm()
@@ -281,6 +284,9 @@ public enum ScientificExpressionEvaluator {
         }
 
         mutating func parseUnary() throws -> Double {
+            guard depth < 128 else { throw SFMathError("表达式嵌套过深") }
+            depth += 1
+            defer { depth -= 1 }
             if index < tokens.count, case .op(let c) = tokens[index], c == "+" || c == "-" {
                 index += 1
                 let val = try parseUnary()
@@ -319,6 +325,9 @@ public enum ScientificExpressionEvaluator {
         }
 
         mutating func parsePrimary() throws -> Double {
+            guard depth < 128 else { throw SFMathError("表达式嵌套过深") }
+            depth += 1
+            defer { depth -= 1 }
             guard index < tokens.count else { throw SFMathError("表达式不完整") }
             switch tokens[index] {
             case .number(let n):

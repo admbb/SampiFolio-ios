@@ -153,11 +153,26 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
         return scheme == "https" || scheme == "http"
     }
 
+    private var lastRecovery = -Double.infinity
+    private var recoverableURL: URL?
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 15, let url = recoverableURL, Self.isAllowedWebURL(url) else {
+            showError("网页已停止，请手动重新打开")
+            return
+        }
+        lastRecovery = now
+        webView.load(URLRequest(url: url))
+    }
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url, Self.isAllowedWebURL(url) else {
             showError("已拦截不安全的非 HTTP/HTTPS 链接跳转。")
             decisionHandler(.cancel)
             return
+        }
+        if navigationAction.targetFrame?.isMainFrame == true {
+            recoverableURL = navigationAction.request.httpMethod == "GET" ? url : nil
         }
         decisionHandler(.allow)
     }
@@ -168,6 +183,7 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if recoverableURL != nil { recoverableURL = webView.url }
         updateNavButtons()
     }
 

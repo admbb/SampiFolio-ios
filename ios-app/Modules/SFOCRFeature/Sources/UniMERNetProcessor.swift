@@ -190,7 +190,11 @@ public final class UniMERNetTokenizer {
     }
 
     public static func load(from url: URL) throws -> UniMERNetTokenizer {
-        let rawData = try Data(contentsOf: url)
+        let limit = 32 * 1024 * 1024
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit else {
+            throw FormulaModelError.invalidTokenizer("词表文件超过 32 MiB")
+        }
+        let rawData = try Data(contentsOf: url, options: .mappedIfSafe)
         let data: Data
         if rawData.count >= 3
             && rawData[rawData.startIndex] == 0xEF
@@ -369,6 +373,7 @@ public final class UniMERNetTokenizer {
             table[id] = token
         }
         for (id, token) in addedPairs {
+            guard table.indices.contains(id) else { throw FormulaModelError.invalidTokenizer("附加词条 ID 无效") }
             table[id] = token
         }
         return UniMERNetTokenizer(idToToken: table, specialIDs: specialIDs, eosID: FormulaModelSpec.eosTokenID)

@@ -550,11 +550,6 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
         h.isActive = true
         heightConstraint = h
 
-        if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        } else {
-            onFallbackNeeded?()
-        }
     }
 
     @available(*, unavailable)
@@ -579,11 +574,32 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
     }
 
     public func releaseWebContent() {
+        guard isHidden || window == nil else { return }
         ready = false
+        pendingMarkdown = nil
         webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
     }
 
+    private var lastRecovery = -Double.infinity
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        ready = false
+        guard pendingMarkdown != nil, !isHidden else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 10,
+              let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
+            onFallbackNeeded?()
+            return
+        }
+        lastRecovery = now
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView.url?.isFileURL == true else {
+            if let md = pendingMarkdown, !isHidden { render(markdown: md) }
+            return
+        }
         ready = true
         if let md = pendingMarkdown {
             pushBlocks(md)

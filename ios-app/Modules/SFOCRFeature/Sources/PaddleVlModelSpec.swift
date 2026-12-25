@@ -24,7 +24,9 @@ public enum PaddleVlModelSpec {
         set { UserDefaults.standard.set(newValue, forKey: customURLKey) }
     }
 
-    public static var mainGGUFFile: FormulaModelFileSpec {
+    public static var mainGGUFFile: FormulaModelFileSpec { mainFile(useQ8) }
+
+    private static func mainFile(_ useQ8: Bool) -> FormulaModelFileSpec {
         let name = useQ8 ? "PaddleOCR-VL-1.8.Q8_0.gguf" : "PaddleOCR-VL-1.8.Q4_K_M.gguf"
         let size: Int64 = useQ8 ? 498_315_616 : 300_218_720
         let sha256 = useQ8
@@ -41,7 +43,9 @@ public enum PaddleVlModelSpec {
         )
     }
 
-    public static var mmprojFile: FormulaModelFileSpec {
+    public static var mmprojFile: FormulaModelFileSpec { projectionFile(useQ8) }
+
+    private static func projectionFile(_ useQ8: Bool) -> FormulaModelFileSpec {
         let name = useQ8 ? "PaddleOCR-VL-1.8.mmproj-bf16.gguf" : "PaddleOCR-VL-1.8.mmproj-q8_0.gguf"
         let size: Int64 = useQ8 ? 881_770_240 : 597_566_080
         let sha256 = useQ8
@@ -59,7 +63,8 @@ public enum PaddleVlModelSpec {
     }
 
     public static var allFiles: [FormulaModelFileSpec] {
-        [mainGGUFFile, mmprojFile]
+        let tier = useQ8
+        return [mainFile(tier), projectionFile(tier)]
     }
 
     public static var tierSizeLabel: String {

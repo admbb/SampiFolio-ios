@@ -1145,7 +1145,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         let wantsImage = userWantsAttachment && vision == .supported && attachedSnapshot != nil
         var jpegB64: String?
         if wantsImage, let img = attachedSnapshot {
-            guard let jpeg = img.jpegData(compressionQuality: 0.8) else {
+            guard img.size.width * img.size.height * img.scale * img.scale <= 16_000_000,
+                  let jpeg = img.jpegData(compressionQuality: 0.8), jpeg.count <= 6 * 1024 * 1024 else {
                 showTransientBanner("无法处理截图，请关闭附图或重试", isError: true)
                 return
             }
@@ -1186,24 +1187,16 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         showTransientBanner("正在思考…", autoHide: false)
 
         streamTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let client = self?.sseClient else { return }
             do {
-                try await self.sseClient.streamPrompt(endpoint: url, apiKey: apiKey, bodyJSON: body) { [weak self] chunk in
-                    DispatchQueue.main.async {
-                        guard let self, self.requestID == id else { return }
-                        if let data = chunk.data(using: .utf8),
-                           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           let choices = json["choices"] as? [[String: Any]],
-                           let delta = choices.first?["delta"] as? [String: Any],
-                           let content = delta["content"] as? String {
-                            self.answerText.append(content)
-                            let now = CACurrentMediaTime()
-                            if now - self.lastStreamRenderTime >= 0.06 {
-                                self.lastStreamRenderTime = now
-                                self.renderStreamingText()
-                            }
-                            self.updateAnswerActions()
-                        }
+                try await client.streamPrompt(endpoint: url, apiKey: apiKey, bodyJSON: body, validateChat: true) { @MainActor [weak self] content in
+                    guard let self, self.requestID == id else { return }
+                    self.answerText.append(content)
+                    let now = CACurrentMediaTime()
+                    if now - self.lastStreamRenderTime >= 0.08 {
+                        self.lastStreamRenderTime = now
+                        self.renderStreamingText()
+                        self.updateAnswerActions()
                     }
                 }
                 DispatchQueue.main.async { [weak self] in
@@ -1230,7 +1223,14 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                     self.refreshModelMenu()
                 }
             } catch {
-                let message = error.localizedDescription
+                let message: String
+                if let network = error as? URLError {
+                    switch network.code {
+                    case .timedOut: message = "等待回答超时，请重试"
+                    case .networkConnectionLost, .notConnectedToInternet: message = "网络已断开，回答可能不完整"
+                    default: message = network.localizedDescription
+                    }
+                } else { message = error.localizedDescription }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.requestID == id else { return }
                     self.isStreaming = false
@@ -1245,7 +1245,15 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func renderStreamingText() {
-        responseView.text = answerText
+        let rendered = responseView.textStorage.length
+        let source = answerText as NSString
+        if rendered < source.length {
+            let suffix = source.substring(from: rendered)
+            responseView.textStorage.append(NSAttributedString(string: suffix, attributes: [
+                .font: responseView.font ?? UIFont.preferredFont(forTextStyle: .body),
+                .foregroundColor: responseView.textColor ?? UIColor.label
+            ]))
+        }
         if !userScrolledUp {
             let len = responseView.text.utf16.count
             if len > 0 {

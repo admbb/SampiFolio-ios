@@ -157,6 +157,9 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
     // Live per-model state tracking (honestly reflecting actual store/operation state)
     private var lastDownloadSources: [FormulaModelID: FormulaModelSource] = [:]
+    private weak var tierControl: UISegmentedControl?
+    private weak var tierSwitch: UISwitch?
+    private var isFileDownload = false
     private var activeOperationModelID: FormulaModelID?
     private var transientStates: [FormulaModelID: ModelLifecycleState] = [:]
     private var releasedModels = Set<FormulaModelID>()
@@ -418,7 +421,10 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             let tierSeg = UISegmentedControl(items: ["Q4 约 856MB", "Q8 约 1.29GB"])
             tierSeg.selectedSegmentIndex = PaddleVlModelSpec.useQ8 ? 1 : 0
             tierSeg.heightAnchor.constraint(equalToConstant: 28).isActive = true
-            tierSeg.addAction(UIAction { [weak self] _ in
+            tierControl = tierSeg
+            tierSeg.addAction(UIAction { [weak self, weak tierSeg] _ in
+                guard let tierSeg else { return }
+                self?.tierSwitch?.isOn = tierSeg.selectedSegmentIndex == 1
                 PaddleVlModelSpec.useQ8 = (tierSeg.selectedSegmentIndex == 1)
                 self?.refreshUI()
             }, for: .valueChanged)
@@ -818,7 +824,10 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         q8Switch.onTintColor = SFDesignTokens.switchTint
         q8Switch.accessibilityLabel = "使用 Q8 模型规格"
         q8Switch.isOn = PaddleVlModelSpec.useQ8
-        q8Switch.addAction(UIAction { [weak vlDesc] _ in
+        tierSwitch = q8Switch
+        q8Switch.addAction(UIAction { [weak self, weak vlDesc, weak q8Switch] _ in
+            guard let q8Switch else { return }
+            self?.tierControl?.selectedSegmentIndex = q8Switch.isOn ? 1 : 0
             PaddleVlModelSpec.useQ8 = q8Switch.isOn
             vlDesc?.text = "\(PaddleVlModelSpec.statusNote)\n当前版本尚未接入 PaddleOCR-VL 本地推理运行时，此处仅保留规格说明与镜像地址。"
         }, for: .valueChanged)
@@ -946,6 +955,11 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
                 self.activeOperationModelID = nil
                 self.setInteractiveControlsEnabled(true)
                 self.progressCard.isHidden = true
+                if case .failure(let error) = result, case FormulaModelError.cancelled = error {
+                    self.transientStates[targetModel] = nil
+                    self.refreshUI()
+                    return
+                }
                 switch result {
                 case .success:
                     self.transientStates[targetModel] = nil
@@ -1008,6 +1022,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
     private func performDownload(_ source: FormulaModelSource, targetModel: FormulaModelID) {
         let targetStore = service.store(for: targetModel)
+        isFileDownload = true
         lastDownloadSources[targetModel] = source
         activeOperationModelID = targetModel
         transientStates[targetModel] = .downloading(fileName: targetModel.onnxFile.fileName, fraction: 0)
@@ -1079,7 +1094,13 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private func handleCancelDownload() {
         let targetModel = activeOperationModelID ?? selectedModelID
         let targetStore = service.store(for: targetModel)
-        targetStore.cancelDownload(deletePartial: true)
+        targetStore.cancelDownload(deletePartial: isFileDownload || activeOperationModelID == nil)
+        if activeOperationModelID != nil {
+            progressPhaseLabel.text = "正在取消，等待当前操作结束…"
+            cancelBtn.isEnabled = false
+            pauseResumeBtn.isEnabled = false
+            return
+        }
         activeOperationModelID = nil
         transientStates[targetModel] = nil
         progressCard.isHidden = true
@@ -1127,6 +1148,11 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
                 self.activeOperationModelID = nil
                 self.setInteractiveControlsEnabled(true)
                 self.progressCard.isHidden = true
+                if case .failure(let error) = result, case FormulaModelError.cancelled = error {
+                    self.transientStates[targetModel] = nil
+                    self.refreshUI()
+                    return
+                }
                 switch result {
                 case .success(let meta):
                     self.transientStates[targetModel] = nil
@@ -1217,6 +1243,11 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
                 self.activeOperationModelID = nil
                 self.setInteractiveControlsEnabled(true)
                 self.progressCard.isHidden = true
+                if case .failure(let error) = result, case FormulaModelError.cancelled = error {
+                    self.transientStates[targetModel] = nil
+                    self.refreshUI()
+                    return
+                }
                 switch result {
                 case .success(let meta):
                     self.transientStates[targetModel] = nil
@@ -1239,6 +1270,11 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     // MARK: - Progress & State Refresh
 
     private func renderProgress(_ p: FormulaDownloadProgress, modelID: FormulaModelID) {
+        guard activeOperationModelID == modelID, cancelBtn.isEnabled else { return }
+        if case .installing = p.phase {
+            pauseResumeBtn.isEnabled = false
+            cancelBtn.isEnabled = false
+        }
         progressCard.isHidden = false
         progressView.progress = Float(p.fractionCompleted)
         let hostSuffix = p.sourceHost.map { " · \($0)" } ?? ""
@@ -1514,6 +1550,14 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func setInteractiveControlsEnabled(_ enabled: Bool) {
+        if enabled { isFileDownload = false }
+        pauseResumeBtn.isHidden = !enabled && !isFileDownload
+        tierControl?.isEnabled = enabled
+        tierSwitch?.isEnabled = enabled
+        if enabled {
+            pauseResumeBtn.isEnabled = true
+            cancelBtn.isEnabled = true
+        }
         modelScopeBtn.isEnabled = enabled
         hfMirrorBtn.isEnabled = enabled
         huggingFaceBtn.isEnabled = enabled

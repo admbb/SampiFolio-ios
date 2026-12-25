@@ -409,6 +409,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         buildHeader()
         installObservers()
 
+        NotificationCenter.default.addObserver(self, selector: #selector(trimHiddenPage),
+            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         storeObserver = NotificationCenter.default.addObserver(
             forName: .sfBrowserStoreDidChange,
             object: nil,
@@ -1038,6 +1040,44 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     // MARK: - WKNavigationDelegate
 
+    private var lastRecovery = -Double.infinity
+    private var recoverableURL: URL?
+
+    @objc private func trimHiddenPage() {
+        guard displayMode == .home, hasLoadedAnyPage, popupWebView == nil else { return }
+        hasLoadedAnyPage = false
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+        refreshNavEnabledState()
+    }
+
+    public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if webView === self.webView, action.targetFrame?.isMainFrame == true {
+            recoverableURL = action.request.httpMethod == "GET" ? action.request.url : nil
+        }
+        decisionHandler(.allow)
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === popupWebView {
+            closePopupWebView()
+            showToast("登录页面已关闭，请重新打开")
+            return
+        }
+        guard webView === self.webView else { return }
+        let now = CACurrentMediaTime()
+        guard displayMode != .home, now - lastRecovery > 15,
+              let url = recoverableURL, SFBrowserURLPolicy.isSafeHTTPURL(url) else {
+            hasLoadedAnyPage = false
+            let wasVisible = displayMode != .home
+            showHomePage()
+            if wasVisible { showToast("网页已停止，请从历史记录重新打开") }
+            return
+        }
+        lastRecovery = now
+        loadURL(url)
+    }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         if webView === popupWebView {
             popupTitleLabel.text = webView.url?.host ?? "安全登录"
@@ -1050,6 +1090,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             return
         }
         if webView === self.webView, let finalURL = webView.url?.absoluteString, SFBrowserURLPolicy.canonicalKey(for: finalURL) != nil {
+            if recoverableURL != nil { recoverableURL = webView.url }
             committedURLString = finalURL
             if displayMode != .home {
                 let title = webView.title ?? SFBrowserBookmark.shortHost(for: finalURL)

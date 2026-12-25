@@ -45,6 +45,9 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     private var previewDebounce: DispatchWorkItem?
     private var lastMeasuredSize = CGSize(width: 420, height: 84)
     private var isApplyingHighlight = false
+    private var localInFlight = false
+    private var retryLocal = false
+    private var onlineTask: Task<Void, Never>?
     private var recognitionGeneration = 0
 
     /// Optional origin metadata (e.g. "数学笔记本 · 第 3 页") displayed in a brand-blue tag pill
@@ -87,6 +90,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     deinit {
+        onlineTask?.cancel()
         previewDebounce?.cancel()
         previewWebView.navigationDelegate = nil
     }
@@ -847,6 +851,19 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
     // MARK: - Live KaTeX Preview
 
+    private var lastRecovery = -Double.infinity
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        previewReady = false
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 10,
+              let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
+            setStatus("公式预览暂不可用，仍可编辑文本")
+            return
+        }
+        lastRecovery = now
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
         previewReady = true
@@ -930,11 +947,20 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     private func runOnlineOCR() {
+        guard onlineTask == nil else { return }
+        retryLocal = false
+        onlineBtn.isEnabled = false
         recognitionGeneration &+= 1
         let gen = recognitionGeneration
         setStatus("正在调用 \(OnlineOcrClient.currentProvider.displayName)…")
         let img = sourceImage
-        Task { @MainActor [weak self] in
+        onlineTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.recognitionGeneration == gen {
+                    self.onlineTask = nil
+                    self.onlineBtn.isEnabled = true
+                }
+            }
             do {
                 let text = try await OnlineOcrClient.recognize(image: img)
                 guard let self, self.recognitionGeneration == gen else { return }
@@ -943,7 +969,16 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
                 self.setStatus("\(OnlineOcrClient.currentProvider.displayName) 完成")
             } catch {
                 guard let self, self.recognitionGeneration == gen else { return }
-                self.setStatus("在线识别失败")
+                if let network = error as? URLError {
+                    switch network.code {
+                    case .cancelled: return
+                    case .timedOut: self.setStatus("识别超时，请稍后重试")
+                    case .notConnectedToInternet, .networkConnectionLost: self.setStatus("网络已断开，请检查连接")
+                    default: self.setStatus("在线识别连接失败")
+                    }
+                } else {
+                    self.setStatus(error.localizedDescription)
+                }
             }
         }
     }
@@ -959,13 +994,28 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             fallbackBanner.isHidden = true
             return
         }
+        onlineTask?.cancel()
+        onlineTask = nil
+        onlineBtn.isEnabled = true
         recognitionGeneration &+= 1
         let gen = recognitionGeneration
         fallbackBanner.isHidden = true
         setStatus(mode == .formula ? "正在本地识别…" : "正在 Vision 识别…")
 
+        if localInFlight {
+            retryLocal = true
+            return
+        }
+        localInFlight = true
         service.recognize(cgImage: cg, mode: mode) { [weak self] outcome in
-            guard let self, self.recognitionGeneration == gen else { return }
+            guard let self else { return }
+            self.localInFlight = false
+            if self.retryLocal {
+                self.retryLocal = false
+                self.runRecognition()
+                return
+            }
+            guard self.recognitionGeneration == gen else { return }
             switch outcome {
             case .ppFormulaNet(let latex, let elapsedMs):
                 self.fallbackBanner.isHidden = true
@@ -1010,6 +1060,10 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     @objc private func dismissKeyboard() { view.endEditing(true) }
 
     private func finish(completion: (() -> Void)? = nil) {
+        recognitionGeneration &+= 1
+        retryLocal = false
+        onlineTask?.cancel()
+        onlineTask = nil
         if isEmbedded {
             onClosePanel?()
             completion?()

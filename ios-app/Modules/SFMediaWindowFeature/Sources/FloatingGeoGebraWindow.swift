@@ -758,7 +758,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private var pendingTemplateNames: [String: String] = [:]
     private var pendingExportRequests: Set<String> = []
     private var pendingExportTempURL: URL?
+    private var writingExport = false
     private var pendingFile: String?
+    private static let maxPayload = 16 * 1024 * 1024
+    private var recoveryFile: String?
+    private var snapshotTag: String?
+    private var lastRecovery = -Double.infinity
+    private var templateRequest = UUID()
     private var pendingCommands: [String] = []
     private var lastHeaderConfigKey: String?
     private var lastWebSize: CGSize = .zero
@@ -791,10 +797,20 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         window.SampiFolioGeoBridge = {
           onEvent: function(type, payload) {
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sfGeoBridge) {
-              window.webkit.messageHandlers.sfGeoBridge.postMessage({ type: String(type || ""), payload: String(payload || "") });
+              const value = String(payload || "");
+              if (value.length > 16777216) {
+                  window.webkit.messageHandlers.sfGeoBridge.postMessage({ type: "oversized", payload: String(type || "") });
+                  return;
+              }
+              window.webkit.messageHandlers.sfGeoBridge.postMessage({ type: String(type || ""), payload: value });
             }
           }
         };
+        let sfCheckpointTimer;
+        window.addEventListener("pointerup", function() {
+            clearTimeout(sfCheckpointTimer);
+            sfCheckpointTimer = setTimeout(function() { window.SampiFolioGeoBridge.onEvent("checkpoint", ""); }, 2500);
+        }, true);
         """
         let script = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         config.userContentController.addUserScript(script)
@@ -802,6 +818,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         super.init(frame: frame)
         config.userContentController.add(WeakGeoScriptHandler(target: self), name: "sfGeoBridge")
         webView.navigationDelegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(checkpoint),
+            name: UIApplication.willResignActiveNotification, object: nil)
         backgroundColor = .clear
         tintColor = SFDesignTokens.brandAccent
 
@@ -957,12 +975,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         retryBtn.isHidden = true
         retryBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.activePlotReport = nil
-            self.latestPlotGeneration = -1
-            self.updateCropGuideFrameAndVisibility()
-            self.hideBanner()
-            self.scheduleSlowLoadNotice()
-            self.webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
+            self.recoverHost()
         }, for: .touchUpInside)
         bannerView.addSubview(retryBtn)
     }
@@ -1379,6 +1392,60 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     // MARK: - Navigation & Bridge
 
+    @objc private func checkpoint() {
+        guard isGeoReady, window != nil, snapshotTag == nil, pendingCardExport == nil else { return }
+        let tag = "checkpoint_\(UUID().uuidString)"
+        snapshotTag = tag
+        requestConstruction(tag)
+    }
+
+    private func requestConstruction(_ tag: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            self?.failConstruction(tag)
+        }
+        webView.callAsyncJavaScript("if (!window.SampiFolioGeo) throw Error(); window.SampiFolioGeo.exportGgbBase64(tag);",
+            arguments: ["tag": tag], in: nil, in: .page) { [weak self] result in
+            if case .failure = result { self?.failConstruction(tag) }
+        }
+    }
+
+    private func failConstruction(_ tag: String) {
+        if snapshotTag == tag {
+            snapshotTag = nil
+        } else if pendingExportRequests.remove(tag) != nil || pendingTemplateNames.removeValue(forKey: tag) != nil {
+            showBanner("构造导出失败或超时，请重试", isError: true)
+        }
+    }
+
+    private func recoverHost() {
+        pendingMode = pendingMode ?? currentMode
+        pendingFile = pendingFile ?? recoveryFile
+        isGeoReady = false
+        snapshotTag = nil
+        pendingCardExport?.timeoutWork?.cancel()
+        pendingCardExport = nil
+        pendingTemplateNames.removeAll()
+        pendingExportRequests.removeAll()
+        activePlotReport = nil
+        latestPlotGeneration = -1
+        lastWebSize = .zero
+        updateCropGuideFrameAndVisibility()
+        hideBanner()
+        scheduleSlowLoadNotice()
+        webView.load(URLRequest(url: OfflineGeoGebraSchemeHandler.hostURL()))
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isGeoReady = false
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 15 else {
+            slowLoadWorkItem?.cancel()
+            showBanner("绘图引擎重复停止，请重试", isError: true, autoHide: false)
+            return
+        }
+        lastRecovery = now
+        recoverHost()
+    }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         activePlotReport = nil
         latestPlotGeneration = -1
@@ -1402,6 +1469,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     public func setMode(_ mode: String) {
         guard modes.contains(mode) else { return }
+        snapshotTag = nil
         activePlotReport = nil
         updateCropGuideFrameAndVisibility()
         selectMode(mode)
@@ -1439,6 +1507,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadCardForEditing(cardID: String, ggbBase64: String, mode: String, aspectPreset: String? = nil) {
+        guard ggbBase64.utf8.count <= Self.maxPayload else {
+            showBanner("构造文件过大", isError: true)
+            return
+        }
+        templateRequest = UUID()
+        snapshotTag = nil
+        recoveryFile = nil
         editingCardID = cardID
         if let rawPreset = aspectPreset, let preset = GeoGebraAspectPreset(rawValue: rawPreset) {
             setAspectPreset(preset, persist: false)
@@ -1454,13 +1529,17 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                 loadGgbBase64(ggbBase64)
             }
         } else {
-            pendingMode = (targetMode != currentMode) ? targetMode : nil
+            pendingMode = targetMode
             pendingFile = ggbBase64
             selectMode(targetMode)
         }
     }
 
     public func clearEditingCard() {
+        snapshotTag = nil
+        recoveryFile = nil
+        pendingFile = nil
+        templateRequest = UUID()
         guard editingCardID != nil else { return }
         editingCardID = nil
         updateEditingUI()
@@ -1570,16 +1649,21 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadGgbBase64(_ base64: String) {
+        guard base64.utf8.count <= Self.maxPayload else {
+            showBanner("构造文件过大", isError: true)
+            return
+        }
+        templateRequest = UUID()
+        snapshotTag = nil
+        recoveryFile = base64
         guard isGeoReady else {
             pendingFile = base64
             return
         }
-        let escaped = base64
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.loadGgbBase64('\(escaped)');", completionHandler: nil)
+        webView.callAsyncJavaScript("return window.SampiFolioGeo.loadGgbBase64(file);",
+            arguments: ["file": base64], in: nil, in: .page) { [weak self] result in
+            if case .failure = result { self?.showBanner("构造加载失败", isError: true) }
+        }
     }
 
     public func exportSnapshotToCanvas() {
@@ -1591,9 +1675,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             showBanner("引擎尚未就绪，请稍候", isError: true)
             return
         }
+        guard pendingExportRequests.isEmpty, !writingExport, pendingExportTempURL == nil else {
+            showBanner("请先完成当前导出", isError: false)
+            return
+        }
         let tag = "export_ggb_\(UUID().uuidString)"
         pendingExportRequests.insert(tag)
-        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('\(tag)');", completionHandler: nil)
+        requestConstruction(tag)
     }
 
     private func confirmResetBoard() {
@@ -1711,12 +1799,20 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             let loadActions = customs.map { tpl in
                 UIAction(title: tpl.name) { [weak self] _ in
                     let url = Self.templatesDirURL.appendingPathComponent(tpl.fileName)
-                    if let b64 = try? String(contentsOf: url, encoding: .utf8), !b64.isEmpty {
-                        self?.clearEditingCard()
-                        self?.loadGgbBase64(b64)
-                        self?.showBanner("已加载模板：\(tpl.name)", isError: false)
-                    } else {
-                        self?.showBanner("模板文件丢失：\(tpl.name)", isError: true)
+                    let request = UUID()
+                    self?.templateRequest = request
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
+                        let b64 = size <= 16 * 1024 * 1024 ? try? String(contentsOf: url, encoding: .utf8) : nil
+                        DispatchQueue.main.async {
+                            guard let self, self.templateRequest == request else { return }
+                            guard let b64, !b64.isEmpty else {
+                                self.showBanner("模板过大或无法读取", isError: true)
+                                return
+                            }
+                            self.clearEditingCard()
+                            self.loadGgbBase64(b64)
+                        }
                     }
                 }
             }
@@ -1750,7 +1846,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             let name = rawName.isEmpty ? "未命名构造" : rawName
             let tag = "save_template_\(UUID().uuidString)"
             self.pendingTemplateNames[tag] = name
-            self.webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.exportGgbBase64('\(tag)');", completionHandler: nil)
+            self.requestConstruction(tag)
         })
         presenter.present(alert, animated: true)
     }
@@ -1786,6 +1882,24 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
               let dict = message.body as? [String: Any],
               let type = dict["type"] as? String else { return }
         let payload = dict["payload"] as? String ?? ""
+        if type == "checkpoint" { checkpoint(); return }
+        if type == "oversized" || payload.utf8.count > Self.maxPayload {
+            let tag = type == "oversized" ? payload : type
+            if tag == snapshotTag { snapshotTag = nil; return }
+            failConstruction(tag)
+            if tag == pendingCardExport?.ggbTag || tag == pendingCardExport?.pngTag {
+                pendingCardExport?.timeoutWork?.cancel()
+                pendingCardExport = nil
+            }
+            showBanner("构造或图片过大，请降低导出质量", isError: true)
+            return
+        }
+        if type.hasPrefix("checkpoint_") {
+            guard type == snapshotTag else { return }
+            snapshotTag = nil
+            if !payload.isEmpty { recoveryFile = payload }
+            return
+        }
         if type == "plotRect" {
             if let report = GeoGebraPlotRectReport.decode(from: payload) {
                 applyPlotRectReport(report)
@@ -1793,6 +1907,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             return
         }
         if type == "ready" {
+            slowLoadWorkItem?.cancel()
             isGeoReady = true
             selectMode(payload)
             hideBanner()
@@ -1825,7 +1940,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             return
         }
         if type.hasPrefix("save_template_") || type == "save_template" {
-            let name = pendingTemplateNames.removeValue(forKey: type) ?? "未命名构造"
+            guard let name = pendingTemplateNames.removeValue(forKey: type) else { return }
             guard !payload.isEmpty else {
                 showBanner("未获取到构造数据，请先创建图形", isError: true)
                 return
@@ -1833,46 +1948,60 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             let id = UUID().uuidString
             let fileName = "\(id).ggb.b64"
             let url = Self.templatesDirURL.appendingPathComponent(fileName)
-            do {
-                try payload.write(to: url, atomically: true, encoding: .utf8)
-                var list = loadCustomTemplates()
-                list.insert(CustomTemplate(id: id, name: name, createdAt: Date(), fileName: fileName), at: 0)
-                saveCustomTemplates(list)
-                refreshTemplateMenu()
-                showBanner("已保存模板：\(name)", isError: false)
-            } catch {
-                showBanner("保存模板失败：\(error.localizedDescription)", isError: true)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    try payload.write(to: url, atomically: true, encoding: .utf8)
+                    DispatchQueue.main.async {
+                        guard let self else {
+                            try? FileManager.default.removeItem(at: url)
+                            return
+                        }
+                        var list = self.loadCustomTemplates()
+                        list.insert(CustomTemplate(id: id, name: name, createdAt: Date(), fileName: fileName), at: 0)
+                        self.saveCustomTemplates(list)
+                        self.refreshTemplateMenu()
+                        self.showBanner("已保存模板：\(name)", isError: false)
+                    }
+                } catch {
+                    DispatchQueue.main.async { self?.showBanner("保存模板失败：\(error.localizedDescription)", isError: true) }
+                }
             }
             return
         }
         if type.hasPrefix("export_ggb_") {
             guard pendingExportRequests.remove(type) != nil else { return }
-            guard let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters), !data.isEmpty else {
-                showBanner("未获取到可导出的 .ggb 数据", isError: true)
-                return
-            }
-            cleanupPendingExportFile()
-            let stamp = Int(Date().timeIntervalSince1970)
+            writingExport = true
             let tempURL = URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("GeoGebra-\(stamp).ggb")
-            do {
-                try data.write(to: tempURL, options: .atomic)
-                pendingExportTempURL = tempURL
-                guard let presenter = onRequestPresenter?() ?? findViewController() else {
-                    cleanupPendingExportFile()
-                    showBanner("无法打开导出界面", isError: true)
-                    return
+                .appendingPathComponent("GeoGebra-\(UUID().uuidString).ggb")
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    guard let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters), !data.isEmpty else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    try data.write(to: tempURL, options: .atomic)
+                    DispatchQueue.main.async {
+                        self?.writingExport = false
+                        guard let self, self.window != nil,
+                              let presenter = self.onRequestPresenter?() ?? self.findViewController(),
+                              presenter.presentedViewController == nil else {
+                            try? FileManager.default.removeItem(at: tempURL)
+                            self?.showBanner("无法打开导出界面，请重试", isError: true)
+                            return
+                        }
+                        self.pendingExportTempURL = tempURL
+                        let picker = UIDocumentPickerViewController(forExporting: [tempURL], asCopy: true)
+                        picker.delegate = self
+                        let anchor = self.ggbBtn.isHidden ? self.overflowBtn : self.ggbBtn
+                        picker.popoverPresentationController?.sourceView = anchor
+                        picker.popoverPresentationController?.sourceRect = anchor.bounds
+                        presenter.present(picker, animated: true)
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self?.writingExport = false
+                        self?.showBanner("导出失败：\(error.localizedDescription)", isError: true)
+                    }
                 }
-                let picker = UIDocumentPickerViewController(forExporting: [tempURL], asCopy: true)
-                picker.delegate = self
-                if let pop = picker.popoverPresentationController {
-                    pop.sourceView = ggbBtn.isHidden ? overflowBtn : ggbBtn
-                    pop.sourceRect = (ggbBtn.isHidden ? overflowBtn : ggbBtn).bounds
-                }
-                presenter.present(picker, animated: true)
-            } catch {
-                cleanupPendingExportFile()
-                showBanner("写入临时文件失败：\(error.localizedDescription)", isError: true)
             }
             return
         }
@@ -1884,6 +2013,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
                 showBanner("未获取到 GeoGebra 构造数据", isError: true)
                 return
             }
+            recoveryFile = payload
             pendingCardExport?.ggbBase64 = payload
             tryFinishCardExport()
             return

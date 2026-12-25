@@ -318,7 +318,12 @@ public final class FormulaRecognitionService {
             return .ppFormulaNetPlusM
         }
         set {
+            guard selectedModel != newValue else { return }
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.selectedModelDefaultsKey)
+            // Teardown runs on the individual engine queues, after any active inference.
+            if newValue != .ppFormulaNetPlusM { formulaEngine.unloadSession() }
+            if newValue != .pix2textMFR15 { pix2textEngine.unloadSession() }
+            if newValue != .paddleOCRVL09B { paddleVlEngine.unloadSession() }
         }
     }
 

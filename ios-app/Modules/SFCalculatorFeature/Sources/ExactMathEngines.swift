@@ -9,15 +9,15 @@ public struct SFRational: Equatable, CustomStringConvertible {
     public static let one = SFRational(1, 1)
 
     public init(_ n: Int64, _ d: Int64 = 1) {
-        if d == 0 {
-            self.num = n
+        if d == 0 || n == Int64.min || d == Int64.min {
+            self.num = 0
             self.den = 0
             return
         }
         let sign: Int64 = d < 0 ? -1 : 1
-        let nn = n &* sign
-        let dd = d &* sign
-        let g = Self.gcd(abs(nn == Int64.min ? Int64.max : nn), abs(dd == Int64.min ? Int64.max : dd))
+        let nn = n * sign
+        let dd = d * sign
+        let g = Self.gcd(abs(nn), dd)
         self.num = g > 0 ? nn / g : nn
         self.den = g > 0 ? dd / g : dd
     }
@@ -38,10 +38,10 @@ public struct SFRational: Equatable, CustomStringConvertible {
         if let slash = s.firstIndex(of: "/") {
             guard let a = Int64(s[..<slash].trimmingCharacters(in: .whitespaces)),
                   let b = Int64(s[s.index(after: slash)...].trimmingCharacters(in: .whitespaces)),
-                  b != 0 else { return nil }
+                  a != Int64.min, b != Int64.min, b != 0 else { return nil }
             return SFRational(a, b)
         }
-        if let i = Int64(s) { return SFRational(i, 1) }
+        if let i = Int64(s) { return i == Int64.min ? nil : SFRational(i, 1) }
         if let d = Double(s), d.isFinite {
             let scale: Int64 = 10_000
             let scaled = (d * Double(scale)).rounded()
@@ -52,7 +52,7 @@ public struct SFRational: Equatable, CustomStringConvertible {
         return nil
     }
 
-    public var isZero: Bool { num == 0 }
+    public var isZero: Bool { den != 0 && num == 0 }
     public var decimal: Double { den == 0 ? .nan : Double(num) / Double(den) }
 
     public var description: String {
@@ -66,7 +66,7 @@ public struct SFRational: Equatable, CustomStringConvertible {
         let (nn, o3) = n1.addingReportingOverflow(n2)
         let (dd, o4) = l.den.multipliedReportingOverflow(by: r.den)
         if o1 || o2 || o3 || o4 || dd == 0 {
-            return SFRational.parse(String(format: "%.6g", l.decimal + r.decimal)) ?? .zero
+            return SFRational(0, 0)
         }
         return SFRational(nn, dd)
     }
@@ -81,13 +81,13 @@ public struct SFRational: Equatable, CustomStringConvertible {
         let (nn, o1) = (l.num / g1).multipliedReportingOverflow(by: r.num / g2)
         let (dd, o2) = (l.den / g2).multipliedReportingOverflow(by: r.den / g1)
         if o1 || o2 || dd == 0 {
-            return SFRational.parse(String(format: "%.6g", l.decimal * r.decimal)) ?? .zero
+            return SFRational(0, 0)
         }
         return SFRational(nn, dd)
     }
 
     public static func / (l: SFRational, r: SFRational) -> SFRational {
-        guard !r.isZero else { return SFRational(0, 0) }
+        guard r.den != 0, !r.isZero else { return SFRational(0, 0) }
         return l * SFRational(r.den, r.num)
     }
 }
@@ -345,7 +345,8 @@ public enum SFHighSchoolCalcEngine {
 
         case "∑", "∏":
             let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count == 3, let lo = Int(parts[1]), let hi = Int(parts[2]), lo <= hi, hi - lo <= 10_000 else {
+            guard parts.count == 3, let lo = Int(parts[1]), let hi = Int(parts[2]), lo <= hi,
+                  !hi.subtractingReportingOverflow(lo).overflow, hi - lo <= 10_000 else {
                 return Output(result: "输入格式: 表达式,起点,终点", detail: "", plottableExpression: nil)
             }
             let expr = parts[0]
@@ -361,8 +362,9 @@ public enum SFHighSchoolCalcEngine {
         case "二项概率":
             let v = parseNums(raw)
             guard v.count == 3 else { return Output(result: "输入格式: n,p,k", detail: "", plottableExpression: nil) }
-            let n = Int(v[0].rounded()), p = v[1], k = Int(v[2].rounded())
-            guard n >= 0, n <= 1000, k >= 0, k <= n, (0...1).contains(p) else { return Output(result: "参数越界", detail: "", plottableExpression: nil) }
+            let p = v[1]
+            guard let n = Int(exactly: v[0]), let k = Int(exactly: v[2]),
+                  n >= 0, n <= 1000, k >= 0, k <= n, (0...1).contains(p) else { return Output(result: "参数越界", detail: "", plottableExpression: nil) }
             let logC = lgamma(Double(n + 1)) - lgamma(Double(k + 1)) - lgamma(Double(n - k + 1))
             let prob = exp(logC) * pow(p, Double(k)) * pow(1 - p, Double(n - k))
             return Output(result: "P(X=\(k)) = \(fmt(prob))", detail: "E(X)=\(fmt(Double(n)*p)), D(X)=\(fmt(Double(n)*p*(1-p)))", plottableExpression: nil)

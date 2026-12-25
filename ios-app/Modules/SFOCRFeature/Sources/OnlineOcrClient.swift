@@ -129,7 +129,23 @@ public enum OnlineOcrClient {
         } else {
             endpoint = base.appendingPathComponent(endpointPath)
         }
-        guard let jpeg = image.jpegData(compressionQuality: 0.85) else {
+        try Task.checkCancellation()
+        let pixels = max(image.size.width, image.size.height) * image.scale
+        guard pixels.isFinite, pixels > 0, pixels <= 32768,
+              image.size.width * image.size.height * image.scale * image.scale <= 64_000_000 else {
+            throw NSError(domain: "OnlineOCR", code: 6, userInfo: [NSLocalizedDescriptionKey: "原图过大，请先裁切"])
+        }
+        let ratio = min(1, 2048 / pixels) * image.scale
+        let size = CGSize(width: max(1, (image.size.width * ratio).rounded()), height: max(1, (image.size.height * ratio).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let jpeg = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard !jpeg.isEmpty, jpeg.count <= 6 * 1024 * 1024 else {
             throw NSError(domain: "OnlineOCR", code: 3, userInfo: [NSLocalizedDescriptionKey: "图片编码失败"])
         }
         let customPrompt = UserDefaults.standard.string(forKey: "sf.ai.customOcrPrompt")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -152,15 +168,35 @@ public enum OnlineOcrClient {
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Task.checkCancellation()
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        defer { bytes.task.cancel() }
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            throw NSError(domain: "OnlineOCR", code: 4, userInfo: [NSLocalizedDescriptionKey: "服务返回 HTTP \(code)"])
+            let message: String
+            switch code {
+            case 401, 403: message = "请检查 API Key 和模型访问权限"
+            case 429: message = "调用过于频繁或额度不足"
+            case 500...599: message = "服务暂时不可用，请稍后重试"
+            default: message = "服务返回 HTTP \(code)"
+            }
+            throw NSError(domain: "OnlineOCR", code: 4, userInfo: [NSLocalizedDescriptionKey: message])
         }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let limit = 512 * 1024
+        let tooLarge = NSError(domain: "OnlineOCR", code: 7, userInfo: [NSLocalizedDescriptionKey: "返回内容过大"])
+        guard resp.expectedContentLength <= Int64(limit) else { throw tooLarge }
+        var data = Data()
+        let deadline = ProcessInfo.processInfo.systemUptime + 60
+        for try await byte in bytes {
+            guard data.count < limit else { throw tooLarge }
+            try Task.checkCancellation()
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw URLError(.timedOut) }
+            data.append(byte)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String else {
+              let content = message["content"] as? String, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NSError(domain: "OnlineOCR", code: 5, userInfo: [NSLocalizedDescriptionKey: "未能解析在线 OCR 返回结果"])
         }
         return content.trimmingCharacters(in: .whitespacesAndNewlines)

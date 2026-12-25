@@ -321,6 +321,15 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         if window != nil {
             installLegendOverlayIfNeeded()
             refreshLegendIfNeeded()
+        } else {
+            legendWebView?.navigationDelegate = nil
+            legendWebView?.stopLoading()
+            legendContainer?.removeFromSuperview()
+            legendWebView = nil
+            legendContainer = nil
+            legendWebReady = false
+            legendHasRenderedContent = false
+            lastLegendRenderKey = ""
         }
     }
 
@@ -505,6 +514,22 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         }
     }
 
+    private var lastRecovery = -Double.infinity
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        legendWebReady = false
+        legendHasRenderedContent = false
+        setNeedsDisplay()
+        lastLegendRenderKey = ""
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 10,
+              let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
+            legendContainer?.alpha = 0
+            return
+        }
+        lastRecovery = now
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         legendWebReady = true
         lastLegendRenderKey = ""
@@ -1854,6 +1879,21 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         }
     }
 
+    private var lastRecovery = -Double.infinity
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webReady = false
+        resultWebView.alpha = 0
+        outputLabel.isHidden = false
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 10,
+              let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
+            outputLabel.isHidden = false
+            return
+        }
+        lastRecovery = now
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webReady = true
         webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)

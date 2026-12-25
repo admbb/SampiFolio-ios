@@ -806,6 +806,16 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         let latex = key.latex
         let color = key.isDark ? "#f1f5f9" : "#0f172a"
         thumbRendering = true
+        inFlightThumb = key
+        let ticket = UUID()
+        thumbTicket = ticket
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.thumbTicket == ticket, self.thumbRendering else { return }
+            self.thumbTicket = UUID()
+            self.inFlightThumb = nil
+            self.thumbRendering = false
+            self.drainThumbQueue()
+        }
 
         let script = """
         if (typeof window.__sfRenderKaTeX === 'function') {
@@ -814,12 +824,13 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         return null;
         """
         thumbWebView.callAsyncJavaScript(script, arguments: ["latex": latex, "color": color], in: nil, in: .page) { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.thumbTicket == ticket else { return }
             let cfg = WKSnapshotConfiguration()
             cfg.rect = CGRect(x: 0, y: 0, width: self.thumbWebView.bounds.width, height: self.thumbWebView.bounds.height)
             cfg.afterScreenUpdates = true
             self.thumbWebView.takeSnapshot(with: cfg) { [weak self] img, _ in
-                guard let self else { return }
+                guard let self, self.thumbTicket == ticket else { return }
+                self.inFlightThumb = nil
                 if let img {
                     self.thumbCache[key] = img
                     for iv in self.presetImageViews.removeValue(forKey: key) ?? [] {
@@ -890,6 +901,39 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
     // MARK: - WKNavigationDelegate
 
+    private var thumbTicket = UUID()
+    private var inFlightThumb: SFFormulaThumbCacheKey?
+    private var lastRecovery: [ObjectIdentifier: Double] = [:]
+
+    public override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        thumbCache.removeAll()
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let thumb = webView === thumbWebView
+        if thumb {
+            thumbReady = false
+            thumbTicket = UUID()
+            thumbRendering = false
+            if let key = inFlightThumb { enqueueThumbRender(cacheKey: key) }
+            inFlightThumb = nil
+        } else {
+            previewReady = false
+        }
+        let id = ObjectIdentifier(webView)
+        let now = CACurrentMediaTime()
+        guard now - (lastRecovery[id] ?? -Double.infinity) > 10,
+              let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
+            if !thumb {
+                previewErrorLabel.text = "预览暂不可用，请重新打开编辑器"
+                previewErrorLabel.isHidden = false
+            }
+            return
+        }
+        lastRecovery[id] = now
+        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
         if webView === previewWebView {
