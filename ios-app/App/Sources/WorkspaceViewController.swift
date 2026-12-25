@@ -3192,7 +3192,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         store(next)
     }
 
-    enum NotebookRenameError: Equatable {
+    enum NotebookRenameError: Error, Equatable {
         case emptyTitle
         case notFound
         case saveFailed
