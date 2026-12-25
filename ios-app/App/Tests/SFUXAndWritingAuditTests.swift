@@ -170,7 +170,7 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         shelf.pageCount = 2
         shelf.currentCards = [
             .formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 100, height: 40), latex: "a^2+b^2=c^2")),
-            .image(SFImageCard(worldRect: CGRect(x: 0, y: 50, width: 100, height: 80), fileName: "img.png")),
+            .image(SFImageCard(worldRect: CGRect(x: 0, y: 50, width: 100, height: 80), fileName: "img.png"), Data()),
             .geogebra(SFGeoGebraCard(worldRect: CGRect(x: 0, y: 140, width: 200, height: 150), title: "抛物线", ggbBase64: "Z2di"), Data())
         ]
         shelf.loadViewIfNeeded()
