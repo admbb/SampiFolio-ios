@@ -2670,13 +2670,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             nextPageID: nextPageID,
             originalIndex: liveIndex,
             snapshotJSON: snapJSON,
-            deviceID: deviceID.uuidString
-        ) {
-            let deleted = pageID.withCString { sf_engine_delete_page_by_id(eng, $0) }
-            guard deleted else { return false }
-            undoCoordinator.reset()
-            return sf_wal_flush_interactive(eng)
-        }
+            deviceID: deviceID.uuidString,
+            flushAfterDelete: { sf_wal_flush_interactive(eng) },
+            commitEngineDelete: {
+                guard pageID.withCString({ sf_engine_delete_page_by_id(eng, $0) }) else { return false }
+                undoCoordinator.reset()
+                return true
+            }
+        )
         switch deleteResult {
         case .success(let trashed):
             thumbnailService.invalidateNotebook(activeNotebookId)
@@ -2740,7 +2741,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func restoreTrashedPage(_ item: SFTrashItem) {
-        let outcome = trashStore.restorePage(deleteID: item.deleteID, library: library) { [weak self] trashed, snapJSON in
+        let outcome = trashStore.restorePage(
+            deleteID: item.deleteID, library: library, deviceID: deviceID.uuidString,
+            commitToNewNotebook: { [weak self] meta, snapshot in
+                guard let self, let temporary = sf_engine_create(self.engineConfiguration()) else { return false }
+                defer { sf_engine_destroy(temporary) }
+                guard self.walStore.openNotebook(engine: temporary, notebookId: meta.id) else { return false }
+                let inserted = snapshot.withCString {
+                    sf_engine_restore_page_snapshot(temporary, $0, nil, nil, 0, true)
+                }
+                return inserted >= 0 && sf_wal_flush_interactive(temporary)
+            }
+        ) { [weak self] trashed, snapJSON in
             guard let self, let eng = self.engine, trashed.notebookID == self.activeNotebookId else { return nil }
             let idx = snapJSON.withCString { sPtr -> Int32 in
                 let prev = trashed.prevPageID ?? ""
@@ -2778,7 +2790,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             })
             present(alert, animated: true)
         case .success(.restoredToNewNotebook(let meta)):
-            bookshelfDrawer.reloadList()
+            refreshNotebookLists()
             showToast("原笔记本已清除，已恢复到新本「\(meta.title)」")
         case .failure(let err):
             report("恢复页面失败：\(err.localizedDescription)")

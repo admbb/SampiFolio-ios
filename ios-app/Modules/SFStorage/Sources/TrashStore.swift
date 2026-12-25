@@ -123,7 +123,7 @@ public struct SFTrashItem: Codable, Equatable, Identifiable {
     public let kind: SFTrashItemKind
     public var lifecycle: SFTrashLifecycle
     public let accountScope: String
-    public let notebookID: String
+    public fileprivate(set) var notebookID: String
     public let pageID: String?
     public var title: String
     public var subject: String
@@ -665,6 +665,7 @@ public final class TrashStore {
         isSynced: Bool = false,
         deviceID: String = "local-device",
         referencedBlobHashes: [String] = [],
+        flushAfterDelete: () -> Bool = { true },
         commitEngineDelete: () -> Bool
     ) -> Result<SFTrashItem, Error> {
         guard WALNotebookStore.isSafeIdentifier(notebookID), !pageID.isEmpty, !snapshotJSON.isEmpty else {
@@ -733,8 +734,14 @@ public final class TrashStore {
                 return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
             }
 
-            // A failed flush does not prove the page still exists.
+            // A refused mutation leaves the original intact. A failed flush is ambiguous.
             guard commitEngineDelete() else {
+                clearIntentLocked()
+                try? FileManager.default.removeItem(at: snapURL)
+                if let thumbName { try? FileManager.default.removeItem(at: thumbsDir.appendingPathComponent(thumbName)) }
+                return .failure(SFTrashError.engineCommitFailed)
+            }
+            guard flushAfterDelete() else {
                 recoverPendingIntents()
                 return .failure(SFTrashError.engineCommitFailed)
             }
@@ -939,13 +946,20 @@ public final class TrashStore {
                 guard allowPurgedParentToNewBook else {
                     return .failure(SFTrashError.notFound)
                 }
-                // The original callback can only insert into the currently open engine.
-                guard let commitToNewNotebook else { return .failure(SFTrashError.engineCommitFailed) }
                 let recoveredMeta = SFNotebookMeta(
                     id: "nb-restored-" + UUID().uuidString,
                     title: Self.deduplicatedTitle(item.subject.isEmpty ? "已恢复页面" : item.subject, existingTitles: Set(activeBooks.map(\.title))),
                     subject: "恢复页面")
-                guard commitToNewNotebook(recoveredMeta, snapJSON) else { return .failure(SFTrashError.engineCommitFailed) }
+                if let commitToNewNotebook {
+                    guard commitToNewNotebook(recoveredMeta, snapJSON) else { return .failure(SFTrashError.engineCommitFailed) }
+                } else {
+                    // A generic engine adapter must commit into the destination ID.
+                    var target = item
+                    target.notebookID = recoveredMeta.id
+                    guard let inserted = intoEngine(target, snapJSON), inserted >= 0 else {
+                        return .failure(SFTrashError.engineCommitFailed)
+                    }
+                }
                 guard library.insertRestoredNotebook(recoveredMeta), finishRestore() else { return .failure(SFTrashError.catalogUnavailable) }
                 return .success(.restoredToNewNotebook(meta: recoveredMeta))
             }

@@ -600,6 +600,12 @@ public final class SFWebDavSyncCoordinator {
                         password: password
                     )
                     guard (200...299).contains(batchPut.statusCode) else {
+                        if [400, 501].contains(batchPut.statusCode) {
+                            status.conditionalWriteSupported = false
+                            status.phase = .needsAttention(.capabilityDowngraded, "服务器不支持条件写，已保留本地待同步记录")
+                            lastStatus = status
+                            return status
+                        }
                         let c = Self.classifyHTTP(batchPut.statusCode)
                         status.phase = .needsAttention(c.0, c.1)
                         lastStatus = status
