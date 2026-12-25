@@ -486,6 +486,24 @@ final class CanvasOverlayLayerView: UIView {
 
     private let pencilRoute = PencilRoute()
 
+    func acceptsCanvasMenuTouch(_ view: UIView) -> Bool {
+        guard !(view is UIControl), !(view is GeoGebraBadgeButton) else { return false }
+        return view === lassoBox || cardViews.contains { view === $0 || view.isDescendant(of: $0) }
+    }
+
+    func menuTarget(at point: CGPoint) -> CanvasMenuTarget {
+        for index in cardViews.indices.reversed() {
+            let body = cardViews[index]
+            guard !body.isHidden, body.alpha > 0.01, body.frame.contains(point) else { continue }
+            switch cards[index] {
+            case .text, .formula, .geogebra: return .card(index, editable: true)
+            case .image, .graph: return .card(index, editable: false)
+            case .tape: continue
+            }
+        }
+        return lassoScreenRect?.contains(point) == true ? .selection : .blank
+    }
+
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil { pencilRoute.cancel() }
         super.willMove(toWindow: newWindow)
@@ -802,6 +820,12 @@ final class CanvasOverlayLayerView: UIView {
                 singleTap.require(toFail: doubleTap)
                 v.addGestureRecognizer(doubleTap)
             }
+            if case .formula = card {
+                let edit = UITapGestureRecognizer(target: self, action: #selector(doubleTapFormula(_:)))
+                edit.numberOfTapsRequired = 2
+                singleTap.require(toFail: edit)
+                v.addGestureRecognizer(edit)
+            }
             v.addGestureRecognizer(singleTap)
             let pan = UIPanGestureRecognizer(target: self, action: #selector(transformCard(_:)))
             pan.maximumNumberOfTouches = 1
@@ -859,6 +883,11 @@ final class CanvasOverlayLayerView: UIView {
             tape.revealed.toggle()
             onChange?(i, .tape(tape))
         }
+    }
+
+    @objc private func doubleTapFormula(_ gesture: UITapGestureRecognizer) {
+        guard let i = gesture.view?.tag, cards.indices.contains(i), case .formula = cards[i] else { return }
+        onEdit?(i)
     }
 
     @objc private func doubleTapGeoGebraCard(_ gesture: UITapGestureRecognizer) {

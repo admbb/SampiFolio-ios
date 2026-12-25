@@ -57,6 +57,9 @@ public final class CanvasMetalView: UIView {
     public var onStrokeCommitted: (() -> Void)?
     /// Optional low-overhead live stroke callback for browser classroom viewing (skips predicted touches).
     public var onLiveStrokeEvent: ((_ phase: UInt8, _ tool: SFToolType, _ worldPoint: CGPoint, _ strokeSeq: UInt64) -> Void)?
+    public var isPencilContactActive: Bool {
+        activePencilTouch?.type == .pencil || activeHandTouch?.type == .pencil
+    }
     public var isStrokeActive: Bool { activePencilTouch != nil }
     /// Lightweight callback fired once per presented frame for the optional Performance HUD.
     public var onFrameRendered: (() -> Void)?

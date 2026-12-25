@@ -24,6 +24,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         }
     }
 
+    public var initialFormula: SFFormulaItem?
     public var isEmbedded: Bool = false
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
@@ -198,6 +199,15 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             previewErrorLabel.isHidden = false
         }
 
+        if let item = initialFormula {
+            latexView.text = item.latex
+            selectedFontSize = Int(min(512, max(1, item.fontSize)).rounded())
+            sizeValueLabel.text = "\(selectedFontSize) pt"
+            bgPicker.selectedARGB = item.bgColorARGB
+            updatePreviewBackground()
+            insertBtn.configuration?.title = "保存修改"
+            title = "编辑公式"
+        }
         updateAppearanceColors()
         applySyntaxHighlight()
         updateClearButtonVisibility()
@@ -624,8 +634,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             let item = SFFormulaItem(
                 worldRect: CGRect(x: 120, y: 180, width: boxW, height: boxH),
                 latex: sanitized,
-                fontSize: CGFloat(self.selectedFontSize),
-                tintARGB: 0xFF0F172A,
+                fontSize: self.initialFormula.flatMap { $0.fontSize.rounded() == CGFloat(self.selectedFontSize) ? $0.fontSize : nil }
+                    ?? CGFloat(self.selectedFontSize),
+                tintARGB: self.initialFormula?.tintARGB ?? 0xFF0F172A,
                 bgColorARGB: self.bgPicker.selectedARGB
             )
             self.onInsertFormula?(item)

@@ -56,6 +56,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var metalContext: MetalContext?
     private var canvasView: CanvasMetalView?
     private let overlayView = CanvasOverlayLayerView()
+    private let clipboard = SFCanvasClipboard.shared
+    private lazy var canvasEditMenu = UIEditMenuInteraction(delegate: self)
+    private lazy var canvasLongPress = Self.makeCanvasLongPress(target: self)
+    private var canvasMenu: UIMenu?
+    private var imagePlacement: (point: CGPoint, revision: UUID)?
+    private var canPaste: Bool { clipboard.canPaste }
     private var canvasTrailingConstraint: NSLayoutConstraint?
     private var overlayTrailingConstraint: NSLayoutConstraint?
     private var canvasLeadingConstraint: NSLayoutConstraint?
@@ -227,6 +233,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         _ = trashStore.purgeExpiredItems(library: library)
         Self.workspaces.add(self)
         setupEngineAndCanvas()
+        view.addInteraction(canvasEditMenu)
+        view.addGestureRecognizer(canvasLongPress)
         setupFloatingChrome()
         configureAutoBackupTimer()
         bookshelfDrawer.trashCount = trashStore.activeCount()
@@ -489,6 +497,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onCameraChanged = { [weak self] in
             guard let self = self else { return }
+            self.dismissCanvasMenu()
             self.syncOverlayCards()
             if let c = self.canvasView {
                 let center = c.physics.screenToWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
@@ -529,6 +538,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onStrokeBegan = { [weak self] touchType, tool in
             guard let self else { return }
+            self.dismissCanvasMenu()
             self.webSnapshotWork?.cancel()
             self.webSnapshotWork = nil
             guard touchType == .pencil, [.pen, .pencil, .highlighter].contains(tool) else { return }
@@ -555,6 +565,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         blankTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         blankTap.delegate = self
         canvas.addGestureRecognizer(blankTap)
+        for gesture in canvas.gestureRecognizers ?? [] where gesture is UIPinchGestureRecognizer || gesture is UIPanGestureRecognizer {
+            gesture.addTarget(self, action: #selector(canvasNavigationBegan(_:)))
+        }
         canvas.onRequestUndoRedo = { [weak self] undo in
             self?.handleDockAction(undo ? .undo : .redo)
         }
@@ -581,6 +594,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self = self, let eng = self.engine else { return }
             _ = sf_engine_delete_selection(eng)
             self.undoCoordinator.syncInkMutationIfCommitted(label: "删除笔迹")
+            self.refreshSelectionOutputs()
             self.overlayView.lassoScreenRect = nil
             self.syncUndoRedoState()
             self.canvasView?.wakeDisplayLink()
@@ -625,6 +639,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self = self, let eng = self.engine else { return }
             if sf_engine_duplicate_selection(eng, 28, 28) > 0 {
                 self.undoCoordinator.syncInkMutationIfCommitted(label: "复制笔迹")
+                self.refreshSelectionOutputs()
                 self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
                 self.syncUndoRedoState()
                 self.canvasView?.wakeDisplayLink()
@@ -719,6 +734,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func showOverlay(_ page: PageOverlay) {
+        dismissCanvasMenu()
         presentationRevision = UUID()
         overlayStore.applyTransient(page)
         canvasView?.compositor.formulas = page.cards.compactMap {
@@ -768,29 +784,35 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 if success, let self {
                     self.thumbnailService.invalidate(notebookId: self.activeNotebookId, pageId: self.pageIDString(at: Int(index)))
                     self.refreshActiveReferenceShelf()
+                    self.scheduleWebPageSnapshot()
                 }
                 completion(success)
             }
         )
     }
 
-    private func insert(_ item: OverlayCard, at point: CGPoint? = nil, successMessage: String? = nil) {
+    private func insert(_ item: OverlayCard, at point: CGPoint? = nil, centeredAt target: CGPoint? = nil, preserveStyle: Bool = false, successMessage: String? = nil) {
         guard let canvas = canvasView else { return }
         var card = item
         // Auto-adapt default dark ink only when the card has a transparent background on dark themes.
-        if case .formula(var f) = card, paperTheme.isDark, ((f.bgColorARGB >> 24) & 0xFF) == 0, f.tintARGB == 0xFF0F172A {
+        if !preserveStyle, case .formula(var f) = card, paperTheme.isDark, ((f.bgColorARGB >> 24) & 0xFF) == 0, f.tintARGB == 0xFF0F172A {
             f.tintARGB = 0xFFF8FAFC
             card = .formula(f)
-        } else if case .text(var t) = card, paperTheme.isDark, ((t.bgColorARGB >> 24) & 0xFF) == 0, t.colorARGB == 0xFF0F172A {
+        } else if !preserveStyle, case .text(var t) = card, paperTheme.isDark, ((t.bgColorARGB >> 24) & 0xFF) == 0, t.colorARGB == 0xFF0F172A {
             t.colorARGB = 0xFFF8FAFC
             card = .text(t)
         }
         let center = canvas.physics.screenToWorld(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
         let delta = CGFloat(pageOverlay.cards.count % 11) * 22 / canvas.physics.scale
         var rect = card.rect
-        rect.origin = point ?? CGPoint(x: center.x - rect.width / 2 + delta, y: center.y - rect.height / 2 + delta)
-        while pageOverlay.cards.contains(where: { $0.rect.origin == rect.origin }) {
-            rect.origin.y += 24
+        if let target {
+            rect = SFCanvasClipboard.placedRect(size: rect.size, center: target,
+                                               page: canvas.physics.isPagedA4 ? canvas.physics.pageSize : nil)
+        } else {
+            rect.origin = point ?? CGPoint(x: center.x - rect.width / 2 + delta, y: center.y - rect.height / 2 + delta)
+            while pageOverlay.cards.contains(where: { $0.rect.origin == rect.origin }) {
+                rect.origin.y += 24
+            }
         }
         card.rect = rect
         var next = pageOverlay
@@ -804,6 +826,32 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard pageOverlay.cards.indices.contains(index) else { return }
         let revision = presentationRevision
         let card = pageOverlay.cards[index]
+        if case .formula(let item) = card {
+            let editor = FormulaEditorViewController()
+            editor.initialFormula = item
+            editor.onInsertFormula = { [weak self] updated in
+                guard let self, self.presentationRevision == revision,
+                      self.pageOverlay.cards.indices.contains(index), self.pageOverlay.cards[index] == card else { return }
+                var edited = item
+                edited.latex = updated.latex
+                edited.fontSize = updated.fontSize
+                edited.bgColorARGB = updated.bgColorARGB
+                if item.latex != edited.latex || item.fontSize != edited.fontSize {
+                    let ratio = max(1, edited.fontSize) / max(1, item.fontSize)
+                    let aspect = updated.worldRect.width / max(1, updated.worldRect.height)
+                    let height = item.worldRect.height * ratio
+                    edited.worldRect = SFCanvasClipboard.placedRect(size: CGSize(width: height * aspect, height: height),
+                        center: CGPoint(x: item.worldRect.midX, y: item.worldRect.midY),
+                        page: self.canvasMode == .a4Paged ? self.canvasView?.physics.pageSize : nil)
+                }
+                var next = self.pageOverlay
+                next.cards[index] = .formula(edited)
+                self.store(next)
+            }
+            editor.onSendToGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: $0) }
+            presentSheet(editor)
+            return
+        }
         if case .geogebra(let item, _) = card {
             openGeoGebraCardForEditing(item)
             return
@@ -1464,8 +1512,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func pasteFromClipboard() {
-        if let img = UIPasteboard.general.image {
+    private func pasteFromClipboard(at worldPoint: CGPoint? = nil) {
+        guard overlayReadable, let payload = clipboard.read() else {
+            showToast("剪贴板为空")
+            return
+        }
+        switch payload {
+        case .card(let card):
+            insert(card, centeredAt: worldPoint, preserveStyle: true, successMessage: "已粘贴卡片")
+        case .image(let img):
             let revision = overlayRevision
             DispatchQueue.global(qos: .userInitiated).async {
                 let maxSide = max(img.size.width, img.size.height)
@@ -1478,22 +1533,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 let rect = CGRect(x: 0, y: 0, width: max(80, targetSize.width * dispScale), height: max(60, targetSize.height * dispScale))
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.overlayRevision == revision else { return }
-                    self.insert(.image(SFImageCard(worldRect: rect, fileName: "clipboard.jpg", caption: "剪贴板图片"), data), successMessage: "已粘贴图片")
+                    self.insert(.image(SFImageCard(worldRect: rect, fileName: "clipboard.jpg", caption: "剪贴板图片"), data), centeredAt: worldPoint, successMessage: "已粘贴图片")
                 }
             }
-            return
-        }
-        let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !raw.isEmpty else {
-            showToast("剪贴板为空")
-            return
-        }
-        let looksLikeLatex = raw.contains("\\") || raw.contains("∫") || raw.contains("∑") || raw.contains("√") || raw.contains("^")
-        if looksLikeLatex {
-            let cleaned = SFLatexSanitizer.sanitize(raw)
-            insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 80), latex: cleaned)), successMessage: "已粘贴为 LaTeX 公式")
-        } else {
-            insert(.text(SFTextCard(worldRect: CGRect(x: 0, y: 0, width: 360, height: 100), text: raw)), successMessage: "已粘贴为文本卡片")
+        case .string(let raw):
+            let looksLikeLatex = raw.contains("\\") || raw.contains("∫") || raw.contains("∑") || raw.contains("√") || raw.contains("^")
+            if looksLikeLatex {
+                let cleaned = SFLatexSanitizer.sanitize(raw)
+                insert(.formula(SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: 420, height: 80), latex: cleaned)), centeredAt: worldPoint, successMessage: "已粘贴为 LaTeX 公式")
+            } else {
+                insert(.text(SFTextCard(worldRect: CGRect(x: 0, y: 0, width: 360, height: 100), text: raw)), centeredAt: worldPoint, successMessage: "已粘贴为文本卡片")
+            }
         }
     }
 
@@ -3210,10 +3260,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard touch.type == .direct, let view = touch.view else { return false }
+        if gestureRecognizer === canvasLongPress {
+            return view === canvasView || overlayView.acceptsCanvasMenuTouch(view)
+        }
         return view === canvasView
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === canvasLongPress || otherGestureRecognizer === canvasLongPress { return false }
         // Keep blank-tap non-blocking without allowing competing drag/swipe/object gestures simultaneously.
         if gestureRecognizer is UITapGestureRecognizer { return true }
         if otherGestureRecognizer is UITapGestureRecognizer { return true }
@@ -4555,6 +4609,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func switchPage(to idx: Int) {
+        dismissCanvasMenu()
         guard let eng = engine else { return }
         let count = max(1, Int(sf_engine_page_count(eng)))
         let safe = max(0, min(count - 1, idx))
@@ -4608,6 +4663,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func switchNotebook(to meta: SFNotebookMeta) {
+        dismissCanvasMenu()
         guard let eng = engine, activeNotebookId != meta.id else { return }
         if overlayStore.hasPendingWrites {
             WorkspaceInteractionLock.whenUnlocked(view) { [weak self] in self?.switchNotebook(to: meta) }
@@ -4636,7 +4692,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         refreshNotebookLists()
     }
 
-    private func promptTextCard(at worldPt: CGPoint) {
+    private func promptTextCard(at worldPt: CGPoint, centered: Bool = false) {
         let revision = overlayRevision
         let alert = SFGlassDialog(title: "插入文本卡片", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "输入笔记要点或批注" }
@@ -4645,7 +4701,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard self?.overlayRevision == revision else { return }
             let txt = alert?.textFields?.first?.text ?? ""
             guard !txt.isEmpty else { return }
-            self?.insert(.text(SFTextCard(worldRect: CGRect(x: worldPt.x, y: worldPt.y, width: 320, height: 84), text: txt)), at: worldPt)
+            self?.insert(.text(SFTextCard(worldRect: CGRect(x: worldPt.x, y: worldPt.y, width: 320, height: 84), text: txt)), at: worldPt, centeredAt: centered ? worldPt : nil)
         })
         present(alert, animated: true)
     }
@@ -4757,7 +4813,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         present(alert, animated: true)
     }
 
-    private func openFilePicker(types: [UTType]) {
+    private func openFilePicker(types: [UTType], at point: CGPoint? = nil) {
+        imagePlacement = point.map { ($0, overlayRevision) }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.delegate = self
         present(picker, animated: true)
@@ -4828,10 +4885,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        imagePlacement = nil
         restorePickerChrome(after: controller)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let placement = imagePlacement
+        imagePlacement = nil
         defer { restorePickerChrome(after: controller) }
         guard let url = urls.first, let canvas = canvasView else { return }
         let pickedBook = activeNotebookId
@@ -4857,6 +4917,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             return
         case .image:
             let revision = overlayRevision
+            if let placement, placement.revision != revision { return }
             DispatchQueue.global(qos: .userInitiated).async {
                 let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                kCGImageSourceCreateThumbnailWithTransform: true,
@@ -4874,7 +4935,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 let rect = CGRect(x: 0, y: 0, width: CGFloat(thumb.width) * factor, height: CGFloat(thumb.height) * factor)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.activeNotebookId == pickedBook, self.overlayRevision == revision else { return }
-                    self.insert(.image(SFImageCard(worldRect: rect, fileName: url.lastPathComponent), data))
+                    self.insert(.image(SFImageCard(worldRect: rect, fileName: url.lastPathComponent), data), centeredAt: placement?.point)
                 }
             }
             return
@@ -5238,4 +5299,128 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         inkFeelDebugPanel = panel
     }
     #endif
+}
+
+extension WorkspaceViewController: UIEditMenuInteractionDelegate {
+    static func makeCanvasLongPress(target: WorkspaceViewController) -> UILongPressGestureRecognizer {
+        let press = UILongPressGestureRecognizer(target: target, action: #selector(WorkspaceViewController.showCanvasMenu(_:)))
+        press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        press.numberOfTouchesRequired = 1
+        press.minimumPressDuration = 0.42
+        press.allowableMovement = 12
+        press.delaysTouchesBegan = false
+        press.delaysTouchesEnded = false
+        // Only the recognized finger contact is cancelled, so a hold cannot leave a dot.
+        press.cancelsTouchesInView = true
+        press.delegate = target
+        return press
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === canvasLongPress else { return true }
+        guard let canvas = canvasView, overlayReadable, !overlayStore.hasPendingWrites,
+              !canvas.isPencilContactActive, presentedViewController == nil, canvasMenu == nil,
+              !bookshelfDrawer.isOpen, !isEditingTextInput(),
+              canvas.bounds.contains(gestureRecognizer.location(in: canvas)) else { return false }
+
+        func dragging(_ view: UIView) -> Bool {
+            guard !view.isHidden, view.alpha > 0.01 else { return false }
+            if view.gestureRecognizers?.contains(where: {
+                ($0 is UIPanGestureRecognizer || $0 is UIPinchGestureRecognizer)
+                    && ($0.state == .began || $0.state == .changed)
+            }) == true { return true }
+            return view.subviews.contains(where: dragging)
+        }
+        return !dragging(canvas) && !dragging(overlayView)
+            && !floatingWindows.entries.values.contains { dragging($0.windowView) }
+    }
+
+    @objc private func canvasNavigationBegan(_ gesture: UIGestureRecognizer) {
+        if gesture.state == .began { dismissCanvasMenu() }
+    }
+
+    @objc private func showCanvasMenu(_ press: UILongPressGestureRecognizer) {
+        guard press.state == .began, let canvas = canvasView, !canvas.isPencilContactActive else { return }
+        let source = press.location(in: view)
+        let target = overlayView.menuTarget(at: press.location(in: overlayView))
+        let point = canvas.physics.screenToWorld(press.location(in: canvas))
+        let revision = overlayRevision
+        let presentation = presentationRevision
+        let selection = selectionGeneration
+        canvasMenu = CanvasMenuCommand.menu(for: target, canPaste: target == .blank && canPaste) { [weak self] command in
+            guard let self, self.overlayRevision == revision, self.presentationRevision == presentation,
+                  self.overlayReadable, !self.overlayStore.hasPendingWrites, self.canvasView?.isPencilContactActive == false else { return }
+            if target == .selection && self.selectionGeneration != selection { return }
+            self.performCanvasCommand(command, target: target, at: point)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        canvasEditMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: source))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        canvasMenu
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+                             animator: UIEditMenuInteractionAnimating) {
+        canvasMenu = nil
+    }
+
+    private func dismissCanvasMenu() {
+        guard canvasMenu != nil else { return }
+        canvasMenu = nil
+        canvasEditMenu.dismissMenu()
+    }
+
+    private func refreshSelectionOutputs() {
+        guard let canvas = canvasView else { return }
+        thumbnailService.invalidate(notebookId: activeNotebookId, pageId: pageIDString(at: Int(canvas.currentPageIndex)))
+        refreshActiveReferenceShelf()
+        scheduleWebPageSnapshot()
+    }
+
+    private func performCanvasCommand(_ command: CanvasMenuCommand, target: CanvasMenuTarget, at point: CGPoint) {
+        switch target {
+        case .card(let index, _):
+            guard pageOverlay.cards.indices.contains(index) else { return }
+            switch command {
+            case .copy, .cut:
+                guard clipboard.copy(pageOverlay.cards[index]) else { showToast("复制失败，已保留原卡片"); return }
+                if command == .cut { deleteCard(at: index) } else { showToast("已复制卡片") }
+            case .duplicate: duplicateCard(index)
+            case .edit: editCard(index)
+            case .delete: deleteCard(at: index)
+            default: break
+            }
+        case .selection:
+            guard overlayView.lassoScreenRect != nil else { return }
+            switch command {
+            case .duplicate: overlayView.onDuplicateSelection?()
+            case .formulaOCR: overlayView.onOcrFormulaSelection?()
+            case .textOCR: overlayView.onOcrTextSelection?()
+            case .delete: overlayView.onDeleteSelection?()
+            default: break
+            }
+        case .blank:
+            switch command {
+            case .paste: pasteFromClipboard(at: point)
+            case .text: promptTextCard(at: point, centered: true)
+            case .formula:
+                // A one-shot editor must not change the destination of an existing floating editor.
+                let revision = overlayRevision
+                let editor = FormulaEditorViewController()
+                editor.onInsertFormula = { [weak self] item in
+                    guard let self, self.overlayRevision == revision else { return }
+                    self.insert(.formula(item), centeredAt: point, successMessage: "已插入公式")
+                }
+                editor.onSendToGeoGebra = { [weak self] in self?.openOfflineGeoGebraWindow(initialCommands: $0) }
+                presentSheet(editor)
+            case .image:
+                picking = .image
+                openFilePicker(types: [.image], at: point)
+            default: break
+            }
+        }
+    }
 }

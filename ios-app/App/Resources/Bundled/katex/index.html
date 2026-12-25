@@ -8,6 +8,8 @@
   <style>
     html, body {
       margin: 0;
+      -webkit-text-size-adjust: none;
+      text-size-adjust: none;
       padding: 0;
       background: transparent;
       overflow: visible;
@@ -48,8 +50,17 @@
 <body>
   <div id="formula"></div>
   <script>
-    window.__sfRenderKaTeX = async function(latex, fontSizePx, color, displayMode, throwOnError) {
+    window.__sfRenderKaTeX = async function(latex, fontSizePx, color, displayMode, throwOnError, atlas) {
       const el = document.getElementById('formula');
+      if (atlas) {
+        const z = atlas.scale;
+        const hasBg = !!atlas.hasBg;
+        // Tall operator limits can overhang KaTeX's line box. Reserve the same em guard at every LOD.
+        el.style.padding = Math.max(8 * z, fontSizePx * 0.28) + 'px ' + ((hasBg ? 10 : 12) * z) + 'px';
+        el.style.borderRadius = hasBg ? (10 * z) + 'px' : '0';
+        el.style.border = hasBg ? (0.5 * z) + 'px solid rgba(15,23,42,0.08)' : 'none';
+        el.style.backgroundColor = atlas.bgColor;
+      }
       el.style.fontSize = fontSizePx + 'px';
       el.style.color = color;
       el.style.transform = '';
@@ -124,8 +135,8 @@
       }
       return {
         ok: errorMsg.length === 0,
-        width: width,
-        height: height,
+        width: atlas ? rect.width : width,
+        height: atlas ? rect.height : height,
         error: errorMsg
       };
     };

@@ -74,7 +74,7 @@ public final class FormulaAtlasBridge {
         onReady: (() -> Void)? = nil
     ) -> (texture: MTLTexture, naturalSize: CGSize)? {
         let normalizedLatex = SFLatexSanitizer.sanitize(item.latex)
-        let cacheKey = "v23|\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
+        let cacheKey = "v24|\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
 
         lock.lock()
         tick &+= 1

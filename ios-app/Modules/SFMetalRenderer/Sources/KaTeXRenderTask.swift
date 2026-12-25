@@ -9,6 +9,7 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
         let image: CGImage
         let naturalSize: CGSize
         let parseError: String?
+        let pageZoom: CGFloat
     }
 
     private let item: SFFormulaItem
@@ -37,6 +38,7 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: CGRect(origin: .zero, size: initialSize), configuration: config)
+        view.pageZoom = 1
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
@@ -99,101 +101,75 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
             )
             : "transparent"
         let sanitized = SFLatexSanitizer.sanitize(item.latex)
+        let screen = max(1, webView.window?.screen.scale ?? UIScreen.main.scale)
+        let base = max(12, item.fontSize)
         let script = """
-        const el = document.getElementById('formula');
-        if (hasBg) {
-          el.style.backgroundColor = bgColor;
-          el.style.borderRadius = '10px';
-          el.style.padding = '8px 10px';
-          el.style.border = '0.5px solid rgba(15,23,42,0.08)';
-        } else {
-          el.style.backgroundColor = 'transparent';
-          el.style.borderRadius = '0px';
-          el.style.border = 'none';
-        }
-        if (typeof window.__sfRenderKaTeX === 'function') {
-          return await window.__sfRenderKaTeX(latex, size, color, displayMode, false);
-        }
-        el.style.fontSize = size + 'px';
-        el.style.color = color;
-        katex.render(latex, el, {displayMode: displayMode, throwOnError: false, strict: 'ignore', trust: false});
-        if (document.fonts && document.fonts.ready) { await document.fonts.ready; }
-        const r = el.getBoundingClientRect();
-        return { ok: true, width: Math.ceil(Math.max(el.scrollWidth, r.width)), height: Math.ceil(Math.max(el.scrollHeight, r.height)), error: '' };
+        return await window.__sfRenderKaTeX(latex, size, color, true, false, atlas);
         """
-        let args: [String: Any] = [
-            "latex": sanitized,
-            "size": Double(max(12, item.fontSize)),
-            "color": color,
-            "displayMode": true,
-            "hasBg": hasBg,
-            "bgColor": bgColor
-        ]
-        webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .page) { [weak self] result in
-            guard let self = self, !self.finished else { return }
-            guard case .success(let raw) = result,
-                  let dict = raw as? [String: Any] else {
-                self.finish(nil)
+        func measure(_ zoom: CGFloat, completion: @escaping (CGSize, String?) -> Void) {
+            let args: [String: Any] = [
+                "latex": sanitized, "size": Double(base * zoom), "color": color,
+                "atlas": ["scale": Double(zoom), "hasBg": hasBg, "bgColor": bgColor] as [String: Any]
+            ]
+            webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .page) { [weak self] result in
+                guard let self, !self.finished else { return }
+                guard case .success(let value) = result, let info = value as? [String: Any],
+                      let w = info["width"] as? NSNumber, let h = info["height"] as? NSNumber,
+                      w.doubleValue.isFinite, h.doubleValue.isFinite,
+                      w.doubleValue > 0, h.doubleValue > 0 else { self.finish(nil); return }
+                let error = (info["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                completion(CGSize(width: CGFloat(w.doubleValue), height: CGFloat(h.doubleValue)), error)
+            }
+        }
+
+        measure(1) { [weak self] natural, error in
+            guard let self, !self.finished else { return }
+            let scale = min(max(CGFloat(self.bucket), screen), Self.pixelScaleLimit(natural))
+            let zoom = max(1, scale / screen)
+            guard zoom > 1.01 else {
+                self.capture(webView, natural: natural, measured: natural, screen: screen, error: error)
                 return
             }
-
-            let rawW = (dict["width"] as? NSNumber)?.doubleValue ?? Double(self.item.worldRect.width)
-            let rawH = (dict["height"] as? NSNumber)?.doubleValue ?? Double(self.item.worldRect.height)
-            let errorStr = (dict["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-
-            let measuredW = max(32.0, min(2048.0, rawW))
-            let measuredH = max(24.0, min(1024.0, rawH))
-            let naturalSize = CGSize(width: measuredW, height: measuredH)
-
-            let screenScale = max(1.0, webView.window?.screen.scale ?? UIScreen.main.scale)
-            let desiredScale = max(CGFloat(self.bucket), screenScale)
-            let maxByEdge = 4096.0 / max(naturalSize.width, naturalSize.height)
-            let maxByArea = sqrt(4_194_304.0 / max(1.0, naturalSize.width * naturalSize.height))
-            let effectiveScale = max(0.5, min(desiredScale, maxByEdge, maxByArea))
-            let renderZoom = max(1.0, effectiveScale / screenScale)
-            let zoomedSize = CGSize(
-                width: ceil(naturalSize.width * renderZoom),
-                height: ceil(naturalSize.height * renderZoom)
-            )
-
-            // Vector-zoom WebKit via `pageZoom` so glyphs/radicals rasterize at full target DPI,
-            // while still clamping `snapshotWidth` for huge formulas to honor the 4M-pixel budget.
-            webView.pageZoom = renderZoom
-            webView.frame = CGRect(origin: .zero, size: zoomedSize)
-            webView.setNeedsLayout()
+            webView.frame = CGRect(x: 0, y: 0, width: max(320, natural.width * zoom + 64),
+                                   height: max(180, natural.height * zoom + 64))
             webView.layoutIfNeeded()
-
-            let snapshotWidthPt = (effectiveScale < screenScale)
-                ? (naturalSize.width * effectiveScale / screenScale)
-                : zoomedSize.width
-
-            let takeShot: () -> Void = { [weak self, weak webView] in
-                guard let self = self, !self.finished, let webView = webView else { return }
-                let config = WKSnapshotConfiguration()
-                config.rect = CGRect(origin: .zero, size: zoomedSize)
-                config.afterScreenUpdates = true
-                // `snapshotWidth` is in points and WKWebView multiplies by `screenScale` for pixel output.
-                config.snapshotWidth = NSNumber(value: Double(snapshotWidthPt))
-
-                webView.takeSnapshot(with: config) { [weak self] image, _ in
-                    guard let self = self, !self.finished else { return }
-                    guard let cg = image?.cgImage, cg.width > 0, cg.height > 0 else {
-                        self.finish(nil)
-                        return
-                    }
-                    self.finish(Output(image: cg, naturalSize: naturalSize, parseError: errorStr))
-                }
+            measure(zoom) { [weak self] measured, scaledError in
+                self?.capture(webView, natural: natural, measured: measured, screen: screen, error: scaledError ?? error)
             }
+        }
+    }
 
-            if renderZoom > 1.01 {
-                // Wait one WebContent rAF round-trip so zoomed vector tiles commit before snapshotting.
-                let syncScript = "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return true;"
-                webView.callAsyncJavaScript(syncScript, arguments: [:], in: nil, in: .page) { [weak self] _ in
-                    guard let self = self, !self.finished else { return }
-                    takeShot()
+    private static func pixelScaleLimit(_ size: CGSize) -> CGFloat {
+        min(4096 / max(size.width, size.height), sqrt(4_194_304 / (size.width * size.height)))
+    }
+
+    private func capture(_ view: WKWebView, natural: CGSize, measured: CGSize, screen: CGFloat, error: String?) {
+        guard !finished else { return }
+        // Round out to physical pixels only. The compositor always uses the unchanged base bounds.
+        let size = CGSize(width: ceil(measured.width * screen) / screen,
+                          height: ceil(measured.height * screen) / screen)
+        let rect = CGRect(origin: .zero, size: size)
+        view.frame = rect
+        view.layoutIfNeeded()
+        let sync = "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return true;"
+        view.callAsyncJavaScript(sync, arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self, !self.finished else { return }
+            guard case .success = result else { self.finish(nil); return }
+            let config = WKSnapshotConfiguration()
+            config.rect = rect
+            config.afterScreenUpdates = true
+            var pixels = floor(size.width * min(screen, Self.pixelScaleLimit(size)))
+            while pixels > 0 && pixels * ceil(pixels * size.height / size.width) > 4_194_304 { pixels -= 1 }
+            guard pixels >= 1 else { self.finish(nil); return }
+            config.snapshotWidth = NSNumber(value: Double(pixels / screen))
+            view.takeSnapshot(with: config) { [weak self] image, _ in
+                guard let self, !self.finished else { return }
+                guard let cg = image?.cgImage, cg.width > 0, cg.height > 0,
+                      max(cg.width, cg.height) <= 4096, cg.width * cg.height <= 4_194_304 else {
+                    self.finish(nil)
+                    return
                 }
-            } else {
-                DispatchQueue.main.async(execute: takeShot)
+                self.finish(Output(image: cg, naturalSize: natural, parseError: error, pageZoom: view.pageZoom))
             }
         }
     }

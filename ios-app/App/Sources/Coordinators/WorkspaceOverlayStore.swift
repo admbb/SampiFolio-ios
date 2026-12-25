@@ -208,7 +208,8 @@ final class WorkspaceOverlayStore {
                     title: v.title,
                     mode: v.mode,
                     ggbBase64: v.ggbBase64,
-                    aspectPreset: v.aspectPreset
+                    aspectPreset: v.aspectPreset,
+                    updatedAt: v.updatedAt
                 ),
                 data
             )
