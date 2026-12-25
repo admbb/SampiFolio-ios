@@ -1,8 +1,17 @@
 import Foundation
 import SFModel
 
+// All stores share the same read/modify/write boundary, including nested catalog calls.
+final class SFStorageTransactions: @unchecked Sendable {
+    static let shared = SFStorageTransactions()
+    let lock = NSRecursiveLock()
+    var trashGeneration: UInt64 = 0
+    var unreadableProblems = Set<URL>()
+}
+
 /// Persistent multi-notebook library catalog backed by JSON inside Documents/SampiFolioNotebooks.
 public final class NotebookLibraryStore {
+    private let transactions = SFStorageTransactions.shared
     public let rootURL: URL
     public let coversRootURL: URL
     public let problemImagesRootURL: URL
@@ -37,6 +46,8 @@ public final class NotebookLibraryStore {
     }
 
     public func loadNotebooks() -> [SFNotebookMeta] {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         let data: Data
         do {
             data = try Data(contentsOf: catalogURL)
@@ -55,12 +66,6 @@ public final class NotebookLibraryStore {
 
         do {
             let list = try JSONDecoder().decode([SFNotebookMeta].self, from: data)
-            if list.isEmpty {
-                preserveCorruptCatalogBackup()
-                isCatalogReadOnlyDueToCorruption = true
-                NSLog("NotebookLibraryStore: catalog.json is empty; returning fallback without overwriting disk")
-                return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
-            }
             isCatalogReadOnlyDueToCorruption = false
             return list
         } catch {
@@ -93,6 +98,8 @@ public final class NotebookLibraryStore {
 
     @discardableResult
     public func saveNotebooks(_ list: [SFNotebookMeta]) -> Bool {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         if isCatalogReadOnlyDueToCorruption {
             NSLog(
                 "NotebookLibraryStore: refusing to overwrite corrupt catalog.json (backup: %@)",
@@ -113,6 +120,8 @@ public final class NotebookLibraryStore {
     /// Explicitly clears corruption read-only protection and replaces `catalog.json`.
     @discardableResult
     public func resetCorruptedCatalog(with list: [SFNotebookMeta]) -> Bool {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         isCatalogReadOnlyDueToCorruption = false
         return saveNotebooks(list)
     }
@@ -127,6 +136,8 @@ public final class NotebookLibraryStore {
         customCoverImageName: String? = nil,
         isFavorite: Bool = false
     ) -> SFNotebookMeta {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         var list = loadNotebooks()
         let safeId = "nb-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6).lowercased())"
         let meta = SFNotebookMeta(
@@ -142,12 +153,16 @@ public final class NotebookLibraryStore {
             isFavorite: isFavorite
         )
         list.insert(meta, at: 0)
-        saveNotebooks(list)
+        if !saveNotebooks(list) {
+            NSLog("NotebookLibraryStore: notebook metadata was not persisted")
+        }
         return meta
     }
 
     @discardableResult
     public func updateNotebook(_ meta: SFNotebookMeta) -> Bool {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard WALNotebookStore.isSafeIdentifier(meta.id) else { return false }
         var list = loadNotebooks()
         guard let idx = list.firstIndex(where: { $0.id == meta.id }) else { return false }
@@ -187,6 +202,8 @@ public final class NotebookLibraryStore {
     /// Atomically removes `id` from `catalog.json` WITHOUT touching `.sfwal`, covers, problems, or prefs (V30 soft delete).
     @discardableResult
     public func hideNotebookFromCatalog(id: String) -> SFNotebookMeta? {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard WALNotebookStore.isSafeIdentifier(id), !isCatalogReadOnlyDueToCorruption else { return nil }
         var list = loadNotebooks()
         guard let idx = list.firstIndex(where: { $0.id == id }) else { return nil }
@@ -198,6 +215,8 @@ public final class NotebookLibraryStore {
     /// Inserts a restored notebook metadata entry without overwriting any existing notebook ID.
     @discardableResult
     public func insertRestoredNotebook(_ meta: SFNotebookMeta) -> Bool {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard WALNotebookStore.isSafeIdentifier(meta.id), !isCatalogReadOnlyDueToCorruption else { return false }
         var list = loadNotebooks()
         guard !list.contains(where: { $0.id == meta.id }) else { return false }
@@ -207,13 +226,11 @@ public final class NotebookLibraryStore {
 
     /// Internal / permanent physical cleanup skipping any cover or blob filename still referenced elsewhere.
     public func permanentlyPurgeNotebookFiles(id: String, preservingSharedBlobs: Set<String> = []) {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard WALNotebookStore.isSafeIdentifier(id) else { return }
         let list = loadNotebooks()
-        for item in list where item.id == id {
-            if let cover = item.customCoverImageName, !preservingSharedBlobs.contains(cover) {
-                deleteCoverImage(fileName: cover)
-            }
-        }
+        guard !isCatalogReadOnlyDueToCorruption, !list.contains(where: { $0.id == id }) else { return }
         let defaultCover = "cover-\(id).jpg"
         if !preservingSharedBlobs.contains(defaultCover) {
             deleteCoverImage(fileName: defaultCover)
@@ -242,14 +259,13 @@ public final class NotebookLibraryStore {
     @available(*, deprecated, message: "请统一通过 TrashStore 软删除，避免绕过回收站直接物理删除")
     @discardableResult
     public func deleteNotebook(id: String) -> Bool {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard WALNotebookStore.isSafeIdentifier(id), !isCatalogReadOnlyDueToCorruption else { return false }
         var list = loadNotebooks()
         guard !isCatalogReadOnlyDueToCorruption else { return false }
         let removed = list.filter { $0.id == id }
         list.removeAll { $0.id == id }
-        if list.isEmpty {
-            list.append(SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义"))
-        }
         guard saveNotebooks(list) else { return false }
         for item in removed {
             deleteCoverImage(fileName: item.customCoverImageName)
@@ -265,13 +281,17 @@ public final class NotebookLibraryStore {
     }
 
     public func loadProblems(notebookId: String = "default-ipad-notebook") -> [SFProblemMeta] {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard let url = problemURL(notebookId: notebookId) else { return [] }
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            transactions.unreadableProblems.remove(url)
             return []
         } catch {
+            transactions.unreadableProblems.insert(url)
             NSLog("NotebookLibraryStore: failed to read problems for %@: %@", notebookId, error.localizedDescription)
             return []
         }
@@ -281,10 +301,12 @@ public final class NotebookLibraryStore {
             decoded = try JSONDecoder().decode([SFProblemMeta].self, from: data)
         } catch {
             // Never overwrite existing file if decoding or migration fails.
+            transactions.unreadableProblems.insert(url)
             NSLog("NotebookLibraryStore: failed to decode problems for %@ (preserving original file): %@", notebookId, error.localizedDescription)
             return []
         }
 
+        transactions.unreadableProblems.remove(url)
         let needsMigration = decoded.contains { $0.schemaVersion < 2 }
         var normalized = decoded.map { item -> SFProblemMeta in
             var copy = item
@@ -328,6 +350,8 @@ public final class NotebookLibraryStore {
 
     /// Scans all known notebooks (catalog + any `problems-*.json` files on disk) for cross-notebook search.
     public func loadAllProblems() -> [SFProblemMeta] {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         var orderedNotebookIds: [String] = []
         var seen: Set<String> = []
 
@@ -370,7 +394,20 @@ public final class NotebookLibraryStore {
 
     @discardableResult
     public func saveProblems(_ list: [SFProblemMeta], notebookId: String = "default-ipad-notebook") -> Bool {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard let url = problemURL(notebookId: notebookId) else { return false }
+        guard !transactions.unreadableProblems.contains(url) else { return false }
+        // A newly constructed store may not have loaded this file yet.
+        do {
+            let existing = try Data(contentsOf: url, options: .mappedIfSafe)
+            _ = try JSONDecoder().decode([SFProblemMeta].self, from: existing)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // First save.
+        } catch {
+            transactions.unreadableProblems.insert(url)
+            return false
+        }
         let normalized = list.map { item -> SFProblemMeta in
             var copy = item
             if copy.notebookId.isEmpty {

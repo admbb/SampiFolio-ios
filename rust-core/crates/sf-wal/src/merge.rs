@@ -43,13 +43,14 @@ impl CrdtWalState {
 
     /// Merges a single `WalRecord`. Returns `true` if it became the new winning state.
     pub fn apply(&mut self, rec: WalRecord) -> bool {
-        if rec.header.op_id.clock > self.max_clock {
-            self.max_clock = rec.header.op_id.clock;
+        if rec.validate_frame().is_err() {
+            return false;
         }
         let element_id = match decode_element_id_from_payload(&rec.payload) {
             Ok(id) => id,
             Err(_) => return false,
         };
+        self.max_clock = self.max_clock.max(rec.header.op_id.clock);
         let key = ElementKey {
             page_id: rec.header.page_id,
             element_id,
@@ -121,6 +122,28 @@ mod tests {
             is_deleted: false,
             layer_id: 0,
         }
+    }
+
+    #[test]
+    fn incomplete_stroke_does_not_displace_winner_or_advance_clock() {
+        let mut state = CrdtWalState::new();
+        let mut record = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(1, DeviceId::from_seed("test"), 0),
+                target_op_id: 0,
+                page_id: [1; 16],
+                op_kind: OP_KIND_ADD_STROKE,
+                payload_encoding: ENCODING_ZIGZAG_STROKE,
+                flags: 0,
+            },
+            payload: encode_stroke_payload(&sample_stroke("origin", 0.0), 10).unwrap(),
+        };
+        assert!(state.apply(record.clone()));
+        record.header.op_id.clock = 2;
+        record.payload.pop();
+        assert!(!state.apply(record));
+        assert_eq!(state.max_clock(), 1);
+        assert_eq!(state.len(), 1);
     }
 
     #[test]
@@ -224,11 +247,11 @@ mod tests {
     fn stroke_payload_rejects_extreme_values() {
         let mut stroke = sample_stroke("bad", 0.0);
         stroke.points = vec![StrokePoint::new(1_000_001.0, 0.0, 0.5, 0.0)];
-        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0).unwrap()).is_err());
+        assert!(encode_stroke_payload(&stroke, 0).is_err());
 
         let mut stroke = sample_stroke("bad", 0.0);
         stroke.width = f32::NAN;
-        assert!(decode_stroke_payload(&encode_stroke_payload(&stroke, 0).unwrap()).is_err());
+        assert!(encode_stroke_payload(&stroke, 0).is_err());
 
         // Craft raw wire payloads with out-of-range quantized pressure (1100) and tilt (7000)
         // since `encode_stroke_payload` now clamps finite values to protect the WAL.

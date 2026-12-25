@@ -30,7 +30,7 @@ public final class LanDiscoveryService {
         let desc = NWBrowser.Descriptor.bonjour(type: "_sampifolio._tcp", domain: nil)
         let params = NWParameters.tcp
         let browser = NWBrowser(for: desc, using: params)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             let services = results.compactMap { result -> DiscoveredCollabService? in
                 if case let .service(name, type, domain, _) = result.endpoint {
                     return DiscoveredCollabService(name: name, type: type, domain: domain)
@@ -38,11 +38,12 @@ public final class LanDiscoveryService {
                 return nil
             }
             DispatchQueue.main.async {
-                self?.onServersChanged?(services)
+                guard let self, let browser, self.browser === browser else { return }
+                self.onServersChanged?(services)
             }
         }
-        browser.start(queue: .global(qos: .utility))
         self.browser = browser
+        browser.start(queue: .global(qos: .utility))
     }
 
     public func stop() {
@@ -202,6 +203,7 @@ public final class CollabWebSocketClient: NSObject {
     }
     public var onMessage: ((String) -> Void)?
     public var onError: ((String) -> Void)?
+    public var onWarning: ((String) -> Void)?
     public var onConnected: (() -> Void)?
     public var onDisconnected: (() -> Void)?
 
@@ -236,9 +238,8 @@ public final class CollabWebSocketClient: NSObject {
             self.onConnected?()
         } }
         delegate.onClose = { [weak self] in DispatchQueue.main.async {
-            guard let self = self, self.connectionID == id, self.connected else { return }
-            self.connected = false
-            self.onDisconnected?()
+            guard let self, self.connectionID == id else { return }
+            self.transportClosed()
         } }
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         self.session = session
@@ -255,19 +256,32 @@ public final class CollabWebSocketClient: NSObject {
         return true
     }
 
-    public func send(_ text: String) {
+    private func transportClosed() {
+        connectionID = UUID()
+        connected = false
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        session?.invalidateAndCancel()
+        session = nil
+        onDisconnected?()
+    }
+
+    public func send(_ text: String, completion: ((Bool) -> Void)? = nil) {
         guard CollabSecurityPolicy.isValidJsonEnvelope(text) else {
-            onError?("Refused invalid or oversized collaboration payload")
+            onWarning?("Refused invalid or oversized collaboration payload")
+            completion?(false)
             return
         }
+        guard let task, connected else { completion?(false); return }
         let id = connectionID
-        guard task != nil else { return }
         trafficLock.lock(); totalBytesSent &+= UInt64(text.utf8.count); trafficLock.unlock()
-        task?.send(.string(text)) { [weak self] err in
-            if let err = err {
-                DispatchQueue.main.async {
-                    guard let self = self, self.connectionID == id else { return }
-                    self.onError?(err.localizedDescription)
+        task.send(.string(text)) { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.connectionID == id else { completion?(false); return }
+                completion?(error == nil)
+                if let error, self.connectionID == id {
+                    self.onError?(error.localizedDescription)
+                    self.transportClosed()
                 }
             }
         }
@@ -313,7 +327,7 @@ public final class CollabWebSocketClient: NSObject {
                 switch result {
                 case .success(.string):
                     if droppedMalformed {
-                        self.onError?("Dropped malformed collaboration frame")
+                        self.onWarning?("Dropped malformed collaboration frame")
                     } else if let msg = prevalidatedMessage {
                         self.onMessage?(msg)
                     }
@@ -322,7 +336,7 @@ public final class CollabWebSocketClient: NSObject {
                     self.receiveLoop()
                 case .failure(let err):
                     self.onError?(err.localizedDescription)
-                    if self.connected { self.connected = false; self.onDisconnected?() }
+                    self.transportClosed()
                 @unknown default:
                     self.receiveLoop()
                 }

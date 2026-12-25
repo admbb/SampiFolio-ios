@@ -19,12 +19,14 @@ pub(super) fn import(
         .as_object()
         .cloned()
         .ok_or("invalid overlay")?;
-    if overlay.contains_key("cards")
-        && input
-            .get("sfOverlay")
-            .and_then(|v| v.get("cards"))
-            .is_some()
-    {
+    // A native card array is authoritative, including an intentional empty list.
+    if let Some(value) = input.get("sfOverlay").and_then(|v| v.get("cards")) {
+        let cards = value.as_array().ok_or("invalid overlay cards")?;
+        if cards.len() > 512 {
+            return Err("too many cards".into());
+        }
+        overlay.insert("bookmarked".into(), Bool(page.bookmarked));
+        page.overlay_json = Object(overlay).to_json_string();
         return validate(&page.overlay_json);
     }
     let mut cards = Vec::new();
@@ -258,6 +260,22 @@ pub(super) fn export(page: &mut Map) {
         }
     }
     page.extend(lists);
+}
+
+#[test]
+fn native_overlay_bookmarks_round_trip() {
+    let doc = import_for_workspace(r#"{"id":"b","pages":[{"id":"p","sfOverlay":{"cards":[],"bookmarked":true}},{"id":"q","bookmarked":false,"sfOverlay":{"cards":[],"bookmarked":true}}]}"#).unwrap();
+    let round = import_for_workspace(&export_mathnote_v2(&doc)).unwrap();
+    assert!(round.pages[0].bookmarked);
+    assert!(!round.pages[1].bookmarked);
+    assert_eq!(
+        json::parse(&round.pages[1].overlay_json)
+            .unwrap()
+            .get("bookmarked")
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
 }
 
 #[test]

@@ -5,10 +5,11 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::format::{WalFileHeader, WalRecord};
 
@@ -32,7 +33,9 @@ pub(crate) fn sync_dir(_dir: &Path) -> Result<(), String> {
 }
 
 pub struct AsyncWalWriter {
-    tx: Sender<WriterMsg>,
+    tx: SyncSender<WriterMsg>,
+    queued_bytes: Arc<AtomicUsize>,
+    rejected: AtomicBool,
     handle: Option<JoinHandle<()>>,
     poisoned: Arc<AtomicBool>,
     last_err: Arc<Mutex<Option<String>>>,
@@ -80,24 +83,53 @@ impl AsyncWalWriter {
         let thread_poisoned = Arc::clone(&poisoned);
         let thread_err = Arc::clone(&last_err);
 
-        let (tx, rx) = mpsc::channel::<WriterMsg>();
+        let (tx, rx) = mpsc::sync_channel::<WriterMsg>(4096);
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let pending = queued_bytes.clone();
         let handle = thread::Builder::new()
             .name("sf-wal-writer".into())
             .spawn(move || {
                 let mut batch = Vec::with_capacity(16 * 1024);
                 let mut local_err: Option<String> = None;
 
-                while let Ok(msg) = rx.recv() {
+                let mut deadline: Option<Instant> = None;
+                loop {
+                    let msg = if let Some(end) = deadline {
+                        let remaining = end.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            let _ = flush_with_sticky_err(
+                                &mut file,
+                                &mut batch,
+                                &mut local_err,
+                                &thread_poisoned,
+                                &thread_err,
+                            );
+                            deadline = None;
+                            continue;
+                        }
+                        match rx.recv_timeout(remaining) {
+                            Ok(msg) => msg,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else if let Ok(msg) = rx.recv() {
+                        msg
+                    } else {
+                        break;
+                    };
                     match msg {
                         WriterMsg::Append(rec) => {
+                            pending.fetch_sub(rec.payload.len(), Ordering::Relaxed);
                             if thread_poisoned.load(Ordering::Acquire) {
                                 continue;
                             }
                             batch.extend_from_slice(&rec.encode_frame());
                             // Coalesce immediately available appends into one write syscall.
-                            while let Ok(extra) = rx.try_recv() {
+                            while batch.len() < 512 * 1024 {
+                                let Ok(extra) = rx.try_recv() else { break };
                                 match extra {
                                     WriterMsg::Append(r) => {
+                                        pending.fetch_sub(r.payload.len(), Ordering::Relaxed);
                                         if !thread_poisoned.load(Ordering::Acquire) {
                                             batch.extend_from_slice(&r.encode_frame());
                                         }
@@ -130,6 +162,9 @@ impl AsyncWalWriter {
                                     batch.clear();
                                     continue;
                                 }
+                                deadline.get_or_insert_with(|| {
+                                    Instant::now() + Duration::from_millis(250)
+                                });
                                 if let Err(e) = file.write_all(&batch) {
                                     mark_poisoned(
                                         &thread_poisoned,
@@ -168,6 +203,8 @@ impl AsyncWalWriter {
 
         Ok(Self {
             tx,
+            queued_bytes,
+            rejected: AtomicBool::new(false),
             handle: Some(handle),
             poisoned,
             last_err,
@@ -185,14 +222,31 @@ impl AsyncWalWriter {
     /// Enqueues a record for asynchronous append (never blocks on disk I/O).
     #[inline]
     pub fn append_async(&self, record: WalRecord) -> Result<(), String> {
+        let result = self.try_append(record);
+        if result.is_err() {
+            // Existing queued writes still drain. A later flush must not hide this rejection.
+            self.rejected.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    fn try_append(&self, record: WalRecord) -> Result<(), String> {
         if self.poisoned.load(Ordering::Acquire) {
             return Err(self
                 .last_error()
                 .unwrap_or_else(|| String::from("WAL writer poisoned")));
         }
-        self.tx
-            .send(WriterMsg::Append(record))
-            .map_err(|_| String::from("WAL writer channel closed"))
+        record.validate_frame()?;
+        let bytes = record.payload.len();
+        self.queued_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n + bytes <= 32 * 1024 * 1024).then_some(n + bytes)
+            })
+            .map_err(|_| "WAL pending bytes limit reached".to_string())?;
+        self.tx.try_send(WriterMsg::Append(record)).map_err(|e| {
+            self.queued_bytes.fetch_sub(bytes, Ordering::Relaxed);
+            format!("WAL append rejected: {e}")
+        })
     }
 
     /// Flushes and fsyncs all previously enqueued records, surfacing any earlier write error.
@@ -203,7 +257,11 @@ impl AsyncWalWriter {
             .map_err(|_| String::from("WAL writer channel closed"))?;
         ack_rx
             .recv()
-            .map_err(|_| String::from("WAL flush ack dropped"))?
+            .map_err(|_| String::from("WAL flush ack dropped"))??;
+        if self.rejected.swap(false, Ordering::AcqRel) {
+            return Err("one or more WAL appends were rejected since the last flush".into());
+        }
+        Ok(())
     }
 }
 
@@ -293,6 +351,40 @@ mod tests {
             },
             payload: encode_tombstone_payload("s1", clock as i64),
         }
+    }
+
+    #[test]
+    fn rejected_append_is_reported_without_discarding_queued_records() {
+        let path = std::env::temp_dir().join(format!(
+            "sf-queue-{}-{}.wal",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let writer = AsyncWalWriter::open(
+            &path,
+            WalFileHeader {
+                notebook_id: [4; 16],
+                created_at_ms: 0,
+                base_clock: 0,
+                flags: 0,
+            },
+        )
+        .unwrap();
+        writer.append_async(sample_record(1)).unwrap();
+        let mut oversized = sample_record(2);
+        oversized.payload.resize(crate::format::MAX_FRAME_LEN, 0);
+        assert!(writer.append_async(oversized).is_err());
+        assert!(writer.flush().is_err());
+        writer.append_async(sample_record(2)).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        let recovered = crate::reader::recover_wal(&path, false).unwrap();
+        assert_eq!(recovered.records.len(), 2);
+        assert_eq!(recovered.max_clock, 2);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

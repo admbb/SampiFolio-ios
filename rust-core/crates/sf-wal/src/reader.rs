@@ -21,6 +21,28 @@ pub struct RecoveryReport {
     pub max_clock: u64,
 }
 
+// A damaged length in the middle of a WAL can also claim to extend beyond EOF.
+// Never truncate across a recognisable later frame. Bound the work on ambiguous data.
+fn check_torn_body(tail: &[u8]) -> Result<(), String> {
+    let remaining = tail.len();
+    let mut budget = 4 * MAX_FRAME_LEN;
+    for start in 0..remaining.saturating_sub(7 + OP_HEADER_SIZE) {
+        let prefix = &tail[start..start + 8];
+        let len = u32::from_le_bytes(prefix[..4].try_into().unwrap()) as usize;
+        if !(OP_HEADER_SIZE..=remaining - start - 8).contains(&len) {
+            continue;
+        }
+        budget = budget
+            .checked_sub(len)
+            .ok_or("ambiguous WAL tail; original preserved")?;
+        let crc = u32::from_le_bytes(prefix[4..].try_into().unwrap());
+        if crc32c(&tail[start + 8..start + 8 + len]) == crc {
+            return Err("valid WAL frame after broken length; original preserved".into());
+        }
+    }
+    Ok(())
+}
+
 /// Reads all valid records from `path`, gracefully handling & optionally truncating a torn tail.
 pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryReport, String> {
     let mut file = OpenOptions::new()
@@ -49,48 +71,45 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
     while offset + 8 <= file_len {
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| format!("seek failed: {e}"))?;
-        if file.read_exact(&mut prefix).is_err() {
-            corrupted_offset = Some(offset);
-            corrupted_reason = Some("short frame prefix read".into());
-            break;
-        }
+        file.read_exact(&mut prefix)
+            .map_err(|e| format!("read WAL prefix at {offset}: {e}"))?;
         let frame_len = u32::from_le_bytes(prefix[0..4].try_into().unwrap()) as usize;
         let expected_crc = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
         if !(OP_HEADER_SIZE..=MAX_FRAME_LEN).contains(&frame_len) {
-            corrupted_offset = Some(offset);
-            corrupted_reason = Some(format!("invalid frame length {frame_len}"));
-            break;
+            return Err(format!(
+                "invalid frame length {frame_len} at {offset}; WAL preserved"
+            ));
         }
         if offset + 8 + frame_len as u64 > file_len {
+            let mut tail = vec![0; (file_len - offset - 8) as usize];
+            file.read_exact(&mut tail)
+                .map_err(|e| format!("read torn tail: {e}"))?;
+            check_torn_body(&tail)?;
             corrupted_offset = Some(offset);
             corrupted_reason = Some("truncated trailing frame".into());
             break;
         }
         let mut body = vec![0u8; frame_len];
-        if file.read_exact(&mut body).is_err() {
-            corrupted_offset = Some(offset);
-            corrupted_reason = Some("short frame body read".into());
-            break;
-        }
+        file.read_exact(&mut body)
+            .map_err(|e| format!("read WAL body at {offset}: {e}"))?;
         if crc32c(&body) != expected_crc {
+            if offset + 8 + frame_len as u64 != file_len {
+                return Err(format!("interior WAL CRC error at {offset}; WAL preserved"));
+            }
             corrupted_offset = Some(offset);
+            check_torn_body(&body)?;
             corrupted_reason = Some("frame CRC32C mismatch".into());
             break;
         }
-        let op_hdr = match OpHeader::decode(&body[..OP_HEADER_SIZE]) {
-            Ok(h) => h,
-            Err(e) => {
-                corrupted_offset = Some(offset);
-                corrupted_reason = Some(e);
-                break;
-            }
-        };
+        let op_hdr = OpHeader::decode(&body[..OP_HEADER_SIZE])
+            .map_err(|e| format!("invalid WAL header at {offset}: {e}"))?;
         if op_hdr.op_id.clock > max_clock {
             max_clock = op_hdr.op_id.clock;
         }
+        body.drain(..OP_HEADER_SIZE);
         records.push(WalRecord {
             header: op_hdr,
-            payload: body[OP_HEADER_SIZE..].to_vec(),
+            payload: body,
         });
         offset += 8 + frame_len as u64;
     }
@@ -110,8 +129,11 @@ pub fn recover_wal(path: &Path, truncate_corrupt_tail: bool) -> Result<RecoveryR
             .read(true)
             .open(path)
             .map_err(|e| format!("open WAL backup source failed: {e}"))?;
-        std::io::copy(&mut original, &mut backup)
+        let copied = std::io::copy(&mut original, &mut backup)
             .map_err(|e| format!("copy WAL backup failed: {e}"))?;
+        if copied != file_len || file.metadata().map_err(|e| e.to_string())?.len() != file_len {
+            return Err("WAL changed during recovery".into());
+        }
         backup
             .sync_all()
             .map_err(|e| format!("sync WAL backup failed: {e}"))?;
@@ -258,6 +280,25 @@ mod tests {
         f.flush().unwrap();
         drop(f);
         let valid_len = wal_path.metadata().unwrap().len();
+
+        let damaged = dir.join("middle.wal");
+        let mut bytes = hdr.encode().to_vec();
+        let mut invalid = rec.encode_frame();
+        invalid[4] ^= 1;
+        bytes.extend(invalid);
+        bytes.extend(rec.encode_frame());
+        std::fs::write(&damaged, &bytes).unwrap();
+        assert!(recover_wal(&damaged, true).is_err());
+        assert_eq!(std::fs::read(&damaged).unwrap(), bytes);
+        let mut wrong_length = bytes.clone();
+        wrong_length[WAL_HEADER_SIZE..WAL_HEADER_SIZE + 4]
+            .copy_from_slice(&(MAX_FRAME_LEN as u32).to_le_bytes());
+        std::fs::write(&damaged, &wrong_length).unwrap();
+        assert!(recover_wal(&damaged, true).is_err());
+        assert_eq!(std::fs::read(&damaged).unwrap(), wrong_length);
+        bytes.truncate(bytes.len() - rec.encode_frame().len());
+        std::fs::write(&damaged, &bytes).unwrap();
+        assert!(crate::compactor::load_snapshot(&damaged).is_err());
 
         // First torn tail -> creates `<wal>.corrupt-backup`.
         OpenOptions::new()

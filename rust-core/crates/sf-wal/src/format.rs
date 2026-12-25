@@ -136,17 +136,38 @@ pub struct WalRecord {
 }
 
 impl WalRecord {
+    pub(crate) fn validate_frame(&self) -> Result<(), String> {
+        if self.payload.len() > MAX_FRAME_LEN - OP_HEADER_SIZE {
+            return Err("WAL frame exceeds size limit".into());
+        }
+        match self.header.op_kind {
+            OP_KIND_ADD_STROKE if self.header.flags & OP_FLAG_TOMBSTONE == 0 => {
+                decode_stroke_payload(&self.payload)?;
+            }
+            OP_KIND_UPSERT_PAGE if self.header.flags & OP_FLAG_TOMBSTONE == 0 => {
+                decode_page_payload(&self.payload)?;
+            }
+            OP_KIND_UPDATE_NOTEBOOK_META if self.header.flags & OP_FLAG_TOMBSTONE == 0 => {
+                decode_notebook_meta_payload(&self.payload)?;
+            }
+            _ if self.header.payload_encoding == ENCODING_ZIGZAG_STROKE => {
+                decode_stroke_payload(&self.payload)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn encode_frame(&self) -> Vec<u8> {
         let frame_len = OP_HEADER_SIZE + self.payload.len();
         let mut out = Vec::with_capacity(8 + frame_len);
         out.extend_from_slice(&(frame_len as u32).to_le_bytes());
         let hdr = self.header.encode();
-        let mut body = Vec::with_capacity(frame_len);
-        body.extend_from_slice(&hdr);
-        body.extend_from_slice(&self.payload);
-        let sum = crc32c(&body);
-        out.extend_from_slice(&sum.to_le_bytes());
-        out.extend_from_slice(&body);
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(&self.payload);
+        let sum = crc32c(&out[8..]);
+        out[4..8].copy_from_slice(&sum.to_le_bytes());
         out
     }
 }
@@ -189,19 +210,32 @@ fn zigzag_decode(z: u64) -> i64 {
     ((z >> 1) as i64) ^ -((z & 1) as i64)
 }
 
-const MAX_WAL_COORD_PT: f64 = 1.0e12;
+const MAX_WAL_COORD_PT: f64 = 1_000_000.0;
+const MAX_POINTS_PER_STROKE: usize = 100_000;
+const MAX_WIDTH: f32 = 100_000.0;
 
 #[inline]
 fn quantize_wal_coord(v: f32) -> Result<i64, String> {
     let f = f64::from(v);
-    if !f.is_finite() {
-        return Err(String::from("non-finite stroke coordinate in WAL encode"));
+    if !f.is_finite() || f.abs() > MAX_WAL_COORD_PT {
+        return Err("invalid stroke coordinate in WAL encode".into());
     }
-    Ok((f.clamp(-MAX_WAL_COORD_PT, MAX_WAL_COORD_PT) * 100.0).round() as i64)
+    Ok((f * 100.0).round() as i64)
 }
 
 /// Encodes an `InkStroke` payload using quantized ZigZag delta compression (0.01 world-unit precision).
 pub fn encode_stroke_payload(stroke: &InkStroke, timestamp_ms: i64) -> Result<Vec<u8>, String> {
+    if stroke.points.len() > MAX_POINTS_PER_STROKE
+        || !stroke.width.is_finite()
+        || stroke.width <= 0.0
+        || stroke.width > MAX_WIDTH
+        || stroke
+            .points
+            .iter()
+            .any(|p| !(0.0..=200_000.0).contains(&p.half_width))
+    {
+        return Err("stroke exceeds WAL limits".into());
+    }
     let mut out = Vec::with_capacity(64 + stroke.points.len() * 6);
     out.extend_from_slice(&timestamp_ms.to_le_bytes());
     let id_bytes = stroke.id.as_bytes();
@@ -297,13 +331,12 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
     pos += 4;
     let color_argb = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
     let width = f32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
-    if !width.is_finite() || width <= 0.0 || width > 100_000.0 {
+    if !width.is_finite() || width <= 0.0 || width > MAX_WIDTH {
         return Err("invalid stroke width".into());
     }
     let layer_id = i32::from_le_bytes(data[pos + 8..pos + 12].try_into().unwrap());
     pos += 12;
 
-    const MAX_POINTS_PER_STROKE: usize = 100_000;
     let count = usize::try_from(read_varint_u64(data, &mut pos)?)
         .map_err(|_| "stroke point count overflow")?;
     if count > MAX_POINTS_PER_STROKE {
@@ -547,7 +580,7 @@ mod radius_tests {
     }
 
     #[test]
-    fn rejects_oversized_id_and_nan_and_clamps_extreme_coords() {
+    fn rejects_oversized_id_nan_and_extreme_coords() {
         let mut long_id_stroke = InkStroke {
             id: "a".repeat(70_000),
             tool: ToolType::Pen,
@@ -570,24 +603,23 @@ mod radius_tests {
         long_id_stroke.points = vec![StrokePoint::new(f32::NAN, 1.0, 0.5, 0.0)];
         assert!(encode_stroke_payload(&long_id_stroke, 0).is_err());
 
-        // Opposite huge finite coordinates must clamp without i64 overflow/panic.
+        // Opposite huge finite coordinates must fail without i64 overflow/panic.
         long_id_stroke.id = "extreme".into();
         long_id_stroke.points = vec![
             StrokePoint::new(-1.0e30, 1.0e30, 0.5, 0.0),
             StrokePoint::new(1.0e30, -1.0e30, 0.5, 0.0),
         ];
-        let encoded_extreme = encode_stroke_payload(&long_id_stroke, 0).unwrap();
-        assert!(decode_stroke_payload(&encoded_extreme).is_err());
+        assert!(encode_stroke_payload(&long_id_stroke, 0).is_err());
 
         // Boundary coordinates within decoder range must round-trip cleanly.
         long_id_stroke.points = vec![
-            StrokePoint::new(-999_999.0, 999_999.0, 0.5, 0.0),
-            StrokePoint::new(999_999.0, -999_999.0, 0.5, 0.0),
+            StrokePoint::new(-1_000_000.0, 1_000_000.0, 0.5, 0.0),
+            StrokePoint::new(1_000_000.0, -1_000_000.0, 0.5, 0.0),
         ];
         let encoded_ok = encode_stroke_payload(&long_id_stroke, 0).unwrap();
         let (_, decoded_ok) = decode_stroke_payload(&encoded_ok).unwrap();
         assert_eq!(decoded_ok.points.len(), 2);
-        assert!((decoded_ok.points[0].x - (-999_999.0)).abs() < 0.02);
-        assert!((decoded_ok.points[1].y - (-999_999.0)).abs() < 0.02);
+        assert!((decoded_ok.points[0].x - (-1_000_000.0)).abs() < 0.02);
+        assert!((decoded_ok.points[1].y - (-1_000_000.0)).abs() < 0.02);
     }
 }

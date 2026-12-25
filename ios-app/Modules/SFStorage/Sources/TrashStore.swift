@@ -50,7 +50,7 @@ public enum SFTrashError: LocalizedError, Equatable {
         case .catalogUnavailable: return "书架索引暂不可写，已中止操作以保护原文件。"
         case .snapshotWriteFailed(let msg): return "写入恢复快照失败：\(msg)"
         case .snapshotCorrupted: return "恢复快照校验失败，已保留原状态。"
-        case .engineCommitFailed: return "提交删除失败，已回滚并保留原页。"
+        case .engineCommitFailed: return "引擎未确认提交，已保留恢复快照。"
         case .clockAnomalyPaused: return "检测到系统时间异常回退，已暂停不可逆到期清理，请先校准时间。"
         case .conflictPurgedRemotely: return "远端已彻底清除该删除代次，仅允许另存为新 ID。"
         case .duplicateIDBlocked: return "检测到同 ID 现存笔记本，已阻止覆盖。"
@@ -222,6 +222,7 @@ private struct SFTrashIndexFile: Codable {
     var items: [SFTrashItem] = []
     var pendingLifecycleEvents: [SFShelfLifecycleEvent] = []
     var purgedDeleteIDs: Set<String> = []
+    var appliedEvents: Set<String>?
 }
 
 private struct SFTrashIntent: Codable {
@@ -235,6 +236,8 @@ private struct SFTrashIntent: Codable {
     let pageID: String?
     let snapshotFileName: String?
     let createdAtUTC: TimeInterval
+    var item: SFTrashItem?
+    var deviceID: String?
 }
 
 /// Crash-safe, 30-day UTC Trash store with intent recovery, shared-blob refcounting,
@@ -247,7 +250,18 @@ public final class TrashStore {
     private let indexURL: URL
     private let intentURL: URL
     private let defaults: UserDefaults
-    private let queue = DispatchQueue(label: "org.sampifolio.trash.store")
+    private let transactions = SFStorageTransactions.shared
+    private var generation: UInt64?
+
+    private func transaction<T>(_ body: () -> T) -> T {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
+        if generation != transactions.trashGeneration {
+            loadIndexLocked()
+            generation = transactions.trashGeneration
+        }
+        return body()
+    }
     public var nowProvider: () -> Date
 
     private var index = SFTrashIndexFile()
@@ -274,7 +288,6 @@ public final class TrashStore {
         self.nowProvider = nowProvider
         try? FileManager.default.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: thumbsDir, withIntermediateDirectories: true)
-        loadIndexLocked()
         recoverPendingIntents()
     }
 
@@ -331,8 +344,11 @@ public final class TrashStore {
             try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(index)
             try data.write(to: indexURL, options: [.atomic])
+            transactions.trashGeneration &+= 1
+            generation = transactions.trashGeneration
             return true
         } catch {
+            generation = nil // Discard speculative in-memory changes on next access.
             NSLog("TrashStore: failed to write index.json: %@", error.localizedDescription)
             return false
         }
@@ -353,6 +369,9 @@ public final class TrashStore {
     }
 
     private func writeIntentLocked(_ intent: SFTrashIntent) throws {
+        guard !isIndexReadOnlyDueToCorruption, !FileManager.default.fileExists(atPath: intentURL.path) else {
+            throw SFTrashError.catalogUnavailable
+        }
         let data = try JSONEncoder().encode(intent)
         try data.write(to: intentURL, options: [.atomic])
     }
@@ -363,24 +382,49 @@ public final class TrashStore {
 
     /// Reconciles any incomplete soft-delete intent left behind by a crash or process kill (`T13`).
     public func recoverPendingIntents() {
-        queue.sync {
+        transaction {
             guard !isIndexReadOnlyDueToCorruption else { return }
             guard let data = try? Data(contentsOf: intentURL),
                   let intent = try? JSONDecoder().decode(SFTrashIntent.self, from: data) else {
                 return
             }
             if !index.items.contains(where: { $0.deleteID == intent.deleteID }) {
-                // Intent never reached committed index: clean up orphan snapshot safely without touching live files.
-                if let snap = intent.snapshotFileName {
-                    try? FileManager.default.removeItem(at: snapshotsDir.appendingPathComponent(snap))
+                // An interrupted engine commit has an unknown outcome. Keep a local
+                // recovery copy, without publishing an unconfirmed page deletion.
+                var recovered = intent.item ?? SFTrashItem(
+                    deleteID: intent.deleteID, kind: intent.phase == .softDeletingPage ? .page : .notebook,
+                    notebookID: intent.notebookID, pageID: intent.pageID, title: "中断恢复",
+                    deletedAtUTC: intent.createdAtUTC, snapshotFileName: intent.snapshotFileName,
+                    observedDeleteIDs: [intent.deleteID])
+                if recovered.kind == .notebook {
+                    let library = NotebookLibraryStore(rootURL: rootURL)
+                    let books = library.loadNotebooks()
+                    guard !library.isCatalogReadOnlyDueToCorruption else { return }
+                    if books.contains(where: { $0.id == intent.notebookID }) {
+                        clearIntentLocked()
+                        return
+                    }
+                    if recovered.syncState == .pendingSync {
+                        index.pendingLifecycleEvents.append(SFShelfLifecycleEvent(
+                            deleteID: intent.deleteID, action: .softDelete, kind: .notebook,
+                            notebookID: intent.notebookID, deviceID: intent.deviceID ?? "local-device",
+                            lamportClock: 1, occurredAtUTC: intent.createdAtUTC, expiresAtUTC: recovered.expiresAtUTC,
+                            observedDeleteIDs: recovered.observedDeleteIDs, title: recovered.title))
+                    }
+                } else {
+                    guard snapshotData(for: recovered) != nil else { return }
+                    recovered.syncState = .localOnly
+                    recovered.purgeHoldReason = "删除结果未确认，保留恢复副本"
                 }
+                index.items.append(recovered)
+                guard saveIndexLocked() else { return }
             }
             clearIntentLocked()
         }
     }
 
     public func checkClockHealth() -> Bool {
-        queue.sync {
+        transaction {
             let now = nowProvider().timeIntervalSince1970
             updateClockAnomalyLocked(now: now)
             if !clockAnomalyDetected && now > index.highWaterUTC {
@@ -394,11 +438,11 @@ public final class TrashStore {
     // MARK: - Queries
 
     public func allRecords() -> [SFTrashItem] {
-        queue.sync { index.items }
+        transaction { index.items }
     }
 
     public func isNotebookTrashed(_ notebookID: String) -> Bool {
-        queue.sync {
+        transaction {
             index.items.contains {
                 $0.kind == .notebook && $0.notebookID == notebookID && $0.lifecycle == .trashed
             }
@@ -406,7 +450,7 @@ public final class TrashStore {
     }
 
     public func isNotebookPurged(_ notebookID: String) -> Bool {
-        queue.sync {
+        transaction {
             index.items.contains {
                 $0.kind == .notebook && $0.notebookID == notebookID && $0.lifecycle == .purged
             }
@@ -414,7 +458,7 @@ public final class TrashStore {
     }
 
     public func activeNotebookDeleteID(for notebookID: String) -> String? {
-        queue.sync {
+        transaction {
             index.items.first {
                 $0.kind == .notebook && $0.notebookID == notebookID && $0.lifecycle == .trashed
             }?.deleteID
@@ -422,27 +466,42 @@ public final class TrashStore {
     }
 
     public func pendingLifecycleEvents() -> [SFShelfLifecycleEvent] {
-        queue.sync { index.pendingLifecycleEvents }
+        transaction { index.pendingLifecycleEvents }
     }
 
-    public func markLifecycleEventsSynced(_ eventIDs: Set<String>) {
-        guard !eventIDs.isEmpty else { return }
-        queue.sync {
+    // Purge cleanup is retryable after a crash between remote acknowledgement and local removal.
+    func finalizeAcknowledgedPurges(library: NotebookLibraryStore) {
+        let ready = transaction {
+            index.items.filter { item in
+                item.syncState == .pendingPurge && item.lifecycle == .purged &&
+                !index.pendingLifecycleEvents.contains { $0.deleteID == item.deleteID && $0.action == .purge }
+            }
+        }
+        for item in ready {
+            _ = permanentlyDelete(deleteID: item.deleteID, library: library, isRemotePurgeCommitted: true)
+        }
+    }
+
+    @discardableResult
+    public func markLifecycleEventsSynced(_ eventIDs: Set<String>) -> Bool {
+        guard !eventIDs.isEmpty else { return true }
+        let saved = transaction {
             index.pendingLifecycleEvents.removeAll { eventIDs.contains($0.eventID) }
             for i in index.items.indices where index.items[i].syncState == .pendingSync {
                 if !index.pendingLifecycleEvents.contains(where: { $0.deleteID == index.items[i].deleteID }) {
                     index.items[i].syncState = .synced
                 }
             }
-            _ = saveIndexLocked()
+            return saveIndexLocked()
         }
-        postDidChange()
+        if saved { postDidChange() }
+        return saved
     }
 
     /// Returns active `.trashed` items sorted newest-deleted first.
     /// Pages belonging to a trashed parent notebook remain individually listed ONLY if trashed earlier with their own deadline (`T07`).
     public func activeTrashItems(filter: SFTrashFilter = .all, searchQuery: String = "") -> [SFTrashItem] {
-        queue.sync {
+        transaction {
             let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             return index.items
                 .filter { item in
@@ -463,7 +522,7 @@ public final class TrashStore {
     }
 
     public func activeCount() -> Int {
-        queue.sync { index.items.filter { $0.lifecycle == .trashed }.count }
+        transaction { index.items.filter { $0.lifecycle == .trashed }.count }
     }
 
     public func snapshotData(for item: SFTrashItem) -> Data? {
@@ -501,7 +560,7 @@ public final class TrashStore {
         guard WALNotebookStore.isSafeIdentifier(meta.id) else {
             return .failure(SFTrashError.invalidIdentifier)
         }
-        let result: Result<SFTrashItem, Error> = queue.sync {
+        let result: Result<SFTrashItem, Error> = transaction {
             // Deduplicate repeated clicks for the same already-trashed notebook (`T01`).
             if let existing = index.items.first(where: {
                 $0.kind == .notebook && $0.notebookID == meta.id && $0.lifecycle == .trashed
@@ -517,18 +576,6 @@ public final class TrashStore {
                 .filter { $0.kind == .notebook && $0.notebookID == meta.id }
                 .map(\.deleteID)
 
-            do {
-                try writeIntentLocked(SFTrashIntent(
-                    deleteID: deleteID,
-                    phase: .softDeletingNotebook,
-                    notebookID: meta.id,
-                    pageID: nil,
-                    snapshotFileName: nil,
-                    createdAtUTC: now
-                ))
-            } catch {
-                return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
-            }
 
             let savedDensity = defaults.object(forKey: "sf.paper.density.\(meta.id)") as? Float
             let savedHideGrid = defaults.object(forKey: "sf.paper.hideGridInPdf.\(meta.id)") as? Bool
@@ -556,6 +603,18 @@ public final class TrashStore {
                 updatedAtUTC: now
             )
 
+            do {
+                try writeIntentLocked(SFTrashIntent(
+                    deleteID: deleteID,
+                    phase: .softDeletingNotebook,
+                    notebookID: meta.id,
+                    pageID: nil,
+                    snapshotFileName: nil,
+                    createdAtUTC: now, item: item, deviceID: deviceID
+                ))
+            } catch {
+                return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
+            }
             // Hide from catalog FIRST only after intent is durable; if save fails, roll back cleanly.
             guard let _ = library.hideNotebookFromCatalog(id: meta.id) else {
                 clearIntentLocked()
@@ -580,8 +639,7 @@ public final class TrashStore {
                 // Roll back catalog visibility so the notebook is never lost!
                 index.items.removeAll { $0.deleteID == deleteID }
                 index.pendingLifecycleEvents.removeAll { $0.deleteID == deleteID }
-                _ = library.insertRestoredNotebook(meta)
-                clearIntentLocked()
+                if library.insertRestoredNotebook(meta) { clearIntentLocked() }
                 return .failure(SFTrashError.snapshotWriteFailed("无法写入回收站索引"))
             }
             clearIntentLocked()
@@ -612,9 +670,9 @@ public final class TrashStore {
         guard WALNotebookStore.isSafeIdentifier(notebookID), !pageID.isEmpty, !snapshotJSON.isEmpty else {
             return .failure(SFTrashError.invalidIdentifier)
         }
-        let result: Result<SFTrashItem, Error> = queue.sync {
+        let result: Result<SFTrashItem, Error> = transaction {
             if let existing = index.items.first(where: {
-                $0.kind == .page && $0.notebookID == notebookID && $0.pageID == pageID && $0.lifecycle == .trashed
+                $0.kind == .page && $0.notebookID == notebookID && $0.pageID == pageID && $0.lifecycle == .trashed && $0.purgeHoldReason == nil
             }) {
                 return .success(existing)
             }
@@ -625,7 +683,7 @@ public final class TrashStore {
             let snapName = "page-\(deleteID).json"
             let snapURL = snapshotsDir.appendingPathComponent(snapName)
             var thumbName: String? = nil
-
+            let item: SFTrashItem
             do {
                 try FileManager.default.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
                 try snapData.write(to: snapURL, options: [.atomic])
@@ -640,13 +698,34 @@ public final class TrashStore {
                     try thumbnailPNG.write(to: thumbsDir.appendingPathComponent(tn), options: [.atomic])
                     thumbName = tn
                 }
+                item = SFTrashItem(
+                    deleteID: deleteID,
+                    kind: .page,
+                    lifecycle: .trashed,
+                    accountScope: accountScope,
+                    notebookID: notebookID,
+                    pageID: pageID,
+                    title: "第 \(originalIndex + 1) 页",
+                    subject: notebookTitle,
+                    prevPageID: prevPageID,
+                    nextPageID: nextPageID,
+                    originalPageIndex: originalIndex,
+                    deletedAtUTC: now,
+                    snapshotFileName: snapName,
+                    snapshotSHA256: snapHash,
+                    thumbnailFileName: thumbName,
+                    referencedBlobHashes: referencedBlobHashes,
+                    syncState: isSynced ? .pendingSync : .localOnly,
+                    observedDeleteIDs: [deleteID],
+                    updatedAtUTC: now
+                )
                 try writeIntentLocked(SFTrashIntent(
                     deleteID: deleteID,
                     phase: .softDeletingPage,
                     notebookID: notebookID,
                     pageID: pageID,
                     snapshotFileName: snapName,
-                    createdAtUTC: now
+                    createdAtUTC: now, item: item, deviceID: deviceID
                 ))
             } catch {
                 try? FileManager.default.removeItem(at: snapURL)
@@ -654,35 +733,12 @@ public final class TrashStore {
                 return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
             }
 
-            // Now commit the engine page deletion; roll back snapshot if engine refuses or flush fails!
+            // A failed flush does not prove the page still exists.
             guard commitEngineDelete() else {
-                try? FileManager.default.removeItem(at: snapURL)
-                if let thumbName { try? FileManager.default.removeItem(at: thumbsDir.appendingPathComponent(thumbName)) }
-                clearIntentLocked()
+                recoverPendingIntents()
                 return .failure(SFTrashError.engineCommitFailed)
             }
 
-            let item = SFTrashItem(
-                deleteID: deleteID,
-                kind: .page,
-                lifecycle: .trashed,
-                accountScope: accountScope,
-                notebookID: notebookID,
-                pageID: pageID,
-                title: "第 \(originalIndex + 1) 页",
-                subject: notebookTitle,
-                prevPageID: prevPageID,
-                nextPageID: nextPageID,
-                originalPageIndex: originalIndex,
-                deletedAtUTC: now,
-                snapshotFileName: snapName,
-                snapshotSHA256: snapHash,
-                thumbnailFileName: thumbName,
-                referencedBlobHashes: referencedBlobHashes,
-                syncState: isSynced ? .pendingSync : .localOnly,
-                observedDeleteIDs: [deleteID],
-                updatedAtUTC: now
-            )
             index.items.append(item)
             if isSynced {
                 index.pendingLifecycleEvents.append(SFShelfLifecycleEvent(
@@ -699,7 +755,10 @@ public final class TrashStore {
                     title: item.title
                 ))
             }
-            _ = saveIndexLocked()
+            guard saveIndexLocked() else {
+                recoverPendingIntents()
+                return .failure(SFTrashError.catalogUnavailable)
+            }
             clearIntentLocked()
             return .success(item)
         }
@@ -717,11 +776,12 @@ public final class TrashStore {
         deviceID: String = "local-device",
         allowExpiredAsCopy: Bool = false
     ) -> Result<SFNotebookMeta, Error> {
-        let result: Result<SFNotebookMeta, Error> = queue.sync {
+        let result: Result<SFNotebookMeta, Error> = transaction {
             guard let idx = index.items.firstIndex(where: { $0.deleteID == deleteID && $0.kind == .notebook }) else {
                 return .failure(SFTrashError.notFound)
             }
             let item = index.items[idx]
+            guard item.lifecycle != .restored, !isIndexReadOnlyDueToCorruption else { return .failure(SFTrashError.catalogUnavailable) }
             if item.lifecycle == .purged || index.purgedDeleteIDs.contains(deleteID) {
                 return .failure(SFTrashError.conflictPurgedRemotely(deleteID: deleteID))
             }
@@ -809,7 +869,7 @@ public final class TrashStore {
                     title: meta.title
                 ))
             }
-            _ = saveIndexLocked()
+            guard saveIndexLocked() else { return .failure(SFTrashError.catalogUnavailable) }
             return .success(meta)
         }
         if case .success = result { postDidChange() }
@@ -829,13 +889,16 @@ public final class TrashStore {
         deleteID: String,
         library: NotebookLibraryStore,
         allowPurgedParentToNewBook: Bool = true,
+        deviceID: String = "local-device",
+        commitToNewNotebook: ((_ meta: SFNotebookMeta, _ snapshot: String) -> Bool)? = nil,
         intoEngine: (_ item: SFTrashItem, _ snapshotJSON: String) -> Int?
     ) -> Result<SFPageRestoreOutcome, Error> {
-        let result: Result<SFPageRestoreOutcome, Error> = queue.sync {
+        let result: Result<SFPageRestoreOutcome, Error> = transaction {
             guard let idx = index.items.firstIndex(where: { $0.deleteID == deleteID && $0.kind == .page }) else {
                 return .failure(SFTrashError.notFound)
             }
             let item = index.items[idx]
+            guard item.lifecycle != .restored, !isIndexReadOnlyDueToCorruption else { return .failure(SFTrashError.catalogUnavailable) }
             if item.lifecycle == .purged || index.purgedDeleteIDs.contains(deleteID) {
                 return .failure(SFTrashError.conflictPurgedRemotely(deleteID: deleteID))
             }
@@ -856,27 +919,41 @@ public final class TrashStore {
 
             // If parent notebook was permanently purged (or missing from catalog), allow restoring into a standalone new notebook (`T08`).
             let activeBooks = library.loadNotebooks()
+            guard !library.isCatalogReadOnlyDueToCorruption else { return .failure(SFTrashError.catalogUnavailable) }
+            func finishRestore() -> Bool {
+                guard let position = index.items.firstIndex(where: { $0.deleteID == deleteID && $0.lifecycle == .trashed }) else { return false }
+                let now = nowProvider().timeIntervalSince1970
+                index.items[position].lifecycle = .restored
+                index.items[position].updatedAtUTC = now
+                if item.syncState != .localOnly {
+                    index.items[position].syncState = .pendingSync
+                    index.pendingLifecycleEvents.append(SFShelfLifecycleEvent(
+                        deleteID: deleteID, action: .restore, kind: .page, notebookID: item.notebookID,
+                        pageID: item.pageID, deviceID: deviceID, lamportClock: UInt64(max(1, now * 1000)),
+                        occurredAtUTC: now, observedDeleteIDs: item.observedDeleteIDs, title: item.title))
+                }
+                return saveIndexLocked()
+            }
             let parentExists = activeBooks.contains(where: { $0.id == item.notebookID })
             if !parentExists {
                 guard allowPurgedParentToNewBook else {
                     return .failure(SFTrashError.notFound)
                 }
-                let recoveredMeta = library.createNotebook(
+                // The original callback can only insert into the currently open engine.
+                guard let commitToNewNotebook else { return .failure(SFTrashError.engineCommitFailed) }
+                let recoveredMeta = SFNotebookMeta(
+                    id: "nb-restored-" + UUID().uuidString,
                     title: Self.deduplicatedTitle(item.subject.isEmpty ? "已恢复页面" : item.subject, existingTitles: Set(activeBooks.map(\.title))),
-                    subject: "恢复页面"
-                )
-                index.items[idx].lifecycle = .restored
-                index.items[idx].updatedAtUTC = nowProvider().timeIntervalSince1970
-                _ = saveIndexLocked()
+                    subject: "恢复页面")
+                guard commitToNewNotebook(recoveredMeta, snapJSON) else { return .failure(SFTrashError.engineCommitFailed) }
+                guard library.insertRestoredNotebook(recoveredMeta), finishRestore() else { return .failure(SFTrashError.catalogUnavailable) }
                 return .success(.restoredToNewNotebook(meta: recoveredMeta))
             }
 
             guard let insertedIndex = intoEngine(item, snapJSON) else {
                 return .failure(SFTrashError.engineCommitFailed)
             }
-            index.items[idx].lifecycle = .restored
-            index.items[idx].updatedAtUTC = nowProvider().timeIntervalSince1970
-            _ = saveIndexLocked()
+            guard finishRestore() else { return .failure(SFTrashError.catalogUnavailable) }
             return .success(.restoredInParent(notebookID: item.notebookID, pageIndex: insertedIndex))
         }
         if case .success = result { postDidChange() }
@@ -890,6 +967,12 @@ public final class TrashStore {
         excludingDeleteID: String? = nil,
         extraPreservedBlobs: Set<String> = []
     ) -> Set<String> {
+        transaction {
+            referencedBlobsLocked(library: library, excludingDeleteID: excludingDeleteID, extraPreservedBlobs: extraPreservedBlobs)
+        }
+    }
+
+    private func referencedBlobsLocked(library: NotebookLibraryStore, excludingDeleteID: String?, extraPreservedBlobs: Set<String> = []) -> Set<String> {
         var refs = extraPreservedBlobs
         for nb in library.loadNotebooks() {
             if let cover = nb.customCoverImageName { refs.insert(cover) }
@@ -905,21 +988,32 @@ public final class TrashStore {
     public func permanentlyDelete(
         deleteID: String,
         library: NotebookLibraryStore,
-        isRemotePurgeCommitted: Bool = true,
+        isRemotePurgeCommitted: Bool = false,
         deviceID: String = "local-device",
         extraPreservedBlobs: Set<String> = []
     ) -> Result<Void, Error> {
-        let result: Result<Void, Error> = queue.sync {
+        let result: Result<Void, Error> = transaction {
             guard let idx = index.items.firstIndex(where: { $0.deleteID == deleteID }) else {
                 return .failure(SFTrashError.notFound)
             }
             let item = index.items[idx]
+            guard !isIndexReadOnlyDueToCorruption,
+                  item.lifecycle == .trashed || (item.syncState == .pendingPurge && isRemotePurgeCommitted) else {
+                return .failure(SFTrashError.notFound)
+            }
+            if item.kind == .notebook {
+                let books = library.loadNotebooks()
+                guard !library.isCatalogReadOnlyDueToCorruption, !books.contains(where: { $0.id == item.notebookID }),
+                      !index.items.contains(where: { $0.kind == .notebook && $0.notebookID == item.notebookID && $0.deleteID != deleteID && $0.lifecycle == .trashed }) else {
+                    return .failure(SFTrashError.catalogUnavailable)
+                }
+            }
             let now = nowProvider().timeIntervalSince1970
             index.items[idx].lifecycle = .purged
             index.items[idx].updatedAtUTC = now
             index.purgedDeleteIDs.insert(deleteID)
 
-            if item.syncState != .localOnly {
+            if item.syncState != .localOnly && item.syncState != .pendingPurge {
                 index.pendingLifecycleEvents.append(SFShelfLifecycleEvent(
                     deleteID: deleteID,
                     action: .purge,
@@ -938,11 +1032,14 @@ public final class TrashStore {
             if item.syncState != .localOnly && !isRemotePurgeCommitted {
                 index.items[idx].syncState = .pendingPurge
                 index.items[idx].purgeHoldReason = "等待远端同步确认清除标记"
-                _ = saveIndexLocked()
-                return .success(())
+                guard saveIndexLocked() else { return .failure(SFTrashError.catalogUnavailable) }
+                return .success(Void())
             }
 
-            let preserved = referencedBlobsAcrossAllLiveSources(
+            index.items[idx].syncState = item.syncState == .localOnly ? .localOnly : .synced
+            index.items[idx].purgeHoldReason = nil
+            guard saveIndexLocked() else { return .failure(SFTrashError.catalogUnavailable) }
+            let preserved = referencedBlobsLocked(
                 library: library,
                 excludingDeleteID: deleteID,
                 extraPreservedBlobs: extraPreservedBlobs
@@ -956,10 +1053,7 @@ public final class TrashStore {
             if let thumb = item.thumbnailFileName {
                 try? FileManager.default.removeItem(at: thumbsDir.appendingPathComponent(thumb))
             }
-            index.items[idx].syncState = item.syncState == .localOnly ? .localOnly : .synced
-            index.items[idx].purgeHoldReason = nil
-            _ = saveIndexLocked()
-            return .success(())
+            return .success(Void())
         }
         if case .success = result { postDidChange() }
         return result
@@ -976,8 +1070,8 @@ public final class TrashStore {
             return .failure(SFTrashError.clockAnomalyPaused)
         }
         let now = nowProvider()
-        let candidates = queue.sync {
-            index.items.filter { $0.lifecycle == .trashed && $0.isExpired(now: now) }
+        let candidates = transaction {
+            index.items.filter { $0.lifecycle == .trashed && $0.purgeHoldReason == nil && $0.isExpired(now: now) }
         }
         var purged = 0
         for item in candidates {
@@ -1002,14 +1096,21 @@ public final class TrashStore {
         _ event: SFShelfLifecycleEvent,
         library: NotebookLibraryStore
     ) {
-        queue.sync {
+        var changed = false
+        transaction {
+            guard !isIndexReadOnlyDueToCorruption, index.appliedEvents?.contains(event.eventID) != true,
+                  WALNotebookStore.isSafeIdentifier(event.notebookID) else { return }
+            var wroteIntent = false
+            let known = index.items.first { $0.deleteID == event.deleteID }
+            if let known, known.kind != event.kind || known.notebookID != event.notebookID || known.pageID != event.pageID { return }
             switch event.action {
             case .softDelete:
-                if index.items.contains(where: { $0.deleteID == event.deleteID }) {
+                if known != nil || index.purgedDeleteIDs.contains(event.deleteID) {
                     return
                 }
                 if event.kind == .notebook {
-                    let hidden = library.hideNotebookFromCatalog(id: event.notebookID)
+                    let hidden = library.loadNotebooks().first { $0.id == event.notebookID }
+                    guard !library.isCatalogReadOnlyDueToCorruption else { return }
                     let item = SFTrashItem(
                         deleteID: event.deleteID,
                         kind: .notebook,
@@ -1024,7 +1125,25 @@ public final class TrashStore {
                         notebookMeta: hidden,
                         updatedAtUTC: event.occurredAtUTC
                     )
+                    if hidden != nil {
+                        do {
+                            try writeIntentLocked(SFTrashIntent(deleteID: event.deleteID, phase: .softDeletingNotebook,
+                                notebookID: event.notebookID, pageID: nil, snapshotFileName: nil,
+                                createdAtUTC: event.occurredAtUTC, item: item, deviceID: event.deviceID))
+                        } catch { return }
+                        guard library.hideNotebookFromCatalog(id: event.notebookID) != nil else {
+                            clearIntentLocked()
+                            return
+                        }
+                        wroteIntent = true
+                    }
                     index.items.append(item)
+                } else {
+                    // The page content itself is applied by the WAL merge.
+                    index.items.append(SFTrashItem(deleteID: event.deleteID, kind: .page,
+                        notebookID: event.notebookID, pageID: event.pageID, title: event.title,
+                        deletedAtUTC: event.occurredAtUTC, expiresAtUTC: event.expiresAtUTC,
+                        syncState: .synced, observedDeleteIDs: [event.deleteID]))
                 }
 
             case .restore:
@@ -1049,24 +1168,23 @@ public final class TrashStore {
                     index.items[idx].syncState = .synced
                     index.items[idx].updatedAtUTC = event.occurredAtUTC
                     if let meta = index.items[idx].notebookMeta, index.items[idx].kind == .notebook {
-                        _ = library.insertRestoredNotebook(meta)
+                        if !library.loadNotebooks().contains(where: { $0.id == meta.id }),
+                           !library.insertRestoredNotebook(meta) { generation = nil; return }
                     }
-                }
+                } else { return }
 
             case .purge:
+                guard known?.lifecycle != .restored else { return }
                 index.purgedDeleteIDs.insert(event.deleteID)
                 if let idx = index.items.firstIndex(where: { $0.deleteID == event.deleteID }) {
                     index.items[idx].lifecycle = .purged
                     index.items[idx].syncState = .synced
                     index.items[idx].purgeHoldReason = nil
                     index.items[idx].updatedAtUTC = event.occurredAtUTC
-                    if index.items[idx].kind == .notebook {
-                        let preserved = referencedBlobsAcrossAllLiveSources(library: library, excludingDeleteID: event.deleteID)
-                        library.permanentlyPurgeNotebookFiles(id: event.notebookID, preservingSharedBlobs: preserved)
-                    }
                 } else if event.kind == .notebook {
-                    // Long-offline device receiving remote purge tombstone (`S09`): hide from catalog without resurrecting.
-                    _ = library.hideNotebookFromCatalog(id: event.notebookID)
+                    // No matching local delete generation: retain the WAL for reconciliation.
+                    guard !library.loadNotebooks().contains(where: { $0.id == event.notebookID }),
+                          !library.isCatalogReadOnlyDueToCorruption else { generation = nil; return }
                     let tomb = SFTrashItem(
                         deleteID: event.deleteID,
                         kind: .notebook,
@@ -1081,8 +1199,17 @@ public final class TrashStore {
                     index.items.append(tomb)
                 }
             }
-            _ = saveIndexLocked()
+            if index.appliedEvents == nil { index.appliedEvents = [] }
+            index.appliedEvents?.insert(event.eventID)
+            guard saveIndexLocked() else { return }
+            changed = true
+            if wroteIntent { clearIntentLocked() }
+            if event.action == .purge, event.kind == .notebook, known?.lifecycle == .trashed,
+               !index.items.contains(where: { $0.kind == .notebook && $0.notebookID == event.notebookID && $0.lifecycle == .trashed }) {
+                let preserved = referencedBlobsLocked(library: library, excludingDeleteID: event.deleteID)
+                library.permanentlyPurgeNotebookFiles(id: event.notebookID, preservingSharedBlobs: preserved)
+            }
         }
-        postDidChange()
+        if changed { postDidChange() }
     }
 }

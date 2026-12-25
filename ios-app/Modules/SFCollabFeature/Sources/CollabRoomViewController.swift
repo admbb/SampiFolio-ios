@@ -174,6 +174,11 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     private var activePairingURL: String?
     private var lastConnectedEndpoint: URL?
+    private var retryWork: DispatchWorkItem?
+    private var retryAttempt = 0
+    private var reconnectEnabled = false
+    private var retryToken: String?
+    private var connectionGeneration = UUID()
     private var isExternalRelayHost = false
     private var lastHostMemberCount: Int?
     private var lastWebViewers: Int = 0
@@ -234,6 +239,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     /// Structured session confirmation from `RoomSync` (never parses status strings).
     public func updateSessionConnected(room: String, isHost: Bool, memberCount: Int?, webViewers: Int) {
+        retryAttempt = 0
+        reconnectEnabled = true
+        retryWork?.cancel()
+        retryWork = nil
         roomCode = room
         lastWebViewers = webViewers
         if isHost {
@@ -265,12 +274,53 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         }
     }
 
-    public func send(_ data: Data) {
-        guard let text = String(data: data, encoding: .utf8) else { return }
-        client.send(text)
+    public func send(_ data: Data, completion: ((Bool) -> Void)? = nil) {
+        guard let text = String(data: data, encoding: .utf8) else { completion?(false); return }
+        client.send(text, completion: completion)
+    }
+
+    private func cancelRetries() {
+        connectionGeneration = UUID()
+        retryWork?.cancel()
+        retryWork = nil
+        reconnectEnabled = false
+        retryAttempt = 0
+        retryToken = nil
+    }
+
+    private func retryLostConnection() {
+        guard reconnectEnabled, let endpoint = lastConnectedEndpoint, !roomCode.isEmpty else { return }
+        guard retryAttempt < 6 else {
+            cancelRetries()
+            sessionState = .failed(reason: "重连失败，请检查网络后重新加入")
+            return
+        }
+        let generation = connectionGeneration
+        let delay = min(16, 1 << retryAttempt)
+        retryAttempt += 1
+        sessionState = hostServer.isRunning ? .reconnectingHost(room: roomCode, isEmbedded: true) : .connecting
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.connectionGeneration == generation, self.reconnectEnabled else { return }
+            self.retryWork = nil
+            if !self.client.connect(to: endpoint, authToken: self.retryToken) {
+                self.cancelRetries()
+                self.sessionState = .failed(reason: "无法重新连接房间")
+            }
+        }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: work)
+    }
+
+    public func joinFailed(_ reason: String) {
+        disconnect()
+        sessionState = .failed(reason: reason)
+        showStatus(reason)
     }
 
     public func disconnect() {
+        cancelRetries()
+        resolvingService?.stop()
+        resolvingService = nil
         sessionState = .disconnecting
         client.disconnect()
         hostServer.stop()
@@ -1241,15 +1291,15 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         }
         client.onDisconnected = { [weak self] in
             guard let self else { return }
-            if self.hostServer.isRunning {
-                self.sessionState = .reconnectingHost(room: self.roomCode, isEmbedded: true)
-            } else if case .disconnecting = self.sessionState {
-                // handled in disconnect()
-            } else if self.sessionState.isActive {
-                self.sessionState = .idle
-            }
             self.onDisconnected?()
+            if case .disconnecting = self.sessionState { return }
+            if self.reconnectEnabled {
+                self.retryLostConnection()
+            } else if self.sessionState.isActive {
+                self.sessionState = .failed(reason: "房间连接已断开")
+            }
         }
+        client.onWarning = { [weak self] message in self?.showStatus(message) }
         client.onError = { [weak self] message in
             guard let self else { return }
             if self.hostServer.isRunning {
@@ -1295,6 +1345,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     public func netServiceDidResolveAddress(_ sender: NetService) {
+        guard resolvingService === sender else { sender.stop(); return }
         defer {
             sender.stop()
             if resolvingService === sender { resolvingService = nil }
@@ -1335,6 +1386,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     public func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        guard resolvingService === sender else { sender.stop(); return }
         sender.stop()
         if resolvingService === sender { resolvingService = nil }
         statusLabel.text = "无法解析「\(sender.name)」地址，请手动输入或扫码加入"
@@ -1351,11 +1403,14 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             self.pairingCard.isHidden = false
             self.roomCode = info.roomCode
             self.permitRoomEdits = self.hostAllowEdits.isOn
-            self.sessionState = .connectedHost(room: info.roomCode, memberCount: 1, webViewers: 0, isEmbedded: true)
+            self.cancelRetries()
+            self.sessionState = .creating
 
             if let localURL = URL(string: "ws://127.0.0.1:\(info.port)/") {
                 self.lastConnectedEndpoint = localURL
-                _ = self.client.connect(to: localURL, authToken: nil)
+                if !self.client.connect(to: localURL, authToken: nil) {
+                    self.joinFailed("无法连接本机房间")
+                }
             }
         }
         hostServer.onStopped = { [weak self] in
@@ -1498,6 +1553,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                 return
             }
         }
+        cancelRetries()
+        resolvingService?.stop()
+        resolvingService = nil
+        retryToken = scheme == "wss" ? token : nil
         permitRoomEdits = allowCreate && hostAllowEdits.isOn
         roomCode = code
         UserDefaults.standard.set(true, forKey: "sf.collab.endpoint.scoped")
@@ -1517,6 +1576,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     deinit {
+        retryWork?.cancel()
         transferTimer?.invalidate()
         resolvingService?.stop()
         discovery.stop()

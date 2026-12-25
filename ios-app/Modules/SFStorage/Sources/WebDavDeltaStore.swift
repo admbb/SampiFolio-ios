@@ -43,6 +43,14 @@ public struct SFSyncBookCursor: Codable, Equatable {
     public var uploadHeadETag: String? = nil
     public var remoteDevices: [String: SFRemoteDeviceCursor] = [:]
 
+    // Durable receipt for the immutable batch, before publishing its head.
+    struct PendingUpload: Codable, Equatable {
+        let hash: String
+        let clock: UInt64
+        let opSeq: UInt64
+    }
+    var pendingUpload: PendingUpload?
+
     public init() {}
 }
 
@@ -273,9 +281,11 @@ public final class SFSyncCursorStore {
 /// the legacy `notebooks/<id>/wal/<dev>.sfwal` full-file backup path (V30 §4).
 public final class SFWebDavSyncCoordinator {
     public let cursorStore: SFSyncCursorStore
-    private let syncQueue = DispatchQueue(label: "org.sampifolio.webdav.delta")
-    private var inFlightKeys = Set<String>()
-    private let lock = NSLock()
+    private final class Flights: @unchecked Sendable {
+        let lock = NSLock()
+        var keys = Set<String>()
+    }
+    private static let flights = Flights()
     public private(set) var lastStatus = SFSyncStatusSnapshot()
 
     public init(rootURL: URL) {
@@ -314,16 +324,13 @@ public final class SFWebDavSyncCoordinator {
             return SFSyncStatusSnapshot(phase: .needsAttention(.corrupt, "笔记本 ID 无效"))
         }
         let flightKey = "\(scope.scopeKey)|\(notebookID)"
-        let acquired: Bool = lock.withLock {
-            if inFlightKeys.contains(flightKey) { return false }
-            inFlightKeys.insert(flightKey)
-            return true
-        }
+        let flights = Self.flights
+        let acquired = flights.lock.withLock { flights.keys.insert(flightKey).inserted }
         guard acquired else {
             return SFSyncStatusSnapshot(phase: .syncing, pendingCount: trashStore.pendingLifecycleEvents().count)
         }
         defer {
-            lock.withLock { _ = inFlightKeys.remove(flightKey) }
+            flights.lock.withLock { _ = flights.keys.remove(flightKey) }
         }
 
         var status = SFSyncStatusSnapshot(phase: .syncing, pendingCount: trashStore.pendingLifecycleEvents().count)
@@ -335,6 +342,7 @@ public final class SFWebDavSyncCoordinator {
         do {
             let accountDevicesDir = "sync-v1/account/devices/"
             let accountDevs = try await transport.listDirectory(remotePath: accountDevicesDir, username: username, password: password)
+            var incoming: [SFShelfLifecycleEvent] = []
             for remoteDev in accountDevs where remoteDev != devString {
                 let headPath = "\(accountDevicesDir)\(remoteDev)/shelf-head.json"
                 let resp = try await transport.get(remotePath: headPath, username: username, password: password)
@@ -347,31 +355,52 @@ public final class SFWebDavSyncCoordinator {
                 }
                 status.downloadedBytes += resp.data.count
                 guard let shelfHead = try? JSONDecoder().decode(SFShelfEventsHead.self, from: resp.data),
+                      shelfHead.formatVersion == 1, shelfHead.deviceID == remoteDev,
                       shelfHead.accountScopeKey == scope.scopeKey else {
                     status.phase = .needsAttention(.corrupt, "远端书架事件头校验失败")
                     lastStatus = status
                     return status
                 }
-                for ev in shelfHead.events {
-                    trashStore.applyRemoteLifecycleEvent(ev, library: library)
+                incoming.append(contentsOf: shelfHead.events)
+            }
+            // Resolve each deletion before applying restores from other devices.
+            for action in [SFShelfLifecycleEvent.Action.softDelete, .restore, .purge] {
+                for event in incoming where event.action == action {
+                    trashStore.applyRemoteLifecycleEvent(event, library: library)
                 }
             }
 
             let pendingEvents = trashStore.pendingLifecycleEvents()
             if !pendingEvents.isEmpty {
+                let path = "sync-v1/account/devices/\(devString)/shelf-head.json"
+                let previous = try await transport.get(remotePath: path, username: username, password: password)
+                var events: [SFShelfLifecycleEvent] = []
+                if previous.statusCode != 404 {
+                    guard (200...299).contains(previous.statusCode),
+                          let old = try? JSONDecoder().decode(SFShelfEventsHead.self, from: previous.data),
+                          old.formatVersion == 1, old.accountScopeKey == scope.scopeKey, old.deviceID == devString,
+                          previous.etag?.isEmpty == false else {
+                        status.phase = .needsAttention(.network, "无法安全更新书架历史，已保留待同步操作")
+                        lastStatus = status
+                        return status
+                    }
+                    events = old.events
+                }
+                var ids = Set(events.map(\.eventID))
+                events.append(contentsOf: pendingEvents.filter { ids.insert($0.eventID).inserted })
                 let payload = SFShelfEventsHead(
                     formatVersion: 1,
                     accountScopeKey: scope.scopeKey,
                     deviceID: devString,
-                    events: pendingEvents,
+                    events: events,
                     updatedAtUTC: nowProvider().timeIntervalSince1970
                 )
                 let encoded = try JSONEncoder().encode(payload)
                 let putResp = try await transport.put(
                     data: encoded,
-                    remotePath: "sync-v1/account/devices/\(devString)/shelf-head.json",
-                    ifMatch: nil,
-                    ifNoneMatch: nil,
+                    remotePath: path,
+                    ifMatch: previous.statusCode == 404 ? nil : previous.etag,
+                    ifNoneMatch: previous.statusCode == 404 ? "*" : nil,
                     username: username,
                     password: password
                 )
@@ -382,8 +411,13 @@ public final class SFWebDavSyncCoordinator {
                     return status
                 }
                 status.uploadedBytes += encoded.count
-                trashStore.markLifecycleEventsSynced(Set(pendingEvents.map(\.eventID)))
+                guard trashStore.markLifecycleEventsSynced(Set(pendingEvents.map(\.eventID))) else {
+                    status.phase = .needsAttention(.storage, "书架事件已上传，本地确认失败，暂缓清理")
+                    lastStatus = status
+                    return status
+                }
             }
+            trashStore.finalizeAcknowledgedPurges(library: library)
         } catch {
             status.phase = .needsAttention(.network, error.localizedDescription)
             lastStatus = status
@@ -415,6 +449,8 @@ public final class SFWebDavSyncCoordinator {
                 }
                 status.downloadedBytes += headResp.data.count
                 guard let head = try? JSONDecoder().decode(SFDeviceHead.self, from: headResp.data),
+                      head.formatVersion == 1, head.deviceID == remoteDev,
+                      head.latestSeq >= 0, head.latestSeq < Int.max,
                       head.accountScopeKey == scope.scopeKey,
                       head.notebookID == notebookID else {
                     status.phase = .needsAttention(.corrupt, "远端设备 head 校验失败")
@@ -425,6 +461,12 @@ public final class SFWebDavSyncCoordinator {
                 var devCursor = cursor.remoteDevices[remoteDev] ?? SFRemoteDeviceCursor(epoch: head.epoch, appliedSeq: 0, lastBatchSHA256: "")
                 if head.epoch != devCursor.epoch {
                     status.phase = .needsAttention(.gapDetected, "远端已换代重建基线，已保护本地改动")
+                    lastStatus = status
+                    return status
+                }
+                guard head.latestSeq >= devCursor.appliedSeq,
+                      head.latestSeq != devCursor.appliedSeq || head.latestBatchSHA256 == devCursor.lastBatchSHA256 else {
+                    status.phase = .needsAttention(.gapDetected, "远端版本回退或已确认批次变化")
                     lastStatus = status
                     return status
                 }
@@ -447,6 +489,8 @@ public final class SFWebDavSyncCoordinator {
                     }
                     status.downloadedBytes += bResp.data.count
                     guard let batch = try? JSONDecoder().decode(SFDeltaBatchEnvelope.self, from: bResp.data),
+                          batch.formatVersion == 1, batch.deviceID == remoteDev, batch.epoch == head.epoch,
+                          seq != head.latestSeq || Self.sha256Hex(bResp.data) == head.latestBatchSHA256,
                           batch.accountScopeKey == scope.scopeKey,
                           batch.notebookID == notebookID,
                           batch.seq == seq,
@@ -515,6 +559,11 @@ public final class SFWebDavSyncCoordinator {
                     uploadedBlobHashes.append(hash)
                 }
 
+                guard cursor.uploadAckSeq >= 0, cursor.uploadAckSeq < Int.max - 1 else {
+                    status.phase = .needsAttention(.gapDetected, "上传序号无效")
+                    lastStatus = status
+                    return status
+                }
                 let nextSeq = cursor.uploadAckSeq + 1
                 let batch = SFDeltaBatchEnvelope(
                     accountScopeKey: scope.scopeKey,
@@ -532,23 +581,41 @@ public final class SFWebDavSyncCoordinator {
                 )
                 let batchData = try JSONEncoder().encode(batch)
                 let batchPath = "sync-v1/books/\(notebookID)/devices/\(devString)/batch-\(cursor.epoch)-\(nextSeq).json"
-                let batchPut = try await transport.put(
-                    data: batchData,
-                    remotePath: batchPath,
-                    ifMatch: nil,
-                    ifNoneMatch: nil,
-                    username: username,
-                    password: password
-                )
-                guard (200...299).contains(batchPut.statusCode) else {
-                    let c = Self.classifyHTTP(batchPut.statusCode)
-                    status.phase = .needsAttention(c.0, c.1)
+                let prior = try await transport.get(remotePath: batchPath, username: username, password: password)
+                let receipt: SFSyncBookCursor.PendingUpload
+                if prior.statusCode == 404 {
+                    receipt = .init(hash: Self.sha256Hex(batchData), clock: localDelta.lastClock, opSeq: localDelta.lastSeq)
+                    cursor.pendingUpload = receipt
+                    guard cursorStore.save(cursor, scope: scope, notebookID: notebookID) else {
+                        status.phase = .needsAttention(.storage, "无法保存待上传批次，已暂停")
+                        lastStatus = status
+                        return status
+                    }
+                    let batchPut = try await transport.put(
+                        data: batchData,
+                        remotePath: batchPath,
+                        ifMatch: nil,
+                        ifNoneMatch: "*",
+                        username: username,
+                        password: password
+                    )
+                    guard (200...299).contains(batchPut.statusCode) else {
+                        let c = Self.classifyHTTP(batchPut.statusCode)
+                        status.phase = .needsAttention(c.0, c.1)
+                        lastStatus = status
+                        return status
+                    }
+                    status.uploadedBytes += batchData.count
+                } else if (200...299).contains(prior.statusCode), let pending = cursor.pendingUpload,
+                          Self.sha256Hex(prior.data) == pending.hash {
+                    // Retry even if new edits arrived after the original request.
+                    receipt = pending
+                } else {
+                    status.phase = .needsAttention(.gapDetected, "远端批次已存在且无法确认归属，已停止覆盖")
                     lastStatus = status
                     return status
                 }
-                status.uploadedBytes += batchData.count
-
-                let batchSHA = Self.sha256Hex(batchData)
+                let batchSHA = receipt.hash
                 let newHead = SFDeviceHead(
                     accountScopeKey: scope.scopeKey,
                     notebookID: notebookID,
@@ -569,29 +636,23 @@ public final class SFWebDavSyncCoordinator {
                     password: password
                 )
                 if headPut.statusCode == 412 {
-                    // Concurrent write conflict: DO NOT advance cursor or blindly overwrite (`S12`).
-                    status.phase = .needsAttention(.network, "检测到并发写入冲突，请重试合并")
-                    lastStatus = status
-                    return status
-                }
-                if headPut.statusCode == 400 || headPut.statusCode == 501 {
-                    // Server lacks conditional writes: write unique immutable commit marker and downgrade flag (`S12`).
-                    status.conditionalWriteSupported = false
-                    let commitPath = "sync-v1/books/\(notebookID)/devices/\(devString)/commit-\(cursor.epoch)-\(nextSeq)-\(UUID().uuidString.prefix(8)).json"
-                    let fallbackPut = try await transport.put(
-                        data: headData,
-                        remotePath: commitPath,
-                        ifMatch: nil,
-                        ifNoneMatch: nil,
-                        username: username,
-                        password: password
-                    )
-                    guard (200...299).contains(fallbackPut.statusCode) else {
-                        status.phase = .needsAttention(.capabilityDowngraded, "服务器不支持条件写，已降级为手动备份")
+                    let current = try await transport.get(remotePath: headPath, username: username, password: password)
+                    guard (200...299).contains(current.statusCode),
+                          let remote = try? JSONDecoder().decode(SFDeviceHead.self, from: current.data),
+                          remote.formatVersion == 1, remote.accountScopeKey == scope.scopeKey,
+                          remote.notebookID == notebookID, remote.deviceID == devString,
+                          remote.epoch == cursor.epoch, remote.latestSeq == nextSeq,
+                          remote.latestBatchSHA256 == batchSHA else {
+                        status.phase = .needsAttention(.network, "远端提交与本次批次不一致，已暂停同步")
                         lastStatus = status
                         return status
                     }
-                    status.uploadedBytes += headData.count
+                    cursor.uploadHeadETag = current.etag
+                } else if headPut.statusCode == 400 || headPut.statusCode == 501 {
+                    status.conditionalWriteSupported = false
+                    status.phase = .needsAttention(.capabilityDowngraded, "服务器不支持条件写，已保留本地待同步记录")
+                    lastStatus = status
+                    return status
                 } else {
                     guard (200...299).contains(headPut.statusCode) else {
                         let c = Self.classifyHTTP(headPut.statusCode)
@@ -602,18 +663,29 @@ public final class SFWebDavSyncCoordinator {
                     status.uploadedBytes += headData.count
                     cursor.uploadHeadETag = headPut.etag
                 }
-
+                guard cursor.uploadHeadETag?.isEmpty == false else {
+                    status.phase = .needsAttention(.capabilityDowngraded, "服务器未提供 ETag，无法确认后续条件写")
+                    lastStatus = status
+                    return status
+                }
                 // Commit upload cursor strictly AFTER both batch & head succeeded (`S10`).
                 cursor.uploadAckSeq = nextSeq
-                cursor.uploadAckClock = localDelta.lastClock
-                cursor.uploadAckOpSeq = localDelta.lastSeq
+                cursor.uploadAckClock = receipt.clock
+                cursor.uploadAckOpSeq = receipt.opSeq
+                cursor.pendingUpload = nil
                 cursor.uploadLastBatchSHA256 = batchSHA
                 guard cursorStore.save(cursor, scope: scope, notebookID: notebookID) else {
                     status.phase = .needsAttention(.storage, "同步游标保存失败，已暂停游标推进")
                     lastStatus = status
                     return status
                 }
-                status.logicalRecordsUploaded = localDelta.recordCount
+                if receipt.clock == localDelta.lastClock && receipt.opSeq == localDelta.lastSeq {
+                    status.logicalRecordsUploaded = localDelta.recordCount
+                } else {
+                    status.phase = .needsAttention(.network, "上次批次已确认，仍有新修改待同步")
+                    lastStatus = status
+                    return status
+                }
             } catch {
                 status.phase = .needsAttention(.network, error.localizedDescription)
                 lastStatus = status

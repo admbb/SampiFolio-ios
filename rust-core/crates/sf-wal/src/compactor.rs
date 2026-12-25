@@ -36,6 +36,7 @@ pub fn write_compacted_snapshot(
             .map_err(|e| format!("write snapshot header failed: {e}"))?;
         let mut count = 0usize;
         for rec in state.all_records() {
+            rec.validate_frame()?;
             file.write_all(&rec.encode_frame())
                 .map_err(|e| format!("write snapshot record failed: {e}"))?;
             count += 1;
@@ -66,6 +67,9 @@ pub fn write_compacted_snapshot(
 /// Loads a `.sfsnap` snapshot into a `CrdtWalState`.
 pub fn load_snapshot(path: &Path) -> Result<(WalFileHeader, Vec<WalRecord>), String> {
     let report = recover_wal(path, false)?;
+    if let Some(offset) = report.corrupted_offset {
+        return Err(format!("incomplete snapshot at byte {offset}"));
+    }
     Ok((report.header, report.records))
 }
 

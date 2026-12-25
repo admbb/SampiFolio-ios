@@ -221,6 +221,10 @@ public final class EmbeddedCollabHostServer {
     ) {
         queue.async { [weak self] in
             guard let self, self.isRunning, !self.roomCode.isEmpty else { return }
+            if let cached = self.pages[pageIndex], revision == cached.meta.rev {
+                self.activePageIndex = pageIndex
+                return
+            }
             if let existing = self.pages[pageIndex], revision <= existing.meta.rev {
                 return
             }
@@ -242,7 +246,7 @@ public final class EmbeddedCollabHostServer {
             // Prune ended live strokes baked into this revision.
             self.liveStrokes = self.liveStrokes.filter { _, entry in
                 let stPage = (entry["page"] as? Int) ?? -1
-                let stRev = (entry["rev"] as? UInt64) ?? UInt64((entry["rev"] as? Int) ?? 0)
+                guard let stRev = Self.unsignedValue(entry["rev"]) else { return true }
                 let ended = (entry["_ended"] as? Bool) ?? false
                 return !(stPage == pageIndex && ended && stRev <= revision)
             }
@@ -251,6 +255,12 @@ public final class EmbeddedCollabHostServer {
             let metaPayload = self.makePageMetaPayload(meta)
             self.broadcastToBrowserViewers(metaPayload)
         }
+    }
+
+    private static func unsignedValue(_ value: Any?) -> UInt64? {
+        if let unsigned = value as? UInt64 { return unsigned }
+        guard let integer = value as? Int else { return nil }
+        return UInt64(exactly: integer)
     }
 
     private func makePageMetaPayload(_ meta: PageSnapshotMeta) -> [String: Any] {
@@ -598,7 +608,7 @@ public final class EmbeddedCollabHostServer {
 
         case "web_stroke_live":
             guard sender.isHost else { return }
-            if let seqVal = (obj["seq"] as? UInt64) ?? (obj["seq"] as? Int).map({ UInt64($0) }) {
+            if let seqVal = Self.unsignedValue(obj["seq"]) {
                 if var stored = liveStrokes[seqVal] {
                     if let incoming = obj["points"] as? [[Any]] {
                         var existing = (stored["points"] as? [[Any]]) ?? []
@@ -631,10 +641,10 @@ public final class EmbeddedCollabHostServer {
 
         case "web_stroke_end":
             guard sender.isHost else { return }
-            if let seqVal = (obj["seq"] as? UInt64) ?? (obj["seq"] as? Int).map({ UInt64($0) }) {
+            if let seqVal = Self.unsignedValue(obj["seq"]) {
                 if var stored = liveStrokes[seqVal] {
                     stored["_ended"] = true
-                    if let rev = obj["rev"] { stored["rev"] = rev }
+                    if let rev = Self.unsignedValue(obj["rev"]) { stored["rev"] = rev }
                     liveStrokes[seqVal] = stored
                 }
             }

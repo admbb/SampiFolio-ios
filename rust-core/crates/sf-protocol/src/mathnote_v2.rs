@@ -206,7 +206,12 @@ pub fn page_to_json(p: &NotePage) -> JsonValue {
         JsonValue::Bool(p.paper_options.hide_grid_in_pdf),
     );
     m.insert("paperOptions".into(), JsonValue::Object(opts));
-    if let Ok(overlay) = crate::json::parse(&p.overlay_json) {
+    if let Ok(mut overlay) = crate::json::parse(&p.overlay_json) {
+        if let JsonValue::Object(fields) = &mut overlay {
+            if fields.contains_key("bookmarked") {
+                fields.insert("bookmarked".into(), JsonValue::Bool(p.bookmarked));
+            }
+        }
         m.insert("sfOverlay".into(), overlay);
     }
     m.insert("bookmarked".into(), JsonValue::Bool(p.bookmarked));
@@ -307,6 +312,7 @@ pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
         bookmarked: v
             .get("bookmarked")
             .and_then(|x| x.as_bool())
+            .or_else(|| v.get("sfOverlay")?.get("bookmarked")?.as_bool())
             .unwrap_or(false),
         pdf_file_name: v
             .get("pdfFileName")
@@ -346,16 +352,23 @@ pub fn export_mathnote_v2(doc: &NotebookDoc) -> String {
         JsonValue::Number(doc.active_page_index as f64),
     );
     m.insert(
-        "pages".into(),
-        JsonValue::Array(doc.pages.iter().map(page_to_json).collect()),
-    );
-    m.insert(
         "updatedAt".into(),
         JsonValue::Number(doc.updated_at_ms as f64),
     );
     m.insert("media_blobs".into(), JsonValue::Object(BTreeMap::new()));
     m.insert("sampifolioVersion".into(), JsonValue::Number(2.0));
-    JsonValue::Object(m).to_json_string()
+    // Keep only one converted page alive alongside the output string.
+    let mut out = JsonValue::Object(m).to_json_string();
+    out.pop();
+    out.push_str(",\"pages\":[");
+    for (i, page) in doc.pages.iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        page_to_json(page).write_to(&mut out);
+    }
+    out.push_str("]}");
+    out
 }
 
 #[path = "workspace_cards.rs"]
@@ -363,28 +376,15 @@ mod workspace_cards;
 
 /// Translate native v2 cards before the page extension is journaled.
 pub fn import_for_workspace(raw: &str) -> Result<NotebookDoc, String> {
-    let root = json::parse(raw)?;
-    let mut doc = import_root(&root)?;
-    let mut seen = std::collections::HashSet::new();
-    for (page, input) in doc.pages.iter_mut().zip(
-        root.get("pages")
-            .and_then(JsonValue::as_array)
-            .unwrap_or(&[]),
-    ) {
-        if !is_safe_id(&page.id) || !seen.insert(crate::crdt::string_id_to_bytes16(&page.id)) {
-            return Err("unsafe or duplicate page id".into());
-        }
-        workspace_cards::import(page, input, root.get("media_blobs"))?;
-    }
-    Ok(doc)
+    import_root(json::parse(raw)?, true)
 }
 
 /// Import an Android `.mathnote` v2 JSON string into `NotebookDoc`.
 pub fn import_mathnote_v2(raw: &str) -> Result<NotebookDoc, String> {
-    import_root(&json::parse(raw)?)
+    import_root(json::parse(raw)?, false)
 }
 
-fn import_root(v: &JsonValue) -> Result<NotebookDoc, String> {
+fn import_root(v: JsonValue, workspace: bool) -> Result<NotebookDoc, String> {
     if let Some(ver) = v.get("sampifolioVersion").and_then(|x| x.as_i64()) {
         if ver != 2 {
             return Err(format!("unsupported sampifolioVersion: {ver}"));
@@ -419,12 +419,26 @@ fn import_root(v: &JsonValue) -> Result<NotebookDoc, String> {
         .max(0) as usize;
     let updated_at_ms = v.get("updatedAt").and_then(|x| x.as_i64()).unwrap_or(0);
     let mut pages = Vec::new();
-    if let Some(arr) = v.get("pages").and_then(|x| x.as_array()) {
+    let JsonValue::Object(mut root) = v else {
+        return Err("invalid notebook".into());
+    };
+    // Drop each page's JSON tree as soon as its model and overlay are built.
+    if let Some(JsonValue::Array(arr)) = root.remove("pages") {
         if arr.len() > MAX_MATHNOTE_PAGES {
             return Err("notebook page count exceeds limit".into());
         }
+        let mut seen = std::collections::HashSet::new();
         for pv in arr {
-            pages.push(page_from_json(pv)?);
+            let mut page = page_from_json(&pv)?;
+            if workspace {
+                if !is_safe_id(&page.id)
+                    || !seen.insert(crate::crdt::string_id_to_bytes16(&page.id))
+                {
+                    return Err("unsafe or duplicate page id".into());
+                }
+                workspace_cards::import(&mut page, &pv, root.get("media_blobs"))?;
+            }
+            pages.push(page);
         }
     }
     if pages.is_empty() {
