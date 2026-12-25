@@ -18,6 +18,8 @@ pub struct ActivePoint {
     pub azimuth_x: f32,
     pub azimuth_y: f32,
     pub estimation_index: u64,
+    pub timestamp_ns: u64,
+    pub speed: f32,
 }
 
 impl ActivePoint {
@@ -38,6 +40,8 @@ impl ActivePoint {
             azimuth_x: s.azimuth_x,
             azimuth_y: s.azimuth_y,
             estimation_index: s.estimation_index,
+            timestamp_ns: s.timestamp_ns,
+            speed: 0.0,
         }
     }
 
@@ -83,19 +87,56 @@ impl ActiveStrokeBuffer {
     /// Appends a real coalesced/moved sample and drops stale predicted tail in O(1).
     pub fn push_real(&mut self, s: RawInputSample) {
         self.predicted_points.clear();
+        let mut pt = ActivePoint::from_sample(s);
         if let Some(last) = self.real_points.last() {
             let dx = s.x - last.x;
             let dy = s.y - last.y;
-            if dx * dx + dy * dy < 0.25 {
+            if dx * dx + dy * dy < 0.09 {
                 return;
             }
+            let dt_sec = if s.timestamp_ns > last.timestamp_ns {
+                ((s.timestamp_ns - last.timestamp_ns) as f64 * 1e-9).clamp(1e-4, 0.25) as f32
+            } else {
+                1.0 / 240.0
+            };
+            let raw_speed = (dx.hypot(dy) / dt_sec).min(4000.0);
+            pt.speed = if raw_speed.is_finite() {
+                (last.speed * 0.65 + raw_speed * 0.35).clamp(0.0, 4000.0)
+            } else {
+                last.speed
+            };
         }
-        self.real_points.push(ActivePoint::from_sample(s));
+        self.real_points.push(pt);
     }
 
     /// Appends a predicted lookahead sample (never persisted to WAL or tile pool).
     pub fn push_predicted(&mut self, s: RawInputSample) {
-        self.predicted_points.push(ActivePoint::from_sample(s));
+        let mut pt = ActivePoint::from_sample(s);
+        if let Some(last) = self
+            .predicted_points
+            .last()
+            .or_else(|| self.real_points.last())
+        {
+            let dx = s.x - last.x;
+            let dy = s.y - last.y;
+            let dist = dx.hypot(dy);
+            if dist < 0.05 {
+                pt.speed = last.speed;
+            } else {
+                let dt_sec = if s.timestamp_ns > last.timestamp_ns {
+                    ((s.timestamp_ns - last.timestamp_ns) as f64 * 1e-9).clamp(1e-4, 0.25) as f32
+                } else {
+                    1.0 / 240.0
+                };
+                let raw_speed = (dist / dt_sec).min(4000.0);
+                pt.speed = if raw_speed.is_finite() {
+                    (last.speed * 0.65 + raw_speed * 0.35).clamp(0.0, 4000.0)
+                } else {
+                    last.speed
+                };
+            }
+        }
+        self.predicted_points.push(pt);
     }
 
     /// Patches force/altitude/azimuth in-place from `touchesEstimatedPropertiesUpdated`.
@@ -136,7 +177,7 @@ impl ActiveStrokeBuffer {
                 (1.0, 0.0)
             };
             let mut point = sample.to_stroke_point();
-            point.half_width = crate::nib::compute_half_width(
+            point.half_width = crate::nib::compute_half_width_with_dynamics(
                 brush,
                 sample.force,
                 sample.altitude,
@@ -144,11 +185,36 @@ impl ActiveStrokeBuffer {
                 ty,
                 sample.azimuth_x,
                 sample.azimuth_y,
+                sample.speed,
             );
             points.push(point);
         }
         let base_r = (brush.base_width * 0.5).max(0.4);
         smooth_widths_distance_clamped(&mut points, base_r);
+        if points.len() >= 2 {
+            let mut cum_arc = Vec::with_capacity(points.len());
+            let mut total_arc = 0.0_f32;
+            cum_arc.push(0.0);
+            for w in points.windows(2) {
+                total_arc += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+                cum_arc.push(total_arc);
+            }
+            if total_arc >= 1e-3 {
+                for (i, point) in points.iter_mut().enumerate() {
+                    let arc_from_start = cum_arc[i];
+                    let arc_to_end = (total_arc - arc_from_start).max(0.0);
+                    point.half_width = crate::nib::apply_endpoint_taper(
+                        point.half_width,
+                        arc_from_start,
+                        arc_to_end,
+                        base_r,
+                        brush,
+                        true,
+                        samples[i].speed,
+                    );
+                }
+            }
+        }
         let refined = refine_with_kurbo(&points);
         self.clear();
         refined
@@ -528,5 +594,51 @@ mod tests {
             StrokePoint::new(2.0, 0.0, 0.5, 1.0),
         ];
         assert_eq!(refine_with_kurbo(&three).len(), 3);
+    }
+
+    #[test]
+    fn duplicate_and_out_of_order_timestamps_produce_finite_speed() {
+        let mut buf = ActiveStrokeBuffer::new();
+        buf.begin(RawInputSample {
+            x: 0.0,
+            y: 0.0,
+            force: 0.5,
+            timestamp_ns: 100_000_000,
+            ..Default::default()
+        });
+        assert_eq!(buf.real_points[0].speed, 0.0);
+
+        // Duplicate timestamp (dt == 0)
+        buf.push_real(RawInputSample {
+            x: 10.0,
+            y: 0.0,
+            force: 0.6,
+            timestamp_ns: 100_000_000,
+            ..Default::default()
+        });
+        assert!(buf.real_points[1].speed.is_finite());
+        assert!(buf.real_points[1].speed > 0.0);
+
+        // Out-of-order timestamp (earlier than previous)
+        buf.push_real(RawInputSample {
+            x: 20.0,
+            y: 0.0,
+            force: 0.7,
+            timestamp_ns: 50_000_000,
+            ..Default::default()
+        });
+        assert!(buf.real_points[2].speed.is_finite());
+        assert!(buf.real_points[2].speed <= 4000.0);
+
+        // Predicted point with duplicate timestamp
+        buf.push_predicted(RawInputSample {
+            x: 25.0,
+            y: 0.0,
+            force: 0.7,
+            timestamp_ns: 50_000_000,
+            ..Default::default()
+        });
+        assert!(buf.predicted_points[0].speed.is_finite());
+        assert!(buf.predicted_points[0].speed <= 4000.0);
     }
 }

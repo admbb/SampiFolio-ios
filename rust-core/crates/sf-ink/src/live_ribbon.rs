@@ -9,8 +9,8 @@ use sf_scene::gpu_types::{
     STYLE_FLAG_ROUND_CAP,
 };
 
-use crate::curve_fit::ActiveStrokeBuffer;
-use crate::nib::{compute_half_width, BrushParams};
+use crate::curve_fit::{ActivePoint, ActiveStrokeBuffer};
+use crate::nib::{apply_endpoint_taper, compute_half_width_with_dynamics, BrushParams};
 
 #[inline]
 fn clamp_pressure(p: f32) -> f32 {
@@ -69,22 +69,110 @@ fn first_polyline_vertex(ribbon: PolylineRibbon<'_>) -> ([f32; 2], f32) {
     )
 }
 
+#[inline]
+fn active_point_at(active: &ActiveStrokeBuffer, idx: usize) -> ActivePoint {
+    if idx < active.real_points.len() {
+        active.real_points[idx]
+    } else {
+        active.predicted_points[idx - active.real_points.len()]
+    }
+}
+
+#[inline]
+fn mirror_point(a: ActivePoint, b: ActivePoint) -> ActivePoint {
+    ActivePoint {
+        x: 2.0 * a.x - b.x,
+        y: 2.0 * a.y - b.y,
+        ..a
+    }
+}
+
+#[inline]
+fn lerp_f32(a: f32, b: f32, u: f32) -> f32 {
+    a + (b - a) * u
+}
+
+/// Evaluates a single Centripetal Catmull-Rom (alpha = 0.5) sample between `p1` and `p2`.
+fn catmull_rom_sample(
+    p0: ActivePoint,
+    p1: ActivePoint,
+    p2: ActivePoint,
+    p3: ActivePoint,
+    u: f32,
+) -> ActivePoint {
+    let t0 = 0.0_f32;
+    let t1 = t0 + (p1.x - p0.x).hypot(p1.y - p0.y).max(1e-3).sqrt();
+    let t2 = t1 + (p2.x - p1.x).hypot(p2.y - p1.y).max(1e-3).sqrt();
+    let t3 = t2 + (p3.x - p2.x).hypot(p3.y - p2.y).max(1e-3).sqrt();
+    let t = t1 + (t2 - t1) * u;
+
+    let lerp_xy =
+        |a: (f32, f32), b: (f32, f32), w: f32| (lerp_f32(a.0, b.0, w), lerp_f32(a.1, b.1, w));
+    let a1 = lerp_xy((p0.x, p0.y), (p1.x, p1.y), (t - t0) / (t1 - t0).max(1e-4));
+    let a2 = lerp_xy((p1.x, p1.y), (p2.x, p2.y), (t - t1) / (t2 - t1).max(1e-4));
+    let a3 = lerp_xy((p2.x, p2.y), (p3.x, p3.y), (t - t2) / (t3 - t2).max(1e-4));
+    let b1 = lerp_xy(a1, a2, (t - t0) / (t2 - t0).max(1e-4));
+    let b2 = lerp_xy(a2, a3, (t - t1) / (t3 - t1).max(1e-4));
+    let (x, y) = lerp_xy(b1, b2, (t - t1) / (t2 - t1).max(1e-4));
+
+    ActivePoint {
+        x: if x.is_finite() {
+            x
+        } else {
+            lerp_f32(p1.x, p2.x, u)
+        },
+        y: if y.is_finite() {
+            y
+        } else {
+            lerp_f32(p1.y, p2.y, u)
+        },
+        force: lerp_f32(p1.force, p2.force, u),
+        altitude: lerp_f32(p1.altitude, p2.altitude, u),
+        azimuth_x: lerp_f32(p1.azimuth_x, p2.azimuth_x, u),
+        azimuth_y: lerp_f32(p1.azimuth_y, p2.azimuth_y, u),
+        estimation_index: p2.estimation_index,
+        timestamp_ns: p2.timestamp_ns,
+        speed: lerp_f32(p1.speed, p2.speed, u),
+    }
+}
+
+#[inline]
+fn segment_substeps(has_prev: bool, p0: ActivePoint, p1: ActivePoint, p2: ActivePoint) -> usize {
+    let seg_dist = (p2.x - p1.x).hypot(p2.y - p1.y);
+    if seg_dist < 1.5 {
+        return 1;
+    }
+    let sharp = if has_prev {
+        let v1x = p1.x - p0.x;
+        let v1y = p1.y - p0.y;
+        let v2x = p2.x - p1.x;
+        let v2y = p2.y - p1.y;
+        let l1 = v1x.hypot(v1y);
+        let l2 = v2x.hypot(v2y);
+        if l1 > 1e-3 && l2 > 1e-3 {
+            ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0) < 0.92
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if seg_dist >= 6.0 || sharp {
+        3
+    } else {
+        2
+    }
+}
+
 /// Computes the exact first outer vertex `(pos, edge_dist)` of an active stroke ribbon.
 fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<([f32; 2], f32)> {
     let total_pts = active.real_points.len() + active.predicted_points.len();
     if total_pts == 0 {
         return None;
     }
-    let get_pt = |idx: usize| {
-        if idx < active.real_points.len() {
-            active.real_points[idx]
-        } else {
-            active.predicted_points[idx - active.real_points.len()]
-        }
-    };
-    let p0 = get_pt(0);
+    let p0 = active_point_at(active, 0);
     if total_pts == 1 {
-        let hw = compute_half_width(
+        let hw = compute_half_width_with_dynamics(
             brush,
             p0.force,
             p0.altitude,
@@ -92,14 +180,27 @@ fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<
             0.0,
             p0.azimuth_x,
             p0.azimuth_y,
+            p0.speed,
         );
         let r = hw + 1.0;
         let edge_outer = (r / hw.max(0.25)).min(8.0);
         return Some(([p0.x - r, p0.y - r], -edge_outer));
     }
-    let p1 = get_pt(1);
-    let mut tx = p1.x - p0.x;
-    let mut ty = p1.y - p0.y;
+    let p1 = active_point_at(active, 1);
+    let p0_ext = mirror_point(p0, p1);
+    let p3_ext = if total_pts > 2 {
+        active_point_at(active, 2)
+    } else {
+        mirror_point(p1, p0)
+    };
+    let substeps = segment_substeps(false, p0_ext, p0, p1);
+    let first_next = if substeps > 1 {
+        catmull_rom_sample(p0_ext, p0, p1, p3_ext, 1.0 / substeps as f32)
+    } else {
+        p1
+    };
+    let mut tx = first_next.x - p0.x;
+    let mut ty = first_next.y - p0.y;
     let tlen = tx.hypot(ty);
     if tlen > 1e-4 {
         tx /= tlen;
@@ -110,7 +211,8 @@ fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<
     }
     let nx = -ty;
     let ny = tx;
-    let hw = compute_half_width(
+    let base_r = (brush.base_width * 0.5).max(0.4);
+    let raw_hw = compute_half_width_with_dynamics(
         brush,
         p0.force,
         p0.altitude,
@@ -118,7 +220,9 @@ fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<
         ty,
         p0.azimuth_x,
         p0.azimuth_y,
+        p0.speed,
     );
+    let hw = apply_endpoint_taper(raw_hw, 0.0, base_r * 4.0, base_r, brush, false, p0.speed);
     let outer = hw + 1.0;
     Some((
         [p0.x + nx * outer, p0.y + ny * outer],
@@ -386,20 +490,12 @@ pub unsafe fn write_live_stroke_ribbon(
         _ => 1.0,
     };
 
-    let get_pt = |idx: usize| {
-        if idx < active.real_points.len() {
-            active.real_points[idx]
-        } else {
-            active.predicted_points[idx - active.real_points.len()]
-        }
-    };
-
     let mut written = 0usize;
     let mut arc_len = 0.0_f32;
 
     if total_pts == 1 {
-        let p = get_pt(0);
-        let hw = compute_half_width(
+        let p = active_point_at(active, 0);
+        let hw = compute_half_width_with_dynamics(
             brush,
             p.force,
             p.altitude,
@@ -407,6 +503,7 @@ pub unsafe fn write_live_stroke_ribbon(
             0.0,
             p.azimuth_x,
             p.azimuth_y,
+            p.speed,
         );
         let r = hw + 1.0;
         let edge_outer = (r / hw.max(0.25)).min(8.0);
@@ -434,50 +531,45 @@ pub unsafe fn write_live_stroke_ribbon(
     let base_r = (brush.base_width * 0.5).max(0.4);
     let max_rate = (base_r * 0.28).max(0.05);
     let mut prev_hw: Option<f32> = None;
+    let p_start = active_point_at(active, 0);
+    let mut ema_force = p_start.force;
 
-    for i in 0..total_pts {
-        if written + 2 > cap {
-            break;
+    let mut emit_pair = |written: &mut usize,
+                         curr_arc: f32,
+                         curr: ActivePoint,
+                         tx_in: f32,
+                         ty_in: f32,
+                         seg_dist: f32,
+                         is_first: bool,
+                         tail_arc_to_end: Option<f32>| {
+        if *written + 2 > cap {
+            return;
         }
-        let curr = get_pt(i);
-        let prev = if i > 0 { get_pt(i - 1) } else { curr };
-        let next = if i + 1 < total_pts {
-            get_pt(i + 1)
+        let tlen = tx_in.hypot(ty_in);
+        let (tx, ty) = if tlen > 1e-4 {
+            (tx_in / tlen, ty_in / tlen)
         } else {
-            curr
+            (1.0, 0.0)
         };
-
-        let mut tx = next.x - prev.x;
-        let mut ty = next.y - prev.y;
-        let tlen = tx.hypot(ty);
-        if tlen > 1e-4 {
-            tx /= tlen;
-            ty /= tlen;
-        } else {
-            tx = 1.0;
-            ty = 0.0;
-        }
-        let seg_dist = if i > 0 {
-            let d = (curr.x - prev.x).hypot(curr.y - prev.y);
-            arc_len += d;
-            d.max(0.5)
-        } else {
-            0.5
-        };
-
         let nx = -ty;
         let ny = tx;
-        let raw_hw = compute_half_width(
+        if is_first {
+            ema_force = curr.force;
+        } else {
+            ema_force = ema_force * 0.55 + curr.force * 0.45;
+        }
+        let raw_hw = compute_half_width_with_dynamics(
             brush,
-            curr.force,
+            ema_force,
             curr.altitude,
             tx,
             ty,
             curr.azimuth_x,
             curr.azimuth_y,
+            curr.speed,
         );
-        let hw = if let Some(phw) = prev_hw {
-            let max_delta = max_rate * seg_dist;
+        let clamped_hw = if let Some(phw) = prev_hw {
+            let max_delta = max_rate * seg_dist.max(0.5);
             let delta = raw_hw - phw;
             if delta.abs() > max_delta {
                 phw + delta.signum() * max_delta
@@ -487,31 +579,116 @@ pub unsafe fn write_live_stroke_ribbon(
         } else {
             raw_hw
         };
-        prev_hw = Some(hw);
+        prev_hw = Some(clamped_hw);
+        let hw = match tail_arc_to_end {
+            Some(arc_to_end) => apply_endpoint_taper(
+                clamped_hw, curr_arc, arc_to_end, base_r, brush, true, curr.speed,
+            ),
+            None => apply_endpoint_taper(
+                clamped_hw,
+                curr_arc,
+                base_r * 4.0,
+                base_r,
+                brush,
+                false,
+                curr.speed,
+            ),
+        };
         // Expand by 1px world feather for analytical AA edge falloff in `LiveStroke.metal`.
         let outer = hw + 1.0;
 
-        *dst.add(written) = LiveStrokeVertex {
+        *dst.add(*written) = LiveStrokeVertex {
             pos: [curr.x + nx * outer, curr.y + ny * outer],
-            uv: [arc_len, -1.0],
+            uv: [curr_arc, -1.0],
             color,
             half_width: hw,
             edge_dist: -outer / hw.max(0.25),
             hardness,
             flags,
         };
-        written += 1;
+        *written += 1;
 
-        *dst.add(written) = LiveStrokeVertex {
+        *dst.add(*written) = LiveStrokeVertex {
             pos: [curr.x - nx * outer, curr.y - ny * outer],
-            uv: [arc_len, 1.0],
+            uv: [curr_arc, 1.0],
             color,
             half_width: hw,
             edge_dist: outer / hw.max(0.25),
             hardness,
             flags,
         };
-        written += 1;
+        *written += 1;
+    };
+
+    let mut last_emitted = p_start;
+    for i in 0..(total_pts - 1) {
+        if written + 2 > cap {
+            break;
+        }
+        let p1 = active_point_at(active, i);
+        let p2 = active_point_at(active, i + 1);
+        let p0 = if i > 0 {
+            active_point_at(active, i - 1)
+        } else {
+            mirror_point(p1, p2)
+        };
+        let p3 = if i + 2 < total_pts {
+            active_point_at(active, i + 2)
+        } else {
+            mirror_point(p2, p1)
+        };
+        let substeps = segment_substeps(i > 0, p0, p1, p2);
+        let is_last_seg = i + 2 == total_pts;
+
+        if i == 0 {
+            let first_next = if substeps > 1 {
+                catmull_rom_sample(p0, p1, p2, p3, 1.0 / substeps as f32)
+            } else {
+                p2
+            };
+            emit_pair(
+                &mut written,
+                arc_len,
+                p1,
+                first_next.x - p1.x,
+                first_next.y - p1.y,
+                0.5,
+                true,
+                None,
+            );
+            last_emitted = p1;
+        }
+
+        let seg_len = (p2.x - p1.x).hypot(p2.y - p1.y);
+        for s in 1..=substeps {
+            if written + 2 > cap {
+                break;
+            }
+            let curr = if s == substeps {
+                p2
+            } else {
+                catmull_rom_sample(p0, p1, p2, p3, s as f32 / substeps as f32)
+            };
+            let d = (curr.x - last_emitted.x).hypot(curr.y - last_emitted.y);
+            arc_len += d;
+            let tail_arc = if is_last_seg && s + 2 > substeps {
+                let remaining = (substeps - s) as f32 / substeps as f32;
+                Some((seg_len * remaining).max(0.0))
+            } else {
+                None
+            };
+            emit_pair(
+                &mut written,
+                arc_len,
+                curr,
+                curr.x - last_emitted.x,
+                curr.y - last_emitted.y,
+                d,
+                false,
+                tail_arc,
+            );
+            last_emitted = curr;
+        }
     }
 
     written
@@ -553,8 +730,65 @@ mod tests {
                 backing.len(),
             )
         };
-        assert_eq!(count, 6);
+        // 3 points -> 2 segments >= 6.0 -> substeps = 3 each -> 7 samples -> 14 vertices
+        assert_eq!(count, 14);
+        assert_eq!(count % 2, 0);
         assert!(backing[0].pos[1] != backing[1].pos[1]);
+    }
+
+    #[test]
+    fn subdivided_ribbon_respects_small_cap_and_stays_finite() {
+        let mut buf = ActiveStrokeBuffer::new();
+        buf.begin(RawInputSample {
+            x: 0.0,
+            y: 0.0,
+            force: 0.5,
+            timestamp_ns: 0,
+            ..Default::default()
+        });
+        for i in 1..12 {
+            let x = i as f32 * 15.0;
+            let y = if i % 2 == 0 { 0.0 } else { 40.0 };
+            buf.push_real(RawInputSample {
+                x,
+                y,
+                force: 0.7,
+                timestamp_ns: i as u64 * 4_166_667,
+                ..Default::default()
+            });
+        }
+
+        let mut small = vec![LiveStrokeVertex::default(); 8];
+        let count = unsafe {
+            write_live_stroke_ribbon(
+                &buf,
+                BrushParams::default(),
+                small.as_mut_ptr(),
+                small.len(),
+            )
+        };
+        assert_eq!(count, 8);
+        assert_eq!(count % 2, 0);
+        for v in &small[..count] {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+            assert!(v.half_width.is_finite() && v.half_width > 0.0);
+        }
+
+        let mut large = vec![LiveStrokeVertex::default(); 256];
+        let count_large = unsafe {
+            write_live_stroke_ribbon(
+                &buf,
+                BrushParams::default(),
+                large.as_mut_ptr(),
+                large.len(),
+            )
+        };
+        assert_eq!(count_large % 2, 0);
+        assert!(count_large > 24);
+        for v in &large[..count_large] {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+            assert!(v.half_width.is_finite() && v.half_width > 0.0);
+        }
     }
 
     #[test]

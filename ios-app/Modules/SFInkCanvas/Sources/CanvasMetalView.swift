@@ -71,6 +71,10 @@ public final class CanvasMetalView: UIView {
     private var activePencilTouch: UITouch?
     private var activeHandTouch: UITouch?
     private var handLastPoint: CGPoint = .zero
+    private var lastRealScreenPoint: CGPoint = .zero
+    private var lastRealTouchTimestamp: TimeInterval = 0
+    private var hasLastRealSample: Bool = false
+    private var lastScreenSpeedPtPerSec: CGFloat = 0
     private var holdSnapWork: DispatchWorkItem?
     private var holdSnapAnchor: CGPoint = .zero
     private var holdSnapDeadline: CFTimeInterval = 0
@@ -148,7 +152,7 @@ public final class CanvasMetalView: UIView {
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.colorspace = SFColorSpace.sRGB
         metalLayer.framebufferOnly = false
-        metalLayer.maximumDrawableCount = 2
+        metalLayer.maximumDrawableCount = 3
         metalLayer.presentsWithTransaction = false
         metalLayer.allowsNextDrawableTimeout = true
         metalLayer.isOpaque = true
@@ -705,6 +709,7 @@ public final class CanvasMetalView: UIView {
             pageIndex: currentPageIndex,
             theme: currentTheme,
             timestampNs: UInt64(now * 1e9),
+            isStrokeActive: activePencilTouch != nil,
             onAsyncTileReady: { [weak self] in
                 DispatchQueue.main.async {
                     self?.wakeDisplayLink()
@@ -728,6 +733,42 @@ public final class CanvasMetalView: UIView {
     }
 
     // MARK: - Zero-Allocation Direct Touch -> Lock-Free SPSC Ring Buffer
+
+    /// Adaptive Apple Pencil lookahead limit based on instantaneous screen speed (pt/s).
+    /// Eliminates slow-corner overshoot while keeping fast strokes responsive.
+    public static func predictedTouchLimit(forScreenSpeedPtPerSec speed: CGFloat) -> Int {
+        guard speed.isFinite, speed >= 0 else { return 0 }
+        if speed < 180 { return 0 }
+        if speed < 550 { return 1 }
+        return 2
+    }
+
+    private func resetRealSampleVelocity() {
+        lastRealScreenPoint = .zero
+        lastRealTouchTimestamp = 0
+        hasLastRealSample = false
+        lastScreenSpeedPtPerSec = 0
+    }
+
+    private func updateRealSampleVelocity(screenPoint: CGPoint, rawTimestamp: TimeInterval) {
+        let ts = (rawTimestamp.isFinite && rawTimestamp > 0) ? rawTimestamp : CACurrentMediaTime()
+        if hasLastRealSample {
+            let dt = ts - lastRealTouchTimestamp
+            if dt > 1e-4 {
+                let speed = hypot(screenPoint.x - lastRealScreenPoint.x, screenPoint.y - lastRealScreenPoint.y) / CGFloat(dt)
+                if speed.isFinite {
+                    lastScreenSpeedPtPerSec = speed
+                }
+                lastRealScreenPoint = screenPoint
+                lastRealTouchTimestamp = ts
+            }
+        } else {
+            lastRealScreenPoint = screenPoint
+            lastRealTouchTimestamp = ts
+            hasLastRealSample = true
+            lastScreenSpeedPtPerSec = 0
+        }
+    }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let incomingPencil = touches.first(where: { $0.type == .pencil })
@@ -754,12 +795,14 @@ public final class CanvasMetalView: UIView {
                     pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
                 }
                 activePencilTouch = nil
+                resetRealSampleVelocity()
                 wakeDisplayLink()
             } else {
                 if active.type != .pencil && touches.contains(where: { $0 !== active && $0.type == .direct }) {
                     cancelHoldSnap()
                     pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
                     activePencilTouch = nil
+                    resetRealSampleVelocity()
                     wakeDisplayLink()
                 }
                 return
@@ -787,6 +830,8 @@ public final class CanvasMetalView: UIView {
         holdSnapFired = false
         let startScreenPt = touch.preciseLocation(in: self)
         holdSnapAnchor = startScreenPt
+        resetRealSampleVelocity()
+        updateRealSampleVelocity(screenPoint: startScreenPt, rawTimestamp: touch.timestamp)
         if touch.type == .pencil {
             latestPencilScreenPoint = startScreenPt
             hasActivePencilPoint = true
@@ -835,7 +880,9 @@ public final class CanvasMetalView: UIView {
         }
         if let coalesced = event?.coalescedTouches(for: touch), !coalesced.isEmpty {
             for c in coalesced {
-                let rawCW = physics.screenToWorld(c.preciseLocation(in: self))
+                let cPt = c.preciseLocation(in: self)
+                updateRealSampleVelocity(screenPoint: cPt, rawTimestamp: c.timestamp)
+                let rawCW = physics.screenToWorld(cPt)
                 let cW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
                     ? Self.clampWorldPointToPage(rawCW, pageSize: physics.pageSize, isPagedA4: true)
                     : rawCW
@@ -845,10 +892,12 @@ public final class CanvasMetalView: UIView {
                 pushTouchSample(c, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_COALESCED))
             }
         } else {
+            updateRealSampleVelocity(screenPoint: curPt, rawTimestamp: touch.timestamp)
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: 0)
         }
-        if let predicted = event?.predictedTouches(for: touch) {
-            for p in predicted.prefix(3) {
+        let predictedLimit = Self.predictedTouchLimit(forScreenSpeedPtPerSec: lastScreenSpeedPtPerSec)
+        if predictedLimit > 0, let predicted = event?.predictedTouches(for: touch) {
+            for p in predicted.prefix(predictedLimit) {
                 pushTouchSample(p, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_PREDICTED))
             }
         }
@@ -862,6 +911,7 @@ public final class CanvasMetalView: UIView {
         if holdSnapFired {
             holdSnapFired = false
             activePencilTouch = nil
+            resetRealSampleVelocity()
             wakeDisplayLink()
             return
         }
@@ -890,6 +940,7 @@ public final class CanvasMetalView: UIView {
         if touch === activePencilTouch {
             activePencilTouch = nil
             latestTouchTimestamp = 0
+            resetRealSampleVelocity()
         }
         equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
         equalsGuide.observeCommittedStroke(tool: activeTool, start: strokeStartWorld, end: strokeEndWorld, minY: strokeMinY, maxY: strokeMaxY)
@@ -910,6 +961,7 @@ public final class CanvasMetalView: UIView {
         if touch === activePencilTouch {
             activePencilTouch = nil
             latestTouchTimestamp = 0
+            resetRealSampleVelocity()
         }
         wakeDisplayLink()
     }

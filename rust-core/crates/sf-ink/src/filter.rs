@@ -115,8 +115,9 @@ impl OneEuroFilter2D {
 
 impl Default for OneEuroFilter2D {
     fn default() -> Self {
-        // Tuned for Apple Pencil 240Hz coalesced sampling: lower phase lag, crisp corners.
-        Self::new(12.0, 0.15, 1.5)
+        // 120Hz/240Hz Apple Pencil low-lag tuning:
+        // Higher min_cutoff cuts slow-writing stickiness; higher beta speeds up sharp turns.
+        Self::new(18.0, 0.35, 1.5)
     }
 }
 
@@ -139,5 +140,49 @@ mod tests {
 
         let (x1, y1) = f.filter(105.0, 205.0, 26_000_000);
         assert!(x1.is_finite() && y1.is_finite());
+    }
+
+    #[test]
+    fn default_tuning_has_lower_lag_than_previous_default() {
+        let mut fast = OneEuroFilter2D::default();
+        let mut old = OneEuroFilter2D::new(12.0, 0.15, 1.5);
+        let dt_ns = 4_166_667_u64; // ~240Hz
+
+        // Seed both at origin
+        fast.filter(0.0, 0.0, 0);
+        old.filter(0.0, 0.0, 0);
+
+        // Step response: new default should track closer to target 100.0
+        let mut fast_step_err = 0.0_f32;
+        let mut old_step_err = 0.0_f32;
+        for i in 1..=6 {
+            let t = i as u64 * dt_ns;
+            let (fx, _) = fast.filter(100.0, 0.0, t);
+            let (ox, _) = old.filter(100.0, 0.0, t);
+            fast_step_err += (100.0 - fx).abs();
+            old_step_err += (100.0 - ox).abs();
+        }
+        assert!(
+            fast_step_err < old_step_err,
+            "expected lower step lag ({fast_step_err} < {old_step_err})"
+        );
+
+        // Slow ramp response
+        let mut fast_ramp = OneEuroFilter2D::default();
+        let mut old_ramp = OneEuroFilter2D::new(12.0, 0.15, 1.5);
+        let mut fast_ramp_err = 0.0_f32;
+        let mut old_ramp_err = 0.0_f32;
+        for i in 0..=20 {
+            let t = i as u64 * dt_ns;
+            let target = i as f32 * 0.8;
+            let (fx, _) = fast_ramp.filter(target, 0.0, t);
+            let (ox, _) = old_ramp.filter(target, 0.0, t);
+            fast_ramp_err += (target - fx).abs();
+            old_ramp_err += (target - ox).abs();
+        }
+        assert!(
+            fast_ramp_err < old_ramp_err,
+            "expected lower slow-ramp lag ({fast_ramp_err} < {old_ramp_err})"
+        );
     }
 }

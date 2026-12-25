@@ -454,7 +454,7 @@ public final class TrashStore {
                     }
                     if !trimmed.isEmpty {
                         let hay = "\(item.title) \(item.subject) \(item.notebookID)"
-                        if !hay.localizedStandardContains(trimmed) { return false }
+                        if hay.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current) == nil { return false }
                     }
                     return true
                 }

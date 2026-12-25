@@ -1162,7 +1162,7 @@ public final class ProblemBankViewController: UIViewController {
         guard !trimmed.isEmpty else { return true }
         let haystack = ([item.title, item.subject, item.topic, item.knowledgeTag, item.latex, item.answerHint] + item.tags)
             .joined(separator: " ")
-        return haystack.localizedStandardContains(trimmed)
+        return haystack.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current) != nil
     }
 
     private func filteredProblems() -> [SFProblemMeta] {

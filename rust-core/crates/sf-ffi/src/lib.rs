@@ -4633,7 +4633,8 @@ mod tests {
                 },
             );
             assert_eq!(out1.active_stroke_in_flight, 1);
-            assert_eq!(out1.live_vertex_count, 4);
+            // 2 points (seg_dist=50 >= 6.0) -> substeps=3 -> 4 samples -> 8 vertices
+            assert_eq!(out1.live_vertex_count, 8);
 
             assert!(sf_input_push_sample(
                 eng,
@@ -5636,6 +5637,8 @@ mod tests {
                         azimuth_x: 1.0,
                         azimuth_y: 0.0,
                         estimation_index: 0,
+                        timestamp_ns: i as u64 * 4_166_667,
+                        speed: 0.0,
                     });
             }
             assert_eq!(sf_engine_snap_active_stroke(eng, 1_000_000), 1);
@@ -5671,6 +5674,8 @@ mod tests {
                         azimuth_x: 1.0,
                         azimuth_y: 0.0,
                         estimation_index: 0,
+                        timestamp_ns: 0,
+                        speed: 0.0,
                     });
             };
             for i in 0..6 {

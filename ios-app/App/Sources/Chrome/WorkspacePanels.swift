@@ -419,8 +419,10 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         var books = input
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
+            let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
             books = books.filter {
-                $0.title.localizedStandardContains(trimmed) || $0.subject.localizedStandardContains(trimmed)
+                $0.title.range(of: trimmed, options: opts, locale: .current) != nil
+                    || $0.subject.range(of: trimmed, options: opts, locale: .current) != nil
             }
         }
         switch sortMode {

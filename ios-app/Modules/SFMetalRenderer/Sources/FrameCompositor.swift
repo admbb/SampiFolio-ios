@@ -92,6 +92,7 @@ public final class FrameCompositor {
         pageIndex: UInt32,
         theme: SFPaperTheme,
         timestampNs: UInt64,
+        isStrokeActive: Bool = false,
         onAsyncTileReady: @escaping () -> Void,
         snapshot: ((MTLBuffer, Int, Int, Int) -> Void)? = nil,
         onBeforePresent: (() -> Void)? = nil
@@ -118,12 +119,14 @@ public final class FrameCompositor {
         )
         let output = sf_engine_step_frame(engine, req)
 
-        if output.has_pending_bake != 0 {
-            let maxBakeTiles = output.active_stroke_in_flight != 0 ? 1 : UnifiedBufferPool.maxBatchTiles
+        // Pause async GPU compute baking while the user is actively writing so live ink keeps 100% GPU headroom.
+        // Gate on caller-supplied `isStrokeActive` (NOT `output.active_stroke_in_flight`, which stays 1 post pen-up
+        // while committed strokes remain in `pending_bake_strokes` awaiting baking).
+        if output.has_pending_bake != 0 && !isStrokeActive {
             bakeScheduler.scheduleIfIdle(
                 engine: engine,
                 liveFrameIndex: slotIdx,
-                maxTiles: maxBakeTiles,
+                maxTiles: UnifiedBufferPool.maxBatchTiles,
                 onTileReady: onAsyncTileReady
             )
         }
@@ -134,8 +137,9 @@ public final class FrameCompositor {
             return false
         }
 
-        cmdBuffer.addCompletedHandler { [weak self] _ in
-            self?.frameSemaphore.signal()
+        let sem = self.frameSemaphore
+        cmdBuffer.addCompletedHandler { _ in
+            sem.signal()
         }
 
         let resolvedTheme = theme.resolvedColors(darkMode: isDarkAppearance)
@@ -624,8 +628,9 @@ public final class FrameCompositor {
                       destinationBytesPerImage: bytesPerRow * pxH)
             blit.endEncoding()
 
-            cmdBuffer.addCompletedHandler { [weak self] cb in
-                self?.frameSemaphore.signal()
+            let sem = self.frameSemaphore
+            cmdBuffer.addCompletedHandler { cb in
+                sem.signal()
                 guard cb.status == .completed else {
                     finish(nil)
                     return
@@ -972,8 +977,9 @@ public final class FrameCompositor {
                       destinationBytesPerImage: bytesPerRow * pxH)
             blit.endEncoding()
 
-            cmdBuffer.addCompletedHandler { [weak self] cb in
-                self?.frameSemaphore.signal()
+            let sem = self.frameSemaphore
+            cmdBuffer.addCompletedHandler { cb in
+                sem.signal()
                 guard cb.status == .completed else {
                     finish(nil)
                     return
