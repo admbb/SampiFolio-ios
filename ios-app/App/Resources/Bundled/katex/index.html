@@ -102,6 +102,9 @@
         }
       }
 
+      // Resolve newly introduced glyphs before reading fonts.ready. Otherwise WebKit can
+      // return the previous layout's resolved promise on a cold math font (e.g. an integral).
+      if (atlas) el.getBoundingClientRect();
       if (document.fonts && document.fonts.ready) {
         await Promise.race([
           document.fonts.ready,

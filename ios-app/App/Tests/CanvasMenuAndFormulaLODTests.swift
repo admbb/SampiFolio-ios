@@ -38,7 +38,7 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
     }
 
     func testNaturalBoundsAndSnapshotDensity() throws {
-        for latex in ["x^2", #"\frac{x^2+1}{2}"#] {
+        for latex in [#"\int_0^{\pi} \sin^2 x\,dx"#, "x^2", #"\frac{x^2+1}{2}"#] {
             let low = try render(latex, bucket: 2)
             let high = try render(latex, bucket: 5)
             for output in [low, high] {
@@ -55,13 +55,24 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
         }
     }
 
-    func testAllLevelsPreserveCardScale() {
+    func testAllLevelsPreserveCardScale() throws {
         for latex in ["x^2", "a_{n+1}^{2}", "e^{-x^2/2}", #"\frac{x^2 + 1}{2x - 1}"#,
                       #"\sqrt{x^2 + y^2}"#, #"\sqrt[3]{a^2}"#, #"\int_0^{\pi} \sin^2 x\,dx"#, #"\sum_{k=1}^{n} k^2"#] {
-            let item = SFFormulaItem(worldRect: rect, latex: latex)
+            var baseline: CGSize?
             for level in 2...6 {
-                XCTAssertEqual(FormulaAtlasBridge.targetBucket(for: item, effectiveScale: CGFloat(level),
-                                                               cachedNaturalSize: rect.size), level)
+                let output = try render(latex, bucket: level)
+                XCTAssertNil(output.parseError)
+                XCTAssertEqual(output.pageZoom, 1)
+                if let base = baseline {
+                    XCTAssertEqual(output.naturalSize.width / base.width, 1, accuracy: 0.02, latex)
+                    XCTAssertEqual(output.naturalSize.height / base.height, 1, accuracy: 0.02, latex)
+                } else {
+                    baseline = output.naturalSize
+                }
+                try checkInkBounds(output.image)
+                let aspect = CGFloat(output.image.width) / CGFloat(output.image.height)
+                let natural = output.naturalSize.width / output.naturalSize.height
+                XCTAssertEqual(aspect / natural, 1, accuracy: 0.02, "\(latex) @\(level)")
             }
         }
     }
