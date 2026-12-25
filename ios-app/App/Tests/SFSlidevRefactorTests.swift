@@ -334,7 +334,7 @@ final class SFSlidevRefactorTests: XCTestCase {
         session.setDisplayMode(.edgeTab)
         let tab = try XCTUnwrap(coordinator.entries[slidevID]?.tabView)
         expandCalls = 0
-        tab.onPanEnded?(slidevID, .horizontalPopOut, 180, 900, 0, container.bounds.midY)
+        tab.onPanEnded?(slidevID, .horizontalPullOut, 180, 900, 0, container.bounds.midY)
         XCTAssertEqual(expandCalls, 0)
         XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .bubble)
         XCTAssertEqual(session.state.displayMode, .edgeTab)
