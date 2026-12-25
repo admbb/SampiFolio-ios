@@ -288,6 +288,7 @@ final class V19V22WorkspaceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SFBrowserBookmarkStore(defaults: defaults)
+        let initialBookmarkCount = store.bookmarks.count
 
         var notificationCount = 0
         let expected = expectation(description: "All 5 store mutations post async without deadlock")
@@ -320,7 +321,7 @@ final class V19V22WorkspaceTests: XCTestCase {
 
         wait(for: [expected], timeout: 3.0)
         XCTAssertEqual(notificationCount, 5)
-        XCTAssertEqual(latestBookmarksCount, 0)
+        XCTAssertEqual(latestBookmarksCount, initialBookmarkCount)
         XCTAssertEqual(latestHistoryCount, 0)
     }
 
