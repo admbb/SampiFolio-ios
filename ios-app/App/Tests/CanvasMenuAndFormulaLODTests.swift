@@ -26,15 +26,17 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
         let w = image.width, h = image.height
         XCTAssertLessThanOrEqual(max(w, h), 4096)
         XCTAssertLessThanOrEqual(w * h, 4_194_304)
-        var alpha = [UInt8](repeating: 0, count: w * h)
-        try alpha.withUnsafeMutableBytes { bytes in
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        try rgba.withUnsafeMutableBytes { bytes in
             let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: w, height: h,
-                bitsPerComponent: 8, bytesPerRow: w, space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+                bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        XCTAssertTrue(alpha.contains { $0 > 128 }, "Empty formula")
-        XCTAssertFalse((0..<w).contains { alpha[$0] > 16 || alpha[(h - 1) * w + $0] > 16 })
-        XCTAssertFalse((0..<h).contains { alpha[$0 * w] > 16 || alpha[$0 * w + w - 1] > 16 })
+        func alpha(_ index: Int) -> UInt8 { rgba[index * 4 + 3] }
+        XCTAssertTrue((0..<(w * h)).contains { alpha($0) > 128 }, "Empty formula")
+        XCTAssertFalse((0..<w).contains { alpha($0) > 16 || alpha((h - 1) * w + $0) > 16 })
+        XCTAssertFalse((0..<h).contains { alpha($0 * w) > 16 || alpha($0 * w + w - 1) > 16 })
     }
 
     func testNaturalBoundsAndSnapshotDensity() throws {
