@@ -4,12 +4,8 @@ import CSampiFolioCore
 /// 512×512 sparse texture pool for Rust-owned static ink slots.
 /// PDF uploads allocate independent textures and never occupy these slots.
 ///
-/// Tiered allocation strategy (P3 fix):
-/// - Hot slots `0..<hotHeapSlots` (~64MB) live inside a fixed private `MTLHeap` for fast
-///   zero-churn allocation on Apple Silicon.
-/// - Overflow slots `hotHeapSlots..<capacity` are standalone `MTLTexture`s so setting
-///   them to `nil` on `didReceiveMemoryWarning` genuinely returns physical memory to iOS
-///   Jetsam without corrupting live hot tiles (unlike `heap.setPurgeableState(.empty)`).
+/// Staging textures use the private heap first. Physical textures change slots
+/// when a bake completes, so only the Rust directory decides which slots can go.
 public final class SparseTilePool {
     public let capacity: Int
     public let hotHeapSlots: Int
@@ -52,26 +48,22 @@ public final class SparseTilePool {
         }
         lock.unlock()
 
-        let desc = Self.makeTileDescriptor(size: tileSize)
-        let created: MTLTexture?
-        if slot < hotHeapSlots, let heap = self.heap {
-            created = heap.makeTexture(descriptor: desc) ?? device.makeTexture(descriptor: desc)
-        } else {
-            // Overflow slots use standalone textures so iOS can truly reclaim them under pressure.
-            created = device.makeTexture(descriptor: desc)
-        }
-
-        lock.lock()
-        if let existing = textures[slot] {
-            lock.unlock()
-            return existing
-        }
-        textures[slot] = created
-        lock.unlock()
-        return created
+        // A missing display slot must never manufacture a blank ready texture.
+        return nil
     }
 
-    /// PDF textures are separate from the Rust-owned static ink slots.
+    func releaseSlot(_ slot: Int) {
+        lock.lock()
+        textures[slot] = nil
+        lock.unlock()
+    }
+
+    public func releaseStagingCache() {
+        lock.lock()
+        stagingFreeList.removeAll()
+        lock.unlock()
+    }
+
     public func makePDFTexture(descriptor: MTLTextureDescriptor) -> MTLTexture? {
         device.makeTexture(descriptor: descriptor)
     }
@@ -85,14 +77,15 @@ public final class SparseTilePool {
             return reused
         }
         lock.unlock()
-        return device.makeTexture(descriptor: Self.makeTileDescriptor(size: tileSize))
+        let desc = Self.makeTileDescriptor(size: tileSize)
+        return heap?.makeTexture(descriptor: desc) ?? device.makeTexture(descriptor: desc)
     }
 
     /// Returns a staging or displaced tile texture to the staging pool after GPU reads complete.
     public func recycleStagingTexture(_ texture: MTLTexture) {
         var drop: MTLTexture?
         lock.lock()
-        if texture.heap == nil && stagingFreeList.count < stagingCapacity {
+        if stagingFreeList.count < stagingCapacity {
             stagingFreeList.append(texture)
         } else {
             drop = texture

@@ -7,21 +7,20 @@
 
 using namespace metal;
 
-constant uint MAX_SEGS_PER_SUBTILE = 64u;
+// Two-level bitmaps preserve cubic order regardless of thread scheduling.
 
 kernel void tile_binning_cs(
     const device SFShaderFlatSegment *flat_segments [[buffer(0)]],
     const device uint *flat_count_ptr [[buffer(1)]],
     device atomic_uint *subtile_counts [[buffer(2)]],
-    device uint *subtile_indices [[buffer(3)]],
+    device atomic_uint *subtile_indices [[buffer(3)]],
     constant SFGpuComputeConfig &cfg [[buffer(4)]],
     uint gid [[thread_position_in_grid]]
 ) {
-    uint total = min(*flat_count_ptr, cfg.max_flat_segments);
-    if (gid >= total) {
-        return;
-    }
-
+    uint cubic = gid / 16u;
+    if (cubic >= cfg.cubic_count || (gid % 16u) >= flat_count_ptr[cubic]) return;
+    uint words = (cfg.cubic_count + 31u) / 32u;
+    uint groups = (words + 31u) / 32u;
     SFShaderFlatSegment seg = flat_segments[gid];
     // Skip zero-radius sentinel segments emitted on flat_count overflow (N1 fix).
     if (seg.r0 <= 0.0 && seg.r1 <= 0.0) {
@@ -35,18 +34,19 @@ kernel void tile_binning_cs(
     float2 bmax = max(a, b) + float2(pad);
 
     float inv_sub = 1.0 / float(SF_SHADER_SUBTILE_SIZE_PX);
-    int x0 = clamp(int(floor(bmin.x * inv_sub)), 0, int(SF_SHADER_SUBTILES_AXIS) - 1);
-    int y0 = clamp(int(floor(bmin.y * inv_sub)), 0, int(SF_SHADER_SUBTILES_AXIS) - 1);
-    int x1 = clamp(int(floor(bmax.x * inv_sub)), 0, int(SF_SHADER_SUBTILES_AXIS) - 1);
-    int y1 = clamp(int(floor(bmax.y * inv_sub)), 0, int(SF_SHADER_SUBTILES_AXIS) - 1);
+    int x0 = int(clamp(floor(bmin.x * inv_sub), 0.0, float(SF_SHADER_SUBTILES_AXIS - 1u)));
+    int y0 = int(clamp(floor(bmin.y * inv_sub), 0.0, float(SF_SHADER_SUBTILES_AXIS - 1u)));
+    int x1 = int(clamp(floor(bmax.x * inv_sub), 0.0, float(SF_SHADER_SUBTILES_AXIS - 1u)));
+    int y1 = int(clamp(floor(bmax.y * inv_sub), 0.0, float(SF_SHADER_SUBTILES_AXIS - 1u)));
 
     for (int sy = y0; sy <= y1; ++sy) {
         for (int sx = x0; sx <= x1; ++sx) {
             uint bin = uint(sy) * SF_SHADER_SUBTILES_AXIS + uint(sx);
-            uint slot = atomic_fetch_add_explicit(&subtile_counts[bin], 1u, memory_order_relaxed);
-            if (slot < MAX_SEGS_PER_SUBTILE) {
-                subtile_indices[bin * MAX_SEGS_PER_SUBTILE + slot] = gid;
-            }
+            uint word = cubic / 32u;
+            atomic_fetch_or_explicit(&subtile_counts[bin * groups + word / 32u],
+                                     1u << (word % 32u), memory_order_relaxed);
+            atomic_fetch_or_explicit(&subtile_indices[bin * words + word],
+                                     1u << (cubic % 32u), memory_order_relaxed);
         }
     }
 }

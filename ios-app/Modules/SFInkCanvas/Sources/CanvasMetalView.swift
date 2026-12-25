@@ -39,6 +39,11 @@ public final class CanvasMetalView: UIView {
     }
     public var currentPageIndex: UInt32 = 0 {
         didSet {
+            if oldValue != currentPageIndex {
+                cancelCanvasInteraction()
+                sf_engine_activate_page(engine, currentPageIndex)
+                compositor.pdfRasterizer.trimCache(keepingPage: Int(currentPageIndex))
+            }
             equalsGuide.reset()
             wakeDisplayLink()
         }
@@ -139,7 +144,50 @@ public final class CanvasMetalView: UIView {
     private var rightPageEdgeVisibleAtSwipeStart = false
     private let pageSwipeHaptic = UIImpactFeedbackGenerator(style: .light)
     /// When true, `CADisplayLink` ticks skip rendering so async offscreen PDF export has exclusive access to `engine`.
-    public var isSuspendedForExport: Bool = false
+    public private(set) var displayRevision: UInt64 = 0
+    private var lastValidWorld: CGPoint?
+    public var isSuspendedForExport: Bool = false {
+        didSet {
+            if isSuspendedForExport { cancelCanvasInteraction(); sf_engine_flush_input(engine) }
+            else { wakeDisplayLink() }
+        }
+    }
+
+    private func cancelCanvasInteraction() {
+        if let touch = activePencilTouch {
+            pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
+        }
+        activePencilTouch = nil
+        activeHandTouch = nil
+        hasActivePencilPoint = false
+        cancelHoldSnap()
+        holdSnapFired = false
+        resetRealSampleVelocity()
+        lastValidWorld = nil
+    }
+
+    public func prepareForClear() {
+        cancelCanvasInteraction()
+        displayRevision &+= 1
+        equalsGuide.reset()
+        selectionPending = false
+        hoverEnded = false
+        wakeDisplayLink()
+    }
+
+    @objc private func suspendScene(_ notification: Notification) {
+        guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+        cancelCanvasInteraction()
+        sf_engine_flush_input(engine)
+        compositor.isSuspended = true
+        displayLink?.isPaused = true
+    }
+
+    @objc private func resumeScene(_ notification: Notification) {
+        guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+        compositor.isSuspended = false
+        wakeDisplayLink()
+    }
 
     public init?(frame: CGRect, engine: OpaquePointer, context: MetalContext) {
         guard let compositor = FrameCompositor(context: context, tileCapacity: 256) else {
@@ -212,6 +260,8 @@ public final class CanvasMetalView: UIView {
                 view.syncAppearance()
             }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(suspendScene(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeScene(_:)), name: UIScene.didActivateNotification, object: nil)
         setupInteractions()
         setupDisplayLink()
     }
@@ -254,6 +304,7 @@ public final class CanvasMetalView: UIView {
         cancelHoldSnap()
         displayLink?.invalidate()
         displayLink = nil
+        NotificationCenter.default.removeObserver(self)
         compositor.tearDown()
     }
 
@@ -321,7 +372,7 @@ public final class CanvasMetalView: UIView {
         if lastAppliedFrameRateRange == nil {
             refreshFrameRateRange()
         }
-        displayLink?.isPaused = false
+        if !compositor.isSuspended { displayLink?.isPaused = false }
     }
 
     /// Zero-allocation P50/P95 touch-to-present latency stats (ms) over the last 60 active frames.
@@ -504,33 +555,37 @@ public final class CanvasMetalView: UIView {
         return CGRect(x: x0, y: y0, width: w, height: h)
     }
 
-    public func captureSnapshotImage() -> UIImage? {
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        var result: UIImage?
+    public func captureSnapshotImage(completion: @escaping (UIImage?) -> Void) {
+        guard bounds.width > 0, bounds.height > 0 else { completion(nil); return }
+        let scale = metalLayer.contentsScale
+        let revision = displayRevision
+        let page = currentPageIndex
         _ = compositor.renderFrame(layer: metalLayer, engine: engine, viewportSize: bounds.size,
-            contentScale: metalLayer.contentsScale, cameraOffset: physics.offset, cameraScale: physics.scale,
-            pageIndex: currentPageIndex, theme: currentTheme, timestampNs: UInt64(CACurrentMediaTime() * 1e9),
-            onAsyncTileReady: { [weak self] in DispatchQueue.main.async { self?.wakeDisplayLink() } },
-            snapshot: { buffer, width, height, bytesPerRow in
-                let data = Data(bytes: buffer.contents(), count: bytesPerRow * height)
-                guard let image = SFColorSpace.makeBGRA8Image(
-                    data: data,
-                    width: width,
-                    height: height,
-                    bytesPerRow: bytesPerRow
-                ) else { return }
-                result = UIImage(cgImage: image, scale: self.metalLayer.contentsScale, orientation: .up)
-            })
-        return result
+            contentScale: scale, cameraOffset: physics.offset, cameraScale: physics.scale,
+            pageIndex: page, theme: currentTheme, timestampNs: UInt64(CACurrentMediaTime() * 1e9),
+            projection: true,
+            asyncSnapshot: { [weak self] buffer, width, height, row in
+                let cg = buffer.flatMap {
+                    SFColorSpace.makeBGRA8Image(data: Data(bytes: $0.contents(), count: row * height),
+                                               width: width, height: height, bytesPerRow: row)
+                }
+                DispatchQueue.main.async {
+                    guard self?.displayRevision == revision, self?.currentPageIndex == page else {
+                        completion(nil)
+                        return
+                    }
+                    completion(cg.map { UIImage(cgImage: $0, scale: scale, orientation: .up) })
+                }
+            },
+            onAsyncTileReady: { [weak self] in DispatchQueue.main.async { self?.wakeDisplayLink() } })
     }
 
     public func handleMemoryWarning() {
-        // Reject old GPU completions before invalidating all Rust slot assignments.
-        // The scheduler waits for its current GPU batch before starting a new one.
-        compositor.bakeScheduler.invalidatePending()
-        sf_engine_invalidate_all_tiles(engine)
-        compositor.tilePool.releaseMemoryUnderPressure(keepCount: 64)
-        compositor.clearCaches()
+        compositor.tilePool.releaseStagingCache()
+        compositor.pdfRasterizer.trimCache(keepingPage: Int(currentPageIndex))
+        compositor.underInkCardCache.clear()
+        compositor.formulaBridge.clear()
+        compositor.trimNonVisibleTiles(engine: engine)
         wakeDisplayLink()
     }
 
@@ -540,6 +595,9 @@ public final class CanvasMetalView: UIView {
         }
         pencilBridge.onHoverWithAzimuth = { [weak self] screenPt, altitude, azimuth, visible in
             guard let self = self else { return }
+            guard !self.isSuspendedForExport, !self.compositor.isSuspended,
+                  screenPt.x.isFinite, screenPt.y.isFinite, altitude.isFinite,
+                  azimuth.dx.isFinite, azimuth.dy.isFinite else { return }
             self.hoverEnded = !visible
             self.hasActivePencilPoint = visible
             if visible {
@@ -559,7 +617,7 @@ public final class CanvasMetalView: UIView {
                     flags: UInt8(SF_SAMPLE_FLAG_IS_PENCIL),
                     _pad: 0
                 )
-                _ = sf_input_push_sample(self.engine, sample)
+                guard sf_input_push_sample(self.engine, sample) else { return }
                 self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
                 self.equalsGuide.updateHover(worldPoint: w, visible: true)
                 self.wakeDisplayLink()
@@ -721,6 +779,7 @@ public final class CanvasMetalView: UIView {
             theme: currentTheme,
             timestampNs: UInt64(now * 1e9),
             isStrokeActive: activePencilTouch != nil,
+            isErasing: activeTool == .eraser,
             onAsyncTileReady: { [weak self] in
                 DispatchQueue.main.async {
                     self?.wakeDisplayLink()
@@ -819,6 +878,7 @@ public final class CanvasMetalView: UIView {
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isSuspendedForExport, !compositor.isSuspended else { return }
         let incomingPencil = touches.first(where: { $0.type == .pencil })
         if incomingPencil != nil {
             gestureRouter.cancelSingleFingerPan()
@@ -859,6 +919,7 @@ public final class CanvasMetalView: UIView {
         guard activeHandTouch == nil,
               let touch = incomingPencil ?? (!pencilOnlyMode && touches.count == 1 ? touches.first : nil) else { return }
         let rawStartW = physics.screenToWorld(touch.preciseLocation(in: self))
+        guard Float(rawStartW.x).isFinite, Float(rawStartW.y).isFinite else { return }
         if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
             let pageRect = CGRect(origin: .zero, size: physics.pageSize)
             if !pageRect.contains(rawStartW) {
@@ -891,9 +952,14 @@ public final class CanvasMetalView: UIView {
         strokeMaxY = startW.y
         cancelHoldSnap()
         strokeSeq &+= 1
+        lastValidWorld = nil
         let beganType = touch.type
         let beganTool = activeTool
-        pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_BEGAN), extraFlags: 0)
+        guard pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_BEGAN), extraFlags: 0) else {
+            activePencilTouch = nil
+            hasActivePencilPoint = false
+            return
+        }
         onStrokeBegan?(beganType, beganTool)
         wakeDisplayLink()
     }
@@ -1132,11 +1198,19 @@ public final class CanvasMetalView: UIView {
     }
 
     @inline(__always)
-    private func pushTouchSample(_ touch: UITouch, phase: UInt8, extraFlags: UInt8) {
+    @discardableResult
+    private func pushTouchSample(_ touch: UITouch, phase: UInt8, extraFlags: UInt8) -> Bool {
         let loc = touch.preciseLocation(in: self)
         var w = physics.screenToWorld(loc)
         if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
             w = Self.clampWorldPointToPage(w, pageSize: physics.pageSize, isPagedA4: true)
+        }
+        let terminal = phase == UInt8(SF_SAMPLE_PHASE_CANCELLED) || phase == UInt8(SF_SAMPLE_PHASE_ENDED)
+        if !Float(w.x).isFinite || !Float(w.y).isFinite {
+            guard terminal, let lastValidWorld else { return false }
+            w = lastValidWorld
+        } else if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0 {
+            lastValidWorld = w
         }
         let estIdx = UInt64(truncatingIfNeeded: touch.estimationUpdateIndex?.uint64Value ?? 0)
         let pencilFlag: UInt8 = touch.type == .pencil ? UInt8(SF_SAMPLE_FLAG_IS_PENCIL) : 0
@@ -1167,10 +1241,11 @@ public final class CanvasMetalView: UIView {
             NSLog("CanvasMetalView: ring buffer full while pushing critical phase=%u seq=%u", phase, strokeSeq)
             wakeDisplayLink()
         }
-        if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
+        if pushed, (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
            let liveCB = onLiveStrokeEvent,
            activeTool == .pen || activeTool == .pencil || activeTool == .highlighter || activeTool == .eraser || activeTool == .laser {
             liveCB(phase, activeTool, w, UInt64(strokeSeq))
         }
+        return pushed
     }
 }

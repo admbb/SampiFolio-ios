@@ -40,6 +40,7 @@ public final class UnderInkCardTextureCache {
     private let decodeQueue = DispatchQueue(label: "com.sampifolio.ipad.underink.decode", qos: .userInitiated)
     private var cache: [String: CacheEntry] = [:]
     private var inFlightKeys: Set<String> = []
+    private var failedKeys = Set<String>()
     private var totalBytes = 0
     private var tick: UInt64 = 0
     private var generation: UInt64 = 0
@@ -70,6 +71,7 @@ public final class UnderInkCardTextureCache {
             lock.unlock()
             return Entry(texture: hit.texture, naturalSize: hit.naturalSize)
         }
+        if failedKeys.contains(key) { lock.unlock(); return nil }
         let isNew = !inFlightKeys.contains(key)
         if isNew { inFlightKeys.insert(key) }
         let snapshot = generation
@@ -89,11 +91,13 @@ public final class UnderInkCardTextureCache {
                 self.inFlightKeys.remove(key)
                 if let made = made {
                     self.storeLocked(key: key, texture: made.texture, naturalSize: made.naturalSize, byteSize: made.byteSize)
+                } else {
+                    if self.failedKeys.count >= self.maxEntries { self.failedKeys.removeAll(keepingCapacity: true) }
+                    self.failedKeys.insert(key)
                 }
             }
             self.lock.unlock()
-
-            DispatchQueue.main.async(execute: onReady)
+            if stillCurrent && made != nil { DispatchQueue.main.async(execute: onReady) }
         }
         return nil
     }
@@ -135,6 +139,7 @@ public final class UnderInkCardTextureCache {
         generation &+= 1
         cache.removeAll()
         inFlightKeys.removeAll()
+        failedKeys.removeAll()
         totalBytes = 0
         lock.unlock()
     }

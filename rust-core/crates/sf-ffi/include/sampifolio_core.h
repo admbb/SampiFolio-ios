@@ -173,6 +173,7 @@ typedef struct SFBytesResult {
     size_t len;
 } SFBytesResult;
 
+/* Free every non-null ptr once with sf_string_free, even when ok is false. */
 typedef struct SFStringResult {
     char *ptr;
     bool ok;
@@ -184,6 +185,8 @@ typedef struct SFStringResult {
 
 SFEngine *sf_engine_create(SFEngineConfig config);
 void sf_engine_destroy(SFEngine *engine);
+/* All engine calls including input and destroy are owner-thread only.
+ * Borrow aligned writable storage until rebound. Pass zeroed buffers to unbind. */
 void sf_engine_bind_shared_buffers(SFEngine *engine, SFSharedBuffers buffers);
 
 bool sf_input_push_sample(SFEngine *engine, SFRawInputSample sample);
@@ -240,6 +243,8 @@ bool sf_engine_can_redo(const SFEngine *engine);
 bool sf_engine_undo(SFEngine *engine);
 bool sf_engine_redo(SFEngine *engine);
 void sf_engine_invalidate_all_tiles(SFEngine *engine);
+void sf_engine_trim_outside_view(SFEngine *engine);
+bool sf_engine_contains_slot(const SFEngine *engine, uint32_t slot);
 uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);
 
 typedef struct SFInkFeelConfig {
@@ -265,6 +270,15 @@ SFInkFeelConfig sf_engine_get_feel_config(const SFEngine *engine, uint8_t nib_st
 void sf_engine_set_feel_config(SFEngine *engine, uint8_t nib_style, SFInkFeelConfig config);
 SFInkFeelConfig sf_engine_reset_feel_config(SFEngine *engine, uint8_t nib_style);
 
+/* Neither secondary view consumes input or changes the interactive page. */
+uint64_t sf_engine_document_token(const SFEngine *engine);
+SFFrameOutput sf_engine_prepare_view(SFEngine *engine, SFFrameRequest req);
+/* Borrow until the next frame or engine mutation. Live segment fields are vertex
+ * offset/count. Static tile fields encode child index and parent subdivision. */
+const SFGpuTileDescriptor *sf_engine_live_draws(const SFEngine *engine, uint32_t *count);
+SFFrameOutput sf_engine_project_frame(SFEngine *engine, SFFrameRequest req);
+void sf_engine_flush_input(SFEngine *engine);
+void sf_engine_activate_page(SFEngine *engine, uint32_t page);
 SFFrameOutput sf_engine_step_frame(SFEngine *engine, SFFrameRequest req);
 SFBakeBatchOutput sf_engine_prepare_next_bake(SFEngine *engine);
 bool sf_engine_has_pending_bake(const SFEngine *engine);
@@ -291,6 +305,8 @@ uint32_t sf_engine_collect_visible_tiles(const SFEngine *engine,
 
 bool sf_wal_open(SFEngine *engine, const char *path, const char *notebook_id_utf8);
 bool sf_wal_flush(SFEngine *engine);
+/* Same durability barrier. Prepare optional compaction off-thread. */
+bool sf_wal_flush_interactive(SFEngine *engine);
 uint64_t sf_engine_wal_error_count(const SFEngine *engine);
 SFStringResult sf_engine_wal_last_error(const SFEngine *engine);
 bool sf_engine_wal_recover_snapshot(SFEngine *engine, const char *snapshot_path, const char *new_wal_path);

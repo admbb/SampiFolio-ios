@@ -156,6 +156,27 @@ impl LockFreeInputRing {
     /// Caller must guarantee that at most one concurrent invocation of `try_push_spsc`
     /// is active at any time across all threads (single-producer contract).
     #[inline]
+    pub unsafe fn try_push_control_aware(&self, sample: RawInputSample) -> bool {
+        let used = self
+            .head
+            .0
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.tail.0.load(Ordering::Acquire));
+        let reserve = match sample.phase {
+            SAMPLE_PHASE_ENDED | SAMPLE_PHASE_CANCELLED => 0,
+            SAMPLE_PHASE_BEGAN => 1,
+            _ if sample.flags & SAMPLE_FLAG_IS_PREDICTED != 0 => 8,
+            _ => 2,
+        };
+        if used >= self.capacity() - reserve {
+            self.dropped_count.0.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        self.try_push_spsc(sample)
+    }
+
+    /// # Safety
+    /// Only the single producer may call this method.
     pub unsafe fn try_push_spsc(&self, sample: RawInputSample) -> bool {
         let head = self.head.0.load(Ordering::Relaxed);
         let tail = self.tail.0.load(Ordering::Acquire);
@@ -220,6 +241,30 @@ impl Default for LockFreeInputRing {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn critical_phases_survive_move_pressure() {
+        let ring = LockFreeInputRing::with_capacity_pow2(16);
+        unsafe {
+            let moved = RawInputSample {
+                phase: SAMPLE_PHASE_MOVED,
+                ..Default::default()
+            };
+            for _ in 0..14 {
+                assert!(ring.try_push_control_aware(moved));
+            }
+            assert!(!ring.try_push_control_aware(moved));
+            assert!(ring.try_push_control_aware(RawInputSample {
+                phase: SAMPLE_PHASE_BEGAN,
+                ..moved
+            }));
+            assert!(ring.try_push_control_aware(RawInputSample {
+                phase: SAMPLE_PHASE_ENDED,
+                ..moved
+            }));
+            assert!(!ring.try_push_control_aware(moved));
+        }
+    }
 
     #[test]
     fn spsc_high_throughput_100k_no_corruption() {

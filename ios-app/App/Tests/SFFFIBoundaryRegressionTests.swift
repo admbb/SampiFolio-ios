@@ -69,6 +69,16 @@ final class SFFFIBoundaryRegressionTests: XCTestCase {
         wait(for: [expAfter], timeout: 2.0)
     }
 
+    func testCorruptUnderInkImageDoesNotTriggerRedrawLoop() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let cache = UnderInkCardTextureCache(device: device)
+        let card = SFUnderInkCard(id: "invalid", worldRect: .zero, imageData: Data([1, 2, 3]))
+        let redraw = expectation(description: "No redraw for a decoding failure")
+        redraw.isInverted = true
+        XCTAssertNil(cache.requestEntry(for: card) { redraw.fulfill() })
+        wait(for: [redraw], timeout: 0.25)
+    }
+
     func testSparseTilePoolConcurrentReadAndMemoryPressure() throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw XCTSkip("Metal device unavailable")

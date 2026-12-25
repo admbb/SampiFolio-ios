@@ -726,6 +726,9 @@ pub unsafe fn write_multi_stroke_ribbon_with_feel(
     let mut written = 0usize;
     let mut pts_buf: Vec<[f32; 2]> = Vec::new();
     let mut hws_buf: Vec<f32> = Vec::new();
+    // Keep enough space for the pen tip when older strokes are waiting on the GPU.
+    let full_cap = cap;
+    let cap = if active.is_some() { cap / 2 } else { cap };
     for st in pending_strokes {
         if st.is_deleted || st.points.is_empty() {
             continue;
@@ -798,6 +801,7 @@ pub unsafe fn write_multi_stroke_ribbon_with_feel(
         append_polyline_ribbon(*ribbon, dst, cap, &mut written);
     }
 
+    let cap = full_cap;
     if let Some((buf, brush)) = active {
         if buf.total_render_points() > 0 && written + 6 < cap {
             let remaining = cap - written;

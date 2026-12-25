@@ -2,29 +2,18 @@ import Foundation
 import Metal
 import CSampiFolioCore
 
-/// Dispatches the Vello-inspired 3-stage Metal 3 Compute vector pipeline
-/// (`path_flatten_cs` -> `tile_binning_cs` -> `fine_raster_aa_cs`) on the
-/// dedicated async compute queue, batching up to `UnifiedBufferPool.maxBatchTiles` (4)
-/// dirty tiles into ONE `MTLCommandBuffer` using offscreen Staging Slots + `bakeEpoch`
-/// atomic slot swaps (zero mid-bake double-draw seam or partial-tile flicker).
-///
-/// Concurrency guarantee (C2 fix):
-/// - GPU compute work executes asynchronously on `computeBakeQueue` into staging textures.
-/// - `commitReadyEpochIfNeeded(engine:)` runs strictly on the Main Thread BEFORE the next
-///   `sf_engine_step_frame`, atomically swapping all textures of the completed epoch into
-///   visible slots and calling `sf_engine_mark_tile_ready` in a single pass.
+/// Compute writes only to staging textures. At the next owner-thread frame,
+/// publish completed tiles whose slot and content version are still current.
 public final class ComputeBakeScheduler {
     private let context: MetalContext
     private let buffers: UnifiedBufferPool
     private let tilePool: SparseTilePool
+    private var retryAfter: CFTimeInterval = 0
     private var inFlight = false
     private var isInvalidated = false
     private var generation: UInt64 = 0
-    private var activeEpoch: UInt64 = 0
-    private var accumulatedTiles: [StagedTile] = []
     private var readyToCommitTiles: [StagedTile] = []
-    private var readyToCommitEpoch: UInt64 = 0
-    private let maxEpochStagingTiles = 16
+    private var retryTiles: [StagedTile] = []
     private let lock = NSLock()
 
     private struct StagedTile {
@@ -45,35 +34,26 @@ public final class ComputeBakeScheduler {
 
     public var hasPendingAtomicCommit: Bool {
         lock.lock()
-        let hasReady = !readyToCommitTiles.isEmpty
+        let hasReady = !readyToCommitTiles.isEmpty || !retryTiles.isEmpty || inFlight
         lock.unlock()
         return hasReady
     }
 
     /// Marks the scheduler torn down so late GPU completion handlers never touch a destroyed engine.
     public func invalidate() {
-        var recycled: [MTLTexture] = []
         lock.lock()
         isInvalidated = true
-        recycled.append(contentsOf: accumulatedTiles.map(\.stagingTexture))
-        recycled.append(contentsOf: readyToCommitTiles.map(\.stagingTexture))
-        accumulatedTiles.removeAll()
+        retryTiles.removeAll()
         readyToCommitTiles.removeAll()
         lock.unlock()
-        for tex in recycled { tilePool.recycleStagingTexture(tex) }
     }
 
     public func invalidatePending() {
-        var recycled: [MTLTexture] = []
         lock.lock()
         generation &+= 1
-        activeEpoch &+= 1
-        recycled.append(contentsOf: accumulatedTiles.map(\.stagingTexture))
-        recycled.append(contentsOf: readyToCommitTiles.map(\.stagingTexture))
-        accumulatedTiles.removeAll()
+        retryTiles.append(contentsOf: readyToCommitTiles)
         readyToCommitTiles.removeAll()
         lock.unlock()
-        for tex in recycled { tilePool.recycleStagingTexture(tex) }
     }
 
     /// Atomically commits a completed `bakeEpoch` on the Main Thread BEFORE `sf_engine_step_frame`.
@@ -82,36 +62,33 @@ public final class ComputeBakeScheduler {
     @discardableResult
     public func commitReadyEpochIfNeeded(engine: OpaquePointer) -> [MTLTexture] {
         lock.lock()
-        guard !isInvalidated, !readyToCommitTiles.isEmpty else {
-            lock.unlock()
-            return []
-        }
+        guard !isInvalidated else { lock.unlock(); return [] }
         let tiles = readyToCommitTiles
+        let retries = retryTiles
         readyToCommitTiles.removeAll()
+        retryTiles.removeAll()
         lock.unlock()
 
-        // Verify every tile in the epoch still matches its expected generation & slot index.
-        var valid = true
-        for t in tiles {
-            var curSlot: UInt32 = 0
-            let curGen = sf_engine_tile_generation(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty, &curSlot)
-            if curGen == 0 || curGen != t.expectedGeneration || curSlot != t.slotIndex {
-                valid = false
-                break
-            }
+        func current(_ tile: StagedTile) -> Bool {
+            var slot: UInt32 = 0
+            let version = sf_engine_tile_generation(engine, tile.pageIndex, SF_LAYER_STATIC_INK, tile.lod, tile.tx, tile.ty, &slot)
+            return version != 0 && version == tile.expectedGeneration && slot == tile.slotIndex
         }
-
-        if !valid {
-            for t in tiles {
+        for t in retries {
+            if current(t) { sf_engine_requeue_bake(engine, t.pageIndex, t.lod, t.tx, t.ty) }
+            tilePool.recycleStagingTexture(t.stagingTexture)
+        }
+        var displaced: [MTLTexture] = []
+        for t in tiles {
+            guard current(t) else {
+                tilePool.recycleStagingTexture(t.stagingTexture)
+                continue
+            }
+            guard Int(t.slotIndex) < tilePool.capacity else {
                 tilePool.recycleStagingTexture(t.stagingTexture)
                 sf_engine_requeue_bake(engine, t.pageIndex, t.lod, t.tx, t.ty)
+                continue
             }
-            return []
-        }
-
-        var displaced: [MTLTexture] = []
-        displaced.reserveCapacity(tiles.count)
-        for t in tiles {
             if let old = tilePool.swapTexture(t.stagingTexture, intoSlot: Int(t.slotIndex)) {
                 displaced.append(old)
             }
@@ -126,11 +103,10 @@ public final class ComputeBakeScheduler {
         engine: OpaquePointer,
         liveFrameIndex: Int,
         maxTiles: Int = UnifiedBufferPool.maxBatchTiles,
-        commitImmediately: Bool = false,
         onTileReady: @escaping () -> Void
     ) {
         lock.lock()
-        guard !inFlight, !isInvalidated else {
+        guard !inFlight, !isInvalidated, CFAbsoluteTimeGetCurrent() >= retryAfter else {
             lock.unlock()
             return
         }
@@ -142,7 +118,6 @@ public final class ComputeBakeScheduler {
         }
         inFlight = true
         let batchGeneration = generation
-        let batchEpoch = activeEpoch
         lock.unlock()
 
         var encodedTiles: [StagedTile] = []
@@ -160,12 +135,24 @@ public final class ComputeBakeScheduler {
             if stageIdx > 0 && (CFAbsoluteTimeGetCurrent() - encodeStart) > 0.002 {
                 break
             }
-            sf_engine_bind_shared_buffers(
-                engine,
-                buffers.makeRustBinding(frameIndex: liveFrameIndex, computeStageIndex: stageIdx)
-            )
-            let batch = sf_engine_prepare_next_bake(engine)
-            guard batch.has_work != 0 else {
+            var stage = buffers.computeStages[stageIdx]
+            var capacity = UnifiedBufferPool.maxComputeCubics
+            func prepare() -> SFBakeBatchOutput {
+                sf_engine_bind_shared_buffers(engine, buffers.makeRustBinding(frameIndex: liveFrameIndex, customStage: stage))
+                defer { sf_engine_bind_shared_buffers(engine, SFSharedBuffers()) }
+                return sf_engine_prepare_next_bake(engine)
+            }
+            var batch = prepare()
+            guard batch.has_work != 0 else { break }
+            while batch.truncated_cubics > 0 && capacity < UnifiedBufferPool.denseLimit {
+                capacity *= 2
+                guard let larger = UnifiedBufferPool.makeStage(device: context.device, capacity: capacity) else { break }
+                stage = larger
+                batch = prepare()
+            }
+            guard batch.truncated_cubics == 0 else {
+                sf_engine_requeue_bake(engine, batch.page_index, batch.lod_level, batch.tile_x, batch.tile_y)
+                retryAfter = CFAbsoluteTimeGetCurrent() + 0.5
                 break
             }
             guard let stagingTexture = tilePool.acquireStagingTexture() else {
@@ -173,7 +160,7 @@ public final class ComputeBakeScheduler {
                 print("[ComputeBakeScheduler] WARNING: acquireStagingTexture() returned nil; requeueing tile and trimming pool.")
                 #endif
                 sf_engine_requeue_bake(engine, batch.page_index, batch.lod_level, batch.tile_x, batch.tile_y)
-                tilePool.trim()
+                tilePool.releaseStagingCache()
                 break
             }
             var slotCheck: UInt32 = batch.slot_index
@@ -187,15 +174,14 @@ public final class ComputeBakeScheduler {
                 &slotCheck
             )
 
-            let stage = buffers.computeStages[stageIdx]
-            stage.resetCounters()
+            stage.resetCounters(cubics: Int(batch.cubic_count))
 
             var cfg = SFGpuComputeConfig(
                 tile_world_origin: sf_float2_t(x: batch.tile_world_origin.0, y: batch.tile_world_origin.1),
                 tile_world_extent: batch.tile_world_extent,
                 lod_scale: batch.lod_scale,
                 cubic_count: batch.cubic_count,
-                max_flat_segments: UInt32(UnifiedBufferPool.maxFlatSegments),
+                max_flat_segments: UInt32(capacity * 16),
                 tile_size_px: UInt32(SF_SHADER_TILE_SIZE_PX),
                 flatten_tolerance_px: 0.25,
                 paper_color: sf_float4_t(x: batch.page_color.0, y: batch.page_color.1, z: batch.page_color.2, w: batch.page_color.3),
@@ -221,7 +207,7 @@ public final class ComputeBakeScheduler {
             encoder.setBuffer(stage.subtileIndicesBuffer, offset: 0, index: 3)
             encoder.setBytes(&cfg, length: MemoryLayout<SFGpuComputeConfig>.stride, index: 4)
             let binGrid = MTLSize(
-                width: min(UnifiedBufferPool.maxFlatSegments, max(1, Int(batch.cubic_count) * 16)),
+                width: max(1, Int(batch.cubic_count) * 16),
                 height: 1,
                 depth: 1
             )
@@ -250,11 +236,12 @@ public final class ComputeBakeScheduler {
                 expectedGeneration: expectedGen,
                 stagingTexture: stagingTexture
             ))
+            if capacity > UnifiedBufferPool.maxComputeCubics { break }
         }
 
         encoder.endEncoding()
         // Restore live frame binding on stage 0.
-        sf_engine_bind_shared_buffers(engine, buffers.makeRustBinding(frameIndex: liveFrameIndex, computeStageIndex: 0))
+
 
         guard !encodedTiles.isEmpty else {
             lock.lock()
@@ -263,37 +250,25 @@ public final class ComputeBakeScheduler {
             return
         }
 
-        cmdBuffer.addCompletedHandler { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
+        // Never capture an engine pointer across a GPU callback. The next owner-thread
+        // render validates each content token before applying completion or retry.
+        let submitted = encodedTiles
+        cmdBuffer.addCompletedHandler { [weak self] command in
+            let success = command.status == .completed
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 self.lock.lock()
-                let invalidated = self.isInvalidated
-                let generationChanged = self.generation != batchGeneration || self.activeEpoch != batchEpoch
                 self.inFlight = false
-                if invalidated {
-                    self.lock.unlock()
-                    for t in encodedTiles { self.tilePool.recycleStagingTexture(t.stagingTexture) }
-                    return
-                }
-                if generationChanged {
-                    self.lock.unlock()
-                    for t in encodedTiles {
-                        self.tilePool.recycleStagingTexture(t.stagingTexture)
-                        sf_engine_requeue_bake(engine, t.pageIndex, t.lod, t.tx, t.ty)
+                let invalid = self.isInvalidated
+                if !invalid {
+                    if success && self.generation == batchGeneration {
+                        self.readyToCommitTiles.append(contentsOf: submitted)
+                    } else {
+                        self.retryTiles.append(contentsOf: submitted)
                     }
-                    onTileReady()
-                    return
-                }
-                self.accumulatedTiles.append(contentsOf: encodedTiles)
-                let stillDirty = sf_engine_has_pending_bake(engine)
-                let readyNow = commitImmediately || !stillDirty || self.accumulatedTiles.count >= self.maxEpochStagingTiles
-                if readyNow {
-                    self.readyToCommitTiles.append(contentsOf: self.accumulatedTiles)
-                    self.readyToCommitEpoch = batchEpoch
-                    self.accumulatedTiles.removeAll()
                 }
                 self.lock.unlock()
-                onTileReady()
+                if !invalid { onTileReady() }
             }
         }
         cmdBuffer.commit()

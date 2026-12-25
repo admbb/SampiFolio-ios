@@ -143,7 +143,7 @@ final class WorkspaceSplitCompareController {
             return
         }
         guard let cCanvas = CanvasMetalView(frame: compareContainer.bounds, engine: eng, context: ctx) else {
-            _ = sf_wal_flush(eng)
+            _ = sf_wal_flush_interactive(eng)
             sf_engine_destroy(eng)
             onError("无法创建对照画布。")
             return
@@ -216,7 +216,7 @@ final class WorkspaceSplitCompareController {
         compareCanvasView?.removeFromSuperview()
         compareCanvasView = nil
         if let eng = compareEngine {
-            _ = sf_wal_flush(eng)
+            _ = sf_wal_flush_interactive(eng)
             sf_engine_destroy(eng)
         }
         compareEngine = nil

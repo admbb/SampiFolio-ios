@@ -122,6 +122,62 @@ final class UnderInkCardTextureCacheTests: XCTestCase {
 
 @MainActor
 final class FrameCompositorUnderInkTests: XCTestCase {
+    @MainActor
+    func testDenseSubtileKeepsLastStrokeAndRejectsInvalidDimensions() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        let ctx = try XCTUnwrap(MetalContext())
+        let compositor = try XCTUnwrap(FrameCompositor(context: ctx, tileCapacity: 32))
+        var cfg = SFEngineConfig()
+        cfg.tile_pool_capacity = 32
+        let engine = try XCTUnwrap(sf_engine_create(cfg))
+        defer {
+            compositor.tearDown()
+            sf_engine_destroy(engine)
+        }
+        let invalid = expectation(description: "Reject non-finite dimensions")
+        compositor.renderOffscreenPageImageAsync(engine: engine, pageIndex: 0,
+            pageSize: CGSize(width: CGFloat.infinity, height: 128), style: .blank,
+            opacity: 1, densityScale: 1, theme: .pureWhite, pageFormulas: []) { image in
+            XCTAssertNil(image)
+            invalid.fulfill()
+        }
+        wait(for: [invalid], timeout: 2)
+
+        // Enough earlier segments to cross the old 4096 global scan limit.
+        // A final blue stroke must cover the red strokes at the same pixel.
+        sf_engine_set_brush(engine, 0, 0, 0xFFFF0000, 12, 1)
+        for i in 0...4200 {
+            if i == 4200 { sf_engine_set_brush(engine, 0, 0, 0xFF0000FF, 12, 1) }
+            let point: Float = i < 4100 ? 24 : 72
+            for phase in [UInt8(SF_SAMPLE_PHASE_BEGAN), UInt8(SF_SAMPLE_PHASE_ENDED)] {
+                var sample = SFRawInputSample()
+                sample.phase = phase
+                sample.force = 1
+                sample.altitude = 1.5
+                sample.stroke_seq = UInt32(i + 1)
+                sample.timestamp_ns = UInt64(i) * 10_000_000 + UInt64(phase) * 1_000_000
+                sample.x = point + Float(phase)
+                sample.y = point
+                XCTAssertTrue(sf_input_push_sample(engine, sample))
+            }
+            if i % 256 == 255 { sf_engine_flush_input(engine) }
+        }
+        sf_engine_flush_input(engine)
+        let rendered = expectation(description: "Dense tile completed")
+        var output: CGImage?
+        compositor.renderOffscreenPageImageAsync(engine: engine, pageIndex: 0,
+            pageSize: CGSize(width: 128, height: 128), style: .blank, opacity: 1, densityScale: 1,
+            theme: .pureWhite, pageFormulas: [], maxWaitSec: 8) { image in
+            output = image
+            rendered.fulfill()
+        }
+        wait(for: [rendered], timeout: 10)
+        let image = try XCTUnwrap(output)
+        let color = try XCTUnwrap(sampleRGB(image, x: 72, y: 72))
+        XCTAssertGreaterThan(color.b, 180)
+        XCTAssertLessThan(color.r, 100)
+    }
+
     func testUnderInkCardRendersAbovePaperInOffscreenExport() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         guard let ctx = MetalContext(), let compositor = FrameCompositor(context: ctx) else {

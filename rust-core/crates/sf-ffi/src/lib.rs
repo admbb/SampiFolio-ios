@@ -69,7 +69,7 @@ pub struct SFEngineConfig {
 const _: () = assert!(size_of::<SFEngineConfig>() == 32);
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct SFSharedBuffers {
     pub live_vertex_ptr: *mut LiveStrokeVertex,
     pub live_vertex_cap: u32,
@@ -81,6 +81,8 @@ pub struct SFSharedBuffers {
     pub style_cap: u32,
     pub _pad2: u32,
 }
+
+const _: () = assert!(size_of::<SFSharedBuffers>() == 48);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -146,10 +148,10 @@ pub struct SFStringResult {
 }
 
 struct PendingBakeStroke {
+    inserted: u64,
     stroke_id: String,
     page_index: u32,
     aabb: [f32; 4],
-    created_ns: u64,
 }
 
 struct SelectionTransformPreview {
@@ -163,7 +165,51 @@ struct SelectionTransformPreview {
     anchor_y: f32,
 }
 
+struct PreparedWal {
+    path: std::path::PathBuf,
+    source_len: u64,
+    header: WalFileHeader,
+}
+impl Drop for PreparedWal {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+// The worker owns only immutable records and a private file. Rotation remains
+// serialized with append/flush on the owner, after checking the source revision.
+fn prepare_compaction(
+    path: std::path::PathBuf,
+    source_len: u64,
+    header: WalFileHeader,
+    records: Vec<WalRecord>,
+) -> Option<PreparedWal> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()?;
+    let result = PreparedWal {
+        path,
+        source_len,
+        header,
+    };
+    let ok = (|| -> std::io::Result<()> {
+        file.write_all(&header.encode())?;
+        for record in records {
+            file.write_all(&record.encode_frame())?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    ok.ok()?;
+    let report = recover_wal(&result.path, false).ok()?;
+    (report.corrupted_offset.is_none() && report.header == header).then_some(result)
+}
+
 pub struct SFEngine {
+    document_token: u64,
     input_ring: LockFreeInputRing,
     drain_scratch: Vec<RawInputSample>,
     filter: OneEuroFilter2D,
@@ -181,6 +227,8 @@ pub struct SFEngine {
     stroke_id_to_spatial: HashMap<String, u64>,
     next_spatial_id: u64,
     spatial_index: SpatialIndex,
+    secondary_index: SpatialIndex,
+    secondary_revision: Option<(usize, u64)>,
     live_stroke_count: u32,
     tile_manager: SparseTileManager,
     undo_stack: UndoStack,
@@ -188,6 +236,7 @@ pub struct SFEngine {
     crdt_state: CrdtWalState,
     wal_writer: Option<AsyncWalWriter>,
     wal_path: Option<std::path::PathBuf>,
+    compaction: Option<std::thread::JoinHandle<Option<PreparedWal>>>,
     wal_error_count: u64,
     last_wal_error: Option<String>,
     owner_thread: std::thread::ThreadId,
@@ -203,8 +252,9 @@ pub struct SFEngine {
     query_seen_scratch: HashSet<u64>,
     visible_tiles_scratch: RefCell<Vec<TileKey>>,
     hit_scratch: Vec<u64>,
-    emitted_slots_scratch: RefCell<HashSet<u32>>,
-    pending_indices_scratch: Vec<usize>,
+
+    live_draws: Vec<GpuTileDescriptor>,
+    clip_keys: Vec<TileKey>,
     // Geometry tool drag endpoints
     drag_start: Option<ActivePoint>,
     drag_current: Option<ActivePoint>,
@@ -218,6 +268,8 @@ pub struct SFEngine {
     selection_preview: Option<SelectionTransformPreview>,
     // Ephemeral Laser pointer trail (timestamp_ns, x, y)
     laser_trail: Vec<(u64, f32, f32)>,
+    view_bounds: [f32; 4],
+    view_lod: i32,
     last_frame_ns: u64,
 }
 
@@ -226,6 +278,7 @@ impl SFEngine {
         let device_id = DeviceId::from_bytes(cfg.device_id);
         let tile_cap = cfg.tile_pool_capacity.max(32);
         Self {
+            document_token: sf_scene::tile_manager::next_generation(),
             input_ring: LockFreeInputRing::new(),
             drain_scratch: Vec::with_capacity(512),
             filter: OneEuroFilter2D::default(),
@@ -243,6 +296,8 @@ impl SFEngine {
             stroke_id_to_spatial: HashMap::new(),
             next_spatial_id: 1,
             spatial_index: SpatialIndex::new(),
+            secondary_index: SpatialIndex::new(),
+            secondary_revision: None,
             live_stroke_count: 0,
             tile_manager: SparseTileManager::new(tile_cap),
             undo_stack: UndoStack::new(),
@@ -250,6 +305,7 @@ impl SFEngine {
             crdt_state: CrdtWalState::new(),
             wal_writer: None,
             wal_path: None,
+            compaction: None,
             wal_error_count: 0,
             last_wal_error: None,
             owner_thread: std::thread::current().id(),
@@ -274,8 +330,9 @@ impl SFEngine {
             query_seen_scratch: HashSet::with_capacity(64),
             visible_tiles_scratch: RefCell::new(Vec::with_capacity(64)),
             hit_scratch: Vec::with_capacity(64),
-            emitted_slots_scratch: RefCell::new(HashSet::with_capacity(64)),
-            pending_indices_scratch: Vec::with_capacity(16),
+
+            live_draws: Vec::with_capacity(64),
+            clip_keys: Vec::with_capacity(64),
             drag_start: None,
             drag_current: None,
             eraser_touched_ids: HashSet::new(),
@@ -285,6 +342,8 @@ impl SFEngine {
             selected_stroke_ids: HashSet::new(),
             selection_preview: None,
             laser_trail: Vec::new(),
+            view_bounds: [0.; 4],
+            view_lod: 0,
             last_frame_ns: 0,
         }
     }
@@ -322,7 +381,26 @@ impl SFEngine {
         &mut self.doc.pages[idx]
     }
 
+    fn prepare_secondary_index(&mut self, index: usize) {
+        let revision = (index, self.lamport.current_clock());
+        if index == self.indexed_page_index || self.secondary_revision == Some(revision) {
+            return;
+        }
+        self.secondary_index.clear();
+        if let Some(page) = self.doc.pages.get(index) {
+            for (pos, st) in page.strokes.iter().enumerate() {
+                if !st.is_deleted {
+                    if let Some(bounds) = st.aabb() {
+                        self.secondary_index.insert(pos as u64, bounds);
+                    }
+                }
+            }
+        }
+        self.secondary_revision = Some(revision);
+    }
+
     fn rebuild_spatial_index(&mut self) {
+        self.secondary_revision = None;
         self.spatial_index.clear();
         self.stroke_index_map.clear();
         self.stroke_id_to_spatial.clear();
@@ -735,13 +813,14 @@ impl SFEngine {
             self.spatial_index.insert(sid, b);
             self.stroke_index_map.insert(sid, pos);
             self.stroke_id_to_spatial.insert(stroke_id.clone(), sid);
+            let inserted = sf_scene::tile_manager::next_generation();
             self.tile_manager.invalidate_world_rect(page_idx as u32, b);
-            // Keep stroke visible in Layer A until ALL overlapping baked tiles swap in (zero pen-up blink).
+
             self.pending_bake_strokes.push(PendingBakeStroke {
+                inserted,
                 stroke_id: stroke_id.clone(),
                 page_index: page_idx as u32,
                 aabb: b,
-                created_ns: timestamp_ns,
             });
         }
         if push_undo {
@@ -804,13 +883,12 @@ impl SFEngine {
 
         for (stroke_id, aabb) in tombstones {
             self.eraser_touched_ids.insert(stroke_id.clone());
-            if let Some(page) = self.doc.pages.get_mut(page_idx) {
-                for s in &mut page.strokes {
-                    if s.id == stroke_id && !s.is_deleted {
-                        s.is_deleted = true;
-                        break;
-                    }
-                }
+            if let Some(&pos) = self
+                .stroke_id_to_spatial
+                .get(&stroke_id)
+                .and_then(|id| self.stroke_index_map.get(id))
+            {
+                self.doc.pages[page_idx].strokes[pos].is_deleted = true;
             }
             self.live_stroke_count = self.live_stroke_count.saturating_sub(1);
             if let Some(sid) = self.stroke_id_to_spatial.remove(&stroke_id) {
@@ -945,14 +1023,35 @@ fn err_string(msg: &str) -> SFStringResult {
 // Lifecycle & Unified Memory Zero-Copy Binding
 // ============================================================================
 
+// Reject foreign handles before constructing references, including in release.
+thread_local! {
+    static OWNED: RefCell<HashSet<*const SFEngine>> = RefCell::new(HashSet::new());
+}
+unsafe fn owned_mut<'a>(p: *mut SFEngine) -> Option<&'a mut SFEngine> {
+    if OWNED.with(|set| set.borrow().contains(&p.cast_const())) {
+        p.as_mut()
+    } else {
+        None
+    }
+}
+unsafe fn owned_ref<'a>(p: *const SFEngine) -> Option<&'a SFEngine> {
+    if OWNED.with(|set| set.borrow().contains(&p)) {
+        p.as_ref()
+    } else {
+        None
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn sf_engine_create(config: SFEngineConfig) -> *mut SFEngine {
-    Box::into_raw(Box::new(SFEngine::new(config)))
+    let p = Box::into_raw(Box::new(SFEngine::new(config)));
+    OWNED.with(|set| set.borrow_mut().insert(p.cast_const()));
+    p
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_destroy(engine: *mut SFEngine) {
-    if !engine.is_null() {
+    if OWNED.with(|set| set.borrow_mut().remove(&engine.cast_const())) {
         drop(Box::from_raw(engine));
     }
 }
@@ -971,7 +1070,7 @@ pub unsafe extern "C" fn sf_engine_bind_shared_buffers(
     engine: *mut SFEngine,
     mut buffers: SFSharedBuffers,
 ) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         eng.assert_owner_thread();
         sanitize_buffer(&mut buffers.live_vertex_ptr, &mut buffers.live_vertex_cap);
         sanitize_buffer(&mut buffers.cubic_ptr, &mut buffers.cubic_cap);
@@ -989,16 +1088,28 @@ pub unsafe extern "C" fn sf_input_push_sample(
     engine: *mut SFEngine,
     sample: RawInputSample,
 ) -> bool {
-    match engine.as_ref() {
-        // SAFETY: iOS UIKit touch callbacks act as the single producer for `input_ring`.
-        Some(eng) => eng.input_ring.try_push_spsc(sample),
+    if ![
+        sample.x,
+        sample.y,
+        sample.force,
+        sample.altitude,
+        sample.azimuth_x,
+        sample.azimuth_y,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+    {
+        return false;
+    }
+    match owned_ref(engine) {
+        Some(eng) => eng.input_ring.try_push_control_aware(sample),
         None => false,
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_input_dropped_count(engine: *const SFEngine) -> u64 {
-    match engine.as_ref() {
+    match owned_ref(engine) {
         Some(eng) => eng.input_ring.dropped_samples() as u64,
         None => 0,
     }
@@ -1037,7 +1148,8 @@ pub unsafe extern "C" fn sf_engine_set_brush_ex(
     filled: bool,
     double_arrow: bool,
 ) {
-    if let Some(eng) = engine.as_mut() {
+    sf_engine_flush_input(engine);
+    if let Some(eng) = owned_mut(engine) {
         let grade = match pencil_grade {
             0 => PencilGrade::H2,
             2 => PencilGrade::B2,
@@ -1055,8 +1167,16 @@ pub unsafe extern "C" fn sf_engine_set_brush_ex(
             pencil_grade: grade,
             eraser_mode: emode,
             color_argb,
-            base_width: width.clamp(0.5, 80.0),
-            alpha: alpha.clamp(0.05, 1.0),
+            base_width: if width.is_finite() {
+                width.clamp(0.5, 80.)
+            } else {
+                3.
+            },
+            alpha: if alpha.is_finite() {
+                alpha.clamp(0.05, 1.)
+            } else {
+                1.
+            },
             dashed,
             filled,
             double_arrow,
@@ -1076,7 +1196,7 @@ pub unsafe extern "C" fn sf_engine_get_feel_config(
     nib_style: u8,
 ) -> SFInkFeelConfig {
     let nib = PenNibStyle::from_u8(nib_style);
-    match engine.as_ref() {
+    match owned_ref(engine) {
         Some(eng) => match nib {
             PenNibStyle::Ballpoint => eng.ballpoint_feel,
             _ => eng.fountain_feel,
@@ -1091,7 +1211,7 @@ pub unsafe extern "C" fn sf_engine_set_feel_config(
     nib_style: u8,
     config: SFInkFeelConfig,
 ) {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return;
     };
     eng.assert_owner_thread();
@@ -1130,16 +1250,16 @@ pub unsafe extern "C" fn sf_engine_reset_feel_config(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_paper_theme(engine: *const SFEngine) -> u8 {
-    engine.as_ref().map_or(0, |e| e.doc.paper_theme as u8)
+    owned_ref(engine).map_or(0, |e| e.doc.paper_theme as u8)
 }
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_canvas_mode(engine: *const SFEngine) -> u8 {
-    engine.as_ref().map_or(0, |e| e.doc.mode as u8)
+    owned_ref(engine).map_or(0, |e| e.doc.mode as u8)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_set_canvas_mode(engine: *mut SFEngine, canvas_mode: u8) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         eng.doc.mode = if canvas_mode == 1 {
             CanvasMode::Infinite
         } else {
@@ -1169,7 +1289,7 @@ pub unsafe extern "C" fn sf_engine_set_paper(
     paper_theme: u8,
     opacity: u8,
 ) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         eng.doc.paper_theme = PaperTheme::from_u8(paper_theme);
         let page_idx = eng.current_page_index;
         let clamped_opacity = opacity.min(100);
@@ -1209,7 +1329,7 @@ pub unsafe extern "C" fn sf_engine_set_page_paper(
     paper_style: u8,
     opacity: u8,
 ) -> bool {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return false;
     };
     let idx = page_index as usize;
@@ -1233,7 +1353,7 @@ pub unsafe extern "C" fn sf_engine_add_page(
     paper_style: u8,
     opacity: u8,
 ) -> i32 {
-    let (Some(eng), Some(page_id_str)) = (engine.as_mut(), cstr_to_str(page_id_utf8)) else {
+    let (Some(eng), Some(page_id_str)) = (owned_mut(engine), cstr_to_str(page_id_utf8)) else {
         return -1;
     };
     if !sf_protocol::mathnote_v2::is_safe_id(page_id_str) {
@@ -1268,7 +1388,7 @@ pub unsafe extern "C" fn sf_engine_duplicate_page(
     source: u32,
     new_id: *const c_char,
 ) -> i32 {
-    let (Some(eng), Some(id)) = (engine.as_mut(), cstr_to_str(new_id)) else {
+    let (Some(eng), Some(id)) = (owned_mut(engine), cstr_to_str(new_id)) else {
         return -1;
     };
     if !sf_protocol::mathnote_v2::is_safe_id(id) || eng.page_index_by_id(id).is_some() {
@@ -1302,7 +1422,7 @@ pub unsafe extern "C" fn sf_engine_set_page_overlay(
     index: u32,
     json: *const c_char,
 ) -> bool {
-    let (Some(eng), Some(raw)) = (engine.as_mut(), cstr_to_str(json)) else {
+    let (Some(eng), Some(raw)) = (owned_mut(engine), cstr_to_str(json)) else {
         return false;
     };
     if raw.len() > 1024 * 1024 || sf_protocol::json::parse(raw).is_err() {
@@ -1323,15 +1443,14 @@ pub unsafe extern "C" fn sf_engine_set_page_overlay(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_page_bookmarked(engine: *const SFEngine, index: u32) -> bool {
-    engine
-        .as_ref()
+    owned_ref(engine)
         .and_then(|e| e.doc.pages.get(index as usize))
         .is_some_and(|p| p.bookmarked)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_hide_hover(engine: *mut SFEngine) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         eng.hover_visible = false;
     }
 }
@@ -1341,10 +1460,7 @@ pub unsafe extern "C" fn sf_engine_page_overlay(
     engine: *const SFEngine,
     index: u32,
 ) -> SFStringResult {
-    match engine
-        .as_ref()
-        .and_then(|e| e.doc.pages.get(index as usize))
-    {
+    match owned_ref(engine).and_then(|e| e.doc.pages.get(index as usize)) {
         Some(p) => ok_string(p.overlay_json.clone()),
         None => err_string("invalid page"),
     }
@@ -1352,10 +1468,7 @@ pub unsafe extern "C" fn sf_engine_page_overlay(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_page_id(engine: *const SFEngine, index: u32) -> SFStringResult {
-    match engine
-        .as_ref()
-        .and_then(|e| e.doc.pages.get(index as usize))
-    {
+    match owned_ref(engine).and_then(|e| e.doc.pages.get(index as usize)) {
         Some(p) => ok_string(p.id.clone()),
         None => err_string("invalid page"),
     }
@@ -1369,7 +1482,7 @@ pub unsafe extern "C" fn sf_engine_move_page(
     from_index: u32,
     to_index: u32,
 ) -> bool {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return false;
     };
     let len = eng.doc.pages.len();
@@ -1394,6 +1507,7 @@ pub unsafe extern "C" fn sf_engine_move_page(
         }
     }
     eng.record_page_order();
+    eng.document_token = sf_scene::tile_manager::next_generation();
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
@@ -1403,15 +1517,14 @@ pub unsafe extern "C" fn sf_engine_move_page(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_page_count(engine: *const SFEngine) -> u32 {
-    engine
-        .as_ref()
+    owned_ref(engine)
         .map(|e| e.doc.pages.len() as u32)
         .unwrap_or(0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index: u32) -> bool {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return false;
     };
     let idx = page_index as usize;
@@ -1435,6 +1548,7 @@ pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index
     eng.append_wal_checked(rec);
     eng.doc.pages.remove(idx);
     eng.record_page_order();
+    eng.document_token = sf_scene::tile_manager::next_generation();
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
@@ -1459,7 +1573,7 @@ pub unsafe extern "C" fn sf_engine_delete_page_by_id(
     engine: *mut SFEngine,
     page_id_utf8: *const c_char,
 ) -> bool {
-    let (Some(eng), Some(page_id)) = (engine.as_ref(), cstr_to_str(page_id_utf8)) else {
+    let (Some(eng), Some(page_id)) = (owned_ref(engine), cstr_to_str(page_id_utf8)) else {
         return false;
     };
     let Some(idx) = eng.page_index_by_id(page_id) else {
@@ -1476,7 +1590,7 @@ pub unsafe extern "C" fn sf_engine_export_page_snapshot(
 ) -> SFStringResult {
     use sf_protocol::json::JsonValue;
     use std::collections::BTreeMap;
-    let (Some(eng), Some(page_id)) = (engine.as_ref(), cstr_to_str(page_id_utf8)) else {
+    let (Some(eng), Some(page_id)) = (owned_ref(engine), cstr_to_str(page_id_utf8)) else {
         return err_string("invalid engine or page_id");
     };
     let Some(idx) = eng.page_index_by_id(page_id) else {
@@ -1562,7 +1676,7 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
     fallback_index: u32,
     force_new_page_id: bool,
 ) -> i32 {
-    let (Some(eng), Some(raw_json)) = (engine.as_mut(), cstr_to_str(snapshot_json)) else {
+    let (Some(eng), Some(raw_json)) = (owned_mut(engine), cstr_to_str(snapshot_json)) else {
         return -1;
     };
     let Ok(val) = sf_protocol::json::parse(raw_json) else {
@@ -1664,6 +1778,9 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
                 .unwrap_or(0xFF0F172Au32 as f64)
                 .clamp(0.0, u32::MAX as f64) as u32;
             let width = so.get("width").and_then(|v| v.as_f64()).unwrap_or(3.0) as f32;
+            if !width.is_finite() || width <= 0.0 {
+                continue;
+            }
             let alpha = so
                 .get("alpha")
                 .and_then(|v| v.as_i64())
@@ -1691,6 +1808,12 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
                             let tilt = nums[3].as_f64().unwrap_or(0.0) as f32;
                             let half_width =
                                 nums.get(4).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            if ![x, y, pressure, tilt, half_width]
+                                .iter()
+                                .all(|v| v.is_finite())
+                            {
+                                continue;
+                            }
                             pts.push(sf_protocol::model::StrokePoint {
                                 x,
                                 y,
@@ -1731,6 +1854,7 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
     }
     eng.doc.pages.insert(insert_idx, page);
     eng.record_page_order();
+    eng.document_token = sf_scene::tile_manager::next_generation();
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
@@ -1745,7 +1869,7 @@ pub unsafe extern "C" fn sf_engine_page_paper_info(
     out_style: *mut u8,
     out_opacity: *mut u8,
 ) -> bool {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return false;
     };
     let Some(page) = eng.doc.pages.get(page_index as usize) else {
@@ -1765,7 +1889,7 @@ pub unsafe extern "C" fn sf_engine_selection_bounds(
     engine: *const SFEngine,
     out_bounds: *mut f32,
 ) -> u32 {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return 0;
     };
     if eng.selected_stroke_ids.is_empty() {
@@ -1791,7 +1915,7 @@ pub unsafe extern "C" fn sf_engine_selection_bounds(
             count += 1;
         }
     }
-    if count > 0 && !out_bounds.is_null() {
+    if count > 0 && !out_bounds.is_null() && out_bounds.is_aligned() {
         *out_bounds.add(0) = min_x;
         *out_bounds.add(1) = min_y;
         *out_bounds.add(2) = max_x;
@@ -1806,7 +1930,7 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
     dx: f32,
     dy: f32,
 ) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -1877,7 +2001,7 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor: f32) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -1980,7 +2104,7 @@ pub unsafe extern "C" fn sf_engine_duplicate_selection(
     dx: f32,
     dy: f32,
 ) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -2047,7 +2171,7 @@ pub unsafe extern "C" fn sf_engine_duplicate_selection(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -2092,7 +2216,7 @@ pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u3
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_set_lasso_mode(engine: *mut SFEngine, mode: u8) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         eng.lasso_mode = if mode == 1 { 1 } else { 0 };
         eng.lasso_rect_origin = None;
         eng.lasso_polygon.clear();
@@ -2101,7 +2225,7 @@ pub unsafe extern "C" fn sf_engine_set_lasso_mode(engine: *mut SFEngine, mode: u
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_begin_selection_transform(engine: *mut SFEngine) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     if let Some(ref existing) = eng.selection_preview {
@@ -2156,7 +2280,7 @@ pub unsafe extern "C" fn sf_engine_preview_selection_transform(
     anchor_x: f32,
     anchor_y: f32,
 ) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     if !dx.is_finite()
@@ -2184,7 +2308,7 @@ pub unsafe extern "C" fn sf_engine_commit_selection_transform(
     engine: *mut SFEngine,
     cancel: bool,
 ) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     let Some(preview) = eng.selection_preview.take() else {
@@ -2315,7 +2439,7 @@ pub unsafe extern "C" fn sf_engine_commit_selection_transform(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_clear_selection(engine: *mut SFEngine) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         if let Some(preview) = eng.selection_preview.take() {
             for (_, orig) in &preview.originals {
                 if let Some(b) = orig.aabb() {
@@ -2332,7 +2456,7 @@ pub unsafe extern "C" fn sf_engine_clear_selection(engine: *mut SFEngine) {
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_clear_page(engine: *mut SFEngine) -> u32 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -2350,6 +2474,22 @@ pub unsafe extern "C" fn sf_engine_clear_page(engine: *mut SFEngine) -> u32 {
             }
         }
     }
+    eng.drag_start = None;
+    eng.drag_current = None;
+    eng.laser_trail.clear();
+    eng.hover_visible = false;
+    eng.filter.reset();
+    eng.eraser_touched_ids.clear();
+    eng.undo_stack.finish_group();
+    while eng.input_ring.try_pop_spsc().is_some() {}
+    eng.document_token = sf_scene::tile_manager::next_generation();
+    eng.tile_manager.clear_page(page_idx as u32);
+    if eng
+        .pending_bake_key
+        .is_some_and(|k| k.page_index == page_idx as u32)
+    {
+        eng.pending_bake_key = None;
+    }
     eng.selected_stroke_ids.clear();
     eng.lasso_polygon.clear();
     eng.lasso_rect_origin = None;
@@ -2359,11 +2499,11 @@ pub unsafe extern "C" fn sf_engine_clear_page(engine: *mut SFEngine) -> u32 {
         .retain(|item| item.page_index != page_idx as u32);
 
     // 2. Single O(N) pass to soft-delete all live strokes on the current page.
-    let mut cleared: Vec<(String, Option<[f32; 4]>)> = Vec::new();
+    let mut cleared = Vec::new();
     for st in &mut eng.doc.pages[page_idx].strokes {
         if !st.is_deleted {
             st.is_deleted = true;
-            cleared.push((st.id.clone(), st.aabb()));
+            cleared.push(st.id.clone());
         }
     }
     if cleared.is_empty() {
@@ -2377,16 +2517,13 @@ pub unsafe extern "C" fn sf_engine_clear_page(engine: *mut SFEngine) -> u32 {
 
     // 3. Single atomic undo group + spatial/tile invalidation + WAL tombstones.
     eng.undo_stack.begin_group();
-    for (id, dirty) in cleared {
+    for id in cleared {
         if is_indexed {
             eng.live_stroke_count = eng.live_stroke_count.saturating_sub(1);
             if let Some(sid) = eng.stroke_id_to_spatial.remove(&id) {
                 eng.spatial_index.remove(sid);
                 eng.stroke_index_map.remove(&sid);
             }
-        }
-        if let Some(b) = dirty {
-            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
         }
         eng.undo_stack.push(UndoEntry::EraseStroke {
             page_id: page_id_str.clone(),
@@ -2509,7 +2646,7 @@ pub unsafe extern "C" fn sf_engine_snap_active_stroke(
     engine: *mut SFEngine,
     timestamp_ns: u64,
 ) -> u8 {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     if !eng.active_in_flight {
@@ -2612,22 +2749,22 @@ pub unsafe extern "C" fn sf_engine_snap_active_stroke(
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_undo_push_seq(engine: *const SFEngine) -> u64 {
-    engine.as_ref().map_or(0, |eng| eng.undo_stack.push_seq())
+    owned_ref(engine).map_or(0, |eng| eng.undo_stack.push_seq())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_can_undo(engine: *const SFEngine) -> bool {
-    engine.as_ref().is_some_and(|eng| eng.undo_stack.can_undo())
+    owned_ref(engine).is_some_and(|eng| eng.undo_stack.can_undo())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_can_redo(engine: *const SFEngine) -> bool {
-    engine.as_ref().is_some_and(|eng| eng.undo_stack.can_redo())
+    owned_ref(engine).is_some_and(|eng| eng.undo_stack.can_redo())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return false;
     };
     eng.assert_owner_thread();
@@ -2737,7 +2874,7 @@ fn apply_undo_entry(eng: &mut SFEngine, entry: UndoEntry) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return false;
     };
     eng.assert_owner_thread();
@@ -2849,15 +2986,34 @@ fn apply_redo_entry(eng: &mut SFEngine, entry: UndoEntry) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_invalidate_all_tiles(engine: *mut SFEngine) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
+        eng.document_token = sf_scene::tile_manager::next_generation();
         eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
         eng.pending_bake_key = None;
     }
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_trim_outside_view(engine: *mut SFEngine) {
+    if let Some(e) = owned_mut(engine) {
+        e.tile_manager
+            .trim_outside(e.current_page_index as u32, e.view_bounds);
+        if e.pending_bake_key
+            .is_some_and(|k| e.tile_manager.get(&k).is_none())
+        {
+            e.pending_bake_key = None;
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_contains_slot(engine: *const SFEngine, slot: u32) -> bool {
+    owned_ref(engine).is_some_and(|e| e.tile_manager.contains_slot(slot))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_trim_tile_pool(engine: *mut SFEngine, target_count: u32) -> u32 {
-    match engine.as_mut() {
+    match owned_mut(engine) {
         Some(eng) => eng.tile_manager.trim_to(target_count as usize).len() as u32,
         None => 0,
     }
@@ -2867,35 +3023,137 @@ pub unsafe extern "C" fn sf_engine_trim_tile_pool(engine: *mut SFEngine, target_
 // 120Hz Frame Step & Asynchronous Tile Bake Scheduling
 // ============================================================================
 
+fn prepare_view(eng: &mut SFEngine, req: SFFrameRequest, interactive: bool) -> (i32, bool) {
+    // 3. True sparse static-ink tiles: only allocate & bake tiles containing ≥ 1 live stroke.
+    let eff_scale = (req.camera_scale * req.content_scale).max(0.25);
+    let target_lod = select_lod(eff_scale);
+    let inv_s = if req.camera_scale > 0.001 {
+        1.0 / req.camera_scale
+    } else {
+        1.0
+    };
+    let mut wx0 = (-req.camera_offset_x) * inv_s;
+    let mut wy0 = (-req.camera_offset_y) * inv_s;
+    let mut wx1 = wx0 + req.viewport_w * inv_s;
+    let mut wy1 = wy0 + req.viewport_h * inv_s;
+    if eng.doc.mode == CanvasMode::A4Paged {
+        wx0 = wx0.max(0.0);
+        wy0 = wy0.max(0.0);
+        wx1 = wx1.min(A4_LOGICAL_WIDTH);
+        wy1 = wy1.min(A4_LOGICAL_HEIGHT);
+    }
+
+    if interactive {
+        eng.view_bounds = [wx0, wy0, wx1, wy1];
+        eng.view_lod = target_lod;
+    }
+    eng.prepare_secondary_index(req.page_index as usize);
+    let mut waiting = false;
+    let mut required_slots = 0;
+    if wx1 >= wx0 && wy1 >= wy0 {
+        let mut visible = std::mem::take(eng.visible_tiles_scratch.get_mut());
+        eng.tile_manager.fill_visible_tiles(
+            req.page_index,
+            LAYER_STATIC_INK,
+            [wx0, wy0, wx1, wy1],
+            target_lod,
+            &mut visible,
+        );
+        // Empty enumeration for a non-empty view means the coordinate/budget guard
+        // rejected the request. An export must not report that as a blank page.
+        if !interactive && visible.is_empty() {
+            waiting = true;
+        }
+        for &key in &visible {
+            let origin = key.world_origin();
+            let extent = TileKey::world_extent(key.lod_level);
+            let index = if req.page_index as usize == eng.indexed_page_index {
+                &eng.spatial_index
+            } else {
+                &eng.secondary_index
+            };
+            index.query_with_scratch(
+                [origin[0], origin[1], origin[0] + extent, origin[1] + extent],
+                &mut eng.hit_scratch,
+                &mut eng.query_seen_scratch,
+            );
+            let has_ink = !eng.hit_scratch.is_empty();
+            if !has_ink {
+                // Only re-bake an empty tile if it previously held stale ink.
+                if let Some(slot) = eng.tile_manager.get(&key) {
+                    waiting |= slot.in_flight || slot.needs_bake();
+                    if slot.needs_bake() {
+                        eng.tile_manager.enqueue_dirty(key);
+                    }
+                }
+                continue;
+            }
+            required_slots += 1;
+            let slot = eng.tile_manager.acquire_slot(key);
+            waiting |= slot.in_flight || slot.needs_bake();
+            if slot.needs_bake() {
+                eng.tile_manager.enqueue_dirty(key);
+            }
+        }
+        *eng.visible_tiles_scratch.get_mut() = visible;
+    }
+    if eng.pending_bake_key.is_none() {
+        eng.pending_bake_key = eng.tile_manager.pop_dirty();
+    }
+
+    (
+        target_lod,
+        waiting || required_slots > eng.tile_manager.capacity(),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_document_token(engine: *const SFEngine) -> u64 {
+    owned_ref(engine).map_or(0, |eng| eng.document_token)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_prepare_view(
+    engine: *mut SFEngine,
+    req: SFFrameRequest,
+) -> SFFrameOutput {
+    let Some(eng) = owned_mut(engine) else {
+        return SFFrameOutput::default();
+    };
+    if req.page_index as usize >= eng.doc.pages.len() {
+        return SFFrameOutput {
+            has_pending_bake: 1,
+            ..Default::default()
+        };
+    }
+    let (target_lod, waiting) = prepare_view(eng, req, false);
+    SFFrameOutput {
+        target_lod,
+        has_pending_bake: waiting.into(),
+        ..Default::default()
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_project_frame(
+    engine: *mut SFEngine,
+    req: SFFrameRequest,
+) -> SFFrameOutput {
+    render_frame(engine, req, false)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_step_frame(
     engine: *mut SFEngine,
     req: SFFrameRequest,
 ) -> SFFrameOutput {
-    let Some(eng) = engine.as_mut() else {
-        return SFFrameOutput::default();
-    };
-    eng.assert_owner_thread();
-    eng.tile_manager.begin_frame();
-    eng.last_frame_ns = req.timestamp_ns;
-    let requested_page = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
-    eng.current_page_index = requested_page;
-    if eng.indexed_page_index != requested_page {
-        eng.rebuild_spatial_index();
-        eng.pending_bake_strokes.clear();
-    }
+    render_frame(engine, req, true)
+}
 
-    // Prune laser points older than 1.2s and pending-bake safety TTL (10s).
-    let laser_cutoff = req.timestamp_ns.saturating_sub(1_200_000_000);
-    eng.laser_trail.retain(|(t, _, _)| *t >= laser_cutoff);
-    eng.pending_bake_strokes.retain(|item| {
-        req.timestamp_ns <= item.created_ns
-            || req.timestamp_ns.saturating_sub(item.created_ns) <= 10_000_000_000
-    });
-
+unsafe fn drain_input(eng: &mut SFEngine) {
     // 1. Drain all samples from the lock-free SPSC ring buffer.
     eng.drain_scratch.clear();
-    // SAFETY: `sf_engine_step_frame` is the single consumer for `input_ring` on owner thread.
+    // SAFETY: display updates and explicit transitions share the owner thread.
     eng.input_ring.drain_into_spsc(&mut eng.drain_scratch, 512);
     let samples = core::mem::take(&mut eng.drain_scratch);
     let tool = eng.brush.tool;
@@ -3062,11 +3320,18 @@ pub unsafe extern "C" fn sf_engine_step_frame(
             if s.phase == SAMPLE_PHASE_BEGAN {
                 eng.selected_stroke_ids.clear();
                 if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
-                    if let Some(st) = page
-                        .strokes
+                    eng.spatial_index.query_with_scratch(
+                        [s.x - 8., s.y - 8., s.x + 8., s.y + 8.],
+                        &mut eng.hit_scratch,
+                        &mut eng.query_seen_scratch,
+                    );
+                    if let Some(st) = eng
+                        .hit_scratch
                         .iter()
-                        .rev()
-                        .find(|st| stroke_hits_circle(st, s.x, s.y, 8.0))
+                        .filter_map(|id| eng.stroke_index_map.get(id))
+                        .filter(|&&pos| stroke_hits_circle(&page.strokes[pos], s.x, s.y, 8.))
+                        .max()
+                        .map(|&pos| &page.strokes[pos])
                     {
                         eng.selected_stroke_ids.insert(st.id.clone());
                     }
@@ -3140,39 +3405,84 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         }
     }
     eng.drain_scratch = samples;
+}
 
-    // 2. Zero-copy write Layer A: pending-bake strokes + previews + active stroke + laser trail.
-    eng.pending_indices_scratch.clear();
-    if !eng.pending_bake_strokes.is_empty() {
-        if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
-            for item in &eng.pending_bake_strokes {
-                if item.page_index != eng.current_page_index as u32 {
-                    continue;
-                }
-                if let Some(pos) = page
-                    .strokes
-                    .iter()
-                    .rposition(|s| s.id == item.stroke_id && !s.is_deleted)
-                {
-                    eng.pending_indices_scratch.push(pos);
-                }
-            }
+/// Finish queued input under its original page and brush before a UIKit transition.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_flush_input(engine: *mut SFEngine) {
+    if let Some(eng) = owned_mut(engine) {
+        while !eng.input_ring.is_empty() {
+            drain_input(eng);
         }
     }
-    let mut pending_refs: Vec<&InkStroke> = if eng.pending_indices_scratch.is_empty() {
-        Vec::new()
-    } else {
-        let mut refs = Vec::with_capacity(eng.pending_indices_scratch.len());
-        if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
-            for &pos in &eng.pending_indices_scratch {
-                if let Some(st) = page.strokes.get(pos) {
-                    refs.push(st);
-                }
-            }
-        }
-        refs
-    };
+}
 
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_activate_page(engine: *mut SFEngine, page: u32) {
+    sf_engine_flush_input(engine);
+    let Some(eng) = owned_mut(engine) else { return };
+    let index = page as usize;
+    if index >= eng.doc.pages.len() || eng.current_page_index == index {
+        return;
+    }
+    eng.current_page_index = index;
+    eng.pending_bake_key = None;
+    eng.tile_manager.clear_dirty();
+    eng.pending_bake_strokes.clear();
+    eng.active_stroke.clear();
+    eng.active_in_flight = false;
+    eng.drag_start = None;
+    eng.drag_current = None;
+    eng.laser_trail.clear();
+    eng.hover_visible = false;
+    eng.lasso_polygon.clear();
+    eng.filter.reset();
+    eng.rebuild_spatial_index();
+}
+
+unsafe fn render_frame(
+    engine: *mut SFEngine,
+    mut req: SFFrameRequest,
+    interactive: bool,
+) -> SFFrameOutput {
+    let Some(eng) = owned_mut(engine) else {
+        return SFFrameOutput::default();
+    };
+    eng.assert_owner_thread();
+    if interactive {
+        eng.tile_manager.begin_frame();
+        eng.last_frame_ns = req.timestamp_ns;
+        let requested_page = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
+        req.page_index = requested_page as u32;
+        eng.current_page_index = requested_page;
+        if eng.indexed_page_index != requested_page {
+            // Off-page dirty slots keep their dirty bit; schedule them again on demand.
+            eng.pending_bake_key = None;
+            eng.tile_manager.clear_dirty();
+            eng.rebuild_spatial_index();
+            eng.pending_bake_strokes.clear();
+        }
+
+        // Prune laser points older than 1.2s.
+        let laser_cutoff = req.timestamp_ns.saturating_sub(1_200_000_000);
+        eng.laser_trail.retain(|(t, _, _)| *t >= laser_cutoff);
+        drain_input(eng);
+    } else if req.page_index as usize != eng.current_page_index {
+        return SFFrameOutput::default();
+    }
+
+    // 2. Zero-copy write Layer A: pending-bake strokes + previews + active stroke + laser trail.
+    if interactive {
+        eng.pending_bake_strokes
+            .retain(|s| eng.stroke_id_to_spatial.contains_key(&s.stroke_id));
+    }
+    let target_lod = if interactive {
+        prepare_view(eng, req, true).0
+    } else {
+        eng.view_lod
+    };
+    let view = eng.view_bounds;
+    let mut pending_refs = Vec::new();
     let mut preview_transformed: Vec<InkStroke> = Vec::new();
     if let Some(ref preview) = eng.selection_preview {
         if preview.page_index == eng.current_page_index {
@@ -3256,82 +3566,92 @@ pub unsafe extern "C" fn sf_engine_step_frame(
         None
     };
 
-    let live_vertex_count =
-        if active_opt.is_some() || !pending_refs.is_empty() || !extras.is_empty() {
-            let active_feel = eng.active_feel();
-            write_multi_stroke_ribbon_with_feel(
-                &pending_refs,
-                active_opt,
-                active_feel,
-                &extras,
-                eng.shared.live_vertex_ptr,
-                eng.shared.live_vertex_cap as usize,
-            ) as u32
-        } else {
-            0
-        };
-
-    // 3. True sparse static-ink tiles: only allocate & bake tiles containing ≥ 1 live stroke.
-    let eff_scale = (req.camera_scale * req.content_scale).max(0.25);
-    let target_lod = select_lod(eff_scale);
-    let inv_s = if req.camera_scale > 0.001 {
-        1.0 / req.camera_scale
-    } else {
-        1.0
-    };
-    let mut wx0 = (-req.camera_offset_x) * inv_s;
-    let mut wy0 = (-req.camera_offset_y) * inv_s;
-    let mut wx1 = wx0 + req.viewport_w * inv_s;
-    let mut wy1 = wy0 + req.viewport_h * inv_s;
-    if eng.doc.mode == CanvasMode::A4Paged {
-        wx0 = wx0.max(0.0);
-        wy0 = wy0.max(0.0);
-        wx1 = wx1.min(A4_LOGICAL_WIDTH);
-        wy1 = wy1.min(A4_LOGICAL_HEIGHT);
-    }
-
-    if wx1 >= wx0 && wy1 >= wy0 {
-        let mut visible = std::mem::take(eng.visible_tiles_scratch.get_mut());
-        eng.tile_manager.fill_visible_tiles(
-            eng.current_page_index as u32,
-            LAYER_STATIC_INK,
-            [wx0, wy0, wx1, wy1],
-            target_lod,
-            &mut visible,
-        );
-        for &key in &visible {
-            let origin = key.world_origin();
-            let extent = TileKey::world_extent(key.lod_level);
-            eng.spatial_index.query_with_scratch(
-                [origin[0], origin[1], origin[0] + extent, origin[1] + extent],
-                &mut eng.hit_scratch,
-                &mut eng.query_seen_scratch,
-            );
-            let has_ink = !eng.hit_scratch.is_empty();
-            if !has_ink {
-                // Only re-bake an empty tile if it previously held stale ink.
-                if let Some(slot) = eng.tile_manager.get(&key) {
-                    if slot.needs_bake() {
-                        eng.tile_manager.enqueue_dirty(key);
+    // Keep the pen tip in its own range. Draw committed ribbons only where the
+    // sampled texture (including a coarser parent) predates the stroke.
+    eng.live_draws.clear();
+    let dst = eng.shared.live_vertex_ptr;
+    let cap = eng.shared.live_vertex_cap as usize;
+    let mut written = 0;
+    let feel = eng.active_feel();
+    if !dst.is_null() {
+        let foreground =
+            write_multi_stroke_ribbon_with_feel(&pending_refs, active_opt, feel, &extras, dst, cap);
+        written = foreground;
+        if let Some(page) = eng.doc.pages.get(eng.current_page_index) {
+            for item in &eng.pending_bake_strokes {
+                if written + 4 > cap || item.page_index != req.page_index {
+                    continue;
+                }
+                let Some(st) = eng
+                    .stroke_id_to_spatial
+                    .get(&item.stroke_id)
+                    .and_then(|id| eng.stroke_index_map.get(id))
+                    .and_then(|&pos| page.strokes.get(pos))
+                else {
+                    continue;
+                };
+                let clipped = [
+                    item.aabb[0].max(view[0]),
+                    item.aabb[1].max(view[1]),
+                    item.aabb[2].min(view[2]),
+                    item.aabb[3].min(view[3]),
+                ];
+                eng.tile_manager.fill_visible_tiles(
+                    req.page_index,
+                    LAYER_STATIC_INK,
+                    clipped,
+                    target_lod,
+                    &mut eng.clip_keys,
+                );
+                let total = eng.clip_keys.len();
+                eng.clip_keys.retain(|key| {
+                    eng.tile_manager
+                        .resolve_with_fallback(*key)
+                        .is_none_or(|(_, slot)| slot.ready_generation < item.inserted)
+                });
+                if eng.clip_keys.is_empty() {
+                    continue;
+                }
+                let n = write_multi_stroke_ribbon_with_feel(
+                    &[st],
+                    None,
+                    feel,
+                    &[],
+                    dst.add(written),
+                    cap - written,
+                );
+                let draw = GpuTileDescriptor {
+                    segment_offset: written as u32,
+                    segment_count: n as u32,
+                    ..Default::default()
+                };
+                if total == eng.clip_keys.len() {
+                    eng.live_draws.push(draw);
+                } else {
+                    for key in &eng.clip_keys {
+                        eng.live_draws.push(GpuTileDescriptor {
+                            world_origin: key.world_origin(),
+                            world_extent: TileKey::world_extent(target_lod),
+                            ..draw
+                        });
                     }
                 }
-                continue;
-            }
-            let slot = eng.tile_manager.acquire_slot(key);
-            if slot.needs_bake() {
-                eng.tile_manager.enqueue_dirty(key);
+                written += n;
             }
         }
-        *eng.visible_tiles_scratch.get_mut() = visible;
+        if foreground > 0 {
+            eng.live_draws.push(GpuTileDescriptor {
+                segment_count: foreground as u32,
+                ..Default::default()
+            });
+        }
     }
-    if eng.pending_bake_key.is_none() {
-        eng.pending_bake_key = eng.tile_manager.pop_dirty();
-    }
+    let live_vertex_count = written as u32;
 
     // P1 fix: O(1) cached live stroke count instead of scanning 100k strokes at 120Hz.
     let stroke_count = eng.live_stroke_count;
     let keep_laser = !eng.laser_trail.is_empty();
-    let keep_pending_strokes = !eng.pending_bake_strokes.is_empty();
+    let keep_input = !eng.input_ring.is_empty();
     let keep_preview = eng.selection_preview.is_some();
     let has_pending_bake = eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty();
 
@@ -3341,7 +3661,8 @@ pub unsafe extern "C" fn sf_engine_step_frame(
             eng.active_in_flight
                 || keep_laser
                 || !eng.lasso_polygon.is_empty()
-                || keep_pending_strokes
+                || keep_input
+                || !eng.live_draws.is_empty()
                 || keep_preview,
         ),
         hover_visible: u8::from(eng.hover_visible),
@@ -3356,10 +3677,27 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     }
 }
 
+/// Borrowed only until the next frame step or engine destruction.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_live_draws(
+    engine: *const SFEngine,
+    count: *mut u32,
+) -> *const GpuTileDescriptor {
+    if count.is_null() || !count.is_aligned() {
+        return ptr::null();
+    }
+    *count = 0;
+    let Some(eng) = owned_ref(engine) else {
+        return ptr::null();
+    };
+    *count = eng.live_draws.len() as u32;
+    eng.live_draws.as_ptr()
+}
+
 /// Encodes the next dirty 512×512 tile directly into the shared Compute MTLBuffers.
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> SFBakeBatchOutput {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return SFBakeBatchOutput::default();
     };
     if let Some(pending) = eng.pending_bake_key {
@@ -3375,10 +3713,12 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         Some(k) => k,
         None => return SFBakeBatchOutput::default(),
     };
+    eng.prepare_secondary_index(key.page_index as usize);
     let Some(page) = eng.doc.pages.get(key.page_index as usize) else {
         return SFBakeBatchOutput::default();
     };
     let slot = eng.tile_manager.acquire_slot(key);
+    eng.tile_manager.begin_bake(key);
     let origin = key.world_origin();
     let extent = TileKey::world_extent(key.lod_level);
     let bounds = [origin[0], origin[1], origin[0] + extent, origin[1] + extent];
@@ -3387,43 +3727,38 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         .as_ref()
         .filter(|p| p.page_index == key.page_index as usize)
         .map(|p| &p.ids);
-    let strokes: Vec<&InkStroke> = if key.page_index as usize == eng.indexed_page_index {
-        eng.spatial_index.query_with_scratch(
-            bounds,
-            &mut eng.bake_query_hits,
-            &mut eng.query_seen_scratch,
-        );
-        eng.bake_index_scratch.clear();
-        for &sid in &eng.bake_query_hits {
+    let primary = key.page_index as usize == eng.indexed_page_index;
+    let index = if primary {
+        &eng.spatial_index
+    } else {
+        &eng.secondary_index
+    };
+    index.query_with_scratch(
+        bounds,
+        &mut eng.bake_query_hits,
+        &mut eng.query_seen_scratch,
+    );
+    eng.bake_index_scratch.clear();
+    for &sid in &eng.bake_query_hits {
+        if primary {
             if let Some(&pos) = eng.stroke_index_map.get(&sid) {
                 eng.bake_index_scratch.push(pos);
             }
+        } else {
+            eng.bake_index_scratch.push(sid as usize);
         }
-        eng.bake_index_scratch.sort_unstable();
-        eng.bake_index_scratch.dedup();
-        eng.bake_index_scratch
-            .iter()
-            .filter_map(|&pos| {
-                page.strokes.get(pos).filter(|st| {
-                    !st.is_deleted && excluded_preview_ids.is_none_or(|ids| !ids.contains(&st.id))
-                })
+    }
+    eng.bake_index_scratch.sort_unstable();
+    eng.bake_index_scratch.dedup();
+    let strokes: Vec<&InkStroke> = eng
+        .bake_index_scratch
+        .iter()
+        .filter_map(|&pos| {
+            page.strokes.get(pos).filter(|st| {
+                !st.is_deleted && excluded_preview_ids.is_none_or(|ids| !ids.contains(&st.id))
             })
-            .collect()
-    } else {
-        page.strokes
-            .iter()
-            .filter(|st| {
-                !st.is_deleted
-                    && excluded_preview_ids.is_none_or(|ids| !ids.contains(&st.id))
-                    && st.aabb().is_some_and(|a| {
-                        a[0] <= bounds[2]
-                            && a[2] >= bounds[0]
-                            && a[1] <= bounds[3]
-                            && a[3] >= bounds[1]
-                    })
-            })
-            .collect()
-    };
+        })
+        .collect();
 
     let scene = encode_tile_scene(
         page.paper_style,
@@ -3440,6 +3775,13 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         eng.shared.style_ptr,
         eng.shared.style_cap as usize,
     );
+    let truncated = scene
+        .truncated_cubics
+        .saturating_add(scene.cubics.len().saturating_sub(cubic_count));
+    // Reserve this exact key for a synchronous retry with larger shared storage.
+    if truncated > 0 && eng.shared.cubic_cap != 0 {
+        eng.pending_bake_key = Some(key);
+    }
     let (_, page_argb, rule_argb, _) = eng.doc.paper_theme.colors_argb();
 
     SFBakeBatchOutput {
@@ -3455,7 +3797,7 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
         page_index: key.page_index,
         tile_x: key.tile_x,
         tile_y: key.tile_y,
-        truncated_cubics: scene.truncated_cubics.min(u32::MAX as usize) as u32,
+        truncated_cubics: truncated.min(u32::MAX as usize) as u32,
         has_work: 1,
         _pad: [0; 3],
     }
@@ -3463,7 +3805,7 @@ pub unsafe extern "C" fn sf_engine_prepare_next_bake(engine: *mut SFEngine) -> S
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_has_pending_bake(engine: *const SFEngine) -> bool {
-    match engine.as_ref() {
+    match owned_ref(engine) {
         Some(eng) => eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty(),
         None => false,
     }
@@ -3481,7 +3823,7 @@ pub unsafe extern "C" fn sf_engine_tile_generation(
     tile_y: i32,
     out_slot_index: *mut u32,
 ) -> u64 {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return 0;
     };
     let key = TileKey {
@@ -3493,7 +3835,7 @@ pub unsafe extern "C" fn sf_engine_tile_generation(
     };
     match eng.tile_manager.tile_generation_and_slot(key) {
         Some((generation, slot_index)) => {
-            if !out_slot_index.is_null() {
+            if !out_slot_index.is_null() && out_slot_index.is_aligned() {
                 *out_slot_index = slot_index;
             }
             generation
@@ -3511,7 +3853,7 @@ pub unsafe extern "C" fn sf_engine_requeue_bake(
     tile_x: i32,
     tile_y: i32,
 ) {
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return;
     };
     if eng.doc.pages.get(page_index as usize).is_none() {
@@ -3524,6 +3866,9 @@ pub unsafe extern "C" fn sf_engine_requeue_bake(
         tile_x,
         tile_y,
     };
+    if eng.pending_bake_key == Some(key) {
+        eng.pending_bake_key = None;
+    }
     eng.tile_manager.enqueue_dirty(key);
 }
 
@@ -3536,7 +3881,7 @@ pub unsafe extern "C" fn sf_engine_mark_tile_ready(
     tile_x: i32,
     tile_y: i32,
 ) {
-    if let Some(eng) = engine.as_mut() {
+    if let Some(eng) = owned_mut(engine) {
         let key = TileKey {
             page_index,
             layer_kind,
@@ -3548,26 +3893,27 @@ pub unsafe extern "C" fn sf_engine_mark_tile_ready(
         // Clear pending-bake Layer A strokes ONLY once EVERY overlapping tile at `lod_level`
         // has baked content and is no longer dirty (zero multi-tile blink).
         if !eng.pending_bake_strokes.is_empty() {
-            let page_opt = eng.doc.pages.get(page_index as usize);
+            if eng.view_lod != lod_level || page_index as usize != eng.current_page_index {
+                return;
+            }
+            let view = eng.view_bounds;
             eng.pending_bake_strokes.retain(|item| {
                 if item.page_index != page_index {
                     return true;
                 }
-                let Some(page) = page_opt else {
-                    return false;
-                };
-                let alive = page
-                    .strokes
-                    .iter()
-                    .rev()
-                    .any(|s| s.id == item.stroke_id && !s.is_deleted);
-                if !alive {
+                if !eng.stroke_id_to_spatial.contains_key(&item.stroke_id) {
                     return false;
                 }
+                let clipped = [
+                    item.aabb[0].max(view[0]),
+                    item.aabb[1].max(view[1]),
+                    item.aabb[2].min(view[2]),
+                    item.aabb[3].min(view[3]),
+                ];
                 let covered_tiles = eng.tile_manager.visible_tiles(
                     page_index,
                     LAYER_STATIC_INK,
-                    item.aabb,
+                    clipped,
                     lod_level,
                 );
                 if covered_tiles.is_empty() {
@@ -3598,10 +3944,14 @@ pub unsafe extern "C" fn sf_engine_collect_visible_tiles(
     out_tiles: *mut GpuTileDescriptor,
     out_cap: u32,
 ) -> u32 {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return 0;
     };
-    if out_tiles.is_null() || out_cap == 0 {
+    if out_tiles.is_null()
+        || !out_tiles.is_aligned()
+        || out_cap == 0
+        || !(-1..=4).contains(&target_lod)
+    {
         return 0;
     }
     let mut keys = eng.visible_tiles_scratch.borrow_mut();
@@ -3612,25 +3962,25 @@ pub unsafe extern "C" fn sf_engine_collect_visible_tiles(
         target_lod,
         &mut keys,
     );
-    let mut emitted = eng.emitted_slots_scratch.borrow_mut();
-    emitted.clear();
     let mut count = 0u32;
     for &k in keys.iter() {
         if count >= out_cap {
             break;
         }
         if let Some((rk, slot)) = eng.tile_manager.resolve_with_fallback(k) {
-            if !emitted.insert(slot.slot_index) {
-                continue;
-            }
+            // Encode child coordinates within the fallback parent, preserving the C layout.
+            let factor = 1i32
+                .checked_shl((k.lod_level - rk.lod_level) as u32)
+                .unwrap_or(1);
             *out_tiles.add(count as usize) = GpuTileDescriptor {
-                world_origin: rk.world_origin(),
-                world_extent: TileKey::world_extent(rk.lod_level),
+                world_origin: k.world_origin(),
+                world_extent: TileKey::world_extent(k.lod_level),
                 lod_scale: TileKey::lod_scale(rk.lod_level),
                 slot_index: slot.slot_index,
                 layer_kind: rk.layer_kind,
-                segment_offset: 0,
-                segment_count: 0,
+                segment_offset: (k.tile_y.rem_euclid(factor) * factor + k.tile_x.rem_euclid(factor))
+                    as u32,
+                segment_count: factor as u32,
             };
             count += 1;
         }
@@ -3649,7 +3999,7 @@ pub unsafe extern "C" fn sf_wal_open(
     notebook_id_utf8: *const c_char,
 ) -> bool {
     let (Some(eng), Some(path_str), Some(nb_str)) = (
-        engine.as_mut(),
+        owned_mut(engine),
         cstr_to_str(path),
         cstr_to_str(notebook_id_utf8),
     ) else {
@@ -3719,9 +4069,7 @@ pub unsafe extern "C" fn sf_wal_open(
         max_compute_cubics: 0,
         max_compute_styles: 0,
     };
-    let shared = eng.shared;
     let mut fresh = SFEngine::new(cfg);
-    fresh.shared = shared;
     fresh.doc.id = nb_str.to_owned();
     if let Some(report) = report {
         fresh.lamport.observe(report.max_clock);
@@ -3735,8 +4083,17 @@ pub unsafe extern "C" fn sf_wal_open(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_wal_flush_interactive(engine: *mut SFEngine) -> bool {
+    flush_wal(engine, true)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
-    let Some(eng) = engine.as_mut() else {
+    flush_wal(engine, false)
+}
+
+unsafe fn flush_wal(engine: *mut SFEngine, background: bool) -> bool {
+    let Some(eng) = owned_mut(engine) else {
         return false;
     };
     eng.assert_owner_thread();
@@ -3769,54 +4126,53 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
         eprintln!("sf_wal_flush: failed to remove stale compact tmp {:?}", tmp);
         return false;
     }
-    use std::io::Write;
-    let mut output = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-    {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
     let header = WalFileHeader {
         notebook_id: string_id_to_bytes16(&eng.doc.id),
         created_at_ms: 0,
         base_clock: eng.lamport.current_clock(),
         flags: 1,
     };
-    if output.write_all(&header.encode()).is_err() {
-        drop(output);
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    for rec in eng.crdt_state.all_records() {
-        if output.write_all(&rec.encode_frame()).is_err() {
-            drop(output);
-            let _ = std::fs::remove_file(&tmp);
-            return false;
-        }
-    }
-    if output.sync_all().is_err() {
-        drop(output);
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    drop(output);
-    let Ok(report) = recover_wal(Path::new(&tmp), false) else {
-        let _ = std::fs::remove_file(&tmp);
+    let Ok(meta) = path.metadata() else {
         return false;
     };
-    if report.corrupted_offset.is_some() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
+    let old_len = meta.len();
+    if background
+        && eng
+            .compaction
+            .as_ref()
+            .is_some_and(|job| !job.is_finished())
+    {
+        return true;
     }
-    let old_len = match path.metadata() {
-        Ok(m) => m.len(),
-        Err(_) => {
-            let _ = std::fs::remove_file(&tmp);
-            return false;
+    let ready = eng
+        .compaction
+        .take()
+        .and_then(|job| job.join().ok().flatten())
+        .filter(|r| {
+            r.source_len == old_len && r.header == header && r.path.parent() == path.parent()
+        });
+    let prepared = if let Some(result) = ready {
+        result
+    } else {
+        let records = eng.crdt_state.all_records().cloned().collect();
+        if background {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut name = path.as_os_str().to_os_string();
+            name.push(format!(".compact-{}-{id}", std::process::id()));
+            eng.compaction = std::thread::Builder::new()
+                .name("sf-wal-compact".into())
+                .spawn(move || prepare_compaction(name.into(), old_len, header, records))
+                .ok();
+            // Durability depends on the completed writer flush, not optional compaction.
+            return true;
         }
+        let Some(result) = prepare_compaction(tmp.into(), old_len, header, records) else {
+            return false;
+        };
+        result
     };
+    let tmp = prepared.path.as_os_str().to_os_string();
     let compact_len = match Path::new(&tmp).metadata() {
         Ok(m) => m.len(),
         Err(_) => {
@@ -3840,7 +4196,7 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
             "sf_wal_flush: failed to rotate WAL to backup {:?}: {e}",
             backup
         );
-        eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+        eng.wal_writer = AsyncWalWriter::open(&path, header).ok();
         return false;
     }
     if let Err(rename_err) = std::fs::rename(&tmp, &path) {
@@ -3850,7 +4206,7 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
         );
         match std::fs::copy(&backup, &path) {
             Ok(_) => {
-                eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+                eng.wal_writer = AsyncWalWriter::open(&path, header).ok();
             }
             Err(copy_err) => {
                 // Leave `eng.wal_writer` as `None` so subsequent `sf_wal_flush` calls continue
@@ -3863,7 +4219,7 @@ pub unsafe extern "C" fn sf_wal_flush(engine: *mut SFEngine) -> bool {
         }
         return false;
     }
-    eng.wal_writer = AsyncWalWriter::open(&path, report.header).ok();
+    eng.wal_writer = AsyncWalWriter::open(&path, header).ok();
     if eng.wal_writer.is_none() {
         eprintln!(
             "sf_wal_flush: compacted WAL installed at {:?} but writer reopen failed",
@@ -3897,7 +4253,7 @@ pub unsafe extern "C" fn sf_wal_merge_file(engine: *mut SFEngine, path: *const c
 /// Monotonically changes after local operations and observed remote clocks.
 #[no_mangle]
 pub unsafe extern "C" fn sf_wal_revision(engine: *const SFEngine) -> u64 {
-    engine.as_ref().map_or(0, |e| e.lamport.current_clock())
+    owned_ref(engine).map_or(0, |e| e.lamport.current_clock())
 }
 
 /// Returns required size; copies only when capacity is sufficient.
@@ -3907,7 +4263,7 @@ pub unsafe extern "C" fn sf_wal_export_bytes(
     out: *mut u8,
     capacity: usize,
 ) -> usize {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return 0;
     };
     let header = WalFileHeader {
@@ -3947,7 +4303,7 @@ pub unsafe extern "C" fn sf_wal_export_local_delta_bytes(
     if !out_record_count.is_null() {
         *out_record_count = 0;
     }
-    let (Some(eng), false) = (engine.as_ref(), device_id.is_null()) else {
+    let (Some(eng), false) = (owned_ref(engine), device_id.is_null()) else {
         return SFBytesResult {
             ptr: core::ptr::null_mut(),
             len: 0,
@@ -4011,7 +4367,7 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
     len: usize,
 ) -> u32 {
     use sf_wal::format::{MAX_FRAME_LEN, OP_HEADER_SIZE, WAL_HEADER_SIZE};
-    let Some(eng) = engine.as_mut() else {
+    let Some(eng) = owned_mut(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -4164,6 +4520,7 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
         } else {
             max_clock
         });
+        eng.document_token = sf_scene::tile_manager::next_generation();
         eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
         eng.pending_bake_key = None;
         eng.pending_bake_strokes.clear();
@@ -4176,7 +4533,7 @@ pub unsafe extern "C" fn sf_wal_merge_bytes(
 #[no_mangle]
 pub unsafe extern "C" fn sf_wal_export_file(engine: *const SFEngine, path: *const c_char) -> bool {
     use std::io::Write;
-    let (Some(eng), Some(path)) = (engine.as_ref(), cstr_to_str(path)) else {
+    let (Some(eng), Some(path)) = (owned_ref(engine), cstr_to_str(path)) else {
         return false;
     };
     let mut f = match std::fs::OpenOptions::new()
@@ -4206,7 +4563,7 @@ pub unsafe extern "C" fn sf_wal_export_file(engine: *const SFEngine, path: *cons
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_export_mathnote_v2(engine: *const SFEngine) -> SFStringResult {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return err_string("null engine");
     };
     ok_string(export_mathnote_v2(&eng.doc))
@@ -4217,7 +4574,7 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
     engine: *mut SFEngine,
     json_utf8: *const c_char,
 ) -> bool {
-    let (Some(eng), Some(raw)) = (engine.as_mut(), cstr_to_str(json_utf8)) else {
+    let (Some(eng), Some(raw)) = (owned_mut(engine), cstr_to_str(json_utf8)) else {
         return false;
     };
     eng.assert_owner_thread();
@@ -4273,6 +4630,7 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
     };
     eng.crdt_state.apply(rec.clone());
     eng.append_wal_checked(rec);
+    eng.document_token = sf_scene::tile_manager::next_generation();
     eng.tile_manager = SparseTileManager::new(eng.tile_manager.capacity());
     eng.pending_bake_key = None;
     eng.pending_bake_strokes.clear();
@@ -4343,7 +4701,7 @@ pub unsafe extern "C" fn sf_string_free(ptr: *mut c_char) {
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_wal_error_count(engine: *const SFEngine) -> u64 {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return 0;
     };
     eng.assert_owner_thread();
@@ -4353,7 +4711,7 @@ pub unsafe extern "C" fn sf_engine_wal_error_count(engine: *const SFEngine) -> u
 
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_wal_last_error(engine: *const SFEngine) -> SFStringResult {
-    let Some(eng) = engine.as_ref() else {
+    let Some(eng) = owned_ref(engine) else {
         return SFStringResult {
             ptr: ptr::null_mut(),
             ok: false,
@@ -4380,7 +4738,7 @@ pub unsafe extern "C" fn sf_engine_wal_recover_snapshot(
     new_wal_path: *const c_char,
 ) -> bool {
     let (Some(eng), Some(snap_str), Some(wal_str)) = (
-        engine.as_mut(),
+        owned_mut(engine),
         cstr_to_str(snapshot_path),
         cstr_to_str(new_wal_path),
     ) else {
@@ -4410,6 +4768,7 @@ pub unsafe extern "C" fn sf_engine_wal_recover_snapshot(
         }
     };
     eng.wal_writer = Some(new_writer);
+    eng.compaction = None;
     eng.wal_path = Some(std::path::PathBuf::from(wal_str));
     eng.wal_error_count = 0;
     eng.last_wal_error = None;
@@ -4666,6 +5025,257 @@ mod tests {
             sf_engine_destroy(e);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fallback_children_use_disjoint_uv_regions() {
+        unsafe {
+            let e = sf_engine_create(SFEngineConfig {
+                device_id: [3; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 0,
+                max_compute_cubics: 0,
+                max_compute_styles: 0,
+            });
+            let parent = TileKey {
+                page_index: 0,
+                layer_kind: LAYER_STATIC_INK,
+                lod_level: 0,
+                tile_x: -1,
+                tile_y: 0,
+            };
+            let mgr = &mut (*e).tile_manager;
+            mgr.acquire_slot(parent);
+            mgr.mark_ready(parent);
+            let child = TileKey {
+                lod_level: 1,
+                tile_x: -2,
+                ..parent
+            };
+            mgr.acquire_slot(child);
+            mgr.mark_ready(child);
+            let mut tiles = [GpuTileDescriptor::default(); 4];
+            let count = sf_engine_collect_visible_tiles(
+                e,
+                0,
+                LAYER_STATIC_INK,
+                -512.,
+                0.,
+                -1.,
+                511.,
+                1,
+                tiles.as_mut_ptr(),
+                4,
+            );
+            assert_eq!(count, 4);
+            assert!(tiles.iter().all(|t| t.world_extent == 256.));
+            assert_eq!(tiles.iter().filter(|t| t.segment_count == 1).count(), 1);
+            let mut parts: Vec<_> = tiles
+                .iter()
+                .filter(|t| t.segment_count == 2)
+                .map(|t| t.segment_offset)
+                .collect();
+            parts.sort_unstable();
+            assert_eq!(parts, [1, 2, 3]);
+            sf_engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn dense_tile_retry_preserves_key_and_count() {
+        unsafe {
+            let e = sf_engine_create(SFEngineConfig {
+                device_id: [5; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 0,
+                max_compute_cubics: 0,
+                max_compute_styles: 0,
+            });
+            let mut cubics = vec![GpuCubicSegment::default(); 6000];
+            let mut styles = vec![GpuStyleRecord::default(); 6002];
+            let req = SFFrameRequest {
+                viewport_w: 256.,
+                viewport_h: 256.,
+                camera_scale: 1.,
+                content_scale: 1.,
+                ..Default::default()
+            };
+            for i in 0..5000u64 {
+                for phase in [SAMPLE_PHASE_BEGAN, SAMPLE_PHASE_ENDED] {
+                    let sample = RawInputSample {
+                        x: 32. + phase as f32,
+                        y: 32.,
+                        force: 0.6,
+                        phase,
+                        timestamp_ns: i * 10_000_000 + phase as u64 * 1_000_000,
+                        ..Default::default()
+                    };
+                    assert!(sf_input_push_sample(e, sample));
+                }
+                if i % 200 == 199 {
+                    sf_engine_flush_input(e);
+                }
+            }
+            sf_engine_step_frame(e, req);
+            let mut binding = SFSharedBuffers {
+                cubic_ptr: cubics.as_mut_ptr(),
+                cubic_cap: 32,
+                style_ptr: styles.as_mut_ptr(),
+                style_cap: 16,
+                ..Default::default()
+            };
+            sf_engine_bind_shared_buffers(e, binding);
+            let small = sf_engine_prepare_next_bake(e);
+            assert!(small.truncated_cubics > 0);
+            binding.cubic_cap = 6000;
+            binding.style_cap = 6002;
+            sf_engine_bind_shared_buffers(e, binding);
+            let full = sf_engine_prepare_next_bake(e);
+            assert_eq!(full.slot_index, small.slot_index);
+            assert_eq!(full.truncated_cubics, 0);
+            assert_eq!(full.style_count, 5002);
+            assert_eq!(full.cubic_count, 5000);
+            sf_engine_bind_shared_buffers(e, SFSharedBuffers::default());
+            assert!((*e).shared.cubic_ptr.is_null());
+            assert_eq!(sf_engine_clear_page(e), 5000);
+            assert!((*e).tile_manager.is_empty());
+            sf_engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn secondary_views_never_consume_input_or_change_pages() {
+        unsafe {
+            let e = sf_engine_create(SFEngineConfig {
+                device_id: [27; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 0,
+                max_compute_cubics: 0,
+                max_compute_styles: 0,
+            });
+            assert_eq!(sf_engine_add_page(e, c"second".as_ptr(), 0, 100), 1);
+            let req = SFFrameRequest {
+                viewport_w: 100.,
+                viewport_h: 100.,
+                camera_scale: 1.,
+                content_scale: 1.,
+                ..Default::default()
+            };
+            sf_engine_step_frame(e, req);
+            assert!(sf_input_push_sample(
+                e,
+                RawInputSample {
+                    phase: SAMPLE_PHASE_BEGAN,
+                    x: 5.,
+                    y: 5.,
+                    ..Default::default()
+                }
+            ));
+            sf_engine_prepare_view(
+                e,
+                SFFrameRequest {
+                    page_index: 1,
+                    ..req
+                },
+            );
+            sf_engine_project_frame(e, req);
+            assert_eq!((*e).current_page_index, 0);
+            assert!(!(*e).input_ring.is_empty());
+            assert!(!(*e).active_in_flight);
+            sf_engine_step_frame(e, req);
+            assert!((*e).active_in_flight);
+            sf_input_push_sample(
+                e,
+                RawInputSample {
+                    phase: SAMPLE_PHASE_ENDED,
+                    ..Default::default()
+                },
+            );
+            sf_engine_clear_page(e);
+            assert!((*e).input_ring.is_empty());
+            assert!(!(*e).active_in_flight);
+            assert_eq!(sf_engine_step_frame(e, req).total_strokes, 0);
+            sf_engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn owner_guard_rejects_foreign_and_destroyed_handles() {
+        let e = sf_engine_create(SFEngineConfig {
+            device_id: [27; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        });
+        let addr = e as usize;
+        std::thread::spawn(move || unsafe {
+            let foreign = addr as *mut SFEngine;
+            assert_eq!(sf_engine_page_count(foreign), 0);
+            assert!(!sf_input_push_sample(foreign, RawInputSample::default()));
+            sf_engine_destroy(foreign);
+        })
+        .join()
+        .unwrap();
+        unsafe {
+            assert_eq!(sf_engine_page_count(e), 1);
+            assert!(!sf_input_push_sample(
+                e,
+                RawInputSample {
+                    x: f32::NAN,
+                    ..Default::default()
+                }
+            ));
+            sf_engine_set_brush_ex(
+                e,
+                0,
+                0,
+                0,
+                0,
+                0,
+                f32::INFINITY,
+                f32::NAN,
+                false,
+                false,
+                false,
+            );
+            assert!((*e).brush.alpha.is_finite() && (*e).brush.base_width.is_finite());
+            sf_engine_destroy(e);
+            assert_eq!(sf_engine_page_count(e), 0);
+        }
+    }
+
+    #[test]
+    fn stale_background_compaction_cannot_replace_newer_edits() {
+        let dir = std::env::temp_dir().join(format!("sf_async_compact_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = CString::new(dir.join("journal.wal").to_str().unwrap()).unwrap();
+        let cfg = SFEngineConfig {
+            device_id: [77; 16],
+            tile_pool_capacity: 32,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, path.as_ptr(), c"background".as_ptr()));
+            (*e).compact_retry_bytes = 1;
+            for i in 0..10 {
+                let raw = CString::new(format!("{{\"v\":{i}}}")).unwrap();
+                assert!(sf_engine_set_page_overlay(e, 0, raw.as_ptr()));
+            }
+            assert!(sf_wal_flush_interactive(e));
+            assert!((*e).compaction.is_some());
+            assert!(sf_engine_set_page_overlay(e, 0, c"{\"v\":99}".as_ptr()));
+            assert!(sf_wal_flush(e));
+            sf_engine_destroy(e);
+            let e = sf_engine_create(cfg);
+            assert!(sf_wal_open(e, path.as_ptr(), c"background".as_ptr()));
+            assert_eq!((&*e).doc.pages[0].overlay_json, "{\"v\":99}");
+            sf_engine_destroy(e);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -5427,6 +6037,27 @@ mod tests {
                 b1.tile_y,
             );
             assert_eq!((&*eng).pending_bake_strokes.len(), 1);
+
+            let slow = sf_engine_step_frame(
+                eng,
+                SFFrameRequest {
+                    viewport_w: 600.,
+                    viewport_h: 400.,
+                    camera_scale: 1.,
+                    content_scale: 2.,
+                    timestamp_ns: 11_000_000_000,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                slow.live_vertex_count > 0,
+                "elapsed time is not proof of GPU completion"
+            );
+            let mut count = 0;
+            let draws = sf_engine_live_draws(eng, &mut count);
+            assert_eq!(count, 1);
+            assert_eq!((*draws).world_extent, 256.);
+            assert_ne!((*draws).world_origin[0], b1.tile_world_origin[0]);
 
             // Bake second tile: once BOTH overlapping tiles are ready, stroke hands off cleanly.
             let b2 = sf_engine_prepare_next_bake(eng);

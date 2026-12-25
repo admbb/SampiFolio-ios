@@ -272,7 +272,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         splitCompare.tearDown()
         canvasView?.tearDown()
         if let engine = engine {
-            _ = sf_wal_flush(engine)
+            _ = sf_wal_flush_interactive(engine)
             sf_engine_destroy(engine)
         }
     }
@@ -1338,18 +1338,38 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topRightPill.updateClassroomStates(scratchpadVisible: scratchpadExpanded)
     }
 
-    private func captureCanvas() -> UIImage? {
-        guard let canvas = canvasView, let image = canvas.captureSnapshotImage() else { return nil }
-        return overlayView.withChromeHidden {
-            SFDesignTokens.renderSRGBImage(size: canvas.bounds.size, scale: image.scale, opaque: true) { context in
-                image.draw(in: canvas.bounds)
-                overlayView.layer.render(in: context)
+    private func captureCanvas(completion: @escaping (UIImage?) -> Void) {
+        guard let canvas = canvasView else { completion(nil); return }
+        let revision = overlayRevision
+        let notebook = activeNotebookId
+        let bounds = canvas.bounds
+        let offset = canvas.physics.offset
+        let scale = canvas.physics.scale
+        canvas.captureSnapshotImage { [weak self, weak canvas] image in
+            guard let self, let canvas, let image, self.canvasView === canvas,
+                  self.overlayRevision == revision, self.activeNotebookId == notebook,
+                  canvas.bounds == bounds, canvas.physics.offset == offset, canvas.physics.scale == scale else {
+                completion(nil)
+                return
             }
+            let composed = self.overlayView.withChromeHidden {
+                SFDesignTokens.renderSRGBImage(size: bounds.size, scale: image.scale, opaque: true) { context in
+                    image.draw(in: bounds)
+                    self.overlayView.layer.render(in: context)
+                }
+            }
+            completion(composed)
         }
     }
 
-    private func captureSelectionOrCanvas(preferSelection: Bool) -> UIImage? {
-        guard let full = captureCanvas() else { return nil }
+    private func captureSelectionOrCanvas(preferSelection: Bool, completion: @escaping (UIImage?) -> Void) {
+        captureCanvas { [weak self] full in
+            guard let self, let full else { completion(nil); return }
+            completion(self.croppedSnapshot(full, preferSelection: preferSelection))
+        }
+    }
+
+    private func croppedSnapshot(_ full: UIImage, preferSelection: Bool) -> UIImage {
         guard preferSelection, let rect = overlayView.lassoScreenRect, let cg = full.cgImage else {
             return full
         }
@@ -1413,7 +1433,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 completion(UIImage(cgImage: cg, scale: 1.0, orientation: .up))
             } else {
                 // Fallback to chrome-free screen snapshot only if offscreen render failed.
-                completion(self.captureSelectionOrCanvas(preferSelection: preferSelection))
+                self.captureSelectionOrCanvas(preferSelection: preferSelection, completion: completion)
             }
         }
     }
@@ -1493,14 +1513,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func performClearCurrentPage() {
         guard let eng = engine else { return }
+        canvasView?.prepareForClear()
+        pendingWebLaserPoints.removeAll()
+        pendingWebStrokePoints.removeAll()
         let removed = sf_engine_clear_page(eng)
+        scheduleWebPageSnapshot(delay: 0.05)
         overlayView.lassoScreenRect = nil
         if removed > 0 {
             undoCoordinator.syncInkMutationIfCommitted(label: "清空本页")
             let pid = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
             thumbnailService.invalidate(notebookId: activeNotebookId, pageId: pid)
             refreshActiveReferenceShelf()
-            scheduleWebPageSnapshot()
             showToast("已清空本页 \(removed) 条笔迹（可撤销）")
         } else {
             showToast("当前页暂无可清空笔迹")
@@ -2239,8 +2262,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             snapshot = explicitSource
             sourceLabel = explicitLabel ?? "随堂草稿纸"
         } else if attachCanvas {
-            snapshot = captureSelectionOrCanvas(preferSelection: preferSelection)
-            sourceLabel = (preferSelection && overlayView.lassoScreenRect != nil) ? "选区" : "画布"
+            let label = (preferSelection && overlayView.lassoScreenRect != nil) ? "选区" : "画布"
+            captureSelectionOrCanvas(preferSelection: preferSelection) { [weak self] image in
+                guard let image else { self?.report("画布截图失败，请重试"); return }
+                self?.presentAITutor(attachCanvas: false, explicitSource: image, explicitLabel: label)
+            }
+            return
         } else {
             snapshot = nil
             sourceLabel = nil
@@ -2618,7 +2645,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let deleted = pageID.withCString { sf_engine_delete_page_by_id(eng, $0) }
             guard deleted else { return false }
             undoCoordinator.reset()
-            return sf_wal_flush(eng)
+            return sf_wal_flush_interactive(eng)
         }
         switch deleteResult {
         case .success(let trashed):
@@ -2640,7 +2667,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func requestSoftDeleteNotebook(_ meta: SFNotebookMeta) {
         let wasActive = (meta.id == activeNotebookId)
-        if wasActive, let eng = engine, !sf_wal_flush(eng) {
+        if wasActive, let eng = engine, !sf_wal_flush_interactive(eng) {
             report("当前笔记保存失败，已取消移到回收站。")
             return
         }
@@ -2695,7 +2722,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             guard idx >= 0 else { return nil }
             self.undoCoordinator.reset()
-            guard sf_wal_flush(eng) else { return nil }
+            guard sf_wal_flush_interactive(eng) else { return nil }
             return Int(idx)
         }
         switch outcome {
@@ -2880,7 +2907,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             let prep: SyncPrep? = await MainActor.run {
                 guard let self, let eng = self.engine else { return nil }
-                _ = sf_wal_flush(eng)
+                _ = sf_wal_flush_interactive(eng)
                 return SyncPrep(
                     book: self.activeNotebookId,
                     deviceID: self.deviceID,
@@ -2948,7 +2975,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                       let url = self.walStore.walURL(for: self.activeNotebookId) else {
                     return .missingFile
                 }
-                guard let engine = self.engine, sf_wal_flush(engine) else {
+                guard let engine = self.engine, sf_wal_flush_interactive(engine) else {
                     return .flushFailed
                 }
                 return .ready(url: url, notebookId: self.activeNotebookId, deviceId: self.deviceID.uuidString)
@@ -3236,14 +3263,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func exportCurrentPagePDF() {
-        exportCoordinator.exportCurrentPagePDF(
-            image: captureCanvas(),
-            notebookId: activeNotebookId,
-            pageNumber: Int(canvasView?.currentPageIndex ?? 0) + 1,
-            from: self,
-            sourceView: topRightPill,
-            onError: { [weak self] msg in self?.report(msg) }
-        )
+        captureCanvas { [weak self] image in
+            guard let self else { return }
+            self.exportCoordinator.exportCurrentPagePDF(
+                image: image,
+                notebookId: self.activeNotebookId,
+                pageNumber: Int(self.canvasView?.currentPageIndex ?? 0) + 1,
+                from: self,
+                sourceView: self.topRightPill,
+                onError: { [weak self] msg in self?.report(msg) }
+            )
+        }
     }
 
     private func showToast(_ text: String) {
@@ -3329,14 +3359,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func exportCurrentPagePNG() {
-        exportCoordinator.exportCurrentPagePNG(
-            image: captureCanvas(),
-            notebookId: activeNotebookId,
-            pageNumber: Int(canvasView?.currentPageIndex ?? 0) + 1,
-            from: self,
-            sourceView: topRightPill,
-            onError: { [weak self] msg in self?.report(msg) }
-        )
+        captureCanvas { [weak self] image in
+            guard let self else { return }
+            self.exportCoordinator.exportCurrentPagePNG(
+                image: image,
+                notebookId: self.activeNotebookId,
+                pageNumber: Int(self.canvasView?.currentPageIndex ?? 0) + 1,
+                from: self,
+                sourceView: self.topRightPill,
+                onError: { [weak self] msg in self?.report(msg) }
+            )
+        }
     }
 
     private func presentCollaboration() {
@@ -3659,7 +3692,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let user = UserDefaults.standard.string(forKey: "sf.webdav.user") ?? ""
         let pass = KeychainStore.read(key: "webdav-password." + rawURL) ?? KeychainStore.read(key: "webdav-password") ?? ""
         guard !pass.isEmpty || user.isEmpty else { return }
-        guard sf_wal_flush(engine) else {
+        guard sf_wal_flush_interactive(engine) else {
             UserDefaults.standard.set("\(reason)失败：本地 WAL 写入异常", forKey: "sf.webdav.lastBackupStatus")
             return
         }
@@ -4332,7 +4365,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func switchNotebook(to meta: SFNotebookMeta) {
         guard let eng = engine, activeNotebookId != meta.id else { return }
         guard !Self.isOpen(meta.id) else { report("这本笔记已在另一个窗口打开。"); return }
-        guard sf_wal_flush(eng) else { report("当前笔记保存失败，未切换。"); return }
+        guard sf_wal_flush_interactive(eng) else { report("当前笔记保存失败，未切换。"); return }
         guard walStore.openNotebook(engine: eng, notebookId: meta.id) else {
             report("无法打开笔记，已保留当前笔记。")
             return
@@ -4514,7 +4547,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 defer { sf_engine_destroy(temporary) }
                 return store.openNotebook(engine: temporary, notebookId: id)
                     && store.importMathnoteV2(engine: temporary, json: json)
-                    && sf_wal_flush(temporary)
+                    && sf_wal_flush_interactive(temporary)
             }()
             if !success, let file = store.walURL(for: id) { try? FileManager.default.removeItem(at: file) }
             DispatchQueue.main.async { [weak self] in

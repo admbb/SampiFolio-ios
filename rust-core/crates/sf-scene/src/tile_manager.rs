@@ -3,6 +3,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Never recycle a content token, including after a manager rebuild or slot eviction.
+pub fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 use crate::gpu_types::{LAYER_STATIC_INK, TILE_SIZE_PX};
 
 pub const MIN_LOD: i32 = -1; // 0.5x
@@ -45,8 +53,10 @@ pub fn select_lod(effective_scale: f32) -> i32 {
 pub struct TileSlot {
     pub slot_index: u32,
     pub generation: u64,
+    pub ready_generation: u64,
     pub has_baked_content: bool,
     pub dirty: bool,
+    pub in_flight: bool,
     pub last_used_frame: u64,
 }
 
@@ -56,7 +66,7 @@ impl TileSlot {
     }
 
     pub fn needs_bake(self) -> bool {
-        self.dirty || !self.has_baked_content
+        !self.in_flight && (self.dirty || !self.has_baked_content)
     }
 }
 
@@ -161,9 +171,11 @@ impl SparseTileManager {
         };
         let slot = TileSlot {
             slot_index,
-            generation: 1,
+            generation: next_generation(),
+            ready_generation: 0,
             has_baked_content: false,
             dirty: true,
+            in_flight: false,
             last_used_frame: self.frame_counter,
         };
         self.entries.insert(key, slot);
@@ -171,10 +183,58 @@ impl SparseTileManager {
         slot
     }
 
+    pub fn begin_bake(&mut self, key: TileKey) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            slot.in_flight = true;
+        }
+        if self.dirty_set.remove(&key) {
+            self.dirty_queue.retain(|queued| *queued != key);
+        }
+    }
+
+    pub fn trim_outside(&mut self, page: u32, view: [f32; 4]) {
+        self.entries.retain(|key, slot| {
+            let [x, y] = key.world_origin();
+            let extent = TileKey::world_extent(key.lod_level);
+            let keep = key.page_index == page
+                && x <= view[2]
+                && y <= view[3]
+                && x + extent >= view[0]
+                && y + extent >= view[1];
+            if !keep {
+                self.free_slots.push(slot.slot_index);
+            }
+            keep
+        });
+        self.lru.retain(|k| self.entries.contains_key(k));
+        self.dirty_set.retain(|k| self.entries.contains_key(k));
+        self.dirty_queue.retain(|k| self.entries.contains_key(k));
+    }
+
+    pub fn contains_slot(&self, slot: u32) -> bool {
+        self.entries.values().any(|v| v.slot_index == slot)
+    }
+
+    pub fn clear_page(&mut self, page: u32) {
+        self.entries.retain(|key, slot| {
+            if key.page_index == page && key.layer_kind == LAYER_STATIC_INK {
+                self.free_slots.push(slot.slot_index);
+                false
+            } else {
+                true
+            }
+        });
+        self.lru.retain(|k| self.entries.contains_key(k));
+        self.dirty_set.retain(|k| k.page_index != page);
+        self.dirty_queue.retain(|k| k.page_index != page);
+    }
+
     pub fn mark_ready(&mut self, key: TileKey) {
         if let Some(slot) = self.entries.get_mut(&key) {
             slot.has_baked_content = true;
+            slot.ready_generation = slot.generation;
             slot.dirty = false;
+            slot.in_flight = false;
             slot.last_used_frame = self.frame_counter;
         }
     }
@@ -317,7 +377,7 @@ impl SparseTileManager {
         for key in keys {
             if let Some(slot) = self.entries.get_mut(&key) {
                 slot.dirty = true;
-                slot.generation = slot.generation.saturating_add(1);
+                slot.generation = next_generation();
             }
             self.enqueue_dirty(key);
         }
@@ -326,7 +386,7 @@ impl SparseTileManager {
     pub fn enqueue_dirty(&mut self, key: TileKey) {
         if let Some(slot) = self.entries.get_mut(&key) {
             slot.dirty = true;
-            slot.generation = slot.generation.saturating_add(1);
+            slot.in_flight = false;
         }
         if self.dirty_set.insert(key) {
             self.dirty_queue.push_back(key);
@@ -453,6 +513,34 @@ mod tests {
         mgr.invalidate_world_rect(0, [10.0, 10.0, 200.0, 200.0]);
         assert_eq!(mgr.pop_dirty(), Some(key));
         assert!(!mgr.has_dirty());
+    }
+
+    #[test]
+    fn version_tracks_content_only() {
+        let key = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 0,
+            tile_x: 0,
+            tile_y: 0,
+        };
+        let mut mgr = SparseTileManager::new(32);
+        let token = mgr.acquire_slot(key).generation;
+        mgr.enqueue_dirty(key);
+        mgr.enqueue_dirty(key);
+        assert_eq!(mgr.pop_dirty(), Some(key));
+        mgr.begin_bake(key);
+        assert!(!mgr.acquire_slot(key).needs_bake());
+        assert_eq!(mgr.acquire_slot(key).generation, token);
+        mgr.invalidate_world_rect(0, [0., 0., 2., 2.]);
+        assert_ne!(mgr.acquire_slot(key).generation, token);
+        assert!(mgr.acquire_slot(key).needs_bake());
+        mgr.clear_page(0);
+        assert!(mgr.get(&key).is_none() && !mgr.has_dirty());
+        assert_ne!(
+            SparseTileManager::new(32).acquire_slot(key).generation,
+            token
+        );
     }
 
     #[test]

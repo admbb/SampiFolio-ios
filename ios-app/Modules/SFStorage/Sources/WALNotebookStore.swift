@@ -49,7 +49,7 @@ public final class WALNotebookStore {
 
     @discardableResult
     public func flush(engine: OpaquePointer) -> Bool {
-        sf_wal_flush(engine)
+        sf_wal_flush_interactive(engine)
     }
 
     public func exportMathnoteV2(engine: OpaquePointer) -> String? {

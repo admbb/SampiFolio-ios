@@ -86,6 +86,12 @@ public final class PDFTileRasterizer {
         return cachedTextures.count
     }
 
+    func hasPage(at index: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return index >= 0 && index < (document?.numberOfPages ?? 0)
+    }
+
     public func pageSize(at index: Int) -> CGSize {
         lock.lock()
         if let cached = pageSizeCache[index] {
@@ -128,6 +134,11 @@ public final class PDFTileRasterizer {
             let w = max(1, box.width)
             let h = max(1, box.height)
             let scale = min(CGFloat(maxDimension) / w, CGFloat(maxDimension) / h)
+            guard w.isFinite, h.isFinite, scale.isFinite, scale > 0,
+                  (w * scale) <= 16384, (h * scale) <= 16384 else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
             let pxW = max(16, Int((w * scale).rounded()))
             let pxH = max(16, Int((h * scale).rounded()))
             guard let ctx = SFColorSpace.makeSRGBContext(

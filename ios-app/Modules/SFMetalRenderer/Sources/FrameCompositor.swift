@@ -18,10 +18,10 @@ public final class FrameCompositor {
     public let underInkCardCache: UnderInkCardTextureCache
 
     private let frameSemaphore = DispatchSemaphore(value: UnifiedBufferPool.inFlightFrames)
-    private var frameIndex = 0
-    private var wasStrokeActive = false
-    private var lastStrokeEndedTimestampNs: UInt64 = 0
-    private static let postPenUpBakeDebounceNs: UInt64 = 250_000_000
+    private let liveSlots = (0..<UnifiedBufferPool.inFlightFrames).map { _ in DispatchSemaphore(value: 1) }
+    private var nextSlot = 0
+    private var lastBakeNs: UInt64 = 0
+    public var isSuspended = false
     private var isTornDown = false
     private var teardownGeneration: UInt64 = 0
     private var pendingOffscreenWorkItems: [UUID: DispatchWorkItem] = [:]
@@ -53,8 +53,8 @@ public final class FrameCompositor {
     }
 
     public func resetDocument() {
-        wasStrokeActive = false
-        lastStrokeEndedTimestampNs = 0
+        teardownGeneration &+= 1
+        lastBakeNs = 0
         bakeScheduler.invalidatePending()
         pdfRasterizer.closePDF()
         formulaBridge.clear()
@@ -62,6 +62,13 @@ public final class FrameCompositor {
         formulas.removeAll()
         underInkCards.removeAll()
         hasPDF = false
+    }
+
+    public func trimNonVisibleTiles(engine: OpaquePointer) {
+        sf_engine_trim_outside_view(engine)
+        for slot in 0..<tilePool.capacity where !sf_engine_contains_slot(engine, UInt32(slot)) {
+            tilePool.releaseSlot(slot)
+        }
     }
 
     public func clearCaches() {
@@ -98,23 +105,24 @@ public final class FrameCompositor {
         theme: SFPaperTheme,
         timestampNs: UInt64,
         isStrokeActive: Bool = false,
+        isErasing: Bool = false,
+        projection: Bool = false,
+        asyncSnapshot: ((MTLBuffer?, Int, Int, Int) -> Void)? = nil,
         onAsyncTileReady: @escaping () -> Void,
-        snapshot: ((MTLBuffer, Int, Int, Int) -> Void)? = nil,
         onBeforePresent: (() -> Void)? = nil
     ) -> Bool {
-        // Low-latency double-buffer guard: drop frame instead of stalling past 12ms.
-        guard frameSemaphore.wait(timeout: .now() + .milliseconds(12)) == .success else {
-            return true
+        var snapshotSubmitted = false
+        defer {
+            if !snapshotSubmitted { asyncSnapshot?(nil, 0, 0, 0) }
         }
-        // Atomically commit any completed staging bakeEpoch BEFORE stepping the frame so
-        // static ink tiles swap seamlessly without mid-bake flicker or double-draw seams.
-        let displacedTextures = bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
-        let slotIdx = frameIndex % UnifiedBufferPool.inFlightFrames
-        frameIndex &+= 1
-
-        // Rebind active frame's triple-buffered live vertex pointer (zero copy).
+        guard Thread.isMainThread, !isTornDown, !isSuspended, cameraScale.isFinite, cameraScale > 0,
+              contentScale.isFinite, contentScale > 0, cameraOffset.x.isFinite, cameraOffset.y.isFinite else { return false }
+        let slotIdx = nextSlot
+        let sem = liveSlots[slotIdx]
+        guard sem.wait(timeout: .now()) == .success else { return true }
+        nextSlot = (slotIdx + 1) % liveSlots.count
+        let displacedTextures: [MTLTexture] = projection ? [] : bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
         sf_engine_bind_shared_buffers(engine, buffers.makeRustBinding(frameIndex: slotIdx))
-
         let req = SFFrameRequest(
             viewport_w: Float(viewportSize.width),
             viewport_h: Float(viewportSize.height),
@@ -125,40 +133,24 @@ public final class FrameCompositor {
             page_index: pageIndex,
             timestamp_ns: timestampNs
         )
-        let output = sf_engine_step_frame(engine, req)
+        let output = projection ? sf_engine_project_frame(engine, req) : sf_engine_step_frame(engine, req)
+        sf_engine_bind_shared_buffers(engine, SFSharedBuffers())
 
-        // Track post-pen-up debounce strictly from caller-supplied `isStrokeActive`
-        // (NOT `output.active_stroke_in_flight`, which stays 1 while `pending_bake_strokes` is non-empty).
-        if wasStrokeActive && !isStrokeActive {
-            lastStrokeEndedTimestampNs = timestampNs
-        }
-        wasStrokeActive = isStrokeActive
-        let inDebounceWindow = !isStrokeActive
-            && lastStrokeEndedTimestampNs > 0
-            && timestampNs >= lastStrokeEndedTimestampNs
-            && (timestampNs - lastStrokeEndedTimestampNs) < Self.postPenUpBakeDebounceNs
-
-        // Pause async GPU compute baking during active strokes and brief inter-stroke debounce
-        // so live ink keeps 100% GPU headroom and rapid cursive writing stays unified in one epoch.
-        if output.has_pending_bake != 0 && !isStrokeActive && !inDebounceWindow {
-            bakeScheduler.scheduleIfIdle(
-                engine: engine,
-                liveFrameIndex: slotIdx,
-                maxTiles: UnifiedBufferPool.maxBatchTiles,
-                onTileReady: onAsyncTileReady
-            )
+        // Budget one tile per 32 ms during a stroke. Erasing and pen-up drain immediately.
+        if !projection && output.has_pending_bake != 0 &&
+            (!isStrokeActive || isErasing || timestampNs &- lastBakeNs >= 32_000_000) {
+            lastBakeNs = timestampNs
+            bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx,
+                maxTiles: isStrokeActive && !isErasing ? 1 : UnifiedBufferPool.maxBatchTiles,
+                onTileReady: onAsyncTileReady)
         }
 
         guard let drawable = layer.nextDrawable(),
               let cmdBuffer = context.displayQueue.makeCommandBuffer() else {
-            for tex in displacedTextures {
-                tilePool.recycleStagingTexture(tex)
-            }
-            frameSemaphore.signal()
-            return false
+            sem.signal()
+            return true
         }
 
-        let sem = self.frameSemaphore
         let pool = self.tilePool
         cmdBuffer.addCompletedHandler { _ in
             for tex in displacedTextures {
@@ -197,11 +189,8 @@ public final class FrameCompositor {
         pass.colorAttachments[0].storeAction = .store
 
         guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            for tex in displacedTextures {
-                tilePool.recycleStagingTexture(tex)
-            }
-            frameSemaphore.signal()
-            return false
+            sem.signal()
+            return true
         }
 
         // 1. Paper backdrop + soft page shadow
@@ -274,7 +263,7 @@ public final class FrameCompositor {
             guard let tex = tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
             var q = SFGpuDrawQuad(
                 world_rect: sf_float4_t(x: td.world_origin.0, y: td.world_origin.1, z: td.world_extent, w: td.world_extent),
-                uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                uv_rect: Self.tileUV(td),
                 tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
                 texture_id: td.slot_index,
                 kind: 0,
@@ -313,11 +302,35 @@ public final class FrameCompositor {
             enc.setRenderPipelineState(context.liveStrokePipeline)
             enc.setVertexBuffer(buffers.liveVertexBuffers[slotIdx], offset: 0, index: 0)
             enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 1)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: Int(output.live_vertex_count))
+            var drawCount: UInt32 = 0
+            let full = MTLScissorRect(x: 0, y: 0, width: drawable.texture.width, height: drawable.texture.height)
+            func edge(_ value: CGFloat, _ limit: Int) -> Int {
+                let pixel = (value * contentScale).rounded()
+                return pixel.isFinite ? Int(max(0, min(CGFloat(limit), pixel))) : 0
+            }
+            if let draws = sf_engine_live_draws(engine, &drawCount) {
+                for i in 0..<Int(drawCount) {
+                    let draw = draws[i]
+                    guard draw.segment_count >= 3 else { continue }
+                    if draw.world_extent > 0 {
+                        let x = CGFloat(draw.world_origin.0) * cameraScale + cameraOffset.x
+                        let y = CGFloat(draw.world_origin.1) * cameraScale + cameraOffset.y
+                        let side = CGFloat(draw.world_extent) * cameraScale
+                        let left = edge(x, full.width), top = edge(y, full.height)
+                        let right = edge(x + side, full.width), bottom = edge(y + side, full.height)
+                        guard right > left, bottom > top else { continue }
+                        enc.setScissorRect(MTLScissorRect(x: left, y: top, width: right-left, height: bottom-top))
+                    } else {
+                        enc.setScissorRect(full)
+                    }
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: Int(draw.segment_offset), vertexCount: Int(draw.segment_count))
+                }
+                enc.setScissorRect(full)
+            }
         }
 
         // 5. Apple Pencil Hover preview (Apple Notes style: subtle ink-colored micro-dot, faint ring for eraser)
-        if output.hover_visible != 0 {
+        if !projection && output.hover_visible != 0 {
             let tool = hoverBrush.tool
             switch tool {
             case .lasso, .text, .pointer, .hand:
@@ -366,7 +379,7 @@ public final class FrameCompositor {
         let width = drawable.texture.width
         let height = drawable.texture.height
         let bytesPerRow = ((width * 4 + 255) / 256) * 256
-        if snapshot != nil,
+        if asyncSnapshot != nil,
            let buffer = context.device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared),
            let blit = cmdBuffer.makeBlitCommandEncoder() {
             blit.copy(from: drawable.texture, sourceSlice: 0, sourceLevel: 0,
@@ -377,14 +390,15 @@ public final class FrameCompositor {
             blit.endEncoding()
             snapshotBuffer = buffer
         }
+        if let asyncSnapshot, let buffer = snapshotBuffer {
+            snapshotSubmitted = true
+            cmdBuffer.addCompletedHandler { cb in
+                asyncSnapshot(cb.status == .completed ? buffer : nil, width, height, bytesPerRow)
+            }
+        }
         onBeforePresent?()
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
-        if let snapshot = snapshot, let buffer = snapshotBuffer {
-            cmdBuffer.waitUntilCompleted()
-            if cmdBuffer.status == .completed { snapshot(buffer, width, height, bytesPerRow) }
-        }
-
         return output.active_stroke_in_flight != 0 || output.has_pending_bake != 0 || bakeScheduler.hasPendingAtomicCommit
     }
 
@@ -408,25 +422,39 @@ public final class FrameCompositor {
         completion: @escaping (CGImage?) -> Void
     ) {
         assert(Thread.isMainThread, "renderOffscreenPageImageAsync must be called on the main thread")
+        let width = pageSize.width * renderScale
+        let height = pageSize.height * renderScale
+        guard Thread.isMainThread, renderScale.isFinite, renderScale > 0,
+              width.isFinite, height.isFinite, (1...16384).contains(width), (1...16384).contains(height),
+              pageSize.width <= 10_000_000, pageSize.height <= 10_000_000,
+              width * height <= 64 * 1024 * 1024, maxWaitSec.isFinite else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
         if isTornDown {
             DispatchQueue.main.async { completion(nil) }
             return
         }
         let requestID = UUID()
         let expectedGen = self.teardownGeneration
+        let documentToken = sf_engine_document_token(engine)
+        guard documentToken != 0, pageIndex < sf_engine_page_count(engine) else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
         var finished = false
         let finish: (CGImage?) -> Void = { [weak self] image in
             DispatchQueue.main.async {
                 guard !finished else { return }
                 finished = true
                 self?.pendingOffscreenCompletions.removeValue(forKey: requestID)
-                completion(image)
+                completion(self?.teardownGeneration == expectedGen && sf_engine_document_token(engine) == documentToken ? image : nil)
             }
         }
         pendingOffscreenCompletions[requestID] = { finish(nil) }
 
         func scheduleTracked(after delay: TimeInterval, _ work: @escaping () -> Void) {
-            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+            guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                 finish(nil)
                 return
             }
@@ -437,7 +465,7 @@ public final class FrameCompositor {
                     return
                 }
                 self.pendingOffscreenWorkItems.removeValue(forKey: itemID)
-                guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                     finish(nil)
                     return
                 }
@@ -463,7 +491,7 @@ public final class FrameCompositor {
         )
 
         func encodeAndBlit(targetLod: Int32) {
-            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+            guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                 finish(nil)
                 return
             }
@@ -503,13 +531,10 @@ public final class FrameCompositor {
             self.underInkCards = pageUnderInkCards
             self.canvasMode = 0
 
-            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+            guard self.frameSemaphore.wait(timeout: .now()) == .success else {
                 finish(nil)
                 return
             }
-            let slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
-            self.frameIndex &+= 1
-            sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
 
             guard let cmdBuffer = self.context.displayQueue.makeCommandBuffer() else {
                 self.frameSemaphore.signal()
@@ -548,9 +573,6 @@ public final class FrameCompositor {
             pass.colorAttachments[0].storeAction = .store
 
             guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-                for tex in displacedTextures {
-                    self.tilePool.recycleStagingTexture(tex)
-                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -567,7 +589,7 @@ public final class FrameCompositor {
             enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
             enc.setFragmentSamplerState(self.context.linearSampler, index: 0)
 
-            if self.hasPDF {
+            if self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
                 let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
                 let pdfPageSize = self.pdfRasterizer.pageSize(at: Int(pageIndex))
                 let pdfH = min(10_000_000, pageSize.width * pdfPageSize.height / max(pdfPageSize.width, 1))
@@ -594,7 +616,12 @@ public final class FrameCompositor {
             }
 
             // 2b. Under-ink raster cards — synchronous decode so exported pages never show blank cards.
-            self.drawUnderInkCards(enc, viewport: CGRect(origin: .zero, size: pageSize), onReady: nil, sync: true)
+            guard self.drawUnderInkCards(enc, viewport: CGRect(origin: .zero, size: pageSize), onReady: nil, sync: true) else {
+                enc.endEncoding()
+                self.frameSemaphore.signal()
+                finish(nil)
+                return
+            }
 
             let tileCount = self.collectVisibleTiles(
                 engine: engine,
@@ -607,10 +634,15 @@ public final class FrameCompositor {
             )
             for i in 0..<Int(tileCount) {
                 let td = self.visibleTileScratch[i]
-                guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
+                guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else {
+                    enc.endEncoding()
+                    self.frameSemaphore.signal()
+                    finish(nil)
+                    return
+                }
                 var q = SFGpuDrawQuad(
                     world_rect: sf_float4_t(x: td.world_origin.0, y: td.world_origin.1, z: td.world_extent, w: td.world_extent),
-                    uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                    uv_rect: Self.tileUV(td),
                     tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
                     texture_id: td.slot_index,
                     kind: 0,
@@ -627,7 +659,12 @@ public final class FrameCompositor {
                 // Keep request active if a formula missed the wait deadline so later exports hit cache.
             }
             for item in pageFormulas {
-                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: renderScale, onReady: onFormulaReady) else { continue }
+                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: renderScale, onReady: onFormulaReady) else {
+                    enc.endEncoding()
+                    self.frameSemaphore.signal()
+                    finish(nil)
+                    return
+                }
                 let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
                 var q = SFGpuDrawQuad(
                     world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
@@ -649,9 +686,6 @@ public final class FrameCompositor {
             let bytesPerRow = ((pxW * 4 + 255) / 256) * 256
             guard let readBuffer = self.context.device.makeBuffer(length: bytesPerRow * pxH, options: .storageModeShared),
                   let blit = cmdBuffer.makeBlitCommandEncoder() else {
-                for tex in displacedTextures {
-                    self.tilePool.recycleStagingTexture(tex)
-                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -688,11 +722,11 @@ public final class FrameCompositor {
 
         func waitForAssets(targetLod: Int32) {
             if Date() >= deadline {
-                encodeAndBlit(targetLod: targetLod)
+                finish(nil)
                 return
             }
             var waiting = false
-            if self.hasPDF {
+            if self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
                 let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
                 let pdfPageSize = self.pdfRasterizer.pageSize(at: Int(pageIndex))
                 let pdfH = min(10_000_000, pageSize.width * pdfPageSize.height / max(pdfPageSize.width, 1))
@@ -721,11 +755,11 @@ public final class FrameCompositor {
         }
 
         func waitForBake() {
-            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+            guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                 finish(nil)
                 return
             }
-            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+            guard self.frameSemaphore.wait(timeout: .now()) == .success else {
                 if Date() < deadline {
                     scheduleTracked(after: 0.05) { waitForBake() }
                 } else {
@@ -735,30 +769,25 @@ public final class FrameCompositor {
             }
             let output: SFFrameOutput
             let needsBake: Bool
-            let slotIdx: Int
             do {
                 defer { self.frameSemaphore.signal() }
-                let displaced = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
-                for tex in displaced {
-                    self.tilePool.recycleStagingTexture(tex)
-                }
-                slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
-                self.frameIndex &+= 1
-                sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
-                output = sf_engine_step_frame(engine, req)
-                needsBake = output.has_pending_bake != 0 && Date() < deadline
+                // Dropping displaced textures lets Metal retain them until every previous read completes.
+                _ = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
+                output = sf_engine_prepare_view(engine, req)
+                needsBake = output.has_pending_bake != 0
+                if needsBake && Date() >= deadline { finish(nil); return }
                 if needsBake {
                     var continued = false
                     let resume = { [weak self] in
                         guard !continued else { return }
                         continued = true
-                        guard let self, !self.isTornDown, self.teardownGeneration == expectedGen else {
+                        guard let self, !self.isTornDown, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                             finish(nil)
                             return
                         }
                         waitForBake()
                     }
-                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx, commitImmediately: true) {
+                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: 0) {
                         DispatchQueue.main.async(execute: resume)
                     }
                     // Fallback poll in case an earlier GPU batch was still in-flight when scheduleIfIdle was called.
@@ -793,26 +822,33 @@ public final class FrameCompositor {
             return
         }
         let safeRect = worldRect.standardized
-        guard safeRect.width >= 4, safeRect.height >= 4 else {
+        guard Thread.isMainThread, maxWaitSec.isFinite, maxOutputDim.isFinite, maxOutputDim > 0,
+              abs(safeRect.minX) <= 10_000_000, abs(safeRect.minY) <= 10_000_000,
+              (4...10_000_000).contains(safeRect.width), (4...10_000_000).contains(safeRect.height) else {
             DispatchQueue.main.async { completion(nil) }
             return
         }
 
         let requestID = UUID()
         let expectedGen = self.teardownGeneration
+        let documentToken = sf_engine_document_token(engine)
+        guard documentToken != 0, pageIndex < sf_engine_page_count(engine) else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
         var finished = false
         let finish: (CGImage?) -> Void = { [weak self] image in
             DispatchQueue.main.async {
                 guard !finished else { return }
                 finished = true
                 self?.pendingOffscreenCompletions.removeValue(forKey: requestID)
-                completion(image)
+                completion(self?.teardownGeneration == expectedGen && sf_engine_document_token(engine) == documentToken ? image : nil)
             }
         }
         pendingOffscreenCompletions[requestID] = { finish(nil) }
 
         func scheduleTracked(after delay: TimeInterval, _ work: @escaping () -> Void) {
-            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+            guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                 finish(nil)
                 return
             }
@@ -823,7 +859,7 @@ public final class FrameCompositor {
                     return
                 }
                 self.pendingOffscreenWorkItems.removeValue(forKey: itemID)
-                guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+                guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                     finish(nil)
                     return
                 }
@@ -854,7 +890,7 @@ public final class FrameCompositor {
         )
 
         func encodeAndBlit(targetLod: Int32) {
-            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+            guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                 finish(nil)
                 return
             }
@@ -871,13 +907,10 @@ public final class FrameCompositor {
                 return
             }
 
-            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+            guard self.frameSemaphore.wait(timeout: .now()) == .success else {
                 finish(nil)
                 return
             }
-            let slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
-            self.frameIndex &+= 1
-            sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
 
             guard let cmdBuffer = self.context.displayQueue.makeCommandBuffer() else {
                 self.frameSemaphore.signal()
@@ -914,9 +947,6 @@ public final class FrameCompositor {
             pass.colorAttachments[0].storeAction = .store
 
             guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-                for tex in displacedTextures {
-                    self.tilePool.recycleStagingTexture(tex)
-                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -933,7 +963,7 @@ public final class FrameCompositor {
             enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
             enc.setFragmentSamplerState(self.context.linearSampler, index: 0)
 
-            if includePDF && self.hasPDF {
+            if includePDF && self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
                 let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
                 let tx0 = max(0, Int(floor(safeRect.minX / ext)))
                 let ty0 = max(0, Int(floor(safeRect.minY / ext)))
@@ -971,10 +1001,15 @@ public final class FrameCompositor {
             )
             for i in 0..<Int(tileCount) {
                 let td = self.visibleTileScratch[i]
-                guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else { continue }
+                guard let tex = self.tilePool.texture(forSlot: Int(td.slot_index)) else {
+                    enc.endEncoding()
+                    self.frameSemaphore.signal()
+                    finish(nil)
+                    return
+                }
                 var q = SFGpuDrawQuad(
                     world_rect: sf_float4_t(x: td.world_origin.0, y: td.world_origin.1, z: td.world_extent, w: td.world_extent),
-                    uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
+                    uv_rect: Self.tileUV(td),
                     tint: sf_float4_t(x: 1, y: 1, z: 1, w: 1),
                     texture_id: td.slot_index,
                     kind: 0,
@@ -991,7 +1026,12 @@ public final class FrameCompositor {
                 // Ensure uncached formulas begin rendering even on offscreen OCR captures.
             }
             for item in pageFormulas where item.worldRect.intersects(safeRect) {
-                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: onFormulaReady) else { continue }
+                guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: onFormulaReady) else {
+                    enc.endEncoding()
+                    self.frameSemaphore.signal()
+                    finish(nil)
+                    return
+                }
                 let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
                 var q = SFGpuDrawQuad(
                     world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
@@ -1013,9 +1053,6 @@ public final class FrameCompositor {
             let bytesPerRow = ((pxW * 4 + 255) / 256) * 256
             guard let readBuffer = self.context.device.makeBuffer(length: bytesPerRow * pxH, options: .storageModeShared),
                   let blit = cmdBuffer.makeBlitCommandEncoder() else {
-                for tex in displacedTextures {
-                    self.tilePool.recycleStagingTexture(tex)
-                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -1051,11 +1088,11 @@ public final class FrameCompositor {
         }
 
         func waitForBake() {
-            guard !self.isTornDown, self.teardownGeneration == expectedGen else {
+            guard !self.isTornDown, !self.isSuspended, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                 finish(nil)
                 return
             }
-            guard self.frameSemaphore.wait(timeout: .now() + .milliseconds(250)) == .success else {
+            guard self.frameSemaphore.wait(timeout: .now()) == .success else {
                 if Date() < deadline {
                     scheduleTracked(after: 0.05) { waitForBake() }
                 } else {
@@ -1067,33 +1104,54 @@ public final class FrameCompositor {
             let needsBake: Bool
             do {
                 defer { self.frameSemaphore.signal() }
-                let displaced = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
-                for tex in displaced {
-                    self.tilePool.recycleStagingTexture(tex)
-                }
-                let slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
-                self.frameIndex &+= 1
-                sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
-                output = sf_engine_step_frame(engine, req)
-                needsBake = output.has_pending_bake != 0 && Date() < deadline
+                // Dropping displaced textures lets Metal retain them until every previous read completes.
+                _ = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
+                output = sf_engine_prepare_view(engine, req)
+                needsBake = output.has_pending_bake != 0
+                if needsBake && Date() >= deadline { finish(nil); return }
                 if needsBake {
                     var continued = false
                     let resume = { [weak self] in
                         guard !continued else { return }
                         continued = true
-                        guard let self, !self.isTornDown, self.teardownGeneration == expectedGen else {
+                        guard let self, !self.isTornDown, self.teardownGeneration == expectedGen, sf_engine_document_token(engine) == documentToken else {
                             finish(nil)
                             return
                         }
                         waitForBake()
                     }
-                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx, commitImmediately: true) {
+                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: 0) {
                         DispatchQueue.main.async(execute: resume)
                     }
                     scheduleTracked(after: 0.05, resume)
                 }
             }
             if !needsBake {
+                var waiting = false
+                if includePDF && self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
+                    let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
+                    let x0 = max(0, Int(floor(safeRect.minX / ext)))
+                    let y0 = max(0, Int(floor(safeRect.minY / ext)))
+                    let x1 = max(x0, Int(floor(safeRect.maxX / ext)))
+                    let y1 = max(y0, Int(floor(safeRect.maxY / ext)))
+                    guard x1 - x0 <= 8, y1 - y0 <= 8 else { finish(nil); return }
+                    for y in y0...y1 {
+                        for x in x0...x1 {
+                            if self.pdfRasterizer.requestTile(pageIndex: Int(pageIndex), lodLevel: 0, tileX: x, tileY: y, onReady: {}) == nil {
+                                waiting = true
+                            }
+                        }
+                    }
+                }
+                for item in pageFormulas where item.worldRect.intersects(safeRect) {
+                    if self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: {}) == nil {
+                        waiting = true
+                    }
+                }
+                if waiting {
+                    if Date() >= deadline { finish(nil) } else { scheduleTracked(after: 0.04) { waitForBake() } }
+                    return
+                }
                 encodeAndBlit(targetLod: output.target_lod)
             }
         }
@@ -1104,12 +1162,13 @@ public final class FrameCompositor {
     /// Draws under-ink raster cards (`.geogebra` / `.image`) with the active `tileQuadPipeline`.
     /// `sync == true` (export / thumbnail path) decodes on the calling thread; `sync == false`
     /// (live path) requests async decode and skips the card until `onReady` fires.
+    @discardableResult
     private func drawUnderInkCards(
         _ enc: MTLRenderCommandEncoder,
         viewport: CGRect,
         onReady: (() -> Void)?,
         sync: Bool
-    ) {
+    ) -> Bool {
         for card in underInkCards where card.worldRect.intersects(viewport) {
             let entry: UnderInkCardTextureCache.Entry?
             if sync {
@@ -1117,7 +1176,7 @@ public final class FrameCompositor {
             } else {
                 entry = underInkCardCache.requestEntry(for: card, onReady: onReady ?? {})
             }
-            guard let entry = entry else { continue }
+            guard let entry = entry else { if sync { return false }; continue }
             let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: card.worldRect)
             var q = SFGpuDrawQuad(
                 world_rect: sf_float4_t(x: Float(drawRect.origin.x), y: Float(drawRect.origin.y),
@@ -1133,6 +1192,16 @@ public final class FrameCompositor {
             enc.setFragmentTexture(entry.texture, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
+        return true
+    }
+
+    private static func tileUV(_ tile: SFGpuTileDescriptor) -> sf_float4_t {
+        let n = max(1, tile.segment_count)
+        let size = 1 / Float(n)
+        return sf_float4_t(x: Float(tile.segment_offset % n) * size,
+                           y: Float(tile.segment_offset / n) * size,
+                           z: Float(tile.segment_offset % n + 1) * size,
+                           w: Float(tile.segment_offset / n + 1) * size)
     }
 
     private func collectVisibleTiles(

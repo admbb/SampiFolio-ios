@@ -17,7 +17,7 @@ static inline float2 eval_cubic(float2 p0, float2 p1, float2 p2, float2 p3, floa
 kernel void path_flatten_cs(
     const device SFShaderCubicSegment *cubics [[buffer(0)]],
     device SFShaderFlatSegment *flat_segments [[buffer(1)]],
-    device atomic_uint *flat_count [[buffer(2)]],
+    device uint *segment_counts [[buffer(2)]],
     constant SFGpuComputeConfig &cfg [[buffer(3)]],
     uint gid [[thread_position_in_grid]]
 ) {
@@ -25,6 +25,10 @@ kernel void path_flatten_cs(
         return;
     }
 
+    // Stable cubic order. Each cubic owns at most 16 consecutive segments.
+    uint base_idx = gid * 16u;
+    segment_counts[gid] = 0u;
+    if (base_idx + 16u > cfg.max_flat_segments) return;
     SFShaderCubicSegment c = cubics[gid];
     float2 origin = float2(cfg.tile_world_origin);
     float s = max(cfg.lod_scale, 0.25);
@@ -48,7 +52,8 @@ kernel void path_flatten_cs(
 
     // Filled geometry is one bounding-box primitive, not a Bézier segment.
     if ((c.flags & SF_SHADER_FLAG_FILL_MASK) != 0u) {
-        uint idx = atomic_fetch_add_explicit(flat_count, 1u, memory_order_relaxed);
+        uint idx = base_idx;
+        segment_counts[gid] = 1u;
         if (idx < cfg.max_flat_segments) {
             SFShaderFlatSegment shape;
             shape.a = p0; shape.b = p3;
@@ -67,29 +72,10 @@ kernel void path_flatten_cs(
     uint n_segs = 1u;
     if ((c.flags & SF_SHADER_FLAG_PAPER_RULE) == 0u && max_dev > 1e-4) {
         float est = sqrt(0.75 * max_dev / tol);
-        n_segs = clamp(uint(ceil(est)), 1u, 16u);
+        n_segs = uint(clamp(ceil(est), 1.0, 16.0));
     }
 
-    uint base_idx = atomic_fetch_add_explicit(flat_count, n_segs, memory_order_relaxed);
-    if (base_idx >= cfg.max_flat_segments) {
-        return;
-    }
-    if (base_idx + n_segs > cfg.max_flat_segments) {
-        // N1 fix: overwrite straddling tail slots with zero-radius sentinels so
-        // TileBinning never reads stale geometry from a previous bake pass.
-        for (uint k = base_idx; k < cfg.max_flat_segments; ++k) {
-            SFShaderFlatSegment sentinel;
-            sentinel.a = float2(-1e6);
-            sentinel.b = float2(-1e6);
-            sentinel.r0 = 0.0;
-            sentinel.r1 = 0.0;
-            sentinel.style_index = 0u;
-            sentinel.flags = 0u;
-            flat_segments[k] = sentinel;
-        }
-        return;
-    }
-
+    segment_counts[gid] = n_segs;
     float inv_n = 1.0 / float(n_segs);
     float2 prev = p0;
     float prev_r = r0;

@@ -1,4 +1,5 @@
 import UIKit
+import Metal
 import SFModel
 
 /// External HDMI / AirPlay classroom projection scene delegate.
@@ -29,6 +30,14 @@ final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = win
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        (window?.rootViewController as? ProjectionController)?.pause()
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        (window?.rootViewController as? ProjectionController)?.resume()
+    }
+
     func sceneDidDisconnect(_ scene: UIScene) {
         (window?.rootViewController as? ProjectionController)?.stop()
         window?.isHidden = true
@@ -48,6 +57,8 @@ private final class ProjectionController: UIViewController {
     private var lastSafeFrame: UIImage?
     private var lastSafeCanvasSize: CGSize = .zero
     private var lastSafeCaptureTime: CFTimeInterval = 0
+    private var snapshotRevision: UInt64 = 0
+    private var captureID: UInt64 = 0
     private var timer: Timer?
     private weak var source: WorkspaceViewController?
     private var revision: UUID?
@@ -73,6 +84,17 @@ private final class ProjectionController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        resume()
+    }
+
+    func pause() {
+        timer?.invalidate()
+        timer = nil
+        captureID &+= 1
+    }
+
+    func resume() {
+        guard viewIfLoaded?.window != nil else { return }
         cachedFitMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
@@ -105,6 +127,14 @@ private final class ProjectionController: UIViewController {
             cards.isHidden = true
             frozenSnapshotView.isHidden = true
             return
+        }
+        let currentRevision = workspace.presentationCanvas?.displayRevision ?? 0
+        if source !== workspace || snapshotRevision != currentRevision {
+            snapshotRevision = currentRevision
+            captureID &+= 1
+            lastSafeFrame = nil
+            frozenSnapshotView.image = nil
+            lastSafeCaptureTime = 0
         }
         switch workspace.presentationMode {
         case .black:
@@ -154,6 +184,8 @@ private final class ProjectionController: UIViewController {
         cards.clipsToBounds = true
         if source !== workspace {
             source = workspace
+            layer.framebufferOnly = false
+            layer.allowsNextDrawableTimeout = true
             layer.device = canvas.metalLayer.device
             layer.pixelFormat = canvas.metalLayer.pixelFormat
             layer.colorspace = SFColorSpace.sRGB
@@ -166,23 +198,36 @@ private final class ProjectionController: UIViewController {
             cards.display(workspace.presentationCards)
         }
         let scale = view.window?.screen.scale ?? 1
+        layer.contentsScale = scale
         let pixels = CGSize(width: size.width * scale, height: size.height * scale)
         if layer.drawableSize != pixels { layer.drawableSize = pixels }
         let offset = CGPoint(x: canvas.physics.offset.x * ratio, y: canvas.physics.offset.y * ratio)
         let zoom = canvas.physics.scale * ratio
         cards.position(worldToScreen: { CGPoint(x: $0.x * zoom + offset.x, y: $0.y * zoom + offset.y) }, scale: zoom)
-        _ = canvas.compositor.renderFrame(layer: layer, engine: canvas.engine, viewportSize: size,
-            contentScale: scale, cameraOffset: offset, cameraScale: zoom, pageIndex: canvas.currentPageIndex,
-            theme: canvas.currentTheme, timestampNs: UInt64(CACurrentMediaTime() * 1e9),
-            onAsyncTileReady: { [weak canvas] in DispatchQueue.main.async { canvas?.wakeDisplayLink() } })
         let now = CACurrentMediaTime()
-        if lastSafeFrame == nil || now - lastSafeCaptureTime >= 0.5 {
+        var capture: ((MTLBuffer?, Int, Int, Int) -> Void)?
+        if now - lastSafeCaptureTime >= 0.5 {
             lastSafeCaptureTime = now
-            if let safe = canvas.captureSnapshotImage() {
-                lastSafeFrame = safe
-                lastSafeCanvasSize = canvas.bounds.size
+            captureID &+= 1
+            let id = captureID
+            let canvasSize = canvas.bounds.size
+            capture = { [weak self, weak workspace] buffer, width, height, row in
+                guard let buffer else { return }
+                let data = Data(bytes: buffer.contents(), count: row * height)
+                guard let image = SFColorSpace.makeBGRA8Image(data: data, width: width, height: height, bytesPerRow: row) else { return }
+                DispatchQueue.main.async {
+                    guard let self, let workspace, self.source === workspace, self.captureID == id,
+                          workspace.presentationCanvas?.displayRevision == currentRevision,
+                          case .live = workspace.presentationMode else { return }
+                    self.lastSafeFrame = UIImage(cgImage: image, scale: scale, orientation: .up)
+                    self.lastSafeCanvasSize = canvasSize
+                }
             }
         }
+        _ = canvas.compositor.renderFrame(layer: layer, engine: canvas.engine, viewportSize: size,
+            contentScale: scale, cameraOffset: offset, cameraScale: zoom, pageIndex: canvas.currentPageIndex,
+            theme: canvas.currentTheme, timestampNs: UInt64(now * 1e9), projection: true, asyncSnapshot: capture,
+            onAsyncTileReady: { [weak canvas] in DispatchQueue.main.async { canvas?.wakeDisplayLink() } })
     }
 
     private func fittedFrame(canvasSize: CGSize, in bounds: CGRect, fitMode: Int) -> CGRect {
