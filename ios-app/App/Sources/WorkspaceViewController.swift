@@ -3195,7 +3195,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 password: pass,
                 trashStore: prep.trashStore,
                 library: prep.library,
-                localBlobsToUpload: localBlobs,
                 exportLocalDelta: { devBytes, afterClock, afterSeq in
                     await MainActor.run {
                         guard let self, let liveEng = self.engine, self.activeNotebookId == book else {
@@ -3239,7 +3238,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                         }
                         return applied > 0 ? .persisted(appliedCount: applied) : .alreadyPresent
                     }
-                }
+                },
+                localBlobsToUpload: localBlobs
             )
             _ = prep.trashStore.purgeExpiredItems(library: prep.library)
             if status.blobsDownloaded > 0 || status.logicalRecordsApplied > 0 {
