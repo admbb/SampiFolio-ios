@@ -738,7 +738,13 @@ final class FloatingWindowCoordinator {
     }
 
     private func usableBounds() -> CGRect {
-        usableBoundsProvider?() ?? containerView?.safeAreaLayoutGuide.layoutFrame ?? containerView?.bounds ?? .zero
+        if let provided = usableBoundsProvider?(), SFFloatingWindowRecord.isValidFiniteRect(provided) {
+            return provided
+        }
+        if let safe = containerView?.safeAreaLayoutGuide.layoutFrame, SFFloatingWindowRecord.isValidFiniteRect(safe) {
+            return safe
+        }
+        return containerView?.bounds ?? .zero
     }
 
     private func tabBand() -> CGRect {

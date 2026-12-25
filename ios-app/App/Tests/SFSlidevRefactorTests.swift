@@ -244,6 +244,7 @@ final class SFSlidevRefactorTests: XCTestCase {
         let host = UIViewController()
         let container = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
         host.view = container
+        container.layoutIfNeeded()
 
         let coordinator = FloatingWindowCoordinator(
             workspaceId: "test-tabs-\(UUID().uuidString)",
@@ -254,6 +255,11 @@ final class SFSlidevRefactorTests: XCTestCase {
         let slidevID = coordinator.openOrRecall(kind: .slidev) { UIViewController() }
         let geoID = coordinator.openOrRecall(kind: .geogebra) { UIViewController() }
         let calcID = coordinator.openOrRecall(kind: .calculator) { UIViewController() }
+        defer {
+            for id in [slidevID, geoID, calcID] {
+                UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(id.storageKey)")
+            }
+        }
 
         coordinator.updateTabBadge("5/20", for: slidevID)
         coordinator.collapseToTab(slidevID, side: .right)
