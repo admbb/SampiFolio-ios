@@ -1,8 +1,10 @@
 import UIKit
 import SFModel
 import SFMetalRenderer
+import SFStorage
 
-/// The page's sfOverlay payload. Images travel with the page in WAL and MathNote.
+/// The page's sfOverlay payload. Images reference external content-addressed blobs in
+/// `sync-blobs/<sha256>` (with legacy inline `Data` fallback for backwards compatibility).
 struct PageOverlay: Codable, Equatable {
     var androidExtras: String?
     var bookmarked = false
@@ -17,14 +19,40 @@ struct PageOverlay: Codable, Equatable {
             case .text(let v): return (1...512).contains(v.fontSize)
             case .formula(let v): return (1...512).contains(v.fontSize)
             case .graph(let v): return v.expressions.count <= 32 && v.expressions.allSatisfy { $0.utf8.count <= 2048 }
+            case .image(let v, let data):
+                if let h = v.assetHash {
+                    return SFMediaBlobStore.isValidHash(h) && data.count <= SFMediaBlobStore.maxBlobBytes
+                }
+                return data.count <= SFMediaBlobStore.maxBlobBytes
             case .geogebra(let v, let data):
+                let hasValidInline = !data.isEmpty && data.count <= SFMediaBlobStore.maxBlobBytes
+                let hasValidHash = v.assetHash.map(SFMediaBlobStore.isValidHash) == true
                 return !v.ggbBase64.isEmpty
                     && v.ggbBase64.utf8.count <= 2_500_000
-                    && !data.isEmpty
-                    && data.count <= 4_000_000
+                    && (hasValidInline || hasValidHash)
             default: return true
             }
         }
+    }
+
+    /// Returns deduplicated lowercase SHA-256 hashes referenced by externalized media cards on this page.
+    func referencedAssetHashes() -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for card in cards {
+            let candidate: String?
+            switch card {
+            case .image(let v, _): candidate = v.assetHash
+            case .geogebra(let v, _): candidate = v.assetHash
+            default: candidate = nil
+            }
+            if let raw = candidate?.lowercased(),
+               SFMediaBlobStore.isValidHash(raw),
+               seen.insert(raw).inserted {
+                result.append(raw)
+            }
+        }
+        return result
     }
 }
 
@@ -90,15 +118,46 @@ enum OverlayCard: Codable, Equatable {
 
     /// Maps a raster card (`.geogebra` / `.image`) to its Pass 2b render input.
     /// `.geogebra` gets an opaque white backdrop so its transparent edges never halo over
-    /// paper/PDF; `.image` keeps its PNG alpha channel.
-    var underInkCard: SFUnderInkCard? {
+    /// paper/PDF; `.image` keeps its PNG alpha channel. Externalized cards defer disk I/O
+    /// to `UnderInkCardTextureCache`'s background decode queue.
+    func underInkCard(blobStore: SFMediaBlobStore?) -> SFUnderInkCard? {
         switch self {
         case .geogebra(let v, let data):
-            return SFUnderInkCard(id: v.id, worldRect: v.worldRect, imageData: data, opaqueBackdrop: true)
+            if !data.isEmpty {
+                return SFUnderInkCard(id: v.id, worldRect: v.worldRect, imageData: data, opaqueBackdrop: true)
+            }
+            if let hash = v.assetHash?.lowercased(), SFMediaBlobStore.isValidHash(hash) {
+                return SFUnderInkCard(
+                    id: v.id,
+                    worldRect: v.worldRect,
+                    imageData: Data(),
+                    opaqueBackdrop: true,
+                    contentKey: "blob|\(hash)|1",
+                    imageDataProvider: { [weak blobStore] in blobStore?.load(hash: hash) }
+                )
+            }
+            return nil
         case .image(let v, let data):
-            return SFUnderInkCard(id: v.id, worldRect: v.worldRect, imageData: data, opaqueBackdrop: false)
+            if !data.isEmpty {
+                return SFUnderInkCard(id: v.id, worldRect: v.worldRect, imageData: data, opaqueBackdrop: false)
+            }
+            if let hash = v.assetHash?.lowercased(), SFMediaBlobStore.isValidHash(hash) {
+                return SFUnderInkCard(
+                    id: v.id,
+                    worldRect: v.worldRect,
+                    imageData: Data(),
+                    opaqueBackdrop: false,
+                    contentKey: "blob|\(hash)|0",
+                    imageDataProvider: { [weak blobStore] in blobStore?.load(hash: hash) }
+                )
+            }
+            return nil
         default:
             return nil
         }
+    }
+
+    var underInkCard: SFUnderInkCard? {
+        underInkCard(blobStore: nil)
     }
 }

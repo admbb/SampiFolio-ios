@@ -277,6 +277,122 @@ final class SFSlidevRefactorTests: XCTestCase {
         }
     }
 
+    // MARK: - 5. Slidev Floating Bubble & Edge Tab Re-Entrant Expand Fix
+
+    func testSlidevFloatBubbleAndEdgeTabExpandWithoutDeadlock() throws {
+        let host = UIViewController()
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        host.view = container
+        container.layoutIfNeeded()
+
+        let session = SFSlidevSession()
+        let coordinator = FloatingWindowCoordinator(
+            workspaceId: "test-slidev-expand-\(UUID().uuidString)",
+            host: host,
+            containerView: container
+        )
+        let slidevID = coordinator.openOrRecall(kind: .slidev) { UIViewController() }
+        defer {
+            session.close()
+            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(slidevID.storageKey)")
+        }
+
+        var expandCalls = 0
+        coordinator.setCustomLifecycleHandlers(
+            for: slidevID,
+            onCustomExpand: { _ in
+                expandCalls += 1
+                session.restoreFromEdgeTab()
+                return true
+            },
+            onCustomMinimize: nil
+        )
+        session.onStateChanged = { state in
+            if state.displayMode == .float {
+                coordinator.expand(slidevID, bypassCustomHandler: true)
+            } else if state.displayMode == .edgeTab {
+                coordinator.collapseToTab(slidevID, side: nil)
+            }
+        }
+
+        // Open into .float and collapse into .tab
+        session.open(initialURL: URL(string: "http://localhost:3030/1"), defaultDockPosition: .left)
+        session.setDisplayMode(.float)
+        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .expanded)
+
+        // Float -> edgeTab -> expand restores float without deadlock
+        session.setDisplayMode(.edgeTab)
+        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .tab)
+        expandCalls = 0
+        coordinator.expand(slidevID)
+        XCTAssertEqual(expandCalls, 1)
+        XCTAssertEqual(session.state.displayMode, .float)
+        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .expanded)
+        XCTAssertEqual(coordinator.entries[slidevID]?.windowView.isHidden, false)
+
+        // Dragging tab -> bubble must NOT trigger onCustomExpand; tapping bubble afterwards expands cleanly
+        session.setDisplayMode(.edgeTab)
+        let tab = try XCTUnwrap(coordinator.entries[slidevID]?.tabView)
+        expandCalls = 0
+        tab.onPanEnded?(slidevID, .horizontalPopOut, 180, 900, 0, container.bounds.midY)
+        XCTAssertEqual(expandCalls, 0)
+        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .bubble)
+        XCTAssertEqual(session.state.displayMode, .edgeTab)
+
+        // Now tap the bubble to expand -> must restore .float
+        let bubble = try XCTUnwrap(coordinator.entries[slidevID]?.bubbleView)
+        bubble.onTapExpand?(slidevID)
+        XCTAssertEqual(expandCalls, 1)
+        XCTAssertEqual(session.state.displayMode, .float)
+        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .expanded)
+        XCTAssertEqual(coordinator.entries[slidevID]?.windowView.isHidden, false)
+    }
+
+    func testSlidevSplitDockEdgeTabRestoresSplitDock() throws {
+        let host = UIViewController()
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        host.view = container
+        container.layoutIfNeeded()
+
+        let session = SFSlidevSession()
+        let coordinator = FloatingWindowCoordinator(
+            workspaceId: "test-slidev-split-\(UUID().uuidString)",
+            host: host,
+            containerView: container
+        )
+        let slidevID = coordinator.openOrRecall(kind: .slidev) { UIViewController() }
+        defer {
+            session.close()
+            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(slidevID.storageKey)")
+        }
+
+        coordinator.setCustomLifecycleHandlers(
+            for: slidevID,
+            onCustomExpand: { _ in
+                session.restoreFromEdgeTab()
+                return true
+            },
+            onCustomMinimize: nil
+        )
+        session.onStateChanged = { state in
+            if state.displayMode == .splitDock {
+                coordinator.setExternallyDocked(true, for: slidevID)
+            } else if state.displayMode == .edgeTab {
+                coordinator.collapseToTab(slidevID, side: nil)
+            }
+        }
+
+        session.open(initialURL: URL(string: "http://localhost:3030/3"), defaultDockPosition: .left)
+        XCTAssertEqual(session.state.displayMode, .splitDock)
+
+        session.setDisplayMode(.edgeTab)
+        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .tab)
+
+        coordinator.expand(slidevID)
+        XCTAssertEqual(session.state.displayMode, .splitDock)
+        XCTAssertEqual(coordinator.entries[slidevID]?.isExternallyDocked, true)
+    }
+
     // MARK: - Helpers
 
     private func makeSampleDrawing(offset: CGFloat = 0) -> PKDrawing {

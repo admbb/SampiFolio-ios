@@ -28,6 +28,7 @@ final class WorkspaceSplitCompareController {
 
     var onStateChanged: (() -> Void)?
     var onCopyCardsRequested: (([OverlayCard]) -> Void)?
+    var blobStore: SFMediaBlobStore?
 
     var isOpen: Bool { compareEngine != nil }
 
@@ -286,7 +287,7 @@ final class WorkspaceSplitCompareController {
                     if case .formula(let item) = $0 { return item }
                     return nil
                 }
-                self.compareCanvasView?.applyUnderInkCards(decoded.cards.compactMap { $0.underInkCard })
+                self.compareCanvasView?.applyUnderInkCards(decoded.cards.compactMap { $0.underInkCard(blobStore: self.blobStore) })
                 self.compareOverlayView.display(decoded.cards)
                 if let c = self.compareCanvasView {
                     self.compareOverlayView.position(worldToScreen: c.physics.worldToScreen, scale: c.physics.scale)

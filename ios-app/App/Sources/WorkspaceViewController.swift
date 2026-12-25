@@ -143,6 +143,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private let walStore = WALNotebookStore()
     private let library = NotebookLibraryStore()
+    private lazy var blobStore = SFMediaBlobStore(rootURL: library.rootURL)
     private lazy var trashStore = TrashStore(rootURL: library.rootURL)
     private lazy var syncCoordinator = SFWebDavSyncCoordinator(rootURL: library.rootURL)
     /// 本地免费小助理（V31），由工厂按编译环境创建；老系统自动降级。
@@ -187,7 +188,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var currentPageCount = 1
     private var isAddingPage = false
     private var lastSwipeNewPageTime: CFTimeInterval = 0
-    private let thumbnailService = PageThumbnailService()
+    private lazy var thumbnailService = PageThumbnailService(blobStore: blobStore)
     private weak var activeReferenceShelf: ReferenceShelfViewController?
     private weak var activeProblemBank: ProblemBankViewController?
     private weak var activeResourceCenter: ResourceCenterViewController?
@@ -393,6 +394,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         splitCompare.handleMemoryWarning()
         slidevSession.handleMemoryWarning()
         NotebookCoverThumbnailView.clearCache()
+        blobStore.purgeMemoryCache()
         FormulaRecognitionService.shared.releaseMemory()
     }
 
@@ -693,7 +695,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if case .formula(let item) = card,
                let index = canvas.compositor.formulas.firstIndex(where: { $0.id == item.id }) {
                 canvas.compositor.formulas[index].worldRect = item.worldRect
-            } else if let item = card.underInkCard,
+            } else if let item = card.underInkCard(blobStore: self.blobStore),
                       let index = canvas.compositor.underInkCards.firstIndex(where: { $0.id == item.id }) {
                 canvas.compositor.underInkCards[index].worldRect = item.worldRect
             }
@@ -733,6 +735,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         ])
 
         // Split Compare right-side pane (managed by WorkspaceSplitCompareController)
+        splitCompare.blobStore = blobStore
         splitCompare.attach(to: view) { [weak self] in self?.layoutSplitPanes() }
         splitCompare.onStateChanged = { [weak self] in
             self?.layoutSplitPanes()
@@ -757,7 +760,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if case .formula(let item) = $0 { return item }
             return nil
         }
-        canvasView?.applyUnderInkCards(page.cards.compactMap { $0.underInkCard })
+        canvasView?.applyUnderInkCards(page.cards.compactMap { $0.underInkCard(blobStore: blobStore) })
+        let missingHashes = page.referencedAssetHashes().filter { !blobStore.exists(hash: $0) }
+        if !missingHashes.isEmpty {
+            roomSync.requestMissingAssets(missingHashes)
+        }
         overlayView.display(page.cards)
         topRightPill.updateBookmark(page.bookmarked)
         syncOverlayCards()
@@ -784,18 +791,29 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard let canvas = canvasView else { completion(false); return }
         let index = otherPage ?? canvas.currentPageIndex
         let before = index == canvas.currentPageIndex ? pageOverlay : nil
+        var committedPage = page
         overlayStore.store(
             page,
             engine: engine,
             targetPageIndex: index,
             activePageIndex: canvas.currentPageIndex,
             lockView: view,
+            blobStore: blobStore,
             onRestoreCurrent: { [weak self] restored in self?.showOverlay(restored) },
             onAppliedCurrent: { [weak self] applied in self?.showOverlay(applied) },
             onError: { [weak self] msg in self?.report(msg) },
+            onExternalizedBlobs: { [weak self] newBlobs in
+                guard let self else { return }
+                for blob in newBlobs {
+                    self.roomSync.broadcastAsset(hash: blob.hash, name: blob.name, data: blob.data)
+                }
+            },
+            onCommittedPage: { externalized in
+                committedPage = externalized
+            },
             onComplete: { [weak self] success in
                 if success, recordUndo, let self, let before {
-                    self.undoCoordinator.recordOverlayMutation(pageIndex: index, before: before, after: page)
+                    self.undoCoordinator.recordOverlayMutation(pageIndex: index, before: before, after: committedPage)
                 }
                 if success, let self {
                     self.thumbnailService.invalidate(notebookId: self.activeNotebookId, pageId: self.pageIDString(at: Int(index)))
@@ -2619,6 +2637,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         guard let eng = engine else { return }
         let count = max(1, Int(sf_engine_page_count(eng)))
         let vc = ReferenceShelfViewController()
+        vc.blobStore = blobStore
         vc.notebookId = activeNotebookId
         vc.pageCount = count
         vc.currentPageIndex = Int(canvasView?.currentPageIndex ?? 0)
@@ -2952,6 +2971,29 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.onRestoreNotebook = { [weak self] item in self?.restoreTrashedNotebook(item) }
         vc.onRestorePage = { [weak self] item in self?.restoreTrashedPage(item) }
         vc.onSavePageAsNewNotebook = { [weak self] item in self?.restoreTrashedPage(item, forceStandaloneNewNotebook: true) }
+        vc.onDidPurgeItems = { [weak self] in
+            guard let self else { return }
+            let rootURL = self.library.rootURL
+            let store = self.blobStore
+            var extraHashes = Set(self.pageOverlay.referencedAssetHashes())
+            if let copied = self.clipboard.copiedCard {
+                switch copied {
+                case .image(let c, _):
+                    if let h = c.assetHash { extraHashes.insert(h.lowercased()) }
+                case .geogebra(let c, _):
+                    if let h = c.assetHash { extraHashes.insert(h.lowercased()) }
+                default:
+                    break
+                }
+            }
+            DispatchQueue.global(qos: .utility).async {
+                _ = SFMediaBlobGC.collectGarbage(
+                    rootURL: rootURL,
+                    blobStore: store,
+                    extraLiveHashes: extraHashes
+                )
+            }
+        }
         let nav = UINavigationController(rootViewController: vc)
         nav.modalPresentationStyle = .formSheet
         nav.preferredContentSize = CGSize(width: 760, height: 620)
@@ -3098,20 +3140,49 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 let trashStore: TrashStore
                 let library: NotebookLibraryStore
                 let syncCoordinator: SFWebDavSyncCoordinator
+                let blobStore: SFMediaBlobStore
+                let referencedHashes: [String]
             }
             let prep: SyncPrep? = await MainActor.run {
                 guard let self, let eng = self.engine else { return nil }
                 _ = sf_wal_flush_interactive(eng)
+                let pageCount = max(0, Int(sf_engine_page_count(eng)))
+                var seen = Set<String>()
+                var hashes: [String] = []
+                for pIdx in 0..<pageCount {
+                    let res = sf_engine_page_overlay(eng, UInt32(pIdx))
+                    defer { sf_string_free(res.ptr) }
+                    guard res.ok, let ptr = res.ptr else { continue }
+                    let raw = String(cString: ptr)
+                    guard raw != "{}",
+                          let decoded = try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)) else {
+                        continue
+                    }
+                    for h in decoded.referencedAssetHashes() where seen.insert(h).inserted {
+                        hashes.append(h)
+                    }
+                }
+                for h in self.pageOverlay.referencedAssetHashes() where seen.insert(h).inserted {
+                    hashes.append(h)
+                }
                 return SyncPrep(
                     book: self.activeNotebookId,
                     deviceID: self.deviceID,
                     trashStore: self.trashStore,
                     library: self.library,
-                    syncCoordinator: self.syncCoordinator
+                    syncCoordinator: self.syncCoordinator,
+                    blobStore: self.blobStore,
+                    referencedHashes: hashes
                 )
             }
             guard let prep else {
                 return SFSyncStatusSnapshot(phase: .offline)
+            }
+            var localBlobs: [String: Data] = [:]
+            for h in prep.referencedHashes {
+                if let data = prep.blobStore.load(hash: h) {
+                    localBlobs[h] = data
+                }
             }
             let scope = SFSyncAccountScope(endpoint: client.endpoint, username: user)
             let book = prep.book
@@ -3124,6 +3195,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 password: pass,
                 trashStore: prep.trashStore,
                 library: prep.library,
+                localBlobsToUpload: localBlobs,
                 exportLocalDelta: { devBytes, afterClock, afterSeq in
                     await MainActor.run {
                         guard let self, let liveEng = self.engine, self.activeNotebookId == book else {
@@ -3170,6 +3242,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
             )
             _ = prep.trashStore.purgeExpiredItems(library: prep.library)
+            if status.blobsDownloaded > 0 || status.logicalRecordsApplied > 0 {
+                await MainActor.run { [weak self] in
+                    self?.refreshAfterRemoteBlobUpdate()
+                }
+            }
             return status
         }
         wv.onBackupRequested = { [weak self] client, user, pass in
@@ -3386,6 +3463,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             engine: engine,
             canvas: canvasView,
             notebookId: activeNotebookId,
+            blobStore: blobStore,
             paperTheme: paperTheme,
             fallbackStyle: paperStyle,
             fallbackOpacity: paperOpacity,
@@ -3711,6 +3789,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             roomSync.onWebViewerCountChanged = { [weak self] count in
                 self?.updateWebStreamingState(viewerCount: count)
             }
+            roomSync.loadAssetFromDisk = { [weak self] hash in
+                self?.blobStore.load(hash: hash)
+            }
+            roomSync.onReceiveAsset = { [weak self] hash, _, data in
+                guard let self else { return }
+                try? self.blobStore.putVerified(data, expectedHash: hash)
+                self.refreshAfterRemoteBlobUpdate()
+            }
         }
         guard collaboration.presentingViewController == nil else { return }
         if let oldNav = collaboration.navigationController {
@@ -3859,7 +3945,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 if case .formula(let f) = card { return f }
                 return nil
             }
-            let pageUnderInkCards = self.pageOverlay.cards.compactMap { $0.underInkCard }
+            let pageUnderInkCards = self.pageOverlay.cards.compactMap { $0.underInkCard(blobStore: self.blobStore) }
             canvas.compositor.renderOffscreenPageImageAsync(
                 engine: eng,
                 pageIndex: UInt32(pageIdx),
@@ -5157,7 +5243,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                         slidevStageView.trailingAnchor.constraint(equalTo: entry.windowView.contentContainer.trailingAnchor)
                     ])
                 }
-                floatingWindows.expand(slidevWindowID)
+                floatingWindows.expand(slidevWindowID, bypassCustomHandler: true)
                 if state.aspectRatioLocked {
                     entry.windowView.applyAspectRatioLockIfNeeded(within: view.safeAreaLayoutGuide.layoutFrame)
                 }
@@ -5268,11 +5354,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         present(picker, animated: true)
     }
 
+    private func refreshAfterRemoteBlobUpdate() {
+        canvasView?.compositor.underInkCardCache.invalidateFailedKeys()
+        thumbnailService.invalidateNotebook(activeNotebookId)
+        refreshActiveReferenceShelf()
+        canvasView?.wakeDisplayLink()
+    }
+
     private func exportMathnoteShare() {
         exportCoordinator.exportMathnote(
             engine: engine,
             walStore: walStore,
             notebookId: activeNotebookId,
+            blobStore: blobStore,
             from: self,
             sourceView: dock,
             onError: { [weak self] msg in self?.report(msg) }
@@ -5284,6 +5378,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     func importDocument(_ url: URL) {
         let cfg = engineConfiguration()
         let store = walStore
+        let mediaStore = blobStore
         let id = UUID().uuidString
         let title = url.deletingPathExtension().lastPathComponent
         DispatchQueue.global(qos: .userInitiated).async {
@@ -5294,11 +5389,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 defer { try? file.close() }
                 let limit = 64 * 1024 * 1024
                 guard let data = try? file.read(upToCount: limit + 1), data.count <= limit,
-                      !data.contains(0), let json = String(data: data, encoding: .utf8),
+                      !data.contains(0), let rawJSON = String(data: data, encoding: .utf8),
                       let temporary = sf_engine_create(cfg) else { return false }
                 defer { sf_engine_destroy(temporary) }
+                let normalizedJSON = SFMathnoteBlobCodec.externalizeMediaBlobsForImport(
+                    mathnoteData: data,
+                    blobStore: mediaStore
+                ) ?? rawJSON
                 return store.openNotebook(engine: temporary, notebookId: id)
-                    && store.importMathnoteV2(engine: temporary, json: json)
+                    && store.importMathnoteV2(engine: temporary, json: normalizedJSON)
                     && sf_wal_flush_interactive(temporary)
             }()
             if !success, let file = store.walURL(for: id) { try? FileManager.default.removeItem(at: file) }
@@ -5834,7 +5933,7 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
             guard pageOverlay.cards.indices.contains(index) else { return }
             switch command {
             case .copy, .cut:
-                guard clipboard.copy(pageOverlay.cards[index]) else { showToast("复制失败，已保留原卡片"); return }
+                guard clipboard.copy(pageOverlay.cards[index], blobStore: blobStore) else { showToast("复制失败，已保留原卡片"); return }
                 if command == .cut { deleteCard(at: index) } else { showToast("已复制卡片") }
             case .duplicate: duplicateCard(index)
             case .edit: editCard(index)

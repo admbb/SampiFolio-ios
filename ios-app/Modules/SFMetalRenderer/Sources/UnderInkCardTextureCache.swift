@@ -79,11 +79,13 @@ public final class UnderInkCardTextureCache {
 
         guard isNew else { return nil }
 
-        let data = card.imageData
+        let inlineData = card.imageData
+        let provider = card.imageDataProvider
         let opaque = card.opaqueBackdrop
         decodeQueue.async { [weak self] in
             guard let self = self else { return }
-            let made = self.makeTexture(from: data, opaqueBackdrop: opaque)
+            let resolvedData = !inlineData.isEmpty ? inlineData : (provider?() ?? Data())
+            let made = resolvedData.isEmpty ? nil : self.makeTexture(from: resolvedData, opaqueBackdrop: opaque)
 
             self.lock.lock()
             let stillCurrent = self.generation == snapshot
@@ -116,7 +118,9 @@ public final class UnderInkCardTextureCache {
         }
         lock.unlock()
 
-        guard let made = makeTexture(from: card.imageData, opaqueBackdrop: card.opaqueBackdrop) else {
+        guard let data = card.resolveImageData(),
+              !data.isEmpty,
+              let made = makeTexture(from: data, opaqueBackdrop: card.opaqueBackdrop) else {
             return nil
         }
 
@@ -141,6 +145,13 @@ public final class UnderInkCardTextureCache {
         inFlightKeys.removeAll()
         failedKeys.removeAll()
         totalBytes = 0
+        lock.unlock()
+    }
+
+    /// Drops cached failed keys so newly arrived remote blobs can decode without flushing valid textures.
+    public func invalidateFailedKeys() {
+        lock.lock()
+        failedKeys.removeAll()
         lock.unlock()
     }
 

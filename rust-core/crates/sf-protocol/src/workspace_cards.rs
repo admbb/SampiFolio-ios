@@ -9,6 +9,14 @@ const KINDS: [(&str, &str); 5] = [
     ("graphs", "graph"),
     ("tapes", "tape"),
 ];
+const MAX_SINGLE_MEDIA_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SINGLE_MEDIA_BASE64: usize = 11_184_812;
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 pub(super) fn import(
     page: &mut NotePage,
@@ -27,13 +35,17 @@ pub(super) fn import(
         }
         let mut inline_media_bytes = 0usize;
         for card in cards {
-            if let Some(encoded) = card
-                .get("image")
-                .and_then(|v| v.get("_1"))
-                .and_then(JsonValue::as_str)
-            {
-                let decoded_len = crate::base64::validate_decoded_len(encoded)?;
-                inline_media_bytes = inline_media_bytes.saturating_add(decoded_len);
+            for kind in ["image", "geogebra"] {
+                if let Some(encoded) = card
+                    .get(kind)
+                    .and_then(|v| v.get("_1"))
+                    .and_then(JsonValue::as_str)
+                {
+                    if !encoded.is_empty() {
+                        let decoded_len = crate::base64::validate_decoded_len(encoded)?;
+                        inline_media_bytes = inline_media_bytes.saturating_add(decoded_len);
+                    }
+                }
             }
         }
         overlay.insert("bookmarked".into(), Bool(page.bookmarked));
@@ -128,25 +140,40 @@ pub(super) fn import(
                     );
                 }
                 _ => {
-                    let key = item
-                        .get("blobKey")
+                    let asset_hash = item
+                        .get("assetHash")
                         .and_then(JsonValue::as_str)
-                        .ok_or("missing image")?;
-                    let encoded = blobs
-                        .and_then(|v| v.get(key))
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or(key);
-                    if encoded.len() > 1_048_576 {
-                        return Err("invalid image".into());
+                        .map(str::to_ascii_lowercase)
+                        .filter(|s| is_valid_sha256_hex(s));
+                    let key_opt = item.get("blobKey").and_then(JsonValue::as_str);
+                    let inlined = key_opt
+                        .and_then(|k| blobs.and_then(|v| v.get(k)))
+                        .and_then(JsonValue::as_str);
+
+                    if let Some(hash) = asset_hash.filter(|_| inlined.is_none()) {
+                        model.insert("assetHash".into(), Text(hash));
+                        if let Some(count) = item.get("assetByteCount").and_then(JsonValue::as_i64)
+                        {
+                            model.insert("assetByteCount".into(), Number(count as f64));
+                        }
+                        model.insert("caption".into(), string("caption", ""));
+                        model.insert("fileName".into(), Text(format!("{id}.image")));
+                        args.insert("_1".into(), Text(String::new()));
+                    } else {
+                        let key = key_opt.ok_or("missing image")?;
+                        let encoded = inlined.unwrap_or(key);
+                        if encoded.len() > MAX_SINGLE_MEDIA_BASE64 {
+                            return Err("invalid image".into());
+                        }
+                        let decoded_len = crate::base64::validate_decoded_len(encoded)?;
+                        if decoded_len == 0 || decoded_len > MAX_SINGLE_MEDIA_BYTES {
+                            return Err("invalid image".into());
+                        }
+                        media_bytes = media_bytes.saturating_add(decoded_len);
+                        model.insert("caption".into(), string("caption", ""));
+                        model.insert("fileName".into(), Text(format!("{id}.image")));
+                        args.insert("_1".into(), Text(encoded.into()));
                     }
-                    let decoded_len = crate::base64::validate_decoded_len(encoded)?;
-                    if decoded_len == 0 {
-                        return Err("invalid image".into());
-                    }
-                    media_bytes = media_bytes.saturating_add(decoded_len);
-                    model.insert("caption".into(), string("caption", ""));
-                    model.insert("fileName".into(), Text(format!("{id}.image")));
-                    args.insert("_1".into(), Text(encoded.into()));
                 }
             }
             for key in [
@@ -163,6 +190,8 @@ pub(super) fn import(
                 "title",
                 "expressions",
                 "blobKey",
+                "assetHash",
+                "assetByteCount",
                 "caption",
                 "label",
                 "revealed",
@@ -266,8 +295,24 @@ pub(super) fn export(page: &mut Map) {
                     out.insert(key.into(), Number(v as i32 as f64));
                 }
             }
-            if let Some(data) = args.get("_1") {
+            if let Some(data) = args.get("_1").and_then(JsonValue::as_str) {
+                if !data.is_empty() {
+                    out.insert("blobKey".into(), Text(data.into()));
+                } else if let Some(hash) = model
+                    .get("assetHash")
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.insert("blobKey".into(), Text(hash.into()));
+                }
+            } else if let Some(data) = args.get("_1") {
                 out.insert("blobKey".into(), data.clone());
+            } else if let Some(hash) = model
+                .get("assetHash")
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert("blobKey".into(), Text(hash.into()));
             }
             items.push(Object(out));
         }
@@ -315,4 +360,38 @@ fn android_cards_survive_workspace_conversion() {
             .as_i64(),
         Some(-1)
     );
+}
+
+#[test]
+fn externalized_image_asset_hash_round_trips() {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let raw = format!(
+        r#"{{"id":"b","pages":[{{"id":"p","images":[{{"id":"img1","assetHash":"{hash}","assetByteCount":4096,"caption":"slide"}}]}}],"media_blobs":{{}}}}"#
+    );
+    let doc = import_for_workspace(&raw).unwrap();
+    let overlay = json::parse(&doc.pages[0].overlay_json).unwrap();
+    let image = &overlay.get("cards").unwrap().as_array().unwrap()[0]
+        .get("image")
+        .unwrap();
+    assert_eq!(
+        image.get("_0").unwrap().get("assetHash").unwrap().as_str(),
+        Some(hash)
+    );
+    assert_eq!(image.get("_1").unwrap().as_str(), Some(""));
+
+    let exported = page_to_json(&doc.pages[0]);
+    let exported_img = &exported.get("images").unwrap().as_array().unwrap()[0];
+    assert_eq!(exported_img.get("blobKey").unwrap().as_str(), Some(hash));
+}
+
+#[test]
+fn native_externalized_sfoverlay_exports_blob_key_from_asset_hash() {
+    let hash = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let raw = format!(
+        r#"{{"id":"b","pages":[{{"id":"p","sfOverlay":{{"cards":[{{"image":{{"_0":{{"id":"img2","worldRect":[[0,0],[400,300]],"fileName":"s.png","caption":"cap","assetHash":"{hash}","assetByteCount":2048}},"_1":""}}}}]}}}}]}}"#
+    );
+    let doc = import_for_workspace(&raw).unwrap();
+    let exported = page_to_json(&doc.pages[0]);
+    let exported_img = &exported.get("images").unwrap().as_array().unwrap()[0];
+    assert_eq!(exported_img.get("blobKey").unwrap().as_str(), Some(hash));
 }

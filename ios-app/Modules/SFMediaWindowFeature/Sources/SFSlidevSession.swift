@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import PencilKit
+import SFUIKitDesign
 
 @MainActor
 public enum SFSlidevDisplayMode: String, Codable, Equatable {
@@ -546,23 +547,8 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         self.scriptHandler = handler
         config.userContentController.add(handler, name: Self.scriptChannelName)
 
-        // Hide floating Netlify badges/widgets cleanly inside Slidev presentations.
-        let hideNetlifyJS = """
-        (function() {
-          var css = document.createElement('style');
-          css.textContent = 'a[href*="netlify.com"], .netlify-badge, [class*="netlify-badge"], #netlify-identity-widget, iframe[src*="netlify"] { display: none !important; visibility: hidden !important; pointer-events: none !important; }';
-          (document.head || document.documentElement).appendChild(css);
-          function purge() {
-            document.querySelectorAll('a[href*="netlify.com"], .netlify-badge, [class*="netlify-badge"], #netlify-identity-widget').forEach(function(el){ el.remove(); });
-          }
-          purge();
-          var obs = new MutationObserver(purge);
-          obs.observe(document.documentElement, { childList: true, subtree: true });
-        })();
-        """
-        config.userContentController.addUserScript(
-            WKUserScript(source: hideNetlifyJS, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
-        )
+        // Block Netlify edge-injected HUD badges via WKContentRuleList + DOM fallback.
+        SFWebBadgeBlocker.install(on: config.userContentController)
 
         // Observe SPA history changes (pushState / replaceState / popstate / hashchange) to track slide index & total.
         let navObserverJS = """

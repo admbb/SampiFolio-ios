@@ -16,8 +16,10 @@ public struct SFUnderInkCard: Equatable {
     public let id: String
     /// World-space placement; the only field that mutates during drag / pinch.
     public var worldRect: CGRect
-    /// PNG / JPEG payload backing the card.
+    /// PNG / JPEG payload backing the card (empty when externalized behind `imageDataProvider`).
     public let imageData: Data
+    /// Optional lazy loader executed on the decode background queue (never on the main thread).
+    public let imageDataProvider: (@Sendable () -> Data?)?
     /// Cache key. Two cards with the same key are treated as the same decoded texture.
     public let contentKey: String
     /// When `true` (GeoGebra cards), a white backdrop is filled behind the image during
@@ -29,13 +31,28 @@ public struct SFUnderInkCard: Equatable {
         worldRect: CGRect,
         imageData: Data,
         opaqueBackdrop: Bool = false,
-        contentKey: String? = nil
+        contentKey: String? = nil,
+        imageDataProvider: (@Sendable () -> Data?)? = nil
     ) {
         self.id = id
         self.worldRect = worldRect
         self.imageData = imageData
+        self.imageDataProvider = imageDataProvider
         self.opaqueBackdrop = opaqueBackdrop
         self.contentKey = contentKey ?? Self.fingerprint(id: id, data: imageData)
+    }
+
+    public func resolveImageData() -> Data? {
+        if !imageData.isEmpty { return imageData }
+        return imageDataProvider?()
+    }
+
+    public static func == (lhs: SFUnderInkCard, rhs: SFUnderInkCard) -> Bool {
+        lhs.id == rhs.id
+            && lhs.worldRect == rhs.worldRect
+            && lhs.imageData == rhs.imageData
+            && lhs.contentKey == rhs.contentKey
+            && lhs.opaqueBackdrop == rhs.opaqueBackdrop
     }
 
     /// Deterministic, bounded content fingerprint: `id` + byte count + an FNV-1a over a

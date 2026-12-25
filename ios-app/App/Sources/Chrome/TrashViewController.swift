@@ -15,6 +15,7 @@ final class TrashViewController: UIViewController {
     var onSavePageAsNewNotebook: ((SFTrashItem) -> Void)?
     var onPermanentDeleteItem: ((SFTrashItem) -> Result<Void, Error>)?
     var onEmptyTrash: (([SFTrashItem]) -> (succeeded: Int, failed: Int))?
+    var onDidPurgeItems: (() -> Void)?
 
     private let titleLabel = UILabel()
     private let selectBtn = UIButton(type: .system)
@@ -562,6 +563,9 @@ final class TrashViewController: UIViewController {
                 warn.addAction(SFDialogAction(title: "好", style: .default))
                 self.present(warn, animated: true)
             }
+            if targets.count > failed {
+                self.onDidPurgeItems?()
+            }
         })
         present(alert, animated: true)
     }
@@ -595,6 +599,9 @@ final class TrashViewController: UIViewController {
                 let warn = SFGlassDialog(title: "部分项目未能清空", message: "有 \(failed) 项已保留，可稍后重试。", preferredStyle: .alert)
                 warn.addAction(SFDialogAction(title: "好", style: .default))
                 self.present(warn, animated: true)
+            }
+            if targets.count > failed {
+                self.onDidPurgeItems?()
             }
         })
         present(alert, animated: true)

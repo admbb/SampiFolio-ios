@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import SFModel
+import SFStorage
 import SFUIKitDesign
 
 /// Multi-section Reference Shelf (`overview`, `allPages`, `allFormulaCards`, `allGeoCards`, `allOtherCards`)
@@ -42,6 +43,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     var hasPDF: Bool = false
     var bookmarkedPages: Set<Int> = []
     var currentCards: [OverlayCard] = []
+    var blobStore: SFMediaBlobStore?
     private var contentRevision = UUID()
     var thumbnailProvider: ((Int, CGSize, @escaping (UIImage?) -> Void) -> Void)?
 
@@ -586,7 +588,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
             }
             let entry = items[indexPath.item]
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cardReuseID, for: indexPath) as! RefCardCell
-            cell.configure(with: entry.card)
+            cell.configure(with: entry.card, blobStore: blobStore)
             if case .formula(let f) = entry.card {
                 let isDark = traitCollection.userInterfaceStyle == .dark
                 let key = FormulaThumbKey(latex: f.latex, isDark: isDark)
@@ -1086,7 +1088,7 @@ private final class RefCardCell: UICollectionViewCell {
         previewImage.image = image
     }
 
-    func configure(with item: OverlayCard) {
+    func configure(with item: OverlayCard, blobStore: SFMediaBlobStore?) {
         requestToken = nil
         previewImage.image = nil
         previewImage.isHidden = true
@@ -1108,16 +1110,28 @@ private final class RefCardCell: UICollectionViewCell {
             typeLabel.text = mask.revealed ? "胶带（已揭开）" : "答案胶带"
             previewLabel.text = mask.revealed ? "已揭开" : mask.label
             previewLabel.textAlignment = .center
-        case .image(_, let data):
+        case .image(let card, let data):
             typeLabel.text = "图片"
-            previewLabel.isHidden = true
-            previewImage.isHidden = false
-            previewImage.image = UIImage(data: data)
-        case .geogebra(let item, let data):
-            typeLabel.text = item.title.isEmpty ? "GeoGebra" : item.title
-            previewLabel.isHidden = true
-            previewImage.isHidden = false
-            previewImage.image = UIImage(data: data)
+            let resolved = blobStore?.resolve(assetHash: card.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data)
+            if let resolved, let image = UIImage(data: resolved) {
+                previewLabel.isHidden = true
+                previewImage.isHidden = false
+                previewImage.image = image
+            } else {
+                previewLabel.text = card.caption.isEmpty ? card.fileName : card.caption
+                previewLabel.textAlignment = .center
+            }
+        case .geogebra(let card, let data):
+            typeLabel.text = card.title.isEmpty ? "GeoGebra" : card.title
+            let resolved = blobStore?.resolve(assetHash: card.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data)
+            if let resolved, let image = UIImage(data: resolved) {
+                previewLabel.isHidden = true
+                previewImage.isHidden = false
+                previewImage.image = image
+            } else {
+                previewLabel.text = "GeoGebra"
+                previewLabel.textAlignment = .center
+            }
         }
         isAccessibilityElement = true
         accessibilityTraits = .button

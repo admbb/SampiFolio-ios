@@ -281,16 +281,16 @@ final class FloatingWindowCoordinator {
         return id
     }
 
-    func expand(_ id: SFFloatingWindowID) {
+    func expand(_ id: SFFloatingWindowID, bypassCustomHandler: Bool = false) {
         guard let entry = entries[id] else { return }
-        if entry.record.mode != .expanded, entry.onCustomExpand?(id) == true {
+        if !bypassCustomHandler, entry.record.mode != .expanded, entry.onCustomExpand?(id) == true {
             return
         }
         if entry.isExternallyDocked {
             setExternallyDocked(false, for: id)
         }
         let outcome = SFFloatingStateMachine.apply(.expand, to: entry.record)
-        applyTransition(id, outcome: outcome)
+        applyTransition(id, outcome: outcome, bypassCustomExpand: bypassCustomHandler)
         bringToFront(id)
     }
 
@@ -525,10 +525,14 @@ final class FloatingWindowCoordinator {
 
     // MARK: - Internal Transitions & Layout
 
-    private func applyTransition(_ id: SFFloatingWindowID, outcome: SFFloatingStateMachine.Outcome) {
+    private func applyTransition(
+        _ id: SFFloatingWindowID,
+        outcome: SFFloatingStateMachine.Outcome,
+        bypassCustomExpand: Bool = false
+    ) {
         guard var entry = entries[id] else { return }
-        if entry.record.mode != .expanded && outcome.changedMode
-            && (outcome.record.mode == .expanded || outcome.record.mode == .bubble)
+        if !bypassCustomExpand && entry.record.mode != .expanded && outcome.changedMode
+            && outcome.record.mode == .expanded
             && entry.onCustomExpand?(id) == true {
             return
         }

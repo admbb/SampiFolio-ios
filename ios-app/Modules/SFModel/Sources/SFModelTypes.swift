@@ -325,12 +325,33 @@ public struct SFImageCard: Identifiable, Codable, Equatable {
     public var worldRect: CGRect
     public var fileName: String
     public var caption: String
+    public var assetHash: String?
+    public var assetByteCount: Int?
 
-    public init(id: String = UUID().uuidString, worldRect: CGRect, fileName: String, caption: String = "") {
+    public init(
+        id: String = UUID().uuidString,
+        worldRect: CGRect,
+        fileName: String,
+        caption: String = "",
+        assetHash: String? = nil,
+        assetByteCount: Int? = nil
+    ) {
         self.id = id
         self.worldRect = worldRect
         self.fileName = fileName
         self.caption = caption
+        self.assetHash = assetHash
+        self.assetByteCount = assetByteCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        fileName = try c.decode(String.self, forKey: .fileName)
+        caption = try c.decodeIfPresent(String.self, forKey: .caption) ?? ""
+        assetHash = try c.decodeIfPresent(String.self, forKey: .assetHash)
+        assetByteCount = try c.decodeIfPresent(Int.self, forKey: .assetByteCount)
     }
 }
 
@@ -342,6 +363,8 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
     public var ggbBase64: String
     public var aspectPreset: String
     public var updatedAt: TimeInterval
+    public var assetHash: String?
+    public var assetByteCount: Int?
 
     public init(
         id: String = UUID().uuidString,
@@ -350,7 +373,9 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
         mode: String = "graphing",
         ggbBase64: String,
         aspectPreset: String = "window",
-        updatedAt: TimeInterval = Date().timeIntervalSince1970
+        updatedAt: TimeInterval = Date().timeIntervalSince1970,
+        assetHash: String? = nil,
+        assetByteCount: Int? = nil
     ) {
         self.id = id
         self.worldRect = worldRect
@@ -359,6 +384,8 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
         self.ggbBase64 = ggbBase64
         self.aspectPreset = aspectPreset
         self.updatedAt = updatedAt
+        self.assetHash = assetHash
+        self.assetByteCount = assetByteCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -370,6 +397,8 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
         ggbBase64 = try c.decode(String.self, forKey: .ggbBase64)
         aspectPreset = try c.decodeIfPresent(String.self, forKey: .aspectPreset) ?? "window"
         updatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? 0
+        assetHash = try c.decodeIfPresent(String.self, forKey: .assetHash)
+        assetByteCount = try c.decodeIfPresent(Int.self, forKey: .assetByteCount)
     }
 }
 

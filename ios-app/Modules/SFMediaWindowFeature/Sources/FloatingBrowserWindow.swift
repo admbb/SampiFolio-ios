@@ -339,6 +339,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         config.allowsInlineMediaPlayback = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.preferredContentMode = .desktop
+        SFWebBadgeBlocker.install(on: config.userContentController)
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
 
@@ -1121,6 +1122,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             return nil
         }
         closePopupWebView()
+        SFWebBadgeBlocker.install(on: configuration.userContentController)
         let child = WKWebView(frame: .zero, configuration: configuration)
         child.customUserAgent = Self.desktopUserAgent
         child.navigationDelegate = self

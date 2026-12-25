@@ -1,5 +1,6 @@
 import UIKit
 import SFModel
+import SFStorage
 import CSampiFolioCore
 
 /// Reference-counted main-thread interaction lock so overlapping async saves and
@@ -131,15 +132,46 @@ final class WorkspaceOverlayStore {
         }
     }
 
+    static func externalizeMediaIfNeeded(
+        _ page: PageOverlay,
+        using blobStore: SFMediaBlobStore
+    ) throws -> (page: PageOverlay, newBlobs: [(hash: String, name: String, data: Data)]) {
+        var next = page
+        var newBlobs: [(hash: String, name: String, data: Data)] = []
+        for idx in next.cards.indices {
+            switch next.cards[idx] {
+            case .image(var card, let data) where !data.isEmpty:
+                let hash = try blobStore.put(data)
+                card.assetHash = hash
+                card.assetByteCount = data.count
+                next.cards[idx] = .image(card, Data())
+                newBlobs.append((hash: hash, name: card.fileName, data: data))
+            case .geogebra(var card, let data) where !data.isEmpty:
+                let hash = try blobStore.put(data)
+                card.assetHash = hash
+                card.assetByteCount = data.count
+                next.cards[idx] = .geogebra(card, Data())
+                let baseName = card.title.isEmpty ? "geogebra" : card.title
+                newBlobs.append((hash: hash, name: "\(baseName).png", data: data))
+            default:
+                continue
+            }
+        }
+        return (next, newBlobs)
+    }
+
     func store(
         _ page: PageOverlay,
         engine: OpaquePointer?,
         targetPageIndex: UInt32,
         activePageIndex: UInt32,
         lockView: UIView,
+        blobStore: SFMediaBlobStore? = nil,
         onRestoreCurrent: @escaping (PageOverlay) -> Void,
         onAppliedCurrent: @escaping (PageOverlay) -> Void,
         onError: @escaping (String) -> Void,
+        onExternalizedBlobs: (([(hash: String, name: String, data: Data)]) -> Void)? = nil,
+        onCommittedPage: ((PageOverlay) -> Void)? = nil,
         onComplete: @escaping (Bool) -> Void = { _ in }
     ) {
         guard let engine else { onComplete(false); return }
@@ -160,7 +192,26 @@ final class WorkspaceOverlayStore {
         WorkspaceInteractionLock.acquire(lockView)
         pendingPages[targetPageIndex] = page
         encoderQueue.async {
-            let encoded = page.valid ? try? JSONEncoder().encode(page) : nil
+            let finalPage: PageOverlay
+            let newBlobs: [(hash: String, name: String, data: Data)]
+            let mediaError: String?
+            if let blobStore {
+                do {
+                    let result = try Self.externalizeMediaIfNeeded(page, using: blobStore)
+                    finalPage = result.page
+                    newBlobs = result.newBlobs
+                    mediaError = nil
+                } catch {
+                    finalPage = page
+                    newBlobs = []
+                    mediaError = "无法保存图片到本地存储（单张上限 12 MiB），请检查磁盘空间后重试。"
+                }
+            } else {
+                finalPage = page
+                newBlobs = []
+                mediaError = nil
+            }
+            let encoded = (mediaError == nil && finalPage.valid) ? try? JSONEncoder().encode(finalPage) : nil
             DispatchQueue.main.async { [weak self, weak lockView] in
                 defer {
                     self?.writeCount -= 1
@@ -171,7 +222,8 @@ final class WorkspaceOverlayStore {
                     onComplete(false)
                     return
                 }
-                guard let encoded = encoded, encoded.count <= 1_048_576,
+                guard mediaError == nil,
+                      let encoded = encoded, encoded.count <= 1_048_576,
                       String(decoding: encoded, as: UTF8.self).withCString({ sf_engine_set_page_overlay(engine, targetPageIndex, $0) }) else {
                     self.batches[targetPageIndex] = nil
                     self.pendingPages[targetPageIndex] = nil
@@ -180,16 +232,20 @@ final class WorkspaceOverlayStore {
                         self.staged = nil
                         onRestoreCurrent(self.committed)
                     }
-                    onError("无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。")
+                    onError(mediaError ?? "无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。")
                     onComplete(false)
                     return
                 }
                 if self.generations[targetPageIndex] == token { self.pendingPages[targetPageIndex] = nil }
                 if targetPageIndex == activePageIndex {
-                    self.committed = page
+                    self.committed = finalPage
                     if self.generations[targetPageIndex] == token { self.staged = nil }
-                    onAppliedCurrent(page)
+                    onAppliedCurrent(finalPage)
                 }
+                if !newBlobs.isEmpty {
+                    onExternalizedBlobs?(newBlobs)
+                }
+                onCommittedPage?(finalPage)
                 onComplete(true)
             }
         }
@@ -200,8 +256,19 @@ final class WorkspaceOverlayStore {
         case .text(let v):
             return .text(SFTextCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), text: v.text, colorARGB: v.colorARGB, fontSize: v.fontSize, bgColorARGB: v.bgColorARGB))
         case .image(let v, let data):
-            return .image(SFImageCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), fileName: v.fileName, caption: v.caption), data)
+            let payload = (v.assetHash != nil && data.isEmpty) ? Data() : data
+            return .image(
+                SFImageCard(
+                    worldRect: v.worldRect.offsetBy(dx: delta, dy: delta),
+                    fileName: v.fileName,
+                    caption: v.caption,
+                    assetHash: v.assetHash,
+                    assetByteCount: v.assetByteCount
+                ),
+                payload
+            )
         case .geogebra(let v, let data):
+            let payload = (v.assetHash != nil && data.isEmpty) ? Data() : data
             return .geogebra(
                 SFGeoGebraCard(
                     worldRect: v.worldRect.offsetBy(dx: delta, dy: delta),
@@ -209,9 +276,11 @@ final class WorkspaceOverlayStore {
                     mode: v.mode,
                     ggbBase64: v.ggbBase64,
                     aspectPreset: v.aspectPreset,
-                    updatedAt: v.updatedAt
+                    updatedAt: v.updatedAt,
+                    assetHash: v.assetHash,
+                    assetByteCount: v.assetByteCount
                 ),
-                data
+                payload
             )
         case .graph(let v):
             return .graph(SFGraphCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), title: v.title, expressions: v.expressions))

@@ -1,0 +1,332 @@
+import XCTest
+import UIKit
+import SFModel
+import SFStorage
+import SFMetalRenderer
+@testable import SampiFolioApp
+
+final class SFMediaBlobStoreTests: XCTestCase {
+    private var tempRoot: URL!
+
+    override func setUpWithError() throws {
+        tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sf-media-blob-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tempRoot)
+    }
+
+    func testPutLoadDeduplicationAndVerification() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let bytes = Data(repeating: 0xAB, count: 4096)
+
+        let h1 = try store.put(bytes)
+        XCTAssertTrue(SFMediaBlobStore.isValidHash(h1))
+        for _ in 0..<4 {
+            let h = try store.put(bytes)
+            XCTAssertEqual(h, h1)
+        }
+
+        let files = try FileManager.default.contentsOfDirectory(at: store.blobsDir, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 1)
+
+        store.purgeMemoryCache()
+        XCTAssertEqual(store.load(hash: h1, verifyChecksum: true), bytes)
+
+        let wrongHash = String(repeating: "0", count: 64)
+        XCTAssertThrowsError(try store.putVerified(bytes, expectedHash: wrongHash)) { err in
+            guard case SFMediaBlobError.hashMismatch = err else {
+                return XCTFail("Expected hashMismatch, got \(err)")
+            }
+        }
+        XCTAssertThrowsError(try store.put(Data())) { err in
+            XCTAssertEqual(err as? SFMediaBlobError, .emptyData)
+        }
+        let oversized = Data(count: SFMediaBlobStore.maxBlobBytes + 1)
+        XCTAssertThrowsError(try store.put(oversized)) { err in
+            guard case SFMediaBlobError.exceedsMaxSize = err else {
+                return XCTFail("Expected exceedsMaxSize, got \(err)")
+            }
+        }
+
+        // Dual-state fallback resolution
+        let inlineFallback = Data([1, 2, 3, 4])
+        XCTAssertEqual(store.resolve(assetHash: h1, fallbackInline: inlineFallback), bytes)
+        XCTAssertEqual(store.resolve(assetHash: nil, fallbackInline: inlineFallback), inlineFallback)
+        XCTAssertEqual(store.resolve(assetHash: wrongHash, fallbackInline: inlineFallback), inlineFallback)
+        XCTAssertNil(store.resolve(assetHash: wrongHash, fallbackInline: Data()))
+    }
+
+    func testTenLargeImagesExternalizeUnderTenKilobytes() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        var cards: [OverlayCard] = []
+        for i in 0..<10 {
+            var payload = Data(repeating: UInt8(i + 1), count: 1_100_000)
+            payload[0] = 0x89; payload[1] = 0x50; payload[2] = 0x4E; payload[3] = 0x47
+            let card = SFImageCard(
+                id: "slide-\(i)",
+                worldRect: CGRect(x: CGFloat(i * 40), y: 0, width: 400, height: 300),
+                fileName: "slide-\(i).png",
+                caption: "Slide \(i)"
+            )
+            cards.append(.image(card, payload))
+        }
+
+        let (externalized, newBlobs) = try WorkspaceOverlayStore.externalizeMediaIfNeeded(
+            PageOverlay(cards: cards),
+            using: store
+        )
+        XCTAssertEqual(newBlobs.count, 10)
+        XCTAssertTrue(externalized.valid)
+
+        let encoded = try JSONEncoder().encode(externalized)
+        XCTAssertLessThan(encoded.count, 10 * 1024, "Externalized PageOverlay JSON must stay well under 10 KB")
+
+        let decoded = try JSONDecoder().decode(PageOverlay.self, from: encoded)
+        XCTAssertEqual(decoded.referencedAssetHashes().count, 10)
+
+        // Zero-byte clone preserves assetHash and empty Data()
+        let cloned = WorkspaceOverlayStore.cloneCard(decoded.cards[0], offsetBy: 20)
+        guard case .image(let clonedCard, let clonedData) = cloned,
+              case .image(let origCard, _) = decoded.cards[0] else {
+            return XCTFail("Expected .image cards")
+        }
+        XCTAssertNotEqual(clonedCard.id, origCard.id)
+        XCTAssertEqual(clonedCard.assetHash, origCard.assetHash)
+        XCTAssertEqual(clonedCard.assetByteCount, origCard.assetByteCount)
+        XCTAssertTrue(clonedData.isEmpty)
+
+        // Pass 2b underInkCard uses contentKey derived from assetHash and lazy provider
+        let underInk = try XCTUnwrap(decoded.cards[0].underInkCard(blobStore: store))
+        XCTAssertTrue(underInk.imageData.isEmpty)
+        XCTAssertTrue(underInk.contentKey.hasPrefix("blob|"))
+        XCTAssertEqual(underInk.resolveImageData()?.count, 1_100_000)
+    }
+
+    func testLegacyInlineJSONDecodesAndLazyMigrates() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let inlineBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let b64 = inlineBytes.base64EncodedString()
+        let legacyJSON = """
+        {
+          "bookmarked": false,
+          "cards": [
+            {
+              "image": {
+                "_0": {
+                  "id": "legacy-img",
+                  "worldRect": [[10, 20], [300, 200]],
+                  "fileName": "old.png",
+                  "caption": "old"
+                },
+                "_1": "\(b64)"
+              }
+            },
+            {
+              "geogebra": {
+                "_0": {
+                  "id": "legacy-ggb",
+                  "worldRect": [[30, 40], [320, 240]],
+                  "title": "ggb",
+                  "mode": "graphing",
+                  "ggbBase64": "UEsDBAo=",
+                  "aspectPreset": "window",
+                  "updatedAt": 123
+                },
+                "_1": "\(b64)"
+              }
+            }
+          ]
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(PageOverlay.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.valid)
+        guard case .image(let img, let imgData) = decoded.cards[0],
+              case .geogebra(let ggb, let ggbData) = decoded.cards[1] else {
+            return XCTFail("Expected legacy image + geogebra")
+        }
+        XCTAssertNil(img.assetHash)
+        XCTAssertEqual(imgData, inlineBytes)
+        XCTAssertNil(ggb.assetHash)
+        XCTAssertEqual(ggbData, inlineBytes)
+
+        let (migrated, _) = try WorkspaceOverlayStore.externalizeMediaIfNeeded(decoded, using: store)
+        guard case .image(let mImg, let mImgData) = migrated.cards[0],
+              case .geogebra(let mGgb, let mGgbData) = migrated.cards[1] else {
+            return XCTFail("Expected migrated cards")
+        }
+        XCTAssertNotNil(mImg.assetHash)
+        XCTAssertTrue(mImgData.isEmpty)
+        XCTAssertNotNil(mGgb.assetHash)
+        XCTAssertTrue(mGgbData.isEmpty)
+        XCTAssertEqual(mImg.assetHash, mGgb.assetHash)
+    }
+
+    @MainActor
+    func testCanvasClipboardResolvesExternalizedImage() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let png = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { ctx in
+                UIColor.systemBlue.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            }
+        )
+        let hash = try store.put(png)
+        let extCard = OverlayCard.image(
+            SFImageCard(
+                id: "clip-1",
+                worldRect: CGRect(x: 0, y: 0, width: 100, height: 100),
+                fileName: "clip.png",
+                caption: "Clip",
+                assetHash: hash,
+                assetByteCount: png.count
+            ),
+            Data()
+        )
+        let board = try XCTUnwrap(UIPasteboard(name: UIPasteboard.Name("sf.blob.clip.\(UUID().uuidString)"), create: true))
+        let clip = SFCanvasClipboard(board: board)
+        XCTAssertTrue(clip.copy(extCard, blobStore: store))
+        XCTAssertTrue(board.hasImages)
+
+        guard case .card(.image(let pastedCard, let pastedData))? = clip.read() else {
+            return XCTFail("Expected externalized card from clipboard")
+        }
+        XCTAssertEqual(pastedCard.assetHash, hash)
+        XCTAssertTrue(pastedData.isEmpty)
+    }
+
+    func testMathnoteBlobCodecRoundTrip() throws {
+        let sourceStore = SFMediaBlobStore(rootURL: tempRoot.appendingPathComponent("src", isDirectory: true))
+        let destStore = SFMediaBlobStore(rootURL: tempRoot.appendingPathComponent("dst", isDirectory: true))
+
+        let imgBytes = Data(repeating: 0x11, count: 1024)
+        let ggbBytes = Data(repeating: 0x22, count: 2048)
+        let imgHash = try sourceStore.put(imgBytes)
+        let ggbHash = try sourceStore.put(ggbBytes)
+
+        let raw = """
+        {
+          "id": "book-1",
+          "sampifolioVersion": 2,
+          "media_blobs": {},
+          "pages": [
+            {
+              "id": "p1",
+              "images": [{"id": "i1", "blobKey": "\(imgHash)"}],
+              "sfOverlay": {
+                "cards": [
+                  {
+                    "image": {
+                      "_0": {
+                        "id": "i1",
+                        "worldRect": [[0,0],[200,150]],
+                        "fileName": "a.png",
+                        "assetHash": "\(imgHash)",
+                        "assetByteCount": \(imgBytes.count)
+                      },
+                      "_1": ""
+                    }
+                  },
+                  {
+                    "geogebra": {
+                      "_0": {
+                        "id": "g1",
+                        "worldRect": [[0,0],[200,150]],
+                        "title": "g",
+                        "mode": "graphing",
+                        "ggbBase64": "UEsDBAo=",
+                        "aspectPreset": "window",
+                        "updatedAt": 1,
+                        "assetHash": "\(ggbHash)",
+                        "assetByteCount": \(ggbBytes.count)
+                      },
+                      "_1": ""
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let hydrated = SFMathnoteBlobCodec.hydrateMediaBlobsForExport(mathnoteJSON: raw, blobStore: sourceStore)
+        let hydratedObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(hydrated.utf8)) as? [String: Any]
+        )
+        let mediaBlobs = try XCTUnwrap(hydratedObj["media_blobs"] as? [String: String])
+        XCTAssertEqual(mediaBlobs[imgHash], imgBytes.base64EncodedString())
+        XCTAssertEqual(mediaBlobs[ggbHash], ggbBytes.base64EncodedString())
+
+        let importedJSON = try XCTUnwrap(
+            SFMathnoteBlobCodec.externalizeMediaBlobsForImport(
+                mathnoteData: Data(hydrated.utf8),
+                blobStore: destStore
+            )
+        )
+        XCTAssertEqual(destStore.load(hash: imgHash, verifyChecksum: true), imgBytes)
+        XCTAssertEqual(destStore.load(hash: ggbHash, verifyChecksum: true), ggbBytes)
+
+        let importedObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(importedJSON.utf8)) as? [String: Any]
+        )
+        let remaining = try XCTUnwrap(importedObj["media_blobs"] as? [String: String])
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testMediaBlobGCPreservesLiveAndGracePeriodOrphans() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let walHash = try store.put(Data(repeating: 0x01, count: 64))
+        let trashHash = try store.put(Data(repeating: 0x02, count: 64))
+        let pendingHash = try store.put(Data(repeating: 0x03, count: 64))
+        let extraHash = try store.put(Data(repeating: 0x04, count: 64))
+        let recentOrphanHash = try store.put(Data(repeating: 0x05, count: 64))
+        let oldOrphanHash = try store.put(Data(repeating: 0x06, count: 64))
+
+        // Write live references
+        let walContent = "SFWL_HEADER {\"assetHash\":\"\(walHash)\"}"
+        try Data(walContent.utf8).write(to: tempRoot.appendingPathComponent("book1.sfwal"))
+
+        let trashSnapDir = tempRoot.appendingPathComponent("trash/snapshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: trashSnapDir, withIntermediateDirectories: true)
+        try Data("{\"assetHash\":\"\(trashHash)\"}".utf8)
+            .write(to: trashSnapDir.appendingPathComponent("snap.json"))
+
+        let cursorDir = tempRoot.appendingPathComponent("sync-cursors/scope1", isDirectory: true)
+        try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
+        var cursor = SFSyncBookCursor()
+        cursor.pendingBlobHashes = [pendingHash]
+        try JSONEncoder().encode(cursor).write(to: cursorDir.appendingPathComponent("book1.json"))
+
+        // Backdate oldOrphanHash to 48 hours ago; leave recentOrphanHash fresh.
+        let now = Date()
+        let oldDate = now.addingTimeInterval(-48 * 60 * 60)
+        for h in [walHash, trashHash, pendingHash, extraHash, oldOrphanHash] {
+            if let url = store.blobURL(for: h) {
+                try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: url.path)
+            }
+        }
+
+        let report = SFMediaBlobGC.collectGarbage(
+            rootURL: tempRoot,
+            blobStore: store,
+            extraLiveHashes: [extraHash],
+            gracePeriod: 24 * 60 * 60,
+            nowProvider: { now }
+        )
+
+        XCTAssertFalse(report.abortedDueToScanError)
+        XCTAssertEqual(report.deletedCount, 1)
+        XCTAssertEqual(report.skippedGracePeriodCount, 1)
+
+        XCTAssertTrue(store.exists(hash: walHash))
+        XCTAssertTrue(store.exists(hash: trashHash))
+        XCTAssertTrue(store.exists(hash: pendingHash))
+        XCTAssertTrue(store.exists(hash: extraHash))
+        XCTAssertTrue(store.exists(hash: recentOrphanHash))
+        XCTAssertFalse(store.exists(hash: oldOrphanHash))
+    }
+}

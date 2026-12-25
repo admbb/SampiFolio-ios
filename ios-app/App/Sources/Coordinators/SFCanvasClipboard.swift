@@ -1,5 +1,6 @@
 import UIKit
 import SFModel
+import SFStorage
 
 /// Keep the editable representation only while our system pasteboard write is current.
 @MainActor
@@ -22,11 +23,16 @@ final class SFCanvasClipboard {
     }
 
     @discardableResult
-    func copy(_ card: OverlayCard) -> Bool {
+    func copy(_ card: OverlayCard, blobStore: SFMediaBlobStore? = nil) -> Bool {
         let previous = board.changeCount
         switch card {
-        case .image(_, let data), .geogebra(_, let data):
-            guard let image = UIImage(data: data) else { return false }
+        case .image(let item, let data):
+            guard let resolved = blobStore?.resolve(assetHash: item.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data),
+                  let image = UIImage(data: resolved) else { return false }
+            board.image = image
+        case .geogebra(let item, let data):
+            guard let resolved = blobStore?.resolve(assetHash: item.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data),
+                  let image = UIImage(data: resolved) else { return false }
             board.image = image
         case .formula, .text, .graph:
             board.string = card.content

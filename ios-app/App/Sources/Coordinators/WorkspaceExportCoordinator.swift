@@ -107,6 +107,7 @@ final class WorkspaceExportCoordinator {
         engine: OpaquePointer?,
         walStore: WALNotebookStore,
         notebookId: String,
+        blobStore: SFMediaBlobStore? = nil,
         from presenter: UIViewController,
         sourceView: UIView,
         onError: @escaping (String) -> Void
@@ -127,8 +128,9 @@ final class WorkspaceExportCoordinator {
         let out = directory.appendingPathComponent("\(notebookId).mathnote")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
+                let hydrated = blobStore.map { SFMathnoteBlobCodec.hydrateMediaBlobsForExport(mathnoteJSON: json, blobStore: $0) } ?? json
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-                try json.write(to: out, atomically: true, encoding: .utf8)
+                try hydrated.write(to: out, atomically: true, encoding: .utf8)
                 DispatchQueue.main.async {
                     Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
                 }
@@ -143,6 +145,7 @@ final class WorkspaceExportCoordinator {
         engine: OpaquePointer?,
         canvas: CanvasMetalView?,
         notebookId: String,
+        blobStore: SFMediaBlobStore? = nil,
         paperTheme: SFPaperTheme,
         fallbackStyle: SFPaperStyle,
         fallbackOpacity: UInt8,
@@ -254,7 +257,7 @@ final class WorkspaceExportCoordinator {
                 if case .formula(let item) = card { return item }
                 return nil
             }
-            let pageUnderInkCards = decoded.cards.compactMap { $0.underInkCard }
+            let pageUnderInkCards = decoded.cards.compactMap { $0.underInkCard(blobStore: blobStore) }
 
             canvas.compositor.renderOffscreenPageImageAsync(
                 engine: eng,

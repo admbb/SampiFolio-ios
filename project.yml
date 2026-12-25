@@ -122,6 +122,7 @@ targets:
     dependencies:
       - target: SFModel
       - sdk: UIKit.framework
+      - sdk: WebKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.uikitdesign

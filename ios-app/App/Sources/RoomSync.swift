@@ -92,6 +92,7 @@ final class RoomSync {
     private static let maxInMemoryAssets = 8
     private static let maxAssetManifestEntries = 512
     private static let maxControlQueueBytes = 2 * 1024 * 1024
+    static let maxAssetBytes = 8 * 1024 * 1024
     private static let maxBulkQueueBytes = 16 * 1024 * 1024
     private var assemblies: [String: Assembly] = [:]
     private var sent: [String: UInt64] = [:]
@@ -244,8 +245,8 @@ final class RoomSync {
                     completion?(false)
                     return
                 }
-                guard raw.count < 2 * 1024 * 1024 else {
-                    self.panel.showStatus("当前笔记超出中继单条消息 2 MiB 上限，未发送。")
+                guard raw.count < Self.maxAssetBytes else {
+                    self.panel.showStatus("当前笔记超出中继单条消息 8 MiB 上限，未发送。")
                     completion?(false)
                     return
                 }
@@ -301,7 +302,7 @@ final class RoomSync {
             if frame.type == "room_asset", var assetPacket = packet {
                 guard let rawHash = assetPacket.assetHash?.lowercased(),
                       let data = assetPacket.data,
-                      data.count <= 1_200_000,
+                      data.count <= Self.maxAssetBytes,
                       rawHash.count == 64,
                       rawHash.allSatisfy({ $0.isHexDigit }) else { return }
                 let actualHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -470,7 +471,7 @@ final class RoomSync {
             onReceiveViewport?(vp)
         } else if frame.type == "room_asset", writers.contains(peer),
                   let hash = packet.assetHash, let name = packet.assetName, let data = packet.data,
-                  data.count <= 1_200_000, !receivedAssetHashes.contains(hash), let onReceiveAsset {
+                  data.count <= Self.maxAssetBytes, !receivedAssetHashes.contains(hash), let onReceiveAsset {
             onReceiveAsset(hash, name, data)
             receivedAssetHashes.insert(hash)
         }
@@ -623,12 +624,12 @@ final class RoomSync {
         }
         let name = assetNames[hash] ?? "asset-\(hash.prefix(8))"
         let candidateData: Data? = {
-            if let fromCaller = loadAssetFromDisk?(hash), fromCaller.count <= 1_200_000 {
+            if let fromCaller = loadAssetFromDisk?(hash), fromCaller.count <= Self.maxAssetBytes {
                 return fromCaller
             }
             if let dir = assetSpillDir,
                let spilled = try? Data(contentsOf: dir.appendingPathComponent(hash)),
-               spilled.count <= 1_200_000 {
+               spilled.count <= Self.maxAssetBytes {
                 return spilled
             }
             return nil
@@ -670,7 +671,7 @@ final class RoomSync {
         let normHash = hash.lowercased()
         guard writers.contains(clientID), room != nil,
               normHash.count == 64, normHash.allSatisfy({ $0.isHexDigit }),
-              data.count <= 1_200_000 else { return }
+              data.count <= Self.maxAssetBytes else { return }
         let safeName = Self.sanitizeAssetName(name)
         assetNames[normHash] = safeName
         if !assetManifestOrder.contains(normHash) {

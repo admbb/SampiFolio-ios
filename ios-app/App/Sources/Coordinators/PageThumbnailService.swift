@@ -1,5 +1,6 @@
 import UIKit
 import SFModel
+import SFStorage
 import SFUIKitDesign
 import SFCalculatorFeature
 
@@ -72,12 +73,14 @@ final class PageThumbnailService {
     }
 
     private let cache = NSCache<NSString, UIImage>()
+    private let blobStore: SFMediaBlobStore?
     private var inFlight: [NSString: [((UIImage?) -> Void)]] = [:]
     private var cachedKeysByPage: [String: Set<NSString>] = [:]
     private var notebookRevisions: [String: Int] = [:]
     private var memoryObserver: NSObjectProtocol?
 
-    init(costLimitBytes: Int = 64 * 1024 * 1024) {
+    init(costLimitBytes: Int = 64 * 1024 * 1024, blobStore: SFMediaBlobStore? = nil) {
+        self.blobStore = blobStore
         cache.totalCostLimit = costLimitBytes
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -187,9 +190,10 @@ final class PageThumbnailService {
                     pdfImage.draw(in: CGRect(x: (size.width - dw) * 0.5, y: (size.height - dh) * 0.5, width: dw, height: dh))
                 }
                 let worldScale = min(size.width / 1190.0, size.height / 1684.0)
+                let store = self.blobStore
                 cg.saveGState()
                 cg.scaleBy(x: worldScale, y: worldScale)
-                Self.drawCards(input.cards, in: cg)
+                Self.drawCards(input.cards, blobStore: store, in: cg)
                 cg.restoreGState()
             }
             finish(rendered)
@@ -282,7 +286,7 @@ final class PageThumbnailService {
         }
     }
 
-    private static func drawCards(_ cards: [OverlayCard], in ctx: CGContext) {
+    private static func drawCards(_ cards: [OverlayCard], blobStore: SFMediaBlobStore?, in ctx: CGContext) {
         for card in cards {
             let rect = card.rect
             switch card {
@@ -296,8 +300,18 @@ final class PageThumbnailService {
                     .foregroundColor: SFDesignTokens.uiColor(argb: t.colorARGB)
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)
-            case .image(_, let data), .geogebra(_, let data):
-                guard let img = UIImage(data: data), img.size.width > 0, img.size.height > 0 else { continue }
+            case .image(let item, let data):
+                guard let resolved = blobStore?.resolve(assetHash: item.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data),
+                      let img = UIImage(data: resolved),
+                      img.size.width > 0, img.size.height > 0 else { continue }
+                let s = min(rect.width / img.size.width, rect.height / img.size.height)
+                let dw = img.size.width * s
+                let dh = img.size.height * s
+                img.draw(in: CGRect(x: rect.midX - dw * 0.5, y: rect.midY - dh * 0.5, width: dw, height: dh))
+            case .geogebra(let item, let data):
+                guard let resolved = blobStore?.resolve(assetHash: item.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data),
+                      let img = UIImage(data: resolved),
+                      img.size.width > 0, img.size.height > 0 else { continue }
                 let s = min(rect.width / img.size.width, rect.height / img.size.height)
                 let dw = img.size.width * s
                 let dh = img.size.height * s

@@ -31,7 +31,9 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
             let navBar = makeNavBar()
             setupErrorBanner()
 
-            let wv = WKWebView(frame: .zero)
+            let cfg = WKWebViewConfiguration()
+            SFWebBadgeBlocker.install(on: cfg.userContentController)
+            let wv = WKWebView(frame: .zero, configuration: cfg)
             wv.navigationDelegate = self
             wv.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(navBar)
