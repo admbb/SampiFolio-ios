@@ -297,7 +297,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         if let paperDarkObserver { NotificationCenter.default.removeObserver(paperDarkObserver) }
         splitCompare.tearDown()
-        slidevSession.close()
         canvasView?.tearDown()
         if let engine = engine {
             _ = sf_wal_flush_interactive(engine)
