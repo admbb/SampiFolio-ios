@@ -1029,7 +1029,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 }
 
 /// Recessed warm-white / dark adaptive micro-grid backdrop used by formula preview and element cards.
-private final class RecessedMicroGridView: UIView {
+final class RecessedMicroGridView: UIView {
     private let gridLayer = CAShapeLayer()
 
     init(cornerRadius: CGFloat) {

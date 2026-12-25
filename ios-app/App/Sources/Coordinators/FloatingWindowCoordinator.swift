@@ -811,7 +811,8 @@ final class FloatingWindowCoordinator {
         case .video, .web, .refPDF: size = CGSize(width: 440, height: 340)
         case .browser: size = CGSize(width: 640, height: 520)
         case .aiTutor, .problemBank, .resourceCenter, .excalidraw, .modelManager: size = CGSize(width: 460, height: 540)
-        case .ocrResult, .formulaEditor, .formulaLibrary: size = CGSize(width: 420, height: 460)
+        case .ocrResult, .formulaEditor: size = CGSize(width: 420, height: 460)
+        case .formulaLibrary: size = CGSize(width: 520, height: 600)
         case .slidev:
             let w = max(SFFloatingThresholds.minWindowWidth, (safe.width * 0.48).rounded())
             let h = max(SFFloatingThresholds.minWindowHeight, 52 + (w * 9.0 / 16.0).rounded())

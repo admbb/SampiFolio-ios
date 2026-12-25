@@ -511,4 +511,111 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         XCTAssertTrue(coordinator.expandedKinds().contains(.geogebra))
         XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(coordinator.entries[geoID]?.controller)), geoPtr)
     }
+
+    // MARK: - FormulaLibrary Redesign & Offscreen KaTeX Reuse Guard
+
+    func testFormulaLibraryStageAndModuleFilteringAndReset() {
+        let vc = FormulaLibraryViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 520, height: 600)
+        vc.view.layoutIfNeeded()
+
+        let allCount = vc.displayedEntryIDsForTesting.count
+        XCTAssertGreaterThan(allCount, 0)
+        XCTAssertFalse(vc.isModuleBarHiddenForTesting)
+
+        let expectedHighSchoolModules = Array(NSOrderedSet(array: SFFormulaLibraryStore.builtinEntries.filter { $0.stage == "高中" }.map(\.module))) as? [String] ?? []
+        vc.selectStageForTesting(3) // 高中
+        XCTAssertEqual(vc.availableModulesForTesting, expectedHighSchoolModules)
+        XCTAssertNil(vc.selectedModuleForTesting)
+        XCTAssertFalse(vc.isModuleBarHiddenForTesting)
+
+        vc.selectModuleForTesting("导数")
+        XCTAssertEqual(vc.selectedModuleForTesting, "导数")
+        let filteredIDs = vc.displayedEntryIDsForTesting
+        XCTAssertFalse(filteredIDs.isEmpty)
+        let entryMap = Dictionary(uniqueKeysWithValues: (SFFormulaLibraryStore.loadCustomEntries() + SFFormulaLibraryStore.builtinEntries).map { ($0.id, $0) })
+        for id in filteredIDs {
+            let entry = entryMap[id]
+            XCTAssertEqual(entry?.stage, "高中")
+            XCTAssertEqual(entry?.module, "导数")
+        }
+
+        vc.selectStageForTesting(0) // 全部
+        XCTAssertNil(vc.selectedModuleForTesting)
+        XCTAssertEqual(vc.displayedEntryIDsForTesting.count, allCount)
+    }
+
+    func testFormulaLibrarySheetInPageDetailFlowAndStageReset() throws {
+        let vc = FormulaLibraryViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 520, height: 600)
+        vc.view.layoutIfNeeded()
+
+        vc.selectStageForTesting(5) // 公式表(20)
+        XCTAssertEqual(vc.displayedSheetIDsForTesting.count, 20)
+        XCTAssertTrue(vc.isModuleBarHiddenForTesting)
+        XCTAssertTrue(vc.isSheetDetailBarHiddenForTesting)
+        XCTAssertNil(vc.activeSheetIDForTesting)
+
+        let firstSheet = try XCTUnwrap(SFFormulaLibraryStore.sheets.first)
+        vc.openSheetDetailForTesting(sheetID: firstSheet.id)
+        XCTAssertEqual(vc.activeSheetIDForTesting, firstSheet.id)
+        XCTAssertFalse(vc.isSheetDetailBarHiddenForTesting)
+        XCTAssertTrue(vc.isModuleBarHiddenForTesting)
+        XCTAssertEqual(vc.displayedEntryIDsForTesting.count, firstSheet.rows.count)
+
+        vc.exitSheetDetailForTesting()
+        XCTAssertNil(vc.activeSheetIDForTesting)
+        XCTAssertTrue(vc.isSheetDetailBarHiddenForTesting)
+        XCTAssertEqual(vc.displayedSheetIDsForTesting.count, 20)
+
+        vc.openSheetDetailForTesting(sheetID: firstSheet.id)
+        XCTAssertEqual(vc.activeSheetIDForTesting, firstSheet.id)
+        vc.selectStageForTesting(3) // 切换学段自动退出详情态
+        XCTAssertNil(vc.activeSheetIDForTesting)
+        XCTAssertTrue(vc.isSheetDetailBarHiddenForTesting)
+        XCTAssertFalse(vc.isModuleBarHiddenForTesting)
+    }
+
+    func testFormulaRenderKeyIsolationAndCellReuseGuard() {
+        let pipeLatex = "d=\\frac{|Ax_0+By_0+C|}{\\sqrt{A^2+B^2}}"
+        let kLight22 = SFFormulaRenderKey(latex: pipeLatex, fontSize: 22, isDark: false, maxWidth: 325, displayMode: true)
+        let kDark22 = SFFormulaRenderKey(latex: pipeLatex, fontSize: 22, isDark: true, maxWidth: 325, displayMode: true)
+        let kLight16 = SFFormulaRenderKey(latex: pipeLatex, fontSize: 16, isDark: false, maxWidth: 325, displayMode: true)
+        let kInline22 = SFFormulaRenderKey(latex: pipeLatex, fontSize: 22, isDark: false, maxWidth: 325, displayMode: false)
+        let kSameBucket = SFFormulaRenderKey(latex: pipeLatex, fontSize: 22, isDark: false, maxWidth: 332, displayMode: true)
+        let kNextBucket = SFFormulaRenderKey(latex: pipeLatex, fontSize: 22, isDark: false, maxWidth: 336, displayMode: true)
+
+        XCTAssertNotEqual(kLight22, kDark22)
+        XCTAssertNotEqual(kLight22.cacheKeyString, kDark22.cacheKeyString)
+        XCTAssertNotEqual(kLight22, kLight16)
+        XCTAssertNotEqual(kLight22, kInline22)
+        XCTAssertEqual(kLight22, kSameBucket, "325 and 332 should floor to the same 16pt bucket (320)")
+        XCTAssertNotEqual(kLight22, kNextBucket, "336 should floor to the next 16pt bucket (336)")
+
+        let imgA = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+        let imgB = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { ctx in
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+
+        let cell = SFFormulaLibraryEntryCell(frame: CGRect(x: 0, y: 0, width: 492, height: 126))
+        let entryA = SFFormulaEntry(id: "a", stage: "高中", module: "解析几何", name: "点线距离", latex: pipeLatex)
+        let entryB = SFFormulaEntry(id: "b", stage: "高中", module: "导数", name: "自然对数", latex: "(\\ln x)'=\\frac{1}{x}")
+        let keyB = SFFormulaRenderKey(latex: entryB.latex, fontSize: 22, isDark: false, maxWidth: 444, displayMode: true)
+
+        cell.configure(entry: entryA, renderKey: kLight22, isSourceExpanded: false, cachedImage: nil, onToggleSource: {}, onCopy: {}, onInsert: {})
+        cell.prepareForReuse()
+        cell.configure(entry: entryB, renderKey: keyB, isSourceExpanded: false, cachedImage: nil, onToggleSource: {}, onCopy: {}, onInsert: {})
+
+        XCTAssertFalse(cell.applyRenderedImage(imgA, for: kLight22), "Stale async image for keyA must be dropped")
+        XCTAssertNil(cell.renderedImageForTesting)
+
+        XCTAssertTrue(cell.applyRenderedImage(imgB, for: keyB))
+        XCTAssertTrue(cell.renderedImageForTesting === imgB)
+    }
 }
