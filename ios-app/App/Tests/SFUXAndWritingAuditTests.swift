@@ -475,18 +475,20 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         }
 
         // Left-side brush quick action three-tap cycle and highlight state parity
+        let expectedAccent = SFDesignTokens.brandAccent.resolvedColor(with: vc.traitCollection)
         vc.triggerBrushQuickActionForTesting(.calculator)
         let wheelCalcBtn = allDescendants(of: vc.brushWheelForTesting).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == SFBrushQuickAction.calculator.displayName }
         let barCalcBtn = allDescendants(of: vc.brushBarForTesting).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == SFBrushQuickAction.calculator.displayName }
         XCTAssertEqual(wheelCalcBtn?.accessibilityValue, "已展开")
         XCTAssertEqual(barCalcBtn?.accessibilityValue, "已展开")
-        XCTAssertEqual(wheelCalcBtn?.tintColor, SFDesignTokens.brandAccent)
+        XCTAssertEqual(wheelCalcBtn?.tintColor.resolvedColor(with: vc.traitCollection), expectedAccent)
+        XCTAssertEqual(barCalcBtn?.tintColor.resolvedColor(with: vc.traitCollection), expectedAccent)
 
         vc.triggerBrushQuickActionForTesting(.calculator)
         XCTAssertEqual(wheelCalcBtn?.accessibilityValue, "已收起")
         XCTAssertEqual(barCalcBtn?.accessibilityValue, "已收起")
-        XCTAssertNotEqual(wheelCalcBtn?.tintColor, SFDesignTokens.brandAccent)
-        XCTAssertNotEqual(barCalcBtn?.tintColor, SFDesignTokens.brandAccent)
+        XCTAssertNotEqual(wheelCalcBtn?.tintColor.resolvedColor(with: vc.traitCollection), expectedAccent)
+        XCTAssertNotEqual(barCalcBtn?.tintColor.resolvedColor(with: vc.traitCollection), expectedAccent)
 
         vc.triggerBrushQuickActionForTesting(.calculator)
         XCTAssertEqual(wheelCalcBtn?.accessibilityValue, "已展开")
