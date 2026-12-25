@@ -161,63 +161,30 @@ impl ActiveStrokeBuffer {
     }
 
     /// Commits only real points (discarding predictions) into a persistable `Vec<StrokePoint>`.
-    /// Resolve tilt, direction and azimuth while the original samples are still available,
-    /// then apply distance-clamped width smoothing and Centripetal Catmull-Rom subdivision.
+    /// Uses the exact same width dynamics, start-of-stroke lift, distance clamp, and taper as
+    /// `write_live_stroke_ribbon_with_feel`, and preserves real control points (no `refine_with_kurbo`
+    /// re-fitting) so wet ink and baked Centripetal Catmull-Rom cubics align mathematically.
     pub fn finalize_with_brush(&mut self, brush: crate::nib::BrushParams) -> Vec<StrokePoint> {
+        let feel = crate::nib::SFInkFeelConfig::default_for_nib(brush.nib_style);
+        self.finalize_with_brush_and_feel(brush, feel)
+    }
+
+    pub fn finalize_with_brush_and_feel(
+        &mut self,
+        brush: crate::nib::BrushParams,
+        feel: crate::nib::SFInkFeelConfig,
+    ) -> Vec<StrokePoint> {
         let samples = &self.real_points;
+        let mut widths = Vec::with_capacity(samples.len());
+        compute_active_point_widths(samples, brush, feel, true, &mut widths);
         let mut points = Vec::with_capacity(samples.len());
         for (i, sample) in samples.iter().enumerate() {
-            let prev = samples[i.saturating_sub(1)];
-            let next = samples[(i + 1).min(samples.len() - 1)];
-            let (dx, dy) = (next.x - prev.x, next.y - prev.y);
-            let len = dx.hypot(dy);
-            let (tx, ty) = if len > 1e-4 {
-                (dx / len, dy / len)
-            } else {
-                (1.0, 0.0)
-            };
             let mut point = sample.to_stroke_point();
-            point.half_width = crate::nib::compute_half_width_with_dynamics(
-                brush,
-                sample.force,
-                sample.altitude,
-                tx,
-                ty,
-                sample.azimuth_x,
-                sample.azimuth_y,
-                sample.speed,
-            );
+            point.half_width = widths[i];
             points.push(point);
         }
-        let base_r = (brush.base_width * 0.5).max(0.4);
-        smooth_widths_distance_clamped(&mut points, base_r);
-        if points.len() >= 2 {
-            let mut cum_arc = Vec::with_capacity(points.len());
-            let mut total_arc = 0.0_f32;
-            cum_arc.push(0.0);
-            for w in points.windows(2) {
-                total_arc += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
-                cum_arc.push(total_arc);
-            }
-            if total_arc >= 1e-3 {
-                for (i, point) in points.iter_mut().enumerate() {
-                    let arc_from_start = cum_arc[i];
-                    let arc_to_end = (total_arc - arc_from_start).max(0.0);
-                    point.half_width = crate::nib::apply_endpoint_taper(
-                        point.half_width,
-                        arc_from_start,
-                        arc_to_end,
-                        base_r,
-                        brush,
-                        true,
-                        samples[i].speed,
-                    );
-                }
-            }
-        }
-        let refined = refine_with_kurbo(&points);
         self.clear();
-        refined
+        points
     }
 
     pub fn finalize_points(&mut self) -> Vec<StrokePoint> {
@@ -230,6 +197,103 @@ impl ActiveStrokeBuffer {
 
     pub fn total_render_points(&self) -> usize {
         self.real_points.len() + self.predicted_points.len()
+    }
+}
+
+/// Shared real-time & finalization width pipeline so live strokes and finalized strokes
+/// produce identical half-widths (including start-of-stroke 2–3 point lift, EMA force,
+/// distance-clamped smoothing, and endpoint taper) with zero pen-up "puff".
+pub fn compute_active_point_widths(
+    samples: &[ActivePoint],
+    brush: crate::nib::BrushParams,
+    feel: crate::nib::SFInkFeelConfig,
+    is_finished: bool,
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    let n = samples.len();
+    if n == 0 {
+        return;
+    }
+    out.reserve(n);
+    let mut ema_force = samples[0].force;
+    for (i, sample) in samples.iter().enumerate() {
+        let prev = samples[i.saturating_sub(1)];
+        let next = samples[(i + 1).min(n - 1)];
+        let (dx, dy) = (next.x - prev.x, next.y - prev.y);
+        let len = dx.hypot(dy);
+        let (tx, ty) = if len > 1e-4 {
+            (dx / len, dy / len)
+        } else {
+            (1.0, 0.0)
+        };
+        if i == 0 {
+            ema_force = sample.force;
+        } else {
+            ema_force = ema_force * 0.55 + sample.force * 0.45;
+        }
+        let hw = crate::nib::compute_half_width_with_dynamics(
+            brush,
+            feel,
+            ema_force,
+            sample.altitude,
+            tx,
+            ty,
+            sample.azimuth_x,
+            sample.azimuth_y,
+            sample.speed,
+        );
+        out.push(hw);
+    }
+
+    let base_r = (brush.base_width * 0.5).max(0.4);
+    if n >= 3 {
+        let body_ref = out[2];
+        let floor_r = (body_ref * 0.72).max(base_r * 0.55);
+        for hw in out.iter_mut().take(2) {
+            if *hw < floor_r {
+                *hw = *hw * 0.35 + floor_r * 0.65;
+            }
+        }
+    }
+
+    let max_rate = (base_r * 0.28).max(0.05);
+    for i in 1..n {
+        let prev = samples[i - 1];
+        let curr = samples[i];
+        let dist = (curr.x - prev.x).hypot(curr.y - prev.y).max(0.5);
+        let max_delta = max_rate * dist;
+        let delta = out[i] - out[i - 1];
+        if delta.abs() > max_delta {
+            out[i] = out[i - 1] + delta.signum() * max_delta;
+        }
+    }
+
+    if n >= 2 {
+        let mut total_arc = 0.0_f32;
+        for w in samples.windows(2) {
+            total_arc += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+        }
+        if total_arc >= 1e-3 {
+            let mut arc_from_start = 0.0_f32;
+            for i in 0..n {
+                if i > 0 {
+                    arc_from_start +=
+                        (samples[i].x - samples[i - 1].x).hypot(samples[i].y - samples[i - 1].y);
+                }
+                let arc_to_end = (total_arc - arc_from_start).max(0.0);
+                out[i] = crate::nib::apply_endpoint_taper(
+                    out[i],
+                    arc_from_start,
+                    arc_to_end,
+                    base_r,
+                    brush,
+                    feel,
+                    is_finished,
+                    samples[i].speed,
+                );
+            }
+        }
     }
 }
 

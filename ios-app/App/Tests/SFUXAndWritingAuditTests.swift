@@ -5,6 +5,7 @@ import SFInkCanvas
 import SFMetalRenderer
 import SFOCRFeature
 import SFCalculatorFeature
+import CSampiFolioCore
 @testable import SampiFolioApp
 
 /// Regression tests covering Apple Pencil passthrough, OCR icon parity, vector KaTeX buckets,
@@ -32,7 +33,7 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         let pencilType = NSNumber(value: UITouch.TouchType.pencil.rawValue)
         let directType = NSNumber(value: UITouch.TouchType.direct.rawValue)
 
-        let cardViews = overlay.subviews.filter { $0 is GeoGebraCardView || $0 is GraphViewportView }
+        let cardViews = overlay.cardViewsForTesting
         XCTAssertEqual(cardViews.count, 2)
 
         for v in cardViews {
@@ -51,11 +52,12 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         }
 
         overlay.position(worldToScreen: { CGPoint(x: $0.x * 2.0, y: $0.y * 2.0) }, scale: 2.0)
-        guard let graphView = overlay.subviews.compactMap({ $0 as? GraphViewportView }).first else {
-            XCTFail("Expected GraphViewportView subview")
+        let scales = overlay.graphCardZoomScalesForTesting
+        guard let zoomScale = scales.first else {
+            XCTFail("Expected GraphViewportView zoom scale")
             return
         }
-        XCTAssertEqual(graphView.contentZoomScale, 2.0, accuracy: 0.001)
+        XCTAssertEqual(zoomScale, 2.0, accuracy: 0.001)
     }
 
     func testPencilForwardTargetIsWeakAndDoesNotRetain() {
@@ -207,5 +209,136 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1500.0), 2)
         XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: .nan), 0)
         XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: -50.0), 0)
+        // Sharp turn pruning (default threshold cos = 0.82 -> ~35°)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1000.0, turnCos: 0.5), 0)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1000.0, turnCos: 0.9), 2)
+        // Custom SFInkFeelConfig
+        var custom = SFInkFeelConfig(
+            one_euro_min_cutoff: 18,
+            one_euro_beta: 0.35,
+            one_euro_d_cutoff: 1.5,
+            pressure_gamma: 0.75,
+            pressure_base: 0.58,
+            pressure_range: 0.78,
+            vel_thin_start_speed: 120,
+            vel_thin_max_speed: 1220,
+            vel_thin_ratio: 0.30,
+            taper_in_scale: 2.2,
+            taper_out_scale: 3.0,
+            taper_in_min_ratio: 0.72,
+            taper_out_min_ratio: 0.58,
+            pred_min_speed_pt_s: 300,
+            pred_sharp_turn_cos_threshold: 0.9,
+            pred_max_count: 3
+        )
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 250.0, turnCos: 1.0, config: custom), 0)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1200.0, turnCos: 0.95, config: custom), 3)
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1200.0, turnCos: 0.85, config: custom), 0)
+        custom.pred_max_count = 0
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 1200.0, turnCos: 1.0, config: custom), 0)
+    }
+
+    // MARK: - Spec A & B: Clear Current Page UI surfaces & Feel Config C-ABI
+
+    private func allDescendants(of root: UIView) -> [UIView] {
+        var out: [UIView] = []
+        for sub in root.subviews {
+            out.append(sub)
+            out.append(contentsOf: allDescendants(of: sub))
+        }
+        return out
+    }
+
+    func testClearPageSurfacesAcrossWheelBarAndQuickWheel() {
+        let h: CGFloat = SFBrushWheelGeometry.discRadius
+        let clearCenter = SFBrushWheelGeometry.polarPoint(
+            radius: SFBrushWheelGeometry.outerRadius,
+            angleDeg: SFBrushWheelGeometry.eraserClearAngleDeg,
+            height: h
+        )
+        XCTAssertEqual(
+            SFBrushWheelGeometry.hitTarget(at: clearCenter, height: h, isEraser: true, eraserMode: 1),
+            .clearCurrentPage
+        )
+        XCTAssertNotEqual(
+            SFBrushWheelGeometry.hitTarget(at: clearCenter, height: h, isEraser: false, eraserMode: 0),
+            .clearCurrentPage
+        )
+
+        var eraserBrush = SFBrushState()
+        eraserBrush.tool = .eraser
+        eraserBrush.eraserMode = SFEraserMode.stroke.rawValue
+
+        // BrushQuickWheelView
+        let wheel = BrushQuickWheelView(frame: CGRect(x: 0, y: 0, width: h, height: h))
+        var wheelCleared = false
+        wheel.onClearCurrentPage = { wheelCleared = true }
+        wheel.syncBrush(eraserBrush, allowedByLayout: true)
+        wheel.setExpanded(true, animated: false)
+        wheel.layoutIfNeeded()
+        let wheelBtn = allDescendants(wheel).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "brushWheel.eraser.clearPage" }
+        XCTAssertNotNil(wheelBtn)
+        wheelBtn?.sendActions(for: .touchUpInside)
+        XCTAssertTrue(wheelCleared)
+
+        // BrushFloatingBarView
+        let bar = BrushFloatingBarView(workspaceId: "test-clear-page-\(UUID().uuidString)")
+        var barCleared = false
+        bar.onClearCurrentPage = { barCleared = true }
+        bar.syncBrush(eraserBrush, allowedByLayout: true)
+        bar.layoutIfNeeded()
+        let barBtn = allDescendants(bar).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "brushBar.eraser.clearPage" }
+        XCTAssertNotNil(barBtn)
+        barBtn?.sendActions(for: .touchUpInside)
+        XCTAssertTrue(barCleared)
+
+        // QuickActionWheelView exposes clear-page intent via eraser custom action
+        let quick = QuickActionWheelView(frame: CGRect(x: 0, y: 0, width: 196, height: 392))
+        var quickIntent: QuickActionWheelView.BrushIntent?
+        quick.onBrushIntent = { quickIntent = $0 }
+        quick.syncBrush(eraserBrush)
+        quick.layoutIfNeeded()
+        let clearAction = allDescendants(quick).compactMap(\.accessibilityCustomActions).flatMap { $0 }.first { $0.name == "清空本页" }
+        XCTAssertNotNil(clearAction)
+        if let action = clearAction, let handler = action.actionHandler {
+            _ = handler(action)
+        }
+        XCTAssertEqual(quickIntent, .clearCurrentPage)
+    }
+
+    func testFeelConfigFFIRoundTripAndReset() {
+        let cfg = SFEngineConfig(
+            device_id: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+            tile_pool_capacity: 16,
+            max_live_vertices: 256,
+            max_compute_cubics: 256,
+            max_compute_styles: 16
+        )
+        guard let engine = sf_engine_create(cfg) else {
+            XCTFail("sf_engine_create returned nil")
+            return
+        }
+        defer { sf_engine_destroy(engine) }
+
+        let bp = UInt8(SFPenNibStyle.ballpoint.rawValue)
+        let ft = UInt8(SFPenNibStyle.fountain.rawValue)
+        let defaultBP = sf_engine_get_feel_config(engine, bp)
+        let defaultFT = sf_engine_get_feel_config(engine, ft)
+        XCTAssertNotEqual(defaultBP.pressure_range, defaultFT.pressure_range)
+
+        var tweaked = defaultBP
+        tweaked.one_euro_min_cutoff = 24.5
+        tweaked.pred_max_count = 3
+        sf_engine_set_feel_config(engine, bp, tweaked)
+
+        let readBP = sf_engine_get_feel_config(engine, bp)
+        let readFT = sf_engine_get_feel_config(engine, ft)
+        XCTAssertEqual(readBP.one_euro_min_cutoff, 24.5, accuracy: 0.01)
+        XCTAssertEqual(readBP.pred_max_count, 3)
+        XCTAssertEqual(readFT.one_euro_min_cutoff, defaultFT.one_euro_min_cutoff, accuracy: 0.01)
+
+        let resetBP = sf_engine_reset_feel_config(engine, bp)
+        XCTAssertEqual(resetBP.one_euro_min_cutoff, defaultBP.one_euro_min_cutoff, accuracy: 0.01)
+        XCTAssertEqual(resetBP.pred_max_count, defaultBP.pred_max_count)
     }
 }

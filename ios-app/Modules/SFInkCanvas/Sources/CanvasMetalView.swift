@@ -75,6 +75,11 @@ public final class CanvasMetalView: UIView {
     private var lastRealTouchTimestamp: TimeInterval = 0
     private var hasLastRealSample: Bool = false
     private var lastScreenSpeedPtPerSec: CGFloat = 0
+    private var lastRealDirX: CGFloat = 0
+    private var lastRealDirY: CGFloat = 0
+    private var hasLastRealDir: Bool = false
+    private var lastTurnCos: CGFloat = 1.0
+    private var cachedInkFeel: SFInkFeelConfig
     private var holdSnapWork: DispatchWorkItem?
     private var holdSnapAnchor: CGPoint = .zero
     private var holdSnapDeadline: CFTimeInterval = 0
@@ -142,6 +147,7 @@ public final class CanvasMetalView: UIView {
         }
         self.engine = engine
         self.compositor = compositor
+        self.cachedInkFeel = sf_engine_get_feel_config(engine, UInt8(SFPenNibStyle.fountain.rawValue))
         super.init(frame: frame)
 
         isMultipleTouchEnabled = true
@@ -405,7 +411,12 @@ public final class CanvasMetalView: UIView {
             brush.filled,
             brush.doubleArrow
         )
+        reloadInkFeelConfig(nibStyle: brush.nibStyle)
         wakeDisplayLink()
+    }
+
+    public func reloadInkFeelConfig(nibStyle: SFPenNibStyle) {
+        cachedInkFeel = sf_engine_get_feel_config(engine, nibStyle.rawValue)
     }
 
     public func applyPaper(style: SFPaperStyle, theme: SFPaperTheme, opacity: UInt8 = 100, densityScale: Float = 1.0) {
@@ -734,13 +745,24 @@ public final class CanvasMetalView: UIView {
 
     // MARK: - Zero-Allocation Direct Touch -> Lock-Free SPSC Ring Buffer
 
-    /// Adaptive Apple Pencil lookahead limit based on instantaneous screen speed (pt/s).
-    /// Eliminates slow-corner overshoot while keeping fast strokes responsive.
-    public static func predictedTouchLimit(forScreenSpeedPtPerSec speed: CGFloat) -> Int {
+    /// Adaptive Apple Pencil lookahead limit based on instantaneous screen speed (pt/s)
+    /// and direction turn cosine. Eliminates slow-corner and sharp-turn overshoot while
+    /// keeping fast smooth strokes responsive.
+    public static func predictedTouchLimit(
+        forScreenSpeedPtPerSec speed: CGFloat,
+        turnCos: CGFloat = 1.0,
+        config: SFInkFeelConfig? = nil
+    ) -> Int {
         guard speed.isFinite, speed >= 0 else { return 0 }
-        if speed < 180 { return 0 }
-        if speed < 550 { return 1 }
-        return 2
+        let minSpeed = CGFloat(config?.pred_min_speed_pt_s ?? 180.0)
+        let sharpTurnCos = CGFloat(config?.pred_sharp_turn_cos_threshold ?? 0.82)
+        let maxCount = Int(config?.pred_max_count ?? 2)
+        guard maxCount > 0 else { return 0 }
+        if turnCos.isFinite && turnCos < sharpTurnCos { return 0 }
+        if speed < minSpeed { return 0 }
+        let fullSpeedThreshold = max(minSpeed * 2.5, 550.0)
+        if speed < fullSpeedThreshold { return min(1, maxCount) }
+        return maxCount
     }
 
     private func resetRealSampleVelocity() {
@@ -748,16 +770,38 @@ public final class CanvasMetalView: UIView {
         lastRealTouchTimestamp = 0
         hasLastRealSample = false
         lastScreenSpeedPtPerSec = 0
+        lastRealDirX = 0
+        lastRealDirY = 0
+        hasLastRealDir = false
+        lastTurnCos = 1.0
     }
 
     private func updateRealSampleVelocity(screenPoint: CGPoint, rawTimestamp: TimeInterval) {
         let ts = (rawTimestamp.isFinite && rawTimestamp > 0) ? rawTimestamp : CACurrentMediaTime()
         if hasLastRealSample {
             let dt = ts - lastRealTouchTimestamp
+            let dx = screenPoint.x - lastRealScreenPoint.x
+            let dy = screenPoint.y - lastRealScreenPoint.y
+            let dist = hypot(dx, dy)
             if dt > 1e-4 {
-                let speed = hypot(screenPoint.x - lastRealScreenPoint.x, screenPoint.y - lastRealScreenPoint.y) / CGFloat(dt)
+                let speed = dist / CGFloat(dt)
                 if speed.isFinite {
                     lastScreenSpeedPtPerSec = speed
+                }
+                if dist > 1.5 {
+                    let nx = dx / dist
+                    let ny = dy / dist
+                    if hasLastRealDir {
+                        let dot = nx * lastRealDirX + ny * lastRealDirY
+                        if dot.isFinite {
+                            lastTurnCos = min(1.0, max(-1.0, dot))
+                        }
+                    } else {
+                        lastTurnCos = 1.0
+                        hasLastRealDir = true
+                    }
+                    lastRealDirX = nx
+                    lastRealDirY = ny
                 }
                 lastRealScreenPoint = screenPoint
                 lastRealTouchTimestamp = ts
@@ -767,6 +811,10 @@ public final class CanvasMetalView: UIView {
             lastRealTouchTimestamp = ts
             hasLastRealSample = true
             lastScreenSpeedPtPerSec = 0
+            lastRealDirX = 0
+            lastRealDirY = 0
+            hasLastRealDir = false
+            lastTurnCos = 1.0
         }
     }
 
@@ -895,7 +943,11 @@ public final class CanvasMetalView: UIView {
             updateRealSampleVelocity(screenPoint: curPt, rawTimestamp: touch.timestamp)
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: 0)
         }
-        let predictedLimit = Self.predictedTouchLimit(forScreenSpeedPtPerSec: lastScreenSpeedPtPerSec)
+        let predictedLimit = Self.predictedTouchLimit(
+            forScreenSpeedPtPerSec: lastScreenSpeedPtPerSec,
+            turnCos: lastTurnCos,
+            config: cachedInkFeel
+        )
         if predictedLimit > 0, let predicted = event?.predictedTouches(for: touch) {
             for p in predicted.prefix(predictedLimit) {
                 pushTouchSample(p, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_PREDICTED))

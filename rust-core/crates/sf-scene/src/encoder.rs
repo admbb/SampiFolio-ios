@@ -11,6 +11,61 @@ use crate::gpu_types::{
     STYLE_FLAG_ROUND_CAP,
 };
 
+/// Singularity-free Centripetal Catmull-Rom (alpha = 0.5) to cubic Bézier segment conversion.
+/// Shared verbatim between `sf-scene` GPU bake encoding and `sf-ink` live stroke rendering so
+/// wet ink and baked tiles are mathematically identical.
+#[inline]
+pub fn catmull_rom_segment_to_cubic(
+    p0: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p3: [f32; 2],
+) -> ([f32; 2], [f32; 2], [f32; 2], [f32; 2]) {
+    let d1 = (p1[0] - p0[0]).hypot(p1[1] - p0[1]).sqrt();
+    let d2 = (p2[0] - p1[0]).hypot(p2[1] - p1[1]).sqrt();
+    let d3 = (p3[0] - p2[0]).hypot(p3[1] - p2[1]).sqrt();
+    if d2 < 1e-4 {
+        return (p1, p1, p2, p2);
+    }
+    let c1 = if d1 < 1e-4 {
+        [p1[0] + (p2[0] - p1[0]) / 3.0, p1[1] + (p2[1] - p1[1]) / 3.0]
+    } else {
+        let d1_sq = d1 * d1;
+        let d2_sq = d2 * d2;
+        let denom = 3.0 * d1 * (d1 + d2);
+        [
+            p1[0] + (d2_sq * (p1[0] - p0[0]) + d1_sq * (p2[0] - p1[0])) / denom,
+            p1[1] + (d2_sq * (p1[1] - p0[1]) + d1_sq * (p2[1] - p1[1])) / denom,
+        ]
+    };
+    let c2 = if d3 < 1e-4 {
+        [p2[0] - (p2[0] - p1[0]) / 3.0, p2[1] - (p2[1] - p1[1]) / 3.0]
+    } else {
+        let d2_sq = d2 * d2;
+        let d3_sq = d3 * d3;
+        let denom = 3.0 * d3 * (d2 + d3);
+        [
+            p2[0] - (d3_sq * (p2[0] - p1[0]) + d2_sq * (p3[0] - p2[0])) / denom,
+            p2[1] - (d3_sq * (p2[1] - p1[1]) + d2_sq * (p3[1] - p2[1])) / denom,
+        ]
+    };
+    (p1, c1, c2, p2)
+}
+
+/// Evaluates a cubic Bézier curve at parameter `t` in `[0, 1]`.
+#[inline]
+pub fn eval_cubic(c: ([f32; 2], [f32; 2], [f32; 2], [f32; 2]), t: f32) -> [f32; 2] {
+    let mt = 1.0 - t;
+    let w0 = mt * mt * mt;
+    let w1 = 3.0 * mt * mt * t;
+    let w2 = 3.0 * mt * t * t;
+    let w3 = t * t * t;
+    [
+        w0 * c.0[0] + w1 * c.1[0] + w2 * c.2[0] + w3 * c.3[0],
+        w0 * c.0[1] + w1 * c.1[1] + w2 * c.2[1] + w3 * c.3[1],
+    ]
+}
+
 pub struct EncodedScene {
     pub cubics: Vec<GpuCubicSegment>,
     pub styles: Vec<GpuStyleRecord>,
@@ -37,16 +92,6 @@ fn stroke_point_radius(stroke: &InkStroke, p: sf_protocol::model::StrokePoint) -
 #[inline]
 fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-}
-
-#[inline]
-fn eval_cubic(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
-    let p01 = lerp2(p0, p1, t);
-    let p12 = lerp2(p1, p2, t);
-    let p23 = lerp2(p2, p3, t);
-    let p012 = lerp2(p01, p12, t);
-    let p123 = lerp2(p12, p23, t);
-    lerp2(p012, p123, t)
 }
 
 #[inline]
@@ -105,7 +150,7 @@ fn emit_dashed_cubic(
     let mut running = 0.0_f32;
     for (k, slot) in arc.iter_mut().enumerate().skip(1) {
         let t = (k as f32) / (SAMPLES as f32);
-        let curr = eval_cubic(p0, p1, p2, p3, t);
+        let curr = eval_cubic((p0, p1, p2, p3), t);
         running += (curr[0] - prev[0]).hypot(curr[1] - prev[1]);
         *slot = running;
         prev = curr;
@@ -404,13 +449,21 @@ pub fn encode_tile_scene(
                     truncated_cubics += (pts.len() - 1) - i;
                     break;
                 }
-                let p0 = if i > 0 { pts[i - 1] } else { pts[i] };
                 let p1 = pts[i];
                 let p2 = pts[i + 1];
-                let p3 = if i + 2 < pts.len() { pts[i + 2] } else { p2 };
+                let p0 = if i > 0 {
+                    [pts[i - 1].x, pts[i - 1].y]
+                } else {
+                    [2.0 * p1.x - p2.x, 2.0 * p1.y - p2.y]
+                };
+                let p3 = if i + 2 < pts.len() {
+                    [pts[i + 2].x, pts[i + 2].y]
+                } else {
+                    [2.0 * p2.x - p1.x, 2.0 * p2.y - p1.y]
+                };
 
-                let c1 = [p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0];
-                let c2 = [p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0];
+                let (_, c1, c2, _) =
+                    catmull_rom_segment_to_cubic(p0, [p1.x, p1.y], [p2.x, p2.y], p3);
                 let seg_r0 = stroke_point_radius(stroke, p1);
                 let seg_r1 = stroke_point_radius(stroke, p2);
                 emit_dashed_cubic(
@@ -439,15 +492,24 @@ pub fn encode_tile_scene(
                 truncated_cubics += (pts.len() - 1) - i;
                 break;
             }
-            let p0 = if i > 0 { pts[i - 1] } else { pts[i] };
             let p1 = pts[i];
             let p2 = pts[i + 1];
-            let p3 = if i + 2 < pts.len() { pts[i + 2] } else { p2 };
+            let p0 = if i > 0 {
+                [pts[i - 1].x, pts[i - 1].y]
+            } else {
+                [2.0 * p1.x - p2.x, 2.0 * p1.y - p2.y]
+            };
+            let p3 = if i + 2 < pts.len() {
+                [pts[i + 2].x, pts[i + 2].y]
+            } else {
+                [2.0 * p2.x - p1.x, 2.0 * p2.y - p1.y]
+            };
 
-            let c1x = p1.x + (p2.x - p0.x) / 6.0;
-            let c1y = p1.y + (p2.y - p0.y) / 6.0;
-            let c2x = p2.x - (p3.x - p1.x) / 6.0;
-            let c2y = p2.y - (p3.y - p1.y) / 6.0;
+            let (_, c1, c2, _) = catmull_rom_segment_to_cubic(p0, [p1.x, p1.y], [p2.x, p2.y], p3);
+            let c1x = c1[0];
+            let c1y = c1[1];
+            let c2x = c2[0];
+            let c2y = c2[1];
 
             let r0 = stroke_point_radius(stroke, p1);
             let r1 = stroke_point_radius(stroke, p2);

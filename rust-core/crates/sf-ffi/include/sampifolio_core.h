@@ -232,6 +232,7 @@ uint32_t sf_engine_scale_selection(SFEngine *engine, float factor);
 uint32_t sf_engine_duplicate_selection(SFEngine *engine, float dx, float dy);
 uint32_t sf_engine_delete_selection(SFEngine *engine);
 void sf_engine_clear_selection(SFEngine *engine);
+uint32_t sf_engine_clear_page(SFEngine *engine);
 uint8_t sf_engine_snap_active_stroke(SFEngine *engine, uint64_t timestamp_ns);
 bool sf_engine_can_undo(const SFEngine *engine);
 uint64_t sf_engine_undo_push_seq(const SFEngine *engine);
@@ -241,9 +242,39 @@ bool sf_engine_redo(SFEngine *engine);
 void sf_engine_invalidate_all_tiles(SFEngine *engine);
 uint32_t sf_engine_trim_tile_pool(SFEngine *engine, uint32_t target_count);
 
+typedef struct SFInkFeelConfig {
+    float one_euro_min_cutoff;
+    float one_euro_beta;
+    float one_euro_d_cutoff;
+    float pressure_gamma;
+    float pressure_base;
+    float pressure_range;
+    float vel_thin_start_speed;
+    float vel_thin_max_speed;
+    float vel_thin_ratio;
+    float taper_in_scale;
+    float taper_out_scale;
+    float taper_in_min_ratio;
+    float taper_out_min_ratio;
+    float pred_min_speed_pt_s;
+    float pred_sharp_turn_cos_threshold;
+    uint32_t pred_max_count;
+} SFInkFeelConfig;
+
+SFInkFeelConfig sf_engine_get_feel_config(const SFEngine *engine, uint8_t nib_style);
+void sf_engine_set_feel_config(SFEngine *engine, uint8_t nib_style, SFInkFeelConfig config);
+SFInkFeelConfig sf_engine_reset_feel_config(SFEngine *engine, uint8_t nib_style);
+
 SFFrameOutput sf_engine_step_frame(SFEngine *engine, SFFrameRequest req);
 SFBakeBatchOutput sf_engine_prepare_next_bake(SFEngine *engine);
 bool sf_engine_has_pending_bake(const SFEngine *engine);
+uint64_t sf_engine_tile_generation(const SFEngine *engine,
+                                   uint32_t page_index,
+                                   uint32_t layer_kind,
+                                   int32_t lod_level,
+                                   int32_t tile_x,
+                                   int32_t tile_y,
+                                   uint32_t *out_slot_index);
 void sf_engine_mark_tile_ready(SFEngine *engine, uint32_t page_index,
                                uint32_t layer_kind, int32_t lod_level,
                                int32_t tile_x, int32_t tile_y);

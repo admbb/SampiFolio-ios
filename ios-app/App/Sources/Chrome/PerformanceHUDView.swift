@@ -16,6 +16,9 @@ final class PerformanceHUDView: UIView {
     }
 
     var metricsProvider: (() -> Snapshot)?
+    #if DEBUG
+    var onRequestInkFeelDebug: (() -> Void)?
+    #endif
 
     private let label = UILabel()
     private var timer: Timer?
@@ -49,7 +52,20 @@ final class PerformanceHUDView: UIView {
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
         addGestureRecognizer(pan)
+        #if DEBUG
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDebugLongPress(_:)))
+        longPress.minimumPressDuration = 0.45
+        longPress.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addGestureRecognizer(longPress)
+        #endif
     }
+
+    #if DEBUG
+    @objc private func handleDebugLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        onRequestInkFeelDebug?()
+    }
+    #endif
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }

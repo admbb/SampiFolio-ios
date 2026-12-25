@@ -350,6 +350,11 @@ impl SparseTileManager {
         self.dirty_queue.clear();
         self.dirty_set.clear();
     }
+
+    /// Returns `(generation, slot_index)` for an allocated tile, or `None` if evicted/absent.
+    pub fn tile_generation_and_slot(&self, key: TileKey) -> Option<(u64, u32)> {
+        self.entries.get(&key).map(|s| (s.generation, s.slot_index))
+    }
 }
 
 #[cfg(test)]
@@ -554,5 +559,17 @@ mod tests {
         assert!(mgr.dirty_set.is_empty());
         assert!(!mgr.has_dirty());
         assert!(mgr.pop_dirty().is_none());
+    }
+
+    #[test]
+    fn select_lod_never_under_samples_intermediate_scales() {
+        for eff_scale in [1.0_f32, 2.0, 2.4, 3.0, 3.6, 4.0] {
+            let lod = select_lod(eff_scale);
+            let lod_scale = 2.0_f32.powi(lod);
+            assert!(
+                lod_scale >= eff_scale * 0.9 && lod_scale >= eff_scale,
+                "effScale={eff_scale} chose lod={lod} (lod_scale={lod_scale})"
+            );
+        }
     }
 }

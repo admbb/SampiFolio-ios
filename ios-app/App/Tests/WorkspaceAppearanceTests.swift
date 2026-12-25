@@ -838,7 +838,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertNil(SFBrushBarGeometry.stepIndex(forPoint: .zero, size: .zero, vertical: true))
         XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: false, isEraser: false, showQuick: true, showPinSettings: true), CGSize(width: 748, height: 52))
         XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: true, isEraser: false, showQuick: true, showPinSettings: true), CGSize(width: 52, height: 716))
-        XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: true, isEraser: true, showQuick: true, showPinSettings: true).height, 572)
+        XCTAssertEqual(SFBrushBarGeometry.naturalSize(vertical: true, isEraser: true, showQuick: true, showPinSettings: true).height, 606)
     }
 
     func testV14InsertHubAndA4Swipe() throws {
@@ -1164,6 +1164,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(penAll.contains { $0 is BrushStrokePreviewView })
         XCTAssertEqual(penAll.compactMap { $0 as? UIButton }.filter { ($0.accessibilityLabel ?? "").hasPrefix("预设粗细") }.count, 4)
         XCTAssertTrue(penAll.contains { $0 is OpacityGradientSlider })
+        XCTAssertNil(penAll.first { $0.accessibilityIdentifier == "eraser.clearPage" })
 
         var updatedWidth: Float = 0
         penBubble.onBrushChanged = { updatedWidth = $0.width }
@@ -1175,9 +1176,15 @@ final class WorkspaceAppearanceTests: XCTestCase {
         eraserBrush.tool = .eraser
         eraserBrush.width = 16
         let eraserBubble = ToolOptionsBubbleView(tool: .eraser, brush: eraserBrush)
+        var cleared = false
+        eraserBubble.onClearCurrentPage = { cleared = true }
         let eraserAll = descendants(eraserBubble)
         XCTAssertTrue(eraserAll.contains { $0 is BrushStrokePreviewView })
         XCTAssertFalse(eraserAll.contains { $0 is OpacityGradientSlider })
+        let clearBtn = eraserAll.compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "eraser.clearPage" }
+        XCTAssertNotNil(clearBtn)
+        clearBtn?.sendActions(for: .touchUpInside)
+        XCTAssertTrue(cleared)
     }
 
     func testCorruptCatalogIsPreservedReadOnly() throws {

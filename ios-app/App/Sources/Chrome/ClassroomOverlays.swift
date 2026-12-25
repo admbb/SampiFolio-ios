@@ -117,6 +117,10 @@ final class CanvasOverlayLayerView: UIView {
     var onLiveChange: ((Int, OverlayCard) -> Void)?
     /// 书写模式下命中卡片正文区域的 `.pencil` 触摸转发目标（指向同级 CanvasMetalView）。
     weak var pencilForwardTarget: UIView?
+    var cardViewsForTesting: [UIView] { cardViews }
+    var graphCardZoomScalesForTesting: [CGFloat] {
+        cardViews.compactMap { ($0 as? GraphViewportView)?.contentZoomScale }
+    }
     var editingCards = false {
         didSet {
             updateInteractions()

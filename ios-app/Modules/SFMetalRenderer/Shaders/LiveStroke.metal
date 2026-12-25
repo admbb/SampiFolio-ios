@@ -49,10 +49,14 @@ vertex LiveVaryings live_stroke_vs(
 }
 
 fragment float4 live_stroke_fs(LiveVaryings in [[stage_in]]) {
+    // Symmetric isotropic 1.0 px anti-aliased edge falloff aligned with FineRasterAA.metal
     float dist = abs(in.edge_dist);
-    float fw = clamp(fwidth(dist), 0.015, 0.12);
-    float inner = clamp(in.hardness, 0.3, 0.99);
-    float coverage = 1.0 - smoothstep(inner - fw, 1.0 + fw * 0.5, dist);
+    float px_w = max(length(float2(dfdx(dist), dfdy(dist))), 1e-4);
+    float half_aa = clamp(px_w * 0.5, 0.002, 0.5);
+    float inner = clamp(in.hardness, 0.3, 1.0);
+    float edge_lo = (inner >= 0.95) ? (1.0 - half_aa) : min(inner, 1.0 - half_aa);
+    float edge_hi = 1.0 + half_aa;
+    float coverage = 1.0 - smoothstep(edge_lo, edge_hi, dist);
 
     if (coverage <= 0.002) {
         discard_fragment();

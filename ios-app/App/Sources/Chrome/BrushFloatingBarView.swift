@@ -19,6 +19,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     private var groupAHeightConstraint: NSLayoutConstraint!
     private var colorButtons: [UIButton] = []
     private var eraserModeButtons: [UIButton] = []
+    private var clearPageButton: UIButton?
 
     // Group B (196×52 H, 52×164 V): 5 segments + monospaced readout
     private let groupB = UIView()
@@ -78,6 +79,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     private let impactHaptic = UIImpactFeedbackGenerator(style: .light)
 
     var onBrushChanged: ((SFBrushState) -> Void)?
+    var onClearCurrentPage: (() -> Void)?
     var onExpansionChanged: ((Bool) -> Void)?
     var onQuickAction: ((SFBrushQuickAction) -> Void)?
     var onOpenColorPicker: (() -> Void)?
@@ -517,6 +519,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         groupA.subviews.forEach { $0.removeFromSuperview() }
         colorButtons.removeAll()
         eraserModeButtons.removeAll()
+        clearPageButton = nil
         let vertical = isVertical
 
         if brush.tool == .eraser {
@@ -529,7 +532,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
                     b.frame = CGRect(x: 6, y: 5 + CGFloat(i) * 34, width: 40, height: 28)
                     b.layer.cornerRadius = 14
                 } else {
-                    b.frame = CGRect(x: 16 + CGFloat(i) * 96, y: 9, width: 88, height: 34)
+                    b.frame = CGRect(x: 8 + CGFloat(i) * 78, y: 9, width: 72, height: 34)
                     b.layer.cornerRadius = 17
                 }
                 b.layer.cornerCurve = .continuous
@@ -547,6 +550,33 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
                 groupA.addSubview(b)
                 eraserModeButtons.append(b)
             }
+
+            let clearBtn = UIButton(type: .system)
+            clearBtn.setImage(
+                UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: vertical ? 12 : 14, weight: .semibold)),
+                for: .normal
+            )
+            clearBtn.tintColor = .systemRed
+            if vertical {
+                clearBtn.frame = CGRect(x: 6, y: 73, width: 40, height: 28)
+                clearBtn.layer.cornerRadius = 14
+            } else {
+                clearBtn.frame = CGRect(x: 164, y: 9, width: 44, height: 34)
+                clearBtn.layer.cornerRadius = 17
+            }
+            clearBtn.layer.cornerCurve = .continuous
+            clearBtn.layer.borderWidth = 1.2
+            clearBtn.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.65).resolvedColor(with: traitCollection).cgColor
+            clearBtn.backgroundColor = UIColor.systemRed.withAlphaComponent(0.10)
+            clearBtn.accessibilityLabel = "清空本页"
+            clearBtn.accessibilityIdentifier = "brushBar.eraser.clearPage"
+            clearBtn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                if !self.isPinned { self.setExpanded(false) }
+                self.onClearCurrentPage?()
+            }, for: .touchUpInside)
+            groupA.addSubview(clearBtn)
+            clearPageButton = clearBtn
         } else {
             let names = ["墨黑", "蓝色", "红色", "绿色", "紫色", "橙色"]
             let slotLen: CGFloat = 36
@@ -726,6 +756,8 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             b.layer.borderColor = (selected ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
             b.setTitleColor(selected ? SFDesignTokens.brandAccent : .label, for: .normal)
         }
+        clearPageButton?.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.65).resolvedColor(with: traitCollection).cgColor
+        clearPageButton?.tintColor = .systemRed
 
         // Collapsed bubble foreground (raw RGB solid dot or eraser.fill icon inside toggleGlass.contentView)
         toggleBtn.configuration = nil

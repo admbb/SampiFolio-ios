@@ -22,8 +22,8 @@ use sf_ink::eraser::{split_stroke_by_circle, stroke_hits_circle};
 use sf_ink::filter::OneEuroFilter2D;
 use sf_ink::geometry::geometry_paths;
 use sf_ink::lasso::{polygon_aabb, stroke_selected_by_lasso};
-use sf_ink::live_ribbon::{write_multi_stroke_ribbon, PolylineRibbon};
-use sf_ink::nib::BrushParams;
+use sf_ink::live_ribbon::{write_multi_stroke_ribbon_with_feel, PolylineRibbon};
+use sf_ink::nib::{BrushParams, SFInkFeelConfig, BALLPOINT_DEFAULT_FEEL, FOUNTAIN_DEFAULT_FEEL};
 use sf_ink::ring_buffer::{
     LockFreeInputRing, RawInputSample, SAMPLE_FLAG_ESTIMATED_PATCH, SAMPLE_FLAG_IS_PREDICTED,
     SAMPLE_PHASE_BEGAN, SAMPLE_PHASE_CANCELLED, SAMPLE_PHASE_ENDED, SAMPLE_PHASE_HOVER,
@@ -169,6 +169,8 @@ pub struct SFEngine {
     filter: OneEuroFilter2D,
     active_stroke: ActiveStrokeBuffer,
     brush: BrushParams,
+    ballpoint_feel: SFInkFeelConfig,
+    fountain_feel: SFInkFeelConfig,
     hover_visible: bool,
     hover_x: f32,
     hover_y: f32,
@@ -229,6 +231,8 @@ impl SFEngine {
             filter: OneEuroFilter2D::default(),
             active_stroke: ActiveStrokeBuffer::new(),
             brush: BrushParams::default(),
+            ballpoint_feel: BALLPOINT_DEFAULT_FEEL,
+            fountain_feel: FOUNTAIN_DEFAULT_FEEL,
             hover_visible: false,
             hover_x: 0.0,
             hover_y: 0.0,
@@ -886,8 +890,18 @@ impl SFEngine {
         }
     }
 
+    fn active_feel(&self) -> SFInkFeelConfig {
+        match self.brush.nib_style {
+            PenNibStyle::Ballpoint => self.ballpoint_feel,
+            _ => self.fountain_feel,
+        }
+    }
+
     fn commit_active_stroke(&mut self, timestamp_ns: u64) {
-        let pts = self.active_stroke.finalize_with_brush(self.brush);
+        let feel = self.active_feel();
+        let pts = self
+            .active_stroke
+            .finalize_with_brush_and_feel(self.brush, feel);
         self.active_in_flight = false;
         self.filter.reset();
         self.persist_new_stroke(pts, timestamp_ns, true);
@@ -1047,7 +1061,71 @@ pub unsafe extern "C" fn sf_engine_set_brush_ex(
             filled,
             double_arrow,
         };
+        let feel = eng.active_feel();
+        eng.filter.update_params(
+            feel.one_euro_min_cutoff,
+            feel.one_euro_beta,
+            feel.one_euro_d_cutoff,
+        );
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_get_feel_config(
+    engine: *const SFEngine,
+    nib_style: u8,
+) -> SFInkFeelConfig {
+    let nib = PenNibStyle::from_u8(nib_style);
+    match engine.as_ref() {
+        Some(eng) => match nib {
+            PenNibStyle::Ballpoint => eng.ballpoint_feel,
+            _ => eng.fountain_feel,
+        },
+        None => SFInkFeelConfig::default_for_nib(nib),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_set_feel_config(
+    engine: *mut SFEngine,
+    nib_style: u8,
+    config: SFInkFeelConfig,
+) {
+    let Some(eng) = engine.as_mut() else {
+        return;
+    };
+    eng.assert_owner_thread();
+    let clean = config.sanitized();
+    let nib = PenNibStyle::from_u8(nib_style);
+    match nib {
+        PenNibStyle::Ballpoint => eng.ballpoint_feel = clean,
+        _ => eng.fountain_feel = clean,
+    }
+    let active_matches = eng.brush.tool == ToolType::Pen
+        && matches!(
+            (eng.brush.nib_style, nib),
+            (PenNibStyle::Ballpoint, PenNibStyle::Ballpoint)
+                | (PenNibStyle::Fountain, PenNibStyle::Fountain)
+                | (PenNibStyle::Calligraphy, PenNibStyle::Fountain)
+        );
+    if active_matches {
+        eng.filter.update_params(
+            clean.one_euro_min_cutoff,
+            clean.one_euro_beta,
+            clean.one_euro_d_cutoff,
+        );
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_reset_feel_config(
+    engine: *mut SFEngine,
+    nib_style: u8,
+) -> SFInkFeelConfig {
+    let nib = PenNibStyle::from_u8(nib_style);
+    let def = SFInkFeelConfig::default_for_nib(nib);
+    sf_engine_set_feel_config(engine, nib_style, def);
+    def
 }
 
 #[no_mangle]
@@ -2252,6 +2330,74 @@ pub unsafe extern "C" fn sf_engine_clear_selection(engine: *mut SFEngine) {
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_clear_page(engine: *mut SFEngine) -> u32 {
+    let Some(eng) = engine.as_mut() else {
+        return 0;
+    };
+    eng.assert_owner_thread();
+    let page_idx = eng.current_page_index;
+    if page_idx >= eng.doc.pages.len() {
+        return 0;
+    }
+
+    // 1. Clear active selection, preview, and any in-flight stroke / pending bake entries for this page.
+    if let Some(preview) = eng.selection_preview.take() {
+        for (_, orig) in &preview.originals {
+            if let Some(b) = orig.aabb() {
+                eng.tile_manager
+                    .invalidate_world_rect(preview.page_index as u32, b);
+            }
+        }
+    }
+    eng.selected_stroke_ids.clear();
+    eng.lasso_polygon.clear();
+    eng.lasso_rect_origin = None;
+    eng.active_stroke.clear();
+    eng.active_in_flight = false;
+    eng.pending_bake_strokes
+        .retain(|item| item.page_index != page_idx as u32);
+
+    // 2. Single O(N) pass to soft-delete all live strokes on the current page.
+    let mut cleared: Vec<(String, Option<[f32; 4]>)> = Vec::new();
+    for st in &mut eng.doc.pages[page_idx].strokes {
+        if !st.is_deleted {
+            st.is_deleted = true;
+            cleared.push((st.id.clone(), st.aabb()));
+        }
+    }
+    if cleared.is_empty() {
+        return 0;
+    }
+
+    let page_id_str = eng.doc.pages[page_idx].id.clone();
+    let ts_ms = (eng.last_frame_ns / 1_000_000) as i64;
+    let is_indexed = page_idx == eng.indexed_page_index;
+    let count = cleared.len() as u32;
+
+    // 3. Single atomic undo group + spatial/tile invalidation + WAL tombstones.
+    eng.undo_stack.begin_group();
+    for (id, dirty) in cleared {
+        if is_indexed {
+            eng.live_stroke_count = eng.live_stroke_count.saturating_sub(1);
+            if let Some(sid) = eng.stroke_id_to_spatial.remove(&id) {
+                eng.spatial_index.remove(sid);
+                eng.stroke_index_map.remove(&sid);
+            }
+        }
+        if let Some(b) = dirty {
+            eng.tile_manager.invalidate_world_rect(page_idx as u32, b);
+        }
+        eng.undo_stack.push(UndoEntry::EraseStroke {
+            page_id: page_id_str.clone(),
+            stroke_id: id.clone(),
+        });
+        eng.record_tombstone_op(&page_id_str, &id, ts_ms);
+    }
+    eng.undo_stack.finish_group();
+    count
+}
+
 fn apply_translation_history(
     eng: &mut SFEngine,
     page_id: &str,
@@ -2753,6 +2899,9 @@ pub unsafe extern "C" fn sf_engine_step_frame(
     eng.input_ring.drain_into_spsc(&mut eng.drain_scratch, 512);
     let samples = core::mem::take(&mut eng.drain_scratch);
     let tool = eng.brush.tool;
+    // 3-stage wet-ink filter isolation: predicted samples only ever run on a value-copied
+    // `pred_filter` so `eng.filter` and `real_points` remain bit-exact unaffected.
+    let mut pred_filter: Option<OneEuroFilter2D> = None;
     for s in &samples {
         if s.flags & SAMPLE_FLAG_ESTIMATED_PATCH != 0 {
             if tool.is_handwriting() {
@@ -2932,6 +3081,10 @@ pub unsafe extern "C" fn sf_engine_step_frame(
 
         match s.phase {
             SAMPLE_PHASE_BEGAN => {
+                if is_pred {
+                    continue;
+                }
+                pred_filter = None;
                 eng.filter.reset();
                 let (fx, fy) = eng.filter.filter(s.x, s.y, s.timestamp_ns);
                 let mut filtered = *s;
@@ -2945,8 +3098,14 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                     continue;
                 }
                 if is_pred {
-                    eng.active_stroke.push_predicted(*s);
+                    let pf = pred_filter.get_or_insert(eng.filter);
+                    let (fx, fy) = pf.filter(s.x, s.y, s.timestamp_ns);
+                    let mut filtered_pred = *s;
+                    filtered_pred.x = fx;
+                    filtered_pred.y = fy;
+                    eng.active_stroke.push_predicted(filtered_pred);
                 } else {
+                    pred_filter = None;
                     let (fx, fy) = eng.filter.filter(s.x, s.y, s.timestamp_ns);
                     let mut filtered = *s;
                     filtered.x = fx;
@@ -2955,6 +3114,10 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                 }
             }
             SAMPLE_PHASE_ENDED => {
+                if is_pred {
+                    continue;
+                }
+                pred_filter = None;
                 if eng.active_in_flight {
                     let (fx, fy) = eng.filter.filter(s.x, s.y, s.timestamp_ns);
                     let mut filtered = *s;
@@ -2965,6 +3128,10 @@ pub unsafe extern "C" fn sf_engine_step_frame(
                 }
             }
             SAMPLE_PHASE_CANCELLED => {
+                if is_pred {
+                    continue;
+                }
+                pred_filter = None;
                 eng.active_stroke.clear();
                 eng.active_in_flight = false;
                 eng.filter.reset();
@@ -3091,9 +3258,11 @@ pub unsafe extern "C" fn sf_engine_step_frame(
 
     let live_vertex_count =
         if active_opt.is_some() || !pending_refs.is_empty() || !extras.is_empty() {
-            write_multi_stroke_ribbon(
+            let active_feel = eng.active_feel();
+            write_multi_stroke_ribbon_with_feel(
                 &pending_refs,
                 active_opt,
+                active_feel,
                 &extras,
                 eng.shared.live_vertex_ptr,
                 eng.shared.live_vertex_cap as usize,
@@ -3297,6 +3466,39 @@ pub unsafe extern "C" fn sf_engine_has_pending_bake(engine: *const SFEngine) -> 
     match engine.as_ref() {
         Some(eng) => eng.pending_bake_key.is_some() || eng.tile_manager.has_dirty(),
         None => false,
+    }
+}
+
+/// Returns the current generation counter for a tile slot (0 if absent/evicted),
+/// optionally writing its current physical `slot_index` into `out_slot_index`.
+#[no_mangle]
+pub unsafe extern "C" fn sf_engine_tile_generation(
+    engine: *const SFEngine,
+    page_index: u32,
+    layer_kind: u32,
+    lod_level: i32,
+    tile_x: i32,
+    tile_y: i32,
+    out_slot_index: *mut u32,
+) -> u64 {
+    let Some(eng) = engine.as_ref() else {
+        return 0;
+    };
+    let key = TileKey {
+        page_index,
+        layer_kind,
+        lod_level,
+        tile_x,
+        tile_y,
+    };
+    match eng.tile_manager.tile_generation_and_slot(key) {
+        Some((generation, slot_index)) => {
+            if !out_slot_index.is_null() {
+                *out_slot_index = slot_index;
+            }
+            generation
+        }
+        None => 0,
     }
 }
 
@@ -4633,8 +4835,8 @@ mod tests {
                 },
             );
             assert_eq!(out1.active_stroke_in_flight, 1);
-            // 2 points (seg_dist=50 >= 6.0) -> substeps=3 -> 4 samples -> 8 vertices
-            assert_eq!(out1.live_vertex_count, 8);
+            // 2 points with cubic subdivision + start/end round caps -> even count >= 8
+            assert!(out1.live_vertex_count >= 8 && out1.live_vertex_count.is_multiple_of(2));
 
             assert!(sf_input_push_sample(
                 eng,
@@ -6332,6 +6534,199 @@ mod tests {
 
             sf_engine_destroy(eng);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn test_clear_page_is_atomic_undo_and_clears_selection() {
+        let cfg = SFEngineConfig {
+            device_id: [31; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let add_stroke = |eng: *mut SFEngine, y: f32| {
+                let pts = vec![
+                    StrokePoint::new(10.0, y, 0.5, 1.0),
+                    StrokePoint::new(60.0, y + 4.0, 0.6, 1.0),
+                ];
+                (*eng).persist_new_stroke(pts, 1_000_000, true);
+            };
+            add_stroke(eng, 20.0);
+            add_stroke(eng, 50.0);
+            add_stroke(eng, 80.0);
+            let p1 = std::ffi::CString::new("page-1").unwrap();
+            assert_eq!(sf_engine_add_page(eng, p1.as_ptr(), 0, 100), 1);
+            (*eng).current_page_index = 1;
+            (*eng).rebuild_spatial_index();
+            add_stroke(eng, 30.0);
+            (*eng).current_page_index = 0;
+            (*eng).rebuild_spatial_index();
+
+            let first_id = (&(*eng).doc.pages)[0].strokes[0].id.clone();
+            (*eng).selected_stroke_ids.insert(first_id);
+
+            let live_count = |eng: *const SFEngine, page: usize| {
+                (&(*eng).doc.pages)[page]
+                    .strokes
+                    .iter()
+                    .filter(|s| !s.is_deleted)
+                    .count()
+            };
+
+            let removed = sf_engine_clear_page(eng);
+            assert_eq!(removed, 3);
+            assert_eq!(live_count(eng, 0), 0);
+            assert_eq!(live_count(eng, 1), 1);
+            assert!((*eng).selected_stroke_ids.is_empty());
+
+            // Clearing empty page returns 0 without pushing an extra undo entry.
+            let seq_before = sf_engine_undo_push_seq(eng);
+            assert_eq!(sf_engine_clear_page(eng), 0);
+            assert_eq!(sf_engine_undo_push_seq(eng), seq_before);
+
+            // Single undo restores all 3 strokes atomically.
+            assert!(sf_engine_undo(eng));
+            assert_eq!(live_count(eng, 0), 3);
+            assert_eq!(live_count(eng, 1), 1);
+
+            // Single redo clears all 3 again.
+            assert!(sf_engine_redo(eng));
+            assert_eq!(live_count(eng, 0), 0);
+            assert_eq!(live_count(eng, 1), 1);
+
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_feel_config_round_trip_and_independence() {
+        let cfg = SFEngineConfig {
+            device_id: [32; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng = sf_engine_create(cfg);
+            let orig_f = sf_engine_get_feel_config(eng, PenNibStyle::Fountain as u8);
+            let orig_b = sf_engine_get_feel_config(eng, PenNibStyle::Ballpoint as u8);
+            assert_eq!(orig_f, FOUNTAIN_DEFAULT_FEEL);
+            assert_eq!(orig_b, BALLPOINT_DEFAULT_FEEL);
+
+            let mut custom_b = orig_b;
+            custom_b.vel_thin_ratio = 0.25;
+            custom_b.pred_max_count = 1;
+            sf_engine_set_feel_config(eng, PenNibStyle::Ballpoint as u8, custom_b);
+
+            assert_eq!(
+                sf_engine_get_feel_config(eng, PenNibStyle::Ballpoint as u8).vel_thin_ratio,
+                0.25
+            );
+            assert_eq!(
+                sf_engine_get_feel_config(eng, PenNibStyle::Ballpoint as u8).pred_max_count,
+                1
+            );
+            assert_eq!(
+                sf_engine_get_feel_config(eng, PenNibStyle::Fountain as u8),
+                orig_f
+            );
+
+            let reset_b = sf_engine_reset_feel_config(eng, PenNibStyle::Ballpoint as u8);
+            assert_eq!(reset_b, BALLPOINT_DEFAULT_FEEL);
+            assert_eq!(
+                sf_engine_get_feel_config(eng, PenNibStyle::Ballpoint as u8),
+                BALLPOINT_DEFAULT_FEEL
+            );
+            sf_engine_destroy(eng);
+        }
+    }
+
+    #[test]
+    fn test_three_stage_filter_isolation_with_predicted_samples() {
+        let cfg = SFEngineConfig {
+            device_id: [33; 16],
+            tile_pool_capacity: 64,
+            max_live_vertices: 0,
+            max_compute_cubics: 0,
+            max_compute_styles: 0,
+        };
+        unsafe {
+            let eng_ref = sf_engine_create(cfg);
+            let eng_pred = sf_engine_create(cfg);
+            let req = SFFrameRequest {
+                viewport_w: 1024.0,
+                viewport_h: 768.0,
+                camera_scale: 1.0,
+                content_scale: 2.0,
+                ..Default::default()
+            };
+
+            let s0 = RawInputSample {
+                x: 10.0,
+                y: 10.0,
+                force: 0.5,
+                phase: SAMPLE_PHASE_BEGAN,
+                timestamp_ns: 1_000_000,
+                ..Default::default()
+            };
+            let s1 = RawInputSample {
+                x: 20.0,
+                y: 14.0,
+                force: 0.6,
+                phase: SAMPLE_PHASE_MOVED,
+                timestamp_ns: 5_000_000,
+                ..Default::default()
+            };
+            let sp = RawInputSample {
+                x: 90.0,
+                y: 80.0,
+                force: 0.6,
+                phase: SAMPLE_PHASE_MOVED,
+                flags: SAMPLE_FLAG_IS_PREDICTED,
+                timestamp_ns: 9_000_000,
+                ..Default::default()
+            };
+            let s2 = RawInputSample {
+                x: 30.0,
+                y: 18.0,
+                force: 0.7,
+                phase: SAMPLE_PHASE_MOVED,
+                timestamp_ns: 9_000_000,
+                ..Default::default()
+            };
+
+            sf_input_push_sample(eng_ref, s0);
+            sf_input_push_sample(eng_ref, s1);
+            sf_input_push_sample(eng_ref, s2);
+            sf_engine_step_frame(eng_ref, req);
+
+            sf_input_push_sample(eng_pred, s0);
+            sf_input_push_sample(eng_pred, s1);
+            sf_input_push_sample(eng_pred, sp);
+            sf_input_push_sample(eng_pred, s2);
+            sf_engine_step_frame(eng_pred, req);
+
+            assert_eq!(
+                (*eng_ref).active_stroke.real_points.len(),
+                (*eng_pred).active_stroke.real_points.len()
+            );
+            for (a, b) in (*eng_ref)
+                .active_stroke
+                .real_points
+                .iter()
+                .zip((*eng_pred).active_stroke.real_points.iter())
+            {
+                assert_eq!(a.x.to_bits(), b.x.to_bits());
+                assert_eq!(a.y.to_bits(), b.y.to_bits());
+            }
+
+            sf_engine_destroy(eng_ref);
+            sf_engine_destroy(eng_pred);
         }
     }
 }

@@ -91,6 +91,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     )
     private let floatingHostLayer = UIView()
     private let perfHUD = PerformanceHUDView()
+    #if DEBUG
+    private var inkFeelDebugPanel: InkFeelDebugPanelView?
+    #endif
     private var showPerfHUD: Bool {
         get { UserDefaults.standard.bool(forKey: "sf.debug.showPerfHUD") }
         set { UserDefaults.standard.set(newValue, forKey: "sf.debug.showPerfHUD") }
@@ -917,6 +920,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
 
         brushWheel.onBrushChanged = handleBrushUpdate
+        brushWheel.onClearCurrentPage = { [weak self] in self?.confirmAndClearCurrentPage() }
         brushWheel.onExpansionChanged = { [weak self] _ in self?.view.setNeedsLayout() }
         brushWheel.onQuickAction = { [weak self] action in self?.handleBrushQuickAction(action) }
         brushWheel.onOpenColorPicker = handleOpenColorPicker
@@ -926,6 +930,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.addSubview(brushWheel)
 
         brushBar.onBrushChanged = handleBrushUpdate
+        brushBar.onClearCurrentPage = { [weak self] in self?.confirmAndClearCurrentPage() }
         brushBar.onExpansionChanged = { [weak self] _ in self?.view.setNeedsLayout() }
         brushBar.onQuickAction = { [weak self] action in self?.handleBrushQuickAction(action) }
         brushBar.onOpenColorPicker = handleOpenColorPicker
@@ -1165,6 +1170,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addSubview(perfHUD)
         perfHUD.setVisible(showPerfHUD)
+        #if DEBUG
+        perfHUD.onRequestInkFeelDebug = { [weak self] in
+            self?.toggleInkFeelDebugPanel()
+        }
+        #endif
 
         // Left-sliding bookshelf drawer (sits above floating bars)
         bookshelfDrawer.activeNotebookId = activeNotebookId
@@ -1455,7 +1465,41 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             presentNotebookShelf()
         case .insert:
             presentInsertHub()
+        case .clearPage:
+            confirmAndClearCurrentPage()
         }
+    }
+
+    private func confirmAndClearCurrentPage() {
+        guard engine != nil else { return }
+        let alert = SFGlassDialog(
+            title: "清空本页笔迹？",
+            message: "将清除当前页全部手写笔迹（不影响 PDF 背景与浮层卡片），清空后可通过撤销恢复。",
+            preferredStyle: .alert
+        )
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "清空本页", style: .destructive) { [weak self] _ in
+            self?.performClearCurrentPage()
+        })
+        present(alert, animated: true)
+    }
+
+    private func performClearCurrentPage() {
+        guard let eng = engine else { return }
+        let removed = sf_engine_clear_page(eng)
+        overlayView.lassoScreenRect = nil
+        if removed > 0 {
+            undoCoordinator.syncInkMutationIfCommitted(label: "清空本页")
+            let pid = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
+            thumbnailService.invalidate(notebookId: activeNotebookId, pageId: pid)
+            refreshActiveReferenceShelf()
+            scheduleWebPageSnapshot()
+            showToast("已清空本页 \(removed) 条笔迹（可撤销）")
+        } else {
+            showToast("当前页暂无可清空笔迹")
+        }
+        syncUndoRedoState()
+        canvasView?.wakeDisplayLink()
     }
 
     private func handleQuickWheelAction(_ action: QuickActionWheelView.Action) {
@@ -1644,6 +1688,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         case .openPaletteEditor:
             guard [.pen, .pencil, .highlighter].contains(next.tool) else { return }
             presentPaletteEditor(initialSlotIndex: nil)
+            return
+        case .clearCurrentPage:
+            confirmAndClearCurrentPage()
             return
         }
         guard next != brush else { return }
@@ -3135,6 +3182,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.bringSubviewToFront(topLeftPill)
         view.bringSubviewToFront(topRightPill)
         view.bringSubviewToFront(perfHUD)
+        #if DEBUG
+        if let debugPanel = inkFeelDebugPanel {
+            view.bringSubviewToFront(debugPanel)
+        }
+        #endif
         view.bringSubviewToFront(pagePill)
         view.bringSubviewToFront(dock)
         view.bringSubviewToFront(brushWheel)
@@ -4818,4 +4870,35 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         })
         present(alert, animated: true)
     }
+
+    #if DEBUG
+    private func toggleInkFeelDebugPanel() {
+        if let existing = inkFeelDebugPanel {
+            if existing.isHidden {
+                existing.show(for: brush.nibStyle)
+                view.bringSubviewToFront(existing)
+            } else {
+                existing.isHidden = true
+            }
+            return
+        }
+        guard let eng = engine else { return }
+        let panel = InkFeelDebugPanelView(engine: eng, initialNib: brush.nibStyle)
+        panel.onFeelChanged = { [weak self] nib in
+            guard let self else { return }
+            self.canvasView?.reloadInkFeelConfig(nibStyle: self.brush.nibStyle)
+            if nib == self.brush.nibStyle {
+                self.canvasView?.wakeDisplayLink()
+            }
+        }
+        view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            panel.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor)
+        ])
+        panel.show(for: brush.nibStyle)
+        view.bringSubviewToFront(panel)
+        inkFeelDebugPanel = panel
+    }
+    #endif
 }

@@ -564,7 +564,8 @@ enum SFBrushWheelGeometry {
 
     /// 8 outer angles from a single loop: `6° + i * 78° / 7`.
     static let outerAnglesDeg: [CGFloat] = (0..<8).map { CGFloat(6.0) + CGFloat($0) * (78.0 / 7.0) }
-    static let eraserModeAnglesDeg: [CGFloat] = [28.0, 62.0]
+    static let eraserModeAnglesDeg: [CGFloat] = [24.0, 46.0]
+    static let eraserClearAngleDeg: CGFloat = 68.0
     static let innerActionAnglesDeg: [CGFloat] = [12.0, 34.0, 56.0, 78.0]
 
     static func polarPoint(radius: CGFloat, angleDeg: CGFloat, height: CGFloat) -> CGPoint {
@@ -617,6 +618,7 @@ enum SFBrushWheelGeometry {
         case settings
         case color(Int) // 0...5
         case eraserMode(Int) // 0 = stroke, 1 = precision
+        case clearCurrentPage
         case quickAction(Int) // 0...3
     }
 
@@ -637,8 +639,9 @@ enum SFBrushWheelGeometry {
         candidates.append((.pin, polarPoint(radius: outerRadius, angleDeg: outerAnglesDeg[0], height: height), outerNominalHitRadius))
         candidates.append((.settings, polarPoint(radius: outerRadius, angleDeg: outerAnglesDeg[7], height: height), outerNominalHitRadius))
         if isEraser {
-            candidates.append((.eraserMode(0), polarPoint(radius: outerRadius, angleDeg: eraserModeAnglesDeg[0], height: height), 28))
-            candidates.append((.eraserMode(1), polarPoint(radius: outerRadius, angleDeg: eraserModeAnglesDeg[1], height: height), 28))
+            candidates.append((.eraserMode(0), polarPoint(radius: outerRadius, angleDeg: eraserModeAnglesDeg[0], height: height), 26))
+            candidates.append((.eraserMode(1), polarPoint(radius: outerRadius, angleDeg: eraserModeAnglesDeg[1], height: height), 26))
+            candidates.append((.clearCurrentPage, polarPoint(radius: outerRadius, angleDeg: eraserClearAngleDeg, height: height), outerNominalHitRadius))
         } else {
             for i in 0..<6 {
                 candidates.append((.color(i), polarPoint(radius: outerRadius, angleDeg: outerAnglesDeg[i + 1], height: height), outerNominalHitRadius))
@@ -689,7 +692,7 @@ enum SFBrushBarGeometry {
     static let groupDWidth: CGFloat = 88
 
     static let verticalGroupBHeight: CGFloat = 164 // 5 × 28pt + 24pt readout
-    static let verticalEraserGroupHeight: CGFloat = 72 // 2 × 28pt + 6pt gap + 10pt margin
+    static let verticalEraserGroupHeight: CGFloat = 106 // 3 × 28pt + 2 × 6pt gap + 10pt margin
     static let verticalReadoutHeight: CGFloat = 24
 
     static let borderGrabInset: CGFloat = 6.0

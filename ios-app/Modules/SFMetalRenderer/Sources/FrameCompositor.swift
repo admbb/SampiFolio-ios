@@ -19,6 +19,9 @@ public final class FrameCompositor {
 
     private let frameSemaphore = DispatchSemaphore(value: UnifiedBufferPool.inFlightFrames)
     private var frameIndex = 0
+    private var wasStrokeActive = false
+    private var lastStrokeEndedTimestampNs: UInt64 = 0
+    private static let postPenUpBakeDebounceNs: UInt64 = 250_000_000
     private var isTornDown = false
     private var teardownGeneration: UInt64 = 0
     private var pendingOffscreenWorkItems: [UUID: DispatchWorkItem] = [:]
@@ -50,6 +53,8 @@ public final class FrameCompositor {
     }
 
     public func resetDocument() {
+        wasStrokeActive = false
+        lastStrokeEndedTimestampNs = 0
         bakeScheduler.invalidatePending()
         pdfRasterizer.closePDF()
         formulaBridge.clear()
@@ -101,6 +106,9 @@ public final class FrameCompositor {
         guard frameSemaphore.wait(timeout: .now() + .milliseconds(12)) == .success else {
             return true
         }
+        // Atomically commit any completed staging bakeEpoch BEFORE stepping the frame so
+        // static ink tiles swap seamlessly without mid-bake flicker or double-draw seams.
+        let displacedTextures = bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
         let slotIdx = frameIndex % UnifiedBufferPool.inFlightFrames
         frameIndex &+= 1
 
@@ -119,10 +127,20 @@ public final class FrameCompositor {
         )
         let output = sf_engine_step_frame(engine, req)
 
-        // Pause async GPU compute baking while the user is actively writing so live ink keeps 100% GPU headroom.
-        // Gate on caller-supplied `isStrokeActive` (NOT `output.active_stroke_in_flight`, which stays 1 post pen-up
-        // while committed strokes remain in `pending_bake_strokes` awaiting baking).
-        if output.has_pending_bake != 0 && !isStrokeActive {
+        // Track post-pen-up debounce strictly from caller-supplied `isStrokeActive`
+        // (NOT `output.active_stroke_in_flight`, which stays 1 while `pending_bake_strokes` is non-empty).
+        if wasStrokeActive && !isStrokeActive {
+            lastStrokeEndedTimestampNs = timestampNs
+        }
+        wasStrokeActive = isStrokeActive
+        let inDebounceWindow = !isStrokeActive
+            && lastStrokeEndedTimestampNs > 0
+            && timestampNs >= lastStrokeEndedTimestampNs
+            && (timestampNs - lastStrokeEndedTimestampNs) < Self.postPenUpBakeDebounceNs
+
+        // Pause async GPU compute baking during active strokes and brief inter-stroke debounce
+        // so live ink keeps 100% GPU headroom and rapid cursive writing stays unified in one epoch.
+        if output.has_pending_bake != 0 && !isStrokeActive && !inDebounceWindow {
             bakeScheduler.scheduleIfIdle(
                 engine: engine,
                 liveFrameIndex: slotIdx,
@@ -133,12 +151,19 @@ public final class FrameCompositor {
 
         guard let drawable = layer.nextDrawable(),
               let cmdBuffer = context.displayQueue.makeCommandBuffer() else {
+            for tex in displacedTextures {
+                tilePool.recycleStagingTexture(tex)
+            }
             frameSemaphore.signal()
             return false
         }
 
         let sem = self.frameSemaphore
+        let pool = self.tilePool
         cmdBuffer.addCompletedHandler { _ in
+            for tex in displacedTextures {
+                pool.recycleStagingTexture(tex)
+            }
             sem.signal()
         }
 
@@ -172,6 +197,9 @@ public final class FrameCompositor {
         pass.colorAttachments[0].storeAction = .store
 
         guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+            for tex in displacedTextures {
+                tilePool.recycleStagingTexture(tex)
+            }
             frameSemaphore.signal()
             return false
         }
@@ -357,7 +385,7 @@ public final class FrameCompositor {
             if cmdBuffer.status == .completed { snapshot(buffer, width, height, bytesPerRow) }
         }
 
-        return output.active_stroke_in_flight != 0 || output.has_pending_bake != 0
+        return output.active_stroke_in_flight != 0 || output.has_pending_bake != 0 || bakeScheduler.hasPendingAtomicCommit
     }
 
     /// Asynchronously renders a single world-space A4 page into an offscreen `MTLTexture` (independent of any `CAMetalLayer`).
@@ -488,6 +516,7 @@ public final class FrameCompositor {
                 finish(nil)
                 return
             }
+            let displacedTextures = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
 
             let desk = SFColorUtil.rgbaTuple(argb: frozenThemeColors.desk)
             let page = SFColorUtil.rgbaTuple(argb: frozenThemeColors.page)
@@ -519,6 +548,9 @@ public final class FrameCompositor {
             pass.colorAttachments[0].storeAction = .store
 
             guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                for tex in displacedTextures {
+                    self.tilePool.recycleStagingTexture(tex)
+                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -617,6 +649,9 @@ public final class FrameCompositor {
             let bytesPerRow = ((pxW * 4 + 255) / 256) * 256
             guard let readBuffer = self.context.device.makeBuffer(length: bytesPerRow * pxH, options: .storageModeShared),
                   let blit = cmdBuffer.makeBlitCommandEncoder() else {
+                for tex in displacedTextures {
+                    self.tilePool.recycleStagingTexture(tex)
+                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -629,7 +664,11 @@ public final class FrameCompositor {
             blit.endEncoding()
 
             let sem = self.frameSemaphore
+            let pool = self.tilePool
             cmdBuffer.addCompletedHandler { cb in
+                for tex in displacedTextures {
+                    pool.recycleStagingTexture(tex)
+                }
                 sem.signal()
                 guard cb.status == .completed else {
                     finish(nil)
@@ -699,6 +738,10 @@ public final class FrameCompositor {
             let slotIdx: Int
             do {
                 defer { self.frameSemaphore.signal() }
+                let displaced = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
+                for tex in displaced {
+                    self.tilePool.recycleStagingTexture(tex)
+                }
                 slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
                 self.frameIndex &+= 1
                 sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
@@ -715,7 +758,7 @@ public final class FrameCompositor {
                         }
                         waitForBake()
                     }
-                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx) {
+                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx, commitImmediately: true) {
                         DispatchQueue.main.async(execute: resume)
                     }
                     // Fallback poll in case an earlier GPU batch was still in-flight when scheduleIfIdle was called.
@@ -841,6 +884,7 @@ public final class FrameCompositor {
                 finish(nil)
                 return
             }
+            let displacedTextures = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
 
             // Pure flat white (or pure black for chalk-on-dark themes, which OCR preprocessors auto-invert).
             let bgVal: Float = isDarkInkTheme ? 0.0 : 1.0
@@ -870,6 +914,9 @@ public final class FrameCompositor {
             pass.colorAttachments[0].storeAction = .store
 
             guard let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                for tex in displacedTextures {
+                    self.tilePool.recycleStagingTexture(tex)
+                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -966,6 +1013,9 @@ public final class FrameCompositor {
             let bytesPerRow = ((pxW * 4 + 255) / 256) * 256
             guard let readBuffer = self.context.device.makeBuffer(length: bytesPerRow * pxH, options: .storageModeShared),
                   let blit = cmdBuffer.makeBlitCommandEncoder() else {
+                for tex in displacedTextures {
+                    self.tilePool.recycleStagingTexture(tex)
+                }
                 self.frameSemaphore.signal()
                 finish(nil)
                 return
@@ -978,7 +1028,11 @@ public final class FrameCompositor {
             blit.endEncoding()
 
             let sem = self.frameSemaphore
+            let pool = self.tilePool
             cmdBuffer.addCompletedHandler { cb in
+                for tex in displacedTextures {
+                    pool.recycleStagingTexture(tex)
+                }
                 sem.signal()
                 guard cb.status == .completed else {
                     finish(nil)
@@ -1013,6 +1067,10 @@ public final class FrameCompositor {
             let needsBake: Bool
             do {
                 defer { self.frameSemaphore.signal() }
+                let displaced = self.bakeScheduler.commitReadyEpochIfNeeded(engine: engine)
+                for tex in displaced {
+                    self.tilePool.recycleStagingTexture(tex)
+                }
                 let slotIdx = self.frameIndex % UnifiedBufferPool.inFlightFrames
                 self.frameIndex &+= 1
                 sf_engine_bind_shared_buffers(engine, self.buffers.makeRustBinding(frameIndex: slotIdx))
@@ -1029,7 +1087,7 @@ public final class FrameCompositor {
                         }
                         waitForBake()
                     }
-                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx) {
+                    self.bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx, commitImmediately: true) {
                         DispatchQueue.main.async(execute: resume)
                     }
                     scheduleTracked(after: 0.05, resume)

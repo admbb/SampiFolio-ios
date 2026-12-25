@@ -41,7 +41,7 @@ enum SFDockPreferences {
 /// - Optional `hideInkColors` hides the 3 color dots & turns the post-redo divider into a 3pt ink color indicator.
 public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     public enum DockAction {
-        case undo, redo, paperSettings, insert
+        case undo, redo, paperSettings, insert, clearPage
     }
 
     public enum ToolPage: Int {
@@ -921,6 +921,11 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             self.onSelectTool?(updated.tool)
             self.onBrushChanged?(updated)
         }
+        bubble.onClearCurrentPage = { [weak self] in
+            guard let self else { return }
+            self.dismissOptionsBubble()
+            self.onAction?(.clearPage)
+        }
         let title = tool.isGeometry ? "几何图形选项" : "\(tool.displayName)设置"
         let bubbleWidth: CGFloat = tool.isGeometry ? 364 : 308
         let controller = SFGlassPanelController(title: title, content: bubble, width: bubbleWidth, source: anchor)
@@ -953,14 +958,20 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func makeEraserMenu() -> UIMenu {
-        UIMenu(title: "橡皮模式", children: SFEraserMode.allCases.map { m in
+        let modeActions = SFEraserMode.allCases.map { m in
             UIAction(title: m.displayName, state: brush.eraserMode == m.rawValue ? .on : .off) { [weak self] _ in
                 guard let self else { return }
                 self.brush.tool = .eraser
                 self.brush.eraserMode = m.rawValue
                 self.selectTool(self.brush.tool)
             }
-        })
+        }
+        let clearMenu = UIMenu(title: "", options: .displayInline, children: [
+            UIAction(title: "清空本页", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.onAction?(.clearPage)
+            }
+        ])
+        return UIMenu(title: "橡皮模式", children: modeActions + [clearMenu])
     }
 
     private func makeGeometryMenu() -> UIMenu {
@@ -1025,6 +1036,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
 /// custom track sliders, 4-step dot presets, and checkerboard opacity gradient slider.
 final class ToolOptionsBubbleView: UIView {
     var onBrushChanged: ((SFBrushState) -> Void)?
+    var onClearCurrentPage: (() -> Void)?
 
     private var brush: SFBrushState
     private let tool: SFToolType
@@ -1264,6 +1276,37 @@ final class ToolOptionsBubbleView: UIView {
             alphaGroup.axis = .vertical
             alphaGroup.spacing = 2
             stack.addArrangedSubview(alphaGroup)
+        } else {
+            let divider = UIView()
+            divider.backgroundColor = SFDesignTokens.hairlineBorder
+            divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            stack.addArrangedSubview(divider)
+
+            let clearBtn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = "清空本页"
+            cfg.image = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            cfg.imagePadding = 6
+            cfg.baseForegroundColor = .systemRed
+            cfg.baseBackgroundColor = UIColor.systemRed.withAlphaComponent(0.12)
+            cfg.background.cornerRadius = 12
+            cfg.cornerStyle = .fixed
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+                var copy = attr
+                copy.font = .systemFont(ofSize: 14, weight: .semibold)
+                return copy
+            }
+            clearBtn.configuration = cfg
+            clearBtn.layer.cornerRadius = 12
+            clearBtn.layer.cornerCurve = .continuous
+            clearBtn.clipsToBounds = true
+            clearBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
+            clearBtn.accessibilityIdentifier = "eraser.clearPage"
+            clearBtn.accessibilityLabel = "清空本页笔迹"
+            clearBtn.addAction(UIAction { [weak self] _ in
+                self?.onClearCurrentPage?()
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(clearBtn)
         }
 
         NSLayoutConstraint.activate([

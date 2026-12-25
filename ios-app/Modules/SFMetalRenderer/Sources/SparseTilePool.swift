@@ -18,6 +18,8 @@ public final class SparseTilePool {
     private var heap: MTLHeap?
     private let lock = NSLock()
     private var textures: [MTLTexture?]
+    private var stagingFreeList: [MTLTexture] = []
+    private let stagingCapacity = 16
 
     public init(device: MTLDevice, capacity: Int = 256, hotHeapSlots: Int = 64) {
         self.device = device
@@ -74,6 +76,42 @@ public final class SparseTilePool {
         device.makeTexture(descriptor: descriptor)
     }
 
+    /// Acquires a standalone offscreen staging texture for atomic `bakeEpoch` tile swaps.
+    /// Does not modify `textures[0..<capacity]` or `allocatedSlotCount`.
+    public func acquireStagingTexture() -> MTLTexture? {
+        lock.lock()
+        if let reused = stagingFreeList.popLast() {
+            lock.unlock()
+            return reused
+        }
+        lock.unlock()
+        return device.makeTexture(descriptor: Self.makeTileDescriptor(size: tileSize))
+    }
+
+    /// Returns a staging or displaced tile texture to the staging pool after GPU reads complete.
+    public func recycleStagingTexture(_ texture: MTLTexture) {
+        var drop: MTLTexture?
+        lock.lock()
+        if texture.heap == nil && stagingFreeList.count < stagingCapacity {
+            stagingFreeList.append(texture)
+        } else {
+            drop = texture
+        }
+        lock.unlock()
+        _ = drop
+    }
+
+    /// Atomically swaps `staged` into the visible slot table and returns the displaced texture
+    /// so the caller can retire/recycle it after the next `displayQueue` command buffer completes.
+    public func swapTexture(_ staged: MTLTexture, intoSlot slot: Int) -> MTLTexture? {
+        guard slot >= 0 && slot < capacity else { return staged }
+        lock.lock()
+        let previous = textures[slot]
+        textures[slot] = staged
+        lock.unlock()
+        return previous
+    }
+
     /// Current count of allocated 512×512 Metal tile textures (for Performance HUD).
     public var allocatedSlotCount: Int {
         lock.lock()
@@ -94,6 +132,8 @@ public final class SparseTilePool {
                 textures[i] = nil
             }
         }
+        dropped.append(contentsOf: stagingFreeList)
+        stagingFreeList.removeAll(keepingCapacity: false)
         lock.unlock()
         // Release Metal texture references outside the lock.
         dropped.removeAll()

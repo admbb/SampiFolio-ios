@@ -70,6 +70,19 @@ impl OneEuroFilter2D {
         self.dy_filt.reset();
     }
 
+    /// Hot-updates filter hyperparameters without resetting the running filter state.
+    pub fn update_params(&mut self, min_cutoff: f32, beta: f32, d_cutoff: f32) {
+        if min_cutoff.is_finite() {
+            self.min_cutoff = min_cutoff.clamp(0.5, 60.0);
+        }
+        if beta.is_finite() {
+            self.beta = beta.clamp(0.0, 2.0);
+        }
+        if d_cutoff.is_finite() {
+            self.d_cutoff = d_cutoff.clamp(0.1, 20.0);
+        }
+    }
+
     #[inline]
     fn smoothing_factor(dt: f32, cutoff: f32) -> f32 {
         let r = core::f32::consts::TAU * cutoff * dt;

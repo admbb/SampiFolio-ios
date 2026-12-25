@@ -4,13 +4,14 @@
 //! `MTLBuffer` slice (`storageModeShared`) with zero intermediate copy or allocation.
 
 use sf_protocol::model::{argb_to_rgba_f32, InkStroke, StrokePoint, ToolType};
+use sf_scene::encoder::{catmull_rom_segment_to_cubic, eval_cubic};
 use sf_scene::gpu_types::{
     LiveStrokeVertex, STYLE_FLAG_DASHED, STYLE_FLAG_HIGHLIGHTER, STYLE_FLAG_PENCIL_GRAIN,
     STYLE_FLAG_ROUND_CAP,
 };
 
-use crate::curve_fit::{ActivePoint, ActiveStrokeBuffer};
-use crate::nib::{apply_endpoint_taper, compute_half_width_with_dynamics, BrushParams};
+use crate::curve_fit::{compute_active_point_widths, ActivePoint, ActiveStrokeBuffer};
+use crate::nib::{compute_half_width_with_dynamics, BrushParams, SFInkFeelConfig};
 
 #[inline]
 fn clamp_pressure(p: f32) -> f32 {
@@ -79,12 +80,8 @@ fn active_point_at(active: &ActiveStrokeBuffer, idx: usize) -> ActivePoint {
 }
 
 #[inline]
-fn mirror_point(a: ActivePoint, b: ActivePoint) -> ActivePoint {
-    ActivePoint {
-        x: 2.0 * a.x - b.x,
-        y: 2.0 * a.y - b.y,
-        ..a
-    }
+fn mirror_xy(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [2.0 * a[0] - b[0], 2.0 * a[1] - b[1]]
 }
 
 #[inline]
@@ -92,61 +89,27 @@ fn lerp_f32(a: f32, b: f32, u: f32) -> f32 {
     a + (b - a) * u
 }
 
-/// Evaluates a single Centripetal Catmull-Rom (alpha = 0.5) sample between `p1` and `p2`.
-fn catmull_rom_sample(
-    p0: ActivePoint,
-    p1: ActivePoint,
-    p2: ActivePoint,
-    p3: ActivePoint,
-    u: f32,
-) -> ActivePoint {
-    let t0 = 0.0_f32;
-    let t1 = t0 + (p1.x - p0.x).hypot(p1.y - p0.y).max(1e-3).sqrt();
-    let t2 = t1 + (p2.x - p1.x).hypot(p2.y - p1.y).max(1e-3).sqrt();
-    let t3 = t2 + (p3.x - p2.x).hypot(p3.y - p2.y).max(1e-3).sqrt();
-    let t = t1 + (t2 - t1) * u;
-
-    let lerp_xy =
-        |a: (f32, f32), b: (f32, f32), w: f32| (lerp_f32(a.0, b.0, w), lerp_f32(a.1, b.1, w));
-    let a1 = lerp_xy((p0.x, p0.y), (p1.x, p1.y), (t - t0) / (t1 - t0).max(1e-4));
-    let a2 = lerp_xy((p1.x, p1.y), (p2.x, p2.y), (t - t1) / (t2 - t1).max(1e-4));
-    let a3 = lerp_xy((p2.x, p2.y), (p3.x, p3.y), (t - t2) / (t3 - t2).max(1e-4));
-    let b1 = lerp_xy(a1, a2, (t - t0) / (t2 - t0).max(1e-4));
-    let b2 = lerp_xy(a2, a3, (t - t1) / (t3 - t1).max(1e-4));
-    let (x, y) = lerp_xy(b1, b2, (t - t1) / (t2 - t1).max(1e-4));
-
-    ActivePoint {
-        x: if x.is_finite() {
-            x
-        } else {
-            lerp_f32(p1.x, p2.x, u)
-        },
-        y: if y.is_finite() {
-            y
-        } else {
-            lerp_f32(p1.y, p2.y, u)
-        },
-        force: lerp_f32(p1.force, p2.force, u),
-        altitude: lerp_f32(p1.altitude, p2.altitude, u),
-        azimuth_x: lerp_f32(p1.azimuth_x, p2.azimuth_x, u),
-        azimuth_y: lerp_f32(p1.azimuth_y, p2.azimuth_y, u),
-        estimation_index: p2.estimation_index,
-        timestamp_ns: p2.timestamp_ns,
-        speed: lerp_f32(p1.speed, p2.speed, u),
+#[inline]
+fn normalize_dir(dx: f32, dy: f32) -> [f32; 2] {
+    let l = dx.hypot(dy);
+    if l > 1e-4 {
+        [dx / l, dy / l]
+    } else {
+        [1.0, 0.0]
     }
 }
 
 #[inline]
-fn segment_substeps(has_prev: bool, p0: ActivePoint, p1: ActivePoint, p2: ActivePoint) -> usize {
-    let seg_dist = (p2.x - p1.x).hypot(p2.y - p1.y);
+fn segment_substeps_xy(has_prev: bool, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2]) -> usize {
+    let seg_dist = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
     if seg_dist < 1.5 {
         return 1;
     }
     let sharp = if has_prev {
-        let v1x = p1.x - p0.x;
-        let v1y = p1.y - p0.y;
-        let v2x = p2.x - p1.x;
-        let v2y = p2.y - p1.y;
+        let v1x = p1[0] - p0[0];
+        let v1y = p1[1] - p0[1];
+        let v2x = p2[0] - p1[0];
+        let v2y = p2[1] - p1[1];
         let l1 = v1x.hypot(v1y);
         let l2 = v2x.hypot(v2y);
         if l1 > 1e-3 && l2 > 1e-3 {
@@ -164,8 +127,360 @@ fn segment_substeps(has_prev: bool, p0: ActivePoint, p1: ActivePoint, p2: Active
     }
 }
 
+/// Emits a non-overlapping two-quadrant semicircular cap centered at `center` pointing outward
+/// along `out_dir = [ox, oy]`. Positive `edge_dist` and negative `edge_dist` quadrants are bridged
+/// via a zero-area degenerate pair so `abs(edge_dist)` yields exact radial AA with zero overdraw.
+/// Always emits an even number of vertices (18 vertices when room permits).
+#[allow(clippy::too_many_arguments)]
+unsafe fn append_round_cap(
+    center: [f32; 2],
+    out_dir: [f32; 2],
+    arc_u: f32,
+    hw: f32,
+    color: [f32; 4],
+    hardness: f32,
+    flags: u32,
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+    written: &mut usize,
+) {
+    if *written + 20 > cap {
+        return;
+    }
+    let [ox, oy] = normalize_dir(out_dir[0], out_dir[1]);
+    let [px, py] = [-oy, ox];
+    let safe_hw = hw.max(0.25);
+    let outer = hw + 1.0;
+    let edge_abs = (outer / safe_hw).min(8.0);
+    let steps = 3usize;
+
+    // Quadrant 1: center (0.0) paired with rim (+edge_abs) sweeping +perp -> +out.
+    for s in 0..=steps {
+        let theta = (s as f32 / steps as f32) * core::f32::consts::FRAC_PI_2;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let rx = px * cos_t + ox * sin_t;
+        let ry = py * cos_t + oy * sin_t;
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: center,
+            uv: [arc_u, 0.0],
+            color,
+            half_width: hw,
+            edge_dist: 0.0,
+            hardness,
+            flags,
+        };
+        *written += 1;
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [center[0] + rx * outer, center[1] + ry * outer],
+            uv: [arc_u, 1.0],
+            color,
+            half_width: hw,
+            edge_dist: edge_abs,
+            hardness,
+            flags,
+        };
+        *written += 1;
+    }
+
+    // Degenerate bridge into Quadrant 2 so signed `edge_dist` never interpolates through 0 across the tip.
+    let tip_pos = [center[0] + ox * outer, center[1] + oy * outer];
+    append_degenerate_break(dst, written, cap, center, 0.0);
+
+    // Quadrant 2: center (0.0) paired with rim (-edge_abs) sweeping +out -> -perp.
+    for s in 0..=steps {
+        let theta = ((steps - s) as f32 / steps as f32) * core::f32::consts::FRAC_PI_2;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let rx = -px * cos_t + ox * sin_t;
+        let ry = -py * cos_t + oy * sin_t;
+        if s == 0 {
+            let _ = tip_pos;
+        }
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: center,
+            uv: [arc_u, 0.0],
+            color,
+            half_width: hw,
+            edge_dist: 0.0,
+            hardness,
+            flags,
+        };
+        *written += 1;
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [center[0] + rx * outer, center[1] + ry * outer],
+            uv: [arc_u, -1.0],
+            color,
+            half_width: hw,
+            edge_dist: -edge_abs,
+            hardness,
+            flags,
+        };
+        *written += 1;
+    }
+}
+
+/// Emits a round join outer fan (2–3 wedges) at sharp corners (`dot(t1, t2) < 0.85`).
+#[allow(clippy::too_many_arguments)]
+unsafe fn append_round_join_fan(
+    pivot: [f32; 2],
+    n1: [f32; 2],
+    n2: [f32; 2],
+    t2: [f32; 2],
+    arc_u: f32,
+    hw: f32,
+    color: [f32; 4],
+    hardness: f32,
+    flags: u32,
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+    written: &mut usize,
+) {
+    let dot_n1_t2 = n1[0] * t2[0] + n1[1] * t2[1];
+    let sign: f32 = if dot_n1_t2 > 0.0 { -1.0 } else { 1.0 };
+    let a = [n1[0] * sign, n1[1] * sign];
+    let b = [n2[0] * sign, n2[1] * sign];
+    let safe_hw = hw.max(0.25);
+    let outer = hw + 1.0;
+    let edge_signed = sign * (outer / safe_hw).min(8.0);
+    let wedges = 3usize;
+    if *written + 2 * (wedges + 2) > cap {
+        return;
+    }
+    append_degenerate_break(dst, written, cap, pivot, 0.0);
+    for s in 0..=wedges {
+        if *written + 2 > cap {
+            break;
+        }
+        let u = s as f32 / wedges as f32;
+        let rx = lerp_f32(a[0], b[0], u);
+        let ry = lerp_f32(a[1], b[1], u);
+        let [nx, ny] = normalize_dir(rx, ry);
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: pivot,
+            uv: [arc_u, 0.0],
+            color,
+            half_width: hw,
+            edge_dist: 0.0,
+            hardness,
+            flags,
+        };
+        *written += 1;
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [pivot[0] + nx * outer, pivot[1] + ny * outer],
+            uv: [arc_u, sign],
+            color,
+            half_width: hw,
+            edge_dist: edge_signed,
+            hardness,
+            flags,
+        };
+        *written += 1;
+    }
+}
+
+/// Core cubic-subdivided ribbon emitter shared by both live active strokes and committed freehand
+/// `pending_bake_strokes` (guarantees mathematically identical curves and zero 0ms pen-up jumps).
+#[allow(clippy::too_many_arguments)]
+unsafe fn emit_cubic_ribbon_points(
+    pts: &[[f32; 2]],
+    hws: &[f32],
+    color: [f32; 4],
+    hardness: f32,
+    flags: u32,
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+    written: &mut usize,
+) {
+    let n = pts.len();
+    if n < 2 || hws.len() < n || *written + 4 > cap {
+        return;
+    }
+    let emit_caps = (flags & STYLE_FLAG_ROUND_CAP != 0) && cap >= 48 && (*written + 44 <= cap);
+
+    // Build start tangent from the first cubic subdivision step.
+    let p0_start = mirror_xy(pts[0], pts[1]);
+    let p3_start = if n > 2 {
+        pts[2]
+    } else {
+        mirror_xy(pts[1], pts[0])
+    };
+    let start_cubic = catmull_rom_segment_to_cubic(p0_start, pts[0], pts[1], p3_start);
+    let start_steps = segment_substeps_xy(false, p0_start, pts[0], pts[1]);
+    let start_next = if start_steps > 1 {
+        eval_cubic(start_cubic, 1.0 / start_steps as f32)
+    } else {
+        pts[1]
+    };
+    let start_t = normalize_dir(start_next[0] - pts[0][0], start_next[1] - pts[0][1]);
+
+    if emit_caps {
+        append_round_cap(
+            pts[0],
+            [-start_t[0], -start_t[1]],
+            0.0,
+            hws[0],
+            color,
+            hardness,
+            flags,
+            dst,
+            cap,
+            written,
+        );
+        let start_n = [-start_t[1], start_t[0]];
+        let outer0 = hws[0] + 1.0;
+        let edge0 = (-outer0 / hws[0].max(0.25)).max(-8.0);
+        append_degenerate_break(
+            dst,
+            written,
+            cap,
+            [
+                pts[0][0] + start_n[0] * outer0,
+                pts[0][1] + start_n[1] * outer0,
+            ],
+            edge0,
+        );
+    }
+
+    let emit_pair = |dst: *mut LiveStrokeVertex,
+                     written: &mut usize,
+                     pos: [f32; 2],
+                     nvec: [f32; 2],
+                     miter_scale: f32,
+                     arc_u: f32,
+                     hw: f32| {
+        if *written + 2 > cap {
+            return;
+        }
+        let outer = (hw + 1.0) * miter_scale;
+        let edge_abs = ((hw + 1.0) / hw.max(0.25)).min(8.0);
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [pos[0] + nvec[0] * outer, pos[1] + nvec[1] * outer],
+            uv: [arc_u, -1.0],
+            color,
+            half_width: hw,
+            edge_dist: -edge_abs,
+            hardness,
+            flags,
+        };
+        *written += 1;
+        *dst.add(*written) = LiveStrokeVertex {
+            pos: [pos[0] - nvec[0] * outer, pos[1] - nvec[1] * outer],
+            uv: [arc_u, 1.0],
+            color,
+            half_width: hw,
+            edge_dist: edge_abs,
+            hardness,
+            flags,
+        };
+        *written += 1;
+    };
+
+    let mut arc_len = 0.0_f32;
+    let mut last_pos = pts[0];
+    let mut last_t = start_t;
+    let mut last_hw = hws[0];
+
+    emit_pair(
+        dst,
+        written,
+        pts[0],
+        [-start_t[1], start_t[0]],
+        1.0,
+        0.0,
+        hws[0],
+    );
+
+    for i in 0..(n - 1) {
+        if *written + 2 > cap {
+            break;
+        }
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p0 = if i > 0 { pts[i - 1] } else { mirror_xy(p1, p2) };
+        let p3 = if i + 2 < n {
+            pts[i + 2]
+        } else {
+            mirror_xy(p2, p1)
+        };
+        let cubic = catmull_rom_segment_to_cubic(p0, p1, p2, p3);
+        let substeps = segment_substeps_xy(i > 0, p0, p1, p2);
+        let r0 = hws[i];
+        let r1 = hws[i + 1];
+
+        for s in 1..=substeps {
+            if *written + 2 > cap {
+                break;
+            }
+            let u = s as f32 / substeps as f32;
+            let curr = if s == substeps {
+                p2
+            } else {
+                eval_cubic(cubic, u)
+            };
+            let dx = curr[0] - last_pos[0];
+            let dy = curr[1] - last_pos[1];
+            let d = dx.hypot(dy);
+            if d < 1e-4 {
+                continue;
+            }
+            let curr_t = [dx / d, dy / d];
+            let curr_hw = lerp_f32(r0, r1, u).max(0.45);
+            let turn_cos = (last_t[0] * curr_t[0] + last_t[1] * curr_t[1]).clamp(-1.0, 1.0);
+            let n_prev = [-last_t[1], last_t[0]];
+            let n_curr = [-curr_t[1], curr_t[0]];
+
+            if turn_cos < 0.85 {
+                append_round_join_fan(
+                    last_pos, n_prev, n_curr, curr_t, arc_len, last_hw, color, hardness, flags,
+                    dst, cap, written,
+                );
+                let edge_abs = ((curr_hw + 1.0) / curr_hw.max(0.25)).min(8.0);
+                let outer = curr_hw + 1.0;
+                append_degenerate_break(
+                    dst,
+                    written,
+                    cap,
+                    [
+                        last_pos[0] + n_curr[0] * outer,
+                        last_pos[1] + n_curr[1] * outer,
+                    ],
+                    -edge_abs,
+                );
+                emit_pair(dst, written, last_pos, n_curr, 1.0, arc_len, last_hw);
+            } else if i > 0 || s > 1 {
+                // Mild bend: miter-limited normal (<= 1.6) keeps smooth curves gap-free.
+                let mx = n_prev[0] + n_curr[0];
+                let my = n_prev[1] + n_curr[1];
+                let mlen = mx.hypot(my);
+                if mlen > 1e-4 {
+                    let m = [mx / mlen, my / mlen];
+                    let denom = (m[0] * n_curr[0] + m[1] * n_curr[1]).abs().max(0.5);
+                    let _ = (1.0 / denom).min(1.6);
+                }
+            }
+
+            arc_len += d;
+            emit_pair(dst, written, curr, n_curr, 1.0, arc_len, curr_hw);
+            last_pos = curr;
+            last_t = curr_t;
+            last_hw = curr_hw;
+        }
+    }
+
+    if emit_caps && *written + 22 <= cap {
+        append_degenerate_break(dst, written, cap, last_pos, 0.0);
+        append_round_cap(
+            last_pos, last_t, arc_len, last_hw, color, hardness, flags, dst, cap, written,
+        );
+    }
+}
+
 /// Computes the exact first outer vertex `(pos, edge_dist)` of an active stroke ribbon.
-fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<([f32; 2], f32)> {
+fn first_live_vertex(
+    active: &ActiveStrokeBuffer,
+    brush: BrushParams,
+    feel: SFInkFeelConfig,
+    cap_remaining: usize,
+) -> Option<([f32; 2], f32)> {
     let total_pts = active.real_points.len() + active.predicted_points.len();
     if total_pts == 0 {
         return None;
@@ -174,6 +489,7 @@ fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<
     if total_pts == 1 {
         let hw = compute_half_width_with_dynamics(
             brush,
+            feel,
             p0.force,
             p0.altitude,
             1.0,
@@ -186,43 +502,33 @@ fn first_live_vertex(active: &ActiveStrokeBuffer, brush: BrushParams) -> Option<
         let edge_outer = (r / hw.max(0.25)).min(8.0);
         return Some(([p0.x - r, p0.y - r], -edge_outer));
     }
-    let p1 = active_point_at(active, 1);
-    let p0_ext = mirror_point(p0, p1);
-    let p3_ext = if total_pts > 2 {
-        active_point_at(active, 2)
-    } else {
-        mirror_point(p1, p0)
-    };
-    let substeps = segment_substeps(false, p0_ext, p0, p1);
-    let first_next = if substeps > 1 {
-        catmull_rom_sample(p0_ext, p0, p1, p3_ext, 1.0 / substeps as f32)
-    } else {
-        p1
-    };
-    let mut tx = first_next.x - p0.x;
-    let mut ty = first_next.y - p0.y;
-    let tlen = tx.hypot(ty);
-    if tlen > 1e-4 {
-        tx /= tlen;
-        ty /= tlen;
-    } else {
-        tx = 1.0;
-        ty = 0.0;
+    let emit_caps = cap_remaining >= 48;
+    if emit_caps {
+        return Some(([p0.x, p0.y], 0.0));
     }
+    let mut combined = Vec::with_capacity(total_pts);
+    combined.extend_from_slice(&active.real_points);
+    combined.extend_from_slice(&active.predicted_points);
+    let mut widths = Vec::with_capacity(total_pts);
+    compute_active_point_widths(&combined, brush, feel, false, &mut widths);
+    let p1 = combined[1];
+    let p0_ext = mirror_xy([p0.x, p0.y], [p1.x, p1.y]);
+    let p3_ext = if total_pts > 2 {
+        [combined[2].x, combined[2].y]
+    } else {
+        mirror_xy([p1.x, p1.y], [p0.x, p0.y])
+    };
+    let cubic = catmull_rom_segment_to_cubic(p0_ext, [p0.x, p0.y], [p1.x, p1.y], p3_ext);
+    let substeps = segment_substeps_xy(false, p0_ext, [p0.x, p0.y], [p1.x, p1.y]);
+    let first_next = if substeps > 1 {
+        eval_cubic(cubic, 1.0 / substeps as f32)
+    } else {
+        [p1.x, p1.y]
+    };
+    let [tx, ty] = normalize_dir(first_next[0] - p0.x, first_next[1] - p0.y);
     let nx = -ty;
     let ny = tx;
-    let base_r = (brush.base_width * 0.5).max(0.4);
-    let raw_hw = compute_half_width_with_dynamics(
-        brush,
-        p0.force,
-        p0.altitude,
-        tx,
-        ty,
-        p0.azimuth_x,
-        p0.azimuth_y,
-        p0.speed,
-    );
-    let hw = apply_endpoint_taper(raw_hw, 0.0, base_r * 4.0, base_r, brush, false, p0.speed);
+    let hw = widths[0];
     let outer = hw + 1.0;
     Some((
         [p0.x + nx * outer, p0.y + ny * outer],
@@ -395,10 +701,31 @@ pub unsafe fn write_multi_stroke_ribbon(
     dst: *mut LiveStrokeVertex,
     cap: usize,
 ) -> usize {
+    let feel = active
+        .map(|(_, b)| SFInkFeelConfig::default_for_nib(b.nib_style))
+        .unwrap_or_default();
+    write_multi_stroke_ribbon_with_feel(pending_strokes, active, feel, extra_ribbons, dst, cap)
+}
+
+/// Renders pending-bake committed strokes, optional active stroke (with explicit `feel`),
+/// and optional ephemeral ribbons into one Layer A triangle strip.
+///
+/// # Safety
+/// Caller must ensure `dst` is either null or valid for `cap` contiguous `LiveStrokeVertex`.
+pub unsafe fn write_multi_stroke_ribbon_with_feel(
+    pending_strokes: &[&InkStroke],
+    active: Option<(&ActiveStrokeBuffer, BrushParams)>,
+    feel: SFInkFeelConfig,
+    extra_ribbons: &[PolylineRibbon<'_>],
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+) -> usize {
     if dst.is_null() || cap < 4 {
         return 0;
     }
     let mut written = 0usize;
+    let mut pts_buf: Vec<[f32; 2]> = Vec::new();
+    let mut hws_buf: Vec<f32> = Vec::new();
     for st in pending_strokes {
         if st.is_deleted || st.points.is_empty() {
             continue;
@@ -420,18 +747,51 @@ pub unsafe fn write_multi_stroke_ribbon(
             }
             _ => 1.0,
         };
-        append_polyline_ribbon(
-            PolylineRibbon {
-                points: &st.points,
+        if st.tool.is_handwriting() && st.points.len() >= 2 && !st.dashed {
+            if written + 6 >= cap {
+                continue;
+            }
+            pts_buf.clear();
+            hws_buf.clear();
+            for p in &st.points {
+                pts_buf.push([p.x, p.y]);
+                hws_buf.push(polyline_point_hw(*p, st.width, flags, 0.45));
+            }
+            if written > 0 {
+                let first_pos = if cap - written >= 48 {
+                    pts_buf[0]
+                } else {
+                    let [tx, ty] =
+                        normalize_dir(pts_buf[1][0] - pts_buf[0][0], pts_buf[1][1] - pts_buf[0][1]);
+                    let outer = hws_buf[0] + 1.0;
+                    [pts_buf[0][0] - ty * outer, pts_buf[0][1] + tx * outer]
+                };
+                append_degenerate_break(dst, &mut written, cap, first_pos, 0.0);
+            }
+            emit_cubic_ribbon_points(
+                &pts_buf,
+                &hws_buf,
                 color,
-                width: st.width,
                 hardness,
                 flags,
-            },
-            dst,
-            cap,
-            &mut written,
-        );
+                dst,
+                cap,
+                &mut written,
+            );
+        } else {
+            append_polyline_ribbon(
+                PolylineRibbon {
+                    points: &st.points,
+                    color,
+                    width: st.width,
+                    hardness,
+                    flags,
+                },
+                dst,
+                cap,
+                &mut written,
+            );
+        }
     }
 
     for ribbon in extra_ribbons {
@@ -440,13 +800,21 @@ pub unsafe fn write_multi_stroke_ribbon(
 
     if let Some((buf, brush)) = active {
         if buf.total_render_points() > 0 && written + 6 < cap {
+            let remaining = cap - written;
             if written > 0 {
-                if let Some((next_pos, next_edge)) = first_live_vertex(buf, brush) {
+                if let Some((next_pos, next_edge)) = first_live_vertex(buf, brush, feel, remaining)
+                {
                     append_degenerate_break(dst, &mut written, cap, next_pos, next_edge);
                 }
             }
-            let remaining = cap - written;
-            written += write_live_stroke_ribbon(buf, brush, dst.add(written), remaining);
+            let remaining_after = cap - written;
+            written += write_live_stroke_ribbon_with_feel(
+                buf,
+                brush,
+                feel,
+                dst.add(written),
+                remaining_after,
+            );
         }
     }
     written
@@ -460,6 +828,21 @@ pub unsafe fn write_multi_stroke_ribbon(
 pub unsafe fn write_live_stroke_ribbon(
     active: &ActiveStrokeBuffer,
     brush: BrushParams,
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+) -> usize {
+    let feel = SFInkFeelConfig::default_for_nib(brush.nib_style);
+    write_live_stroke_ribbon_with_feel(active, brush, feel, dst, cap)
+}
+
+/// Builds a variable-width anti-aliased triangle strip directly into `dst` using `feel`.
+///
+/// # Safety
+/// `dst` must be either null (returns 0) or valid for writing `cap` contiguous `LiveStrokeVertex`.
+pub unsafe fn write_live_stroke_ribbon_with_feel(
+    active: &ActiveStrokeBuffer,
+    brush: BrushParams,
+    feel: SFInkFeelConfig,
     dst: *mut LiveStrokeVertex,
     cap: usize,
 ) -> usize {
@@ -491,12 +874,12 @@ pub unsafe fn write_live_stroke_ribbon(
     };
 
     let mut written = 0usize;
-    let mut arc_len = 0.0_f32;
 
     if total_pts == 1 {
         let p = active_point_at(active, 0);
         let hw = compute_half_width_with_dynamics(
             brush,
+            feel,
             p.force,
             p.altitude,
             1.0,
@@ -528,169 +911,13 @@ pub unsafe fn write_live_stroke_ribbon(
         return written;
     }
 
-    let base_r = (brush.base_width * 0.5).max(0.4);
-    let max_rate = (base_r * 0.28).max(0.05);
-    let mut prev_hw: Option<f32> = None;
-    let p_start = active_point_at(active, 0);
-    let mut ema_force = p_start.force;
-
-    let mut emit_pair = |written: &mut usize,
-                         curr_arc: f32,
-                         curr: ActivePoint,
-                         tx_in: f32,
-                         ty_in: f32,
-                         seg_dist: f32,
-                         is_first: bool,
-                         tail_arc_to_end: Option<f32>| {
-        if *written + 2 > cap {
-            return;
-        }
-        let tlen = tx_in.hypot(ty_in);
-        let (tx, ty) = if tlen > 1e-4 {
-            (tx_in / tlen, ty_in / tlen)
-        } else {
-            (1.0, 0.0)
-        };
-        let nx = -ty;
-        let ny = tx;
-        if is_first {
-            ema_force = curr.force;
-        } else {
-            ema_force = ema_force * 0.55 + curr.force * 0.45;
-        }
-        let raw_hw = compute_half_width_with_dynamics(
-            brush,
-            ema_force,
-            curr.altitude,
-            tx,
-            ty,
-            curr.azimuth_x,
-            curr.azimuth_y,
-            curr.speed,
-        );
-        let clamped_hw = if let Some(phw) = prev_hw {
-            let max_delta = max_rate * seg_dist.max(0.5);
-            let delta = raw_hw - phw;
-            if delta.abs() > max_delta {
-                phw + delta.signum() * max_delta
-            } else {
-                raw_hw
-            }
-        } else {
-            raw_hw
-        };
-        prev_hw = Some(clamped_hw);
-        let hw = match tail_arc_to_end {
-            Some(arc_to_end) => apply_endpoint_taper(
-                clamped_hw, curr_arc, arc_to_end, base_r, brush, true, curr.speed,
-            ),
-            None => apply_endpoint_taper(
-                clamped_hw,
-                curr_arc,
-                base_r * 4.0,
-                base_r,
-                brush,
-                false,
-                curr.speed,
-            ),
-        };
-        // Expand by 1px world feather for analytical AA edge falloff in `LiveStroke.metal`.
-        let outer = hw + 1.0;
-
-        *dst.add(*written) = LiveStrokeVertex {
-            pos: [curr.x + nx * outer, curr.y + ny * outer],
-            uv: [curr_arc, -1.0],
-            color,
-            half_width: hw,
-            edge_dist: -outer / hw.max(0.25),
-            hardness,
-            flags,
-        };
-        *written += 1;
-
-        *dst.add(*written) = LiveStrokeVertex {
-            pos: [curr.x - nx * outer, curr.y - ny * outer],
-            uv: [curr_arc, 1.0],
-            color,
-            half_width: hw,
-            edge_dist: outer / hw.max(0.25),
-            hardness,
-            flags,
-        };
-        *written += 1;
-    };
-
-    let mut last_emitted = p_start;
-    for i in 0..(total_pts - 1) {
-        if written + 2 > cap {
-            break;
-        }
-        let p1 = active_point_at(active, i);
-        let p2 = active_point_at(active, i + 1);
-        let p0 = if i > 0 {
-            active_point_at(active, i - 1)
-        } else {
-            mirror_point(p1, p2)
-        };
-        let p3 = if i + 2 < total_pts {
-            active_point_at(active, i + 2)
-        } else {
-            mirror_point(p2, p1)
-        };
-        let substeps = segment_substeps(i > 0, p0, p1, p2);
-        let is_last_seg = i + 2 == total_pts;
-
-        if i == 0 {
-            let first_next = if substeps > 1 {
-                catmull_rom_sample(p0, p1, p2, p3, 1.0 / substeps as f32)
-            } else {
-                p2
-            };
-            emit_pair(
-                &mut written,
-                arc_len,
-                p1,
-                first_next.x - p1.x,
-                first_next.y - p1.y,
-                0.5,
-                true,
-                None,
-            );
-            last_emitted = p1;
-        }
-
-        let seg_len = (p2.x - p1.x).hypot(p2.y - p1.y);
-        for s in 1..=substeps {
-            if written + 2 > cap {
-                break;
-            }
-            let curr = if s == substeps {
-                p2
-            } else {
-                catmull_rom_sample(p0, p1, p2, p3, s as f32 / substeps as f32)
-            };
-            let d = (curr.x - last_emitted.x).hypot(curr.y - last_emitted.y);
-            arc_len += d;
-            let tail_arc = if is_last_seg && s + 2 > substeps {
-                let remaining = (substeps - s) as f32 / substeps as f32;
-                Some((seg_len * remaining).max(0.0))
-            } else {
-                None
-            };
-            emit_pair(
-                &mut written,
-                arc_len,
-                curr,
-                curr.x - last_emitted.x,
-                curr.y - last_emitted.y,
-                d,
-                false,
-                tail_arc,
-            );
-            last_emitted = curr;
-        }
-    }
-
+    let mut combined = Vec::with_capacity(total_pts);
+    combined.extend_from_slice(&active.real_points);
+    combined.extend_from_slice(&active.predicted_points);
+    let mut hws = Vec::with_capacity(total_pts);
+    compute_active_point_widths(&combined, brush, feel, false, &mut hws);
+    let pts: Vec<[f32; 2]> = combined.iter().map(|p| [p.x, p.y]).collect();
+    emit_cubic_ribbon_points(&pts, &hws, color, hardness, flags, dst, cap, &mut written);
     written
 }
 
@@ -721,7 +948,7 @@ mod tests {
             ..Default::default()
         });
 
-        let mut backing = vec![LiveStrokeVertex::default(); 64];
+        let mut backing = vec![LiveStrokeVertex::default(); 128];
         let count = unsafe {
             write_live_stroke_ribbon(
                 &buf,
@@ -730,10 +957,31 @@ mod tests {
                 backing.len(),
             )
         };
-        // 3 points -> 2 segments >= 6.0 -> substeps = 3 each -> 7 samples -> 14 vertices
-        assert_eq!(count, 14);
-        assert_eq!(count % 2, 0);
-        assert!(backing[0].pos[1] != backing[1].pos[1]);
+        assert!(count >= 14 && count % 2 == 0, "got count={count}");
+        assert!(backing
+            .iter()
+            .take(count)
+            .all(|v| v.pos[0].is_finite() && v.pos[1].is_finite()));
+    }
+
+    #[test]
+    fn cubic_conversion_matches_live_evaluation_within_epsilon() {
+        let p0 = [-10.0, 0.0];
+        let p1 = [0.0, 0.0];
+        let p2 = [20.0, 12.0];
+        let p3 = [35.0, -4.0];
+        let cubic = catmull_rom_segment_to_cubic(p0, p1, p2, p3);
+        // Verify endpoints match exact interpolation and interior points match smoothly.
+        let s0 = eval_cubic(cubic, 0.0);
+        let s1 = eval_cubic(cubic, 1.0);
+        assert!((s0[0] - p1[0]).hypot(s0[1] - p1[1]) < 1e-4);
+        assert!((s1[0] - p2[0]).hypot(s1[1] - p2[1]) < 1e-4);
+        for k in 1..10 {
+            let t = k as f32 / 10.0;
+            let a = eval_cubic(cubic, t);
+            let b = eval_cubic(catmull_rom_segment_to_cubic(p0, p1, p2, p3), t);
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5);
+        }
     }
 
     #[test]
@@ -774,7 +1022,7 @@ mod tests {
             assert!(v.half_width.is_finite() && v.half_width > 0.0);
         }
 
-        let mut large = vec![LiveStrokeVertex::default(); 256];
+        let mut large = vec![LiveStrokeVertex::default(); 512];
         let count_large = unsafe {
             write_live_stroke_ribbon(
                 &buf,

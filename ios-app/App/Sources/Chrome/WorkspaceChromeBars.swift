@@ -1032,6 +1032,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private let arcAccessibilityElement = BrushArcAccessibilityElement()
     private var colorButtons: [UIButton] = []
     private var eraserModeButtons: [UIButton] = []
+    private var clearPageButton: UIButton?
     private var quickActionButtons: [UIButton] = []
     private var quickSlots: [SFBrushQuickAction] = SFBrushControlPreferences.quickSlots()
     private var activeActionKinds = Set<SFFloatingWindowKind>()
@@ -1049,6 +1050,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private var colorLongPressTriggered = false
 
     var onBrushChanged: ((SFBrushState) -> Void)?
+    var onClearCurrentPage: (() -> Void)?
     var onExpansionChanged: ((Bool) -> Void)?
     var onQuickAction: ((SFBrushQuickAction) -> Void)?
     var onOpenColorPicker: (() -> Void)?
@@ -1312,6 +1314,12 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             b.frame = sfSnappedFrame(center: pt, size: eraserSize, scale: px)
             b.layer.cornerRadius = 13 * scale
         }
+        if let cb = clearPageButton {
+            let d = SFBrushWheelGeometry.outerDiameter * scale
+            let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.eraserClearAngleDeg, height: r)
+            cb.frame = sfSnappedFrame(center: pt, size: CGSize(width: d, height: d), scale: px)
+            cb.layer.cornerRadius = d * 0.5
+        }
         let innerD = SFBrushWheelGeometry.innerDiameter * scale
         let innerR = SFBrushWheelGeometry.innerRadius * scale
         let innerSize = CGSize(width: innerD, height: innerD)
@@ -1353,6 +1361,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         case .settings: return settingsBtn
         case .color(let i): return colorButtons.indices.contains(i) ? colorButtons[i] : nil
         case .eraserMode(let i): return eraserModeButtons.indices.contains(i) ? eraserModeButtons[i] : nil
+        case .clearCurrentPage: return clearPageButton
         case .quickAction(let i): return quickActionButtons.indices.contains(i) ? quickActionButtons[i] : nil
         }
     }
@@ -1535,6 +1544,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         colorButtons.removeAll()
         eraserModeButtons.forEach { $0.removeFromSuperview() }
         eraserModeButtons.removeAll()
+        clearPageButton?.removeFromSuperview()
+        clearPageButton = nil
 
         let scale = effectiveScale
         let r = Self.wheelSize * scale
@@ -1571,6 +1582,30 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                 discContent.addSubview(b)
                 eraserModeButtons.append(b)
             }
+
+            let clearBtn = UIButton(type: .system)
+            let d = SFBrushWheelGeometry.outerDiameter * scale
+            let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.eraserClearAngleDeg, height: r)
+            clearBtn.frame = sfSnappedFrame(center: pt, size: CGSize(width: d, height: d), scale: px)
+            clearBtn.layer.cornerRadius = d * 0.5
+            clearBtn.layer.cornerCurve = .continuous
+            clearBtn.layer.borderWidth = 1.2
+            clearBtn.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.65).resolvedColor(with: traitCollection).cgColor
+            clearBtn.backgroundColor = UIColor.systemRed.withAlphaComponent(0.12)
+            clearBtn.tintColor = .systemRed
+            clearBtn.setImage(
+                UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13 * scale, weight: .semibold)),
+                for: .normal
+            )
+            clearBtn.accessibilityLabel = "清空本页"
+            clearBtn.accessibilityIdentifier = "brushWheel.eraser.clearPage"
+            clearBtn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                if !self.isPinned { self.setExpanded(false) }
+                self.onClearCurrentPage?()
+            }, for: .touchUpInside)
+            discContent.addSubview(clearBtn)
+            clearPageButton = clearBtn
         } else {
             let outerSize = CGSize(width: outerD, height: outerD)
             let coreSize = CGSize(width: coreD, height: coreD)
@@ -1677,6 +1712,9 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         var elements: [Any] = [pinBtn]
         if isEraser {
             elements.append(contentsOf: eraserModeButtons)
+            if let clearPageButton {
+                elements.append(clearPageButton)
+            }
         } else {
             elements.append(contentsOf: colorButtons)
         }
@@ -1770,6 +1808,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             b.layer.borderColor = (selected ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
             b.setTitleColor(selected ? SFDesignTokens.brandAccent : .label, for: .normal)
         }
+        clearPageButton?.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.65).resolvedColor(with: traitCollection).cgColor
+        clearPageButton?.tintColor = .systemRed
         rebuildAccessibilityElements()
     }
 
@@ -2041,6 +2081,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         case cycleWidthStep
         case selectWidth(Float)
         case openPaletteEditor
+        case clearCurrentPage
     }
 
     private enum TempArcKind {
@@ -2870,6 +2911,10 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                 UIAccessibilityCustomAction(name: "整笔擦除") { [weak self] _ in
                     self?.onBrushIntent?(.selectEraserMode(SFEraserMode.stroke.rawValue))
                     return true
+                },
+                UIAccessibilityCustomAction(name: "清空本页") { [weak self] _ in
+                    self?.onBrushIntent?(.clearCurrentPage)
+                    return true
                 }
             ]
         } else {
@@ -3073,20 +3118,34 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                 tempCandidates.append(TempCandidate(center: c, view: v, intent: .selectColor(argb), accessibilityLabel: SFInkPaletteStore.formatHex(argb)))
             }
         case .eraserModes:
-            let defs: [(String, UInt8)] = [("局部", SFEraserMode.precision.rawValue), ("整笔", SFEraserMode.stroke.rawValue)]
+            let defs: [(String, BrushIntent, Bool)] = [
+                ("局部", .selectEraserMode(SFEraserMode.precision.rawValue), currentBrush.eraserMode == SFEraserMode.precision.rawValue),
+                ("整笔", .selectEraserMode(SFEraserMode.stroke.rawValue), currentBrush.eraserMode == SFEraserMode.stroke.rawValue),
+                ("清空本页", .clearCurrentPage, false)
+            ]
             let angles = SFQuickWheelGeometry.singleTempAngles(count: defs.count)
             for (i, d) in defs.enumerated() {
                 let c = SFQuickWheelGeometry.singlePoint(radius: r, track: track, angleDeg: angles[i])
-                let selected = currentBrush.eraserMode == d.1
-                let v = makeCandidateCircle(center: CGPoint(x: c.x * scale, y: c.y * scale), diameter: candD, border: selected ? SFDesignTokens.brandAccent : sep, pixelScale: px)
-                let lbl = UILabel(frame: v.bounds)
-                lbl.text = String(d.0.prefix(1))
-                lbl.font = .systemFont(ofSize: 12 * scale, weight: .bold)
-                lbl.textAlignment = .center
-                lbl.textColor = selected ? SFDesignTokens.brandAccent : .label
-                v.addSubview(lbl)
+                let isClear = (d.1 == .clearCurrentPage)
+                let borderColor: UIColor = isClear ? .systemRed.withAlphaComponent(0.65) : (d.2 ? SFDesignTokens.brandAccent : sep)
+                let v = makeCandidateCircle(center: CGPoint(x: c.x * scale, y: c.y * scale), diameter: candD, border: borderColor, pixelScale: px)
+                if isClear {
+                    let iv = UIImageView(image: UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13 * scale, weight: .semibold)))
+                    iv.tintColor = .systemRed
+                    iv.contentMode = .scaleAspectFit
+                    let sz = 18 * scale
+                    iv.frame = sfSnappedFrame(center: CGPoint(x: candD * 0.5, y: candD * 0.5), size: CGSize(width: sz, height: sz), scale: px)
+                    v.addSubview(iv)
+                } else {
+                    let lbl = UILabel(frame: v.bounds)
+                    lbl.text = String(d.0.prefix(1))
+                    lbl.font = .systemFont(ofSize: 12 * scale, weight: .bold)
+                    lbl.textAlignment = .center
+                    lbl.textColor = d.2 ? SFDesignTokens.brandAccent : .label
+                    v.addSubview(lbl)
+                }
                 tempOverlay.addSubview(v)
-                tempCandidates.append(TempCandidate(center: c, view: v, intent: .selectEraserMode(d.1), accessibilityLabel: d.0))
+                tempCandidates.append(TempCandidate(center: c, view: v, intent: d.1, accessibilityLabel: d.0))
             }
         case .widths:
             let isEraser = currentBrush.tool == .eraser
@@ -3164,7 +3223,11 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         for (i, c) in tempCandidates.enumerated() {
             let active = (i == next)
             c.view.layer.borderWidth = active ? 2.2 : 1.2
-            c.view.layer.borderColor = (active ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+            if c.intent == .clearCurrentPage {
+                c.view.layer.borderColor = (active ? UIColor.systemRed : UIColor.systemRed.withAlphaComponent(0.55)).resolvedColor(with: traitCollection).cgColor
+            } else {
+                c.view.layer.borderColor = (active ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+            }
         }
     }
 
