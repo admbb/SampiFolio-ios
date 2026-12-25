@@ -347,6 +347,7 @@ public final class SFFloatingToolWindow: UIView {
             pan.allowedTouchTypes = [
                 NSNumber(value: UITouch.TouchType.direct.rawValue),
                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
             ]
             pan.delegate = self
             handle.addGestureRecognizer(pan)
@@ -584,13 +585,6 @@ public final class SFFloatingToolWindow: UIView {
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
-        if event?.allTouches?.contains(where: { $0.type == .pencil }) == true {
-            let local = convert(point, to: contentContainer)
-            if let target = contentContainer.hitTest(local, with: event) {
-                onActivate?(windowID)
-                return target
-            }
-        }
         // Outermost 18×18pt physical corner always wins for resizing; inner area passes through to underlying UIControl.
         if !resizeHandle.isHidden {
             let handlePt = convert(point, to: resizeHandle)
@@ -621,6 +615,12 @@ public final class SFFloatingToolWindow: UIView {
                     return candidate
                 }
             }
+        }
+        // Outside the physical corner, keep Pencil strokes on the embedded content.
+        if event?.allTouches?.contains(where: { $0.type == .pencil }) == true,
+           let target = contentContainer.hitTest(convert(point, to: contentContainer), with: event) {
+            onActivate?(windowID)
+            return target
         }
         let hit = super.hitTest(point, with: event)
         if hit != nil {
@@ -904,7 +904,7 @@ public final class SFFloatingToolWindow: UIView {
 extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if resizePanMap[ObjectIdentifier(gestureRecognizer)] != nil {
-            return touch.type != .pencil
+            return true
         }
         var current: UIView? = touch.view
         while let v = current, v !== titleBar && v !== self {
