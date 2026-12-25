@@ -283,6 +283,47 @@ final class V19V22WorkspaceTests: XCTestCase {
         XCTAssertEqual(browser.displayMode, .home)
     }
 
+    func testBrowserBookmarkStoreMainThreadReentrancyDoesNotDeadlock() throws {
+        let suite = "org.sampifolio.tests.browser.reentrancy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SFBrowserBookmarkStore(defaults: defaults)
+
+        var notificationCount = 0
+        let expected = expectation(description: "All 5 store mutations post async without deadlock")
+        expected.expectedFulfillmentCount = 5
+        var latestBookmarksCount = -1
+        var latestHistoryCount = -1
+
+        let observer = NotificationCenter.default.addObserver(
+            forName: .sfBrowserStoreDidChange,
+            object: store,
+            queue: .main
+        ) { _ in
+            // Synchronously reading store inside the observer used to deadlock on queue.sync.
+            let bookmarks = store.bookmarks
+            let history = store.history
+            _ = store.isBookmarked(url: "https://math.example.org/reentry")
+            latestBookmarksCount = bookmarks.count
+            latestHistoryCount = history.count
+            notificationCount += 1
+            expected.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        store.recordVisit(title: "Reentry Page", url: "https://math.example.org/reentry")
+        XCTAssertTrue(store.toggleBookmark(title: "Reentry", url: "https://math.example.org/reentry"))
+        let added = try XCTUnwrap(store.bookmarks.first)
+        XCTAssertTrue(store.renameBookmark(id: added.id, newTitle: "Reentry Renamed"))
+        XCTAssertTrue(store.removeBookmark(id: added.id))
+        store.clearHistory()
+
+        wait(for: [expected], timeout: 3.0)
+        XCTAssertEqual(notificationCount, 5)
+        XCTAssertEqual(latestBookmarksCount, 0)
+        XCTAssertEqual(latestHistoryCount, 0)
+    }
+
     // MARK: - V22: Spotlight Geometry & Controls
 
     func testV22SpotlightGeometryOppositeEdgeAnchoringAndClamping() {

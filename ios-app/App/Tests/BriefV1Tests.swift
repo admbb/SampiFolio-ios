@@ -227,6 +227,80 @@ final class BriefV1Tests: XCTestCase {
         XCTAssertTrue(SFFloatingStateMachine.shouldPullTabToBubble(inwardDelta: 41))
     }
 
+    // MARK: - Three-Stage Expanded Window Edge Park vs Overhang Hide
+    func testExpandedWindowThreeStageEdgeSnapAndHide() {
+        let safe = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        let padX = min(8, safe.width * 0.04)
+        let initial = SFFloatingWindowRecord(
+            mode: .expanded,
+            dockSide: .left,
+            lastCollapsedMode: .tab,
+            lastExpandedFrame: CGRect(x: 300, y: 120, width: 260, height: 300)
+        )
+
+        // 1. Free zone (>= 28pt from both edges): stays expanded, no edge snap.
+        let freeRect = CGRect(x: 300, y: 120, width: 260, height: 300)
+        let freeOut = SFFloatingStateMachine.apply(.commitExpandedFrame(freeRect, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(freeOut.record.mode, .expanded)
+        XCTAssertFalse(freeOut.snappedToEdge)
+        XCTAssertFalse(freeOut.changedMode)
+
+        // 2. Right park zone: 10pt from right edge -> stays expanded and magnet-parks cleanly.
+        let nearRight = CGRect(x: safe.maxX - 260 - 10, y: 120, width: 260, height: 300)
+        let nearRightOut = SFFloatingStateMachine.apply(.commitExpandedFrame(nearRight, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(nearRightOut.record.mode, .expanded)
+        XCTAssertFalse(nearRightOut.changedMode)
+        XCTAssertTrue(nearRightOut.snappedToEdge)
+        XCTAssertEqual(nearRightOut.record.lastExpandedFrame.maxX, safe.maxX - padX, accuracy: 0.01)
+
+        // 3. Right overhang <= 24pt (20pt overhang) -> still parks expanded, does NOT hide.
+        let mildRightOver = CGRect(x: safe.maxX - 260 + 20, y: 120, width: 260, height: 300)
+        let mildRightOut = SFFloatingStateMachine.apply(.commitExpandedFrame(mildRightOver, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(mildRightOut.record.mode, .expanded)
+        XCTAssertFalse(mildRightOut.changedMode)
+        XCTAssertTrue(mildRightOut.snappedToEdge)
+        XCTAssertEqual(mildRightOut.record.lastExpandedFrame.maxX, safe.maxX - padX, accuracy: 0.01)
+
+        // 4. Right overhang == 24pt boundary -> still parks expanded.
+        let exactRightOver = CGRect(x: safe.maxX - 260 + 24, y: 120, width: 260, height: 300)
+        let exactRightOut = SFFloatingStateMachine.apply(.commitExpandedFrame(exactRightOver, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(exactRightOut.record.mode, .expanded)
+        XCTAssertFalse(exactRightOut.changedMode)
+
+        // 5. Right overhang > 24pt (25pt overhang) -> collapses to right edge tab.
+        let hideRight = CGRect(x: safe.maxX - 260 + 25, y: 120, width: 260, height: 300)
+        let hideRightOut = SFFloatingStateMachine.apply(.commitExpandedFrame(hideRight, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(hideRightOut.record.mode, .tab)
+        XCTAssertEqual(hideRightOut.record.dockSide, .right)
+        XCTAssertTrue(hideRightOut.snappedToEdge)
+        XCTAssertTrue(hideRightOut.changedMode)
+
+        // 6. Left symmetric park (20pt overhang) & hide (25pt overhang).
+        let mildLeftOver = CGRect(x: safe.minX - 20, y: 120, width: 260, height: 300)
+        let mildLeftOut = SFFloatingStateMachine.apply(.commitExpandedFrame(mildLeftOver, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(mildLeftOut.record.mode, .expanded)
+        XCTAssertFalse(mildLeftOut.changedMode)
+        XCTAssertTrue(mildLeftOut.snappedToEdge)
+        XCTAssertEqual(mildLeftOut.record.lastExpandedFrame.minX, safe.minX + padX, accuracy: 0.01)
+
+        let hideLeft = CGRect(x: safe.minX - 25, y: 120, width: 260, height: 300)
+        let hideLeftOut = SFFloatingStateMachine.apply(.commitExpandedFrame(hideLeft, within: safe, tabBand: nil), to: initial)
+        XCTAssertEqual(hideLeftOut.record.mode, .tab)
+        XCTAssertEqual(hideLeftOut.record.dockSide, .left)
+        XCTAssertTrue(hideLeftOut.snappedToEdge)
+        XCTAssertTrue(hideLeftOut.changedMode)
+
+        // 7. Bubble release < 28pt still docks cleanly to edge tab.
+        let bubbleRec = SFFloatingWindowRecord(mode: .bubble, lastCollapsedMode: .bubble)
+        let bubbleDocked = SFFloatingStateMachine.apply(
+            .commitBubbleRelease(center: CGPoint(x: safe.maxX - 30, y: 240), within: safe, tabBand: nil),
+            to: bubbleRec
+        )
+        XCTAssertEqual(bubbleDocked.record.mode, .tab)
+        XCTAssertEqual(bubbleDocked.record.dockSide, .right)
+        XCTAssertTrue(bubbleDocked.changedMode)
+    }
+
     // MARK: - AC-07: Flick vs Slow Pull-Out Mutual Exclusion & Diagonal Guard
     func testFlickAndPullOutNeverCollide() {
         let safe = CGRect(x: 0, y: 0, width: 1000, height: 700)

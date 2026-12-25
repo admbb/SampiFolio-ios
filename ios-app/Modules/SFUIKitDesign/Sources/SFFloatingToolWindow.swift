@@ -183,6 +183,7 @@ public final class SFFloatingToolWindow: UIView {
     private var dragStartFrame = CGRect.zero
     private var resizeStartFrame = CGRect.zero
     private var isInteracting = false
+    private var isCrossingHideThreshold = false
 
     public var isWindowMaximized: Bool { record.isMaximized }
 
@@ -760,20 +761,37 @@ public final class SFFloatingToolWindow: UIView {
         switch gr.state {
         case .began:
             isInteracting = true
+            isCrossingHideThreshold = false
             dragStartFrame = frame
             onActivate?(windowID)
         case .changed:
             let t = gr.translation(in: host)
             let raw = dragStartFrame.offsetBy(dx: t.x, dy: t.y)
-            // Allow slight overhang during drag so edge snap distance (<28pt) feels natural.
+            // Allow generous overhang so users can smoothly cross the 24pt hide threshold.
+            let maxOverhang = SFFloatingThresholds.expandedDragMaxOverhang
             frame = CGRect(
-                x: max(safe.minX - 24, min(safe.maxX - raw.width + 24, raw.origin.x)),
+                x: max(safe.minX - maxOverhang, min(safe.maxX - raw.width + maxOverhang, raw.origin.x)),
                 y: max(safe.minY, min(safe.maxY - 52, raw.origin.y)),
                 width: raw.width,
                 height: raw.height
             )
+            let willHide = SFFloatingStateMachine.hideOverhangSideIfExceeded(frame: frame, within: safe) != nil
+            if willHide != isCrossingHideThreshold {
+                isCrossingHideThreshold = willHide
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                let targetAlpha: CGFloat = willHide ? 0.78 : 1.0
+                if UIAccessibility.isReduceMotionEnabled {
+                    alpha = targetAlpha
+                } else {
+                    UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                        self.alpha = targetAlpha
+                    }
+                }
+            }
         case .ended:
             isInteracting = false
+            isCrossingHideThreshold = false
+            alpha = 1.0
             let outcome = SFFloatingStateMachine.apply(.commitExpandedFrame(frame, within: safe, tabBand: band), to: record)
             record = outcome.record
             if outcome.snappedToEdge {
@@ -787,6 +805,8 @@ public final class SFFloatingToolWindow: UIView {
             }
         default:
             isInteracting = false
+            isCrossingHideThreshold = false
+            alpha = 1.0
             updateRecord(record, animated: true)
         }
     }

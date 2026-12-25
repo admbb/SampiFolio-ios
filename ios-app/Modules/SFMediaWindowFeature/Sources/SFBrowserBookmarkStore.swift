@@ -281,7 +281,7 @@ public final class SFBrowserBookmarkStore {
     public func toggleBookmark(title: String, url: String) -> Bool {
         guard let key = SFBrowserURLPolicy.canonicalKey(for: url),
               !SFBrowserURLPolicy.isSensitiveURL(url) else { return false }
-        return queue.sync {
+        let outcome: (result: Bool, didChange: Bool) = queue.sync {
             let prev = bookmarksCache
             let added: Bool
             if let idx = bookmarksCache.firstIndex(where: { SFBrowserURLPolicy.canonicalKey(for: $0.urlString) == key }) {
@@ -295,19 +295,22 @@ public final class SFBrowserBookmarkStore {
             }
             guard let data = try? JSONEncoder().encode(bookmarksCache) else {
                 bookmarksCache = prev
-                return !added
+                return (!added, false)
             }
             defaults.set(data, forKey: SFBrowserBookmark.defaultsKey)
-            notifyChanged()
-            return added
+            return (added, true)
         }
+        if outcome.didChange {
+            notifyChanged()
+        }
+        return outcome.result
     }
 
     @discardableResult
     public func renameBookmark(id: String, newTitle: String) -> Bool {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        return queue.sync {
+        let didChange: Bool = queue.sync {
             guard let idx = bookmarksCache.firstIndex(where: { $0.id == id }) else { return false }
             let prev = bookmarksCache
             bookmarksCache[idx].title = trimmed
@@ -316,14 +319,17 @@ public final class SFBrowserBookmarkStore {
                 return false
             }
             defaults.set(data, forKey: SFBrowserBookmark.defaultsKey)
-            notifyChanged()
             return true
         }
+        if didChange {
+            notifyChanged()
+        }
+        return didChange
     }
 
     @discardableResult
     public func removeBookmark(id: String) -> Bool {
-        queue.sync {
+        let didChange: Bool = queue.sync {
             guard let idx = bookmarksCache.firstIndex(where: { $0.id == id }) else { return false }
             let prev = bookmarksCache
             bookmarksCache.remove(at: idx)
@@ -332,9 +338,12 @@ public final class SFBrowserBookmarkStore {
                 return false
             }
             defaults.set(data, forKey: SFBrowserBookmark.defaultsKey)
-            notifyChanged()
             return true
         }
+        if didChange {
+            notifyChanged()
+        }
+        return didChange
     }
 
     public func recordVisit(title: String, url: String) {
@@ -351,25 +360,22 @@ public final class SFBrowserBookmarkStore {
             if let data = try? JSONEncoder().encode(historyCache) {
                 defaults.set(data, forKey: SFBrowserBookmark.historyDefaultsKey)
             }
-            notifyChanged()
         }
+        notifyChanged()
     }
 
     public func clearHistory() {
         queue.sync {
             historyCache.removeAll()
             defaults.removeObject(forKey: SFBrowserBookmark.historyDefaultsKey)
-            notifyChanged()
         }
+        notifyChanged()
     }
 
     private func notifyChanged() {
-        if Thread.isMainThread {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             NotificationCenter.default.post(name: .sfBrowserStoreDidChange, object: self)
-        } else {
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .sfBrowserStoreDidChange, object: self)
-            }
         }
     }
 }

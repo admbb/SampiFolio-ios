@@ -50,6 +50,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
     var trashCount: Int = 0 {
         didSet { updateTrashButtonTitle() }
     }
+    var isNotebookTrashed: ((String) -> Bool)?
     var onUpdateNotebookMeta: ((SFNotebookMeta) -> Void)?
     var onDropImportURL: ((URL) -> Void)?
     var onOpenProblemBank: (() -> Void)?
@@ -417,7 +418,8 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         reloadContent()
     }
 
-    private func reloadContent() {
+    func reloadContent() {
+        guard isViewLoaded else { return }
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let query = searchField.text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let showHeader = (selectedCategory == .recent || selectedCategory == .all || selectedCategory == .favorites)
@@ -425,7 +427,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
 
         switch selectedCategory {
         case .recent, .all, .favorites:
-            var books = library.loadNotebooks()
+            var books = library.loadNotebooks().filter { !(isNotebookTrashed?($0.id) ?? false) }
             if !query.isEmpty {
                 books = books.filter { $0.title.lowercased().contains(query) || $0.subject.lowercased().contains(query) }
             }

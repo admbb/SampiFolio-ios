@@ -2117,6 +2117,117 @@ final class WorkspaceAppearanceTests: XCTestCase {
         gv.removeFromSuperview()
     }
 
+    func testResourceCenterReloadContentReflectsCreateSoftDeleteAndRestore() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("sf-rc-sync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let lib = NotebookLibraryStore(rootURL: tmp.appendingPathComponent("library", isDirectory: true))
+        let wal = WALNotebookStore(documentsRoot: tmp.appendingPathComponent("wal", isDirectory: true))
+        let suiteName = "sf.test.rc.trash.\(UUID().uuidString)"
+        let testDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let trash = TrashStore(rootURL: tmp.appendingPathComponent("trash", isDirectory: true), defaults: testDefaults)
+
+        let rc = ResourceCenterViewController()
+        rc.isEmbedded = true
+        rc.library = lib
+        rc.isNotebookTrashed = { trash.isNotebookTrashed($0) }
+        rc.trashCount = trash.activeCount()
+        // Safe to call before view is loaded.
+        rc.reloadContent()
+
+        rc.loadViewIfNeeded()
+        rc.view.frame = CGRect(x: 0, y: 0, width: 420, height: 640)
+        rc.view.layoutIfNeeded()
+
+        let baseCount = lib.loadNotebooks().count
+
+        // 1. Create notebook -> reloadContent reflects +1 and new title.
+        let created = lib.createNotebook(title: "立体几何专题", subject: "数学")
+        rc.reloadContent()
+        XCTAssertTrue(descendants(rc.view).compactMap { $0 as? UILabel }.contains { $0.text == "最近 · \(baseCount + 1)" })
+        XCTAssertTrue(descendants(rc.view).compactMap { $0 as? UILabel }.contains { $0.text == "立体几何专题" })
+
+        // 2. Soft-delete -> card disappears and trash badge updates to 1.
+        let delRes = trash.softDeleteNotebook(meta: created, library: lib, deviceID: "test-device")
+        guard case .success(let trashedItem) = delRes else {
+            XCTFail("Expected softDeleteNotebook success")
+            return
+        }
+        rc.trashCount = trash.activeCount()
+        rc.reloadContent()
+        XCTAssertTrue(descendants(rc.view).compactMap { $0 as? UILabel }.contains { $0.text == "最近 · \(baseCount)" })
+        XCTAssertFalse(descendants(rc.view).compactMap { $0 as? UILabel }.contains { $0.text == "立体几何专题" })
+        XCTAssertTrue(descendants(rc.view).compactMap { $0 as? UIButton }.contains { ($0.title(for: .normal) ?? "").contains("回收站 1") })
+
+        // 3. Restore -> card returns and trash count drops back to 0.
+        let restoreRes = trash.restoreNotebook(deleteID: trashedItem.deleteID, library: lib, walStore: wal, deviceID: "test-device")
+        guard case .success = restoreRes else {
+            XCTFail("Expected restoreNotebook success")
+            return
+        }
+        rc.trashCount = trash.activeCount()
+        rc.reloadContent()
+        XCTAssertTrue(descendants(rc.view).compactMap { $0 as? UILabel }.contains { $0.text == "最近 · \(baseCount + 1)" })
+        XCTAssertTrue(descendants(rc.view).compactMap { $0 as? UILabel }.contains { $0.text == "立体几何专题" })
+        XCTAssertFalse(descendants(rc.view).compactMap { $0 as? UIButton }.contains { ($0.title(for: .normal) ?? "").contains("回收站 1") })
+    }
+
+    func testQuickActionWheelOuterButtonCollapseNeverDoubleHides() {
+        let savedPinned = SFQuickToolsPreferences.isPinned()
+        let savedShowOuter = SFQuickToolsPreferences.showOuterTools()
+        let savedSlots = SFQuickToolsPreferences.dualSlots()
+        SFQuickToolsPreferences.setPinned(false)
+        SFQuickToolsPreferences.setShowOuterTools(true)
+        var slots = savedSlots
+        if slots.isEmpty { slots = Array(repeating: nil, count: 9) }
+        slots[0] = .image
+        SFQuickToolsPreferences.setDualSlots(slots)
+        defer {
+            SFQuickToolsPreferences.setPinned(savedPinned)
+            SFQuickToolsPreferences.setShowOuterTools(savedShowOuter)
+            SFQuickToolsPreferences.setDualSlots(savedSlots)
+        }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        let quickWheel = QuickActionWheelView(frame: CGRect(x: 828, y: 188, width: 196, height: 392))
+        let collapsedTab = SFQuickToolsCollapsedTabView(frame: CGRect(x: 980, y: 340, width: 44, height: 88))
+        window.addSubview(quickWheel)
+        window.addSubview(collapsedTab)
+        window.makeKeyAndVisible()
+
+        quickWheel.reloadPreferences()
+        quickWheel.setExpanded(true, animated: false)
+        collapsedTab.isHidden = true
+        quickWheel.layoutIfNeeded()
+
+        var actionFired = false
+        let collapsedExp = expectation(description: "onCollapseRequested fires after collapse animation finishes")
+        quickWheel.onToolAction = { tool in
+            if tool == .image { actionFired = true }
+        }
+        quickWheel.onCollapseRequested = {
+            XCTAssertFalse(quickWheel.isCollapsingAnimation, "Collapse callback must fire only after animation finishes")
+            let expanded = quickWheel.isExpanded
+            quickWheel.isHidden = !expanded
+            collapsedTab.isHidden = expanded
+            XCTAssertNotEqual(quickWheel.isHidden, collapsedTab.isHidden, "quickWheel and quickCollapsedTab must never both be hidden")
+            XCTAssertTrue(quickWheel.isHidden)
+            XCTAssertFalse(collapsedTab.isHidden)
+            collapsedExp.fulfill()
+        }
+
+        let imageBtn = descendants(quickWheel).compactMap { $0 as? UIButton }.first {
+            $0.accessibilityLabel == SFQuickToolID.image.displayName
+        }
+        XCTAssertNotNil(imageBtn)
+        imageBtn?.sendActions(for: .touchUpInside)
+        XCTAssertTrue(actionFired)
+
+        wait(for: [collapsedExp], timeout: 2.0)
+        quickWheel.removeFromSuperview()
+        collapsedTab.removeFromSuperview()
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

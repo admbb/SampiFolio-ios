@@ -2807,8 +2807,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             self.onToolAction?(tool)
             self.onAction?(Action.from(tool))
             if !self.isPinned {
-                self.setExpanded(false)
-                self.onCollapseRequested?()
+                self.setExpanded(false, animated: true) { [weak self] in
+                    self?.onCollapseRequested?()
+                }
             }
         }, for: .touchUpInside)
         return b

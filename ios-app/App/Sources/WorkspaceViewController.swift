@@ -44,6 +44,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         Self.presentationSource = self
+        updateRightQuickTools()
         if presentedViewController == nil {
             becomeFirstResponder()
         }
@@ -177,6 +178,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var lastSwipeNewPageTime: CFTimeInterval = 0
     private let thumbnailService = PageThumbnailService()
     private weak var activeReferenceShelf: ReferenceShelfViewController?
+    private weak var activeResourceCenter: ResourceCenterViewController?
     private enum Pick { case mathnote, pdf, refPDF, video, image, ggb }
     private var picking: Pick = .pdf
     private lazy var undoCoordinator = SFWorkspaceUndoCoordinator(backend: SFWorkspaceUndoBackend(
@@ -229,8 +231,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.bookshelfDrawer.trashCount = self.trashStore.activeCount()
-            if self.bookshelfDrawer.isOpen { self.bookshelfDrawer.reloadList() }
+            self.refreshNotebookLists()
         }
         foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
@@ -251,6 +252,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         view.addInteraction(UIDropInteraction(delegate: self))
         switchPage(to: 0)
+        refreshNotebookLists()
     }
 
     deinit {
@@ -299,7 +301,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let shortWindow = safe.height < 420
         if shortWindow {
             if brushWheel.isExpanded { brushWheel.setExpanded(false) }
-            if quickWheel.isExpanded { quickWheel.setExpanded(false) }
+            if quickWheel.isExpanded {
+                quickWheel.setExpanded(false, animated: false)
+                updateRightQuickTools()
+            }
         }
         if brushBottomConstraint?.constant != 0 { brushBottomConstraint?.constant = 0 }
         let bottomLeftReserve: CGFloat = showWheel ? (brushWheel.isExpanded ? brushRadius : 68) : 0
@@ -1190,9 +1195,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 NotebookCoverThumbnailView.invalidateCache(for: self.library.coverImageURL(fileName: savedName))
             }
             self.switchNotebook(to: meta)
+            self.refreshNotebookLists()
         }
         bookshelfDrawer.onUpdateNotebookMeta = { [weak self] _ in
             self?.syncTopChrome()
+            self?.refreshNotebookLists()
         }
         bookshelfDrawer.onPresentPanel = { [weak self] vc in
             self?.present(vc, animated: true)
@@ -2097,11 +2104,24 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func refreshNotebookLists() {
+        let trashCount = trashStore.activeCount()
+        bookshelfDrawer.activeNotebookId = activeNotebookId
+        bookshelfDrawer.trashCount = trashCount
+        bookshelfDrawer.reloadList()
+        if let rc = activeResourceCenter {
+            rc.trashCount = trashCount
+            rc.reloadContent()
+        }
+    }
+
     private func presentResourceCenter() {
         floatingWindows.openOrRecall(kind: .resourceCenter, title: "资源中心") { [weak self] in
             let vc = ResourceCenterViewController()
             vc.isEmbedded = true
             if let lib = self?.library { vc.library = lib }
+            vc.isNotebookTrashed = { [weak self] id in self?.trashStore.isNotebookTrashed(id) ?? false }
+            self?.activeResourceCenter = vc
             vc.onSelectNotebook = { [weak self] meta in self?.switchNotebook(to: meta) }
             vc.onCreateNotebook = { [weak self] in
                 guard let self else { return }
@@ -2115,6 +2135,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                         NotebookCoverThumbnailView.invalidateCache(for: self.library.coverImageURL(fileName: savedName))
                     }
                     self.switchNotebook(to: meta)
+                    self.refreshNotebookLists()
                 }
                 self.present(SFGlassPanelController(root: sheet, width: 460, keepBackground: true), animated: true)
             }
@@ -2124,7 +2145,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self?.requestSoftDeleteNotebook(meta)
             }
             vc.onUpdateNotebookMeta = { [weak self] _ in
-                self?.bookshelfDrawer.reloadList()
+                self?.syncTopChrome()
+                self?.refreshNotebookLists()
             }
             vc.onDropImportURL = { [weak self] url in
                 guard let self else { return }
@@ -2640,8 +2662,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 let nextBook = others.first ?? library.createNotebook(title: "新建笔记")
                 switchNotebook(to: nextBook)
             }
-            bookshelfDrawer.trashCount = trashStore.activeCount()
-            bookshelfDrawer.reloadList()
+            refreshNotebookLists()
             showUndoToast(message: "已将「\(meta.title)」移到回收站（保留 30 天）") { [weak self] in
                 self?.restoreTrashedNotebook(trashed)
             }
@@ -2653,8 +2674,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func restoreTrashedNotebook(_ item: SFTrashItem) {
         switch trashStore.restoreNotebook(deleteID: item.deleteID, library: library, walStore: walStore, deviceID: deviceID.uuidString) {
         case .success(let meta):
-            bookshelfDrawer.trashCount = trashStore.activeCount()
-            bookshelfDrawer.reloadList()
+            refreshNotebookLists()
             showToast("已恢复「\(meta.title)」")
         case .failure(let err):
             report("恢复笔记本失败：\(err.localizedDescription)")
@@ -3155,6 +3175,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         sheet.addAction(SFDialogAction(title: "新建对照草稿笔记", style: .default) { [weak self] _ in
             guard let self = self else { return }
             let meta = self.library.createNotebook(title: "对照草稿", subject: "草稿", style: self.paperStyle, theme: self.paperTheme)
+            self.refreshNotebookLists()
             self.openSplitCompare(notebook: meta)
         })
         sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
@@ -3295,7 +3316,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             switch Self.applyNotebookRename(id: meta.id, rawTitle: rawTitle, rawSubject: rawSubject, in: self.library) {
             case .success:
                 self.syncTopChrome()
-                self.bookshelfDrawer.reloadList()
+                self.refreshNotebookLists()
             case .failure(.emptyTitle):
                 self.report("笔记本标题不能为空")
             case .failure(.notFound):
@@ -4329,6 +4350,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             pagePill.updateZoomScale(canvas.physics.scale, animated: false)
         }
         switchPage(to: 0)
+        refreshNotebookLists()
     }
 
     private func promptTextCard(at worldPt: CGPoint) {
@@ -4508,7 +4530,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        updateRightQuickTools()
+    }
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        defer { updateRightQuickTools() }
         guard let url = urls.first, let canvas = canvasView else { return }
         switch picking {
         case .mathnote:

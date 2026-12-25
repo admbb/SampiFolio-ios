@@ -15,6 +15,11 @@ public enum SFFloatingThresholds {
     public static let tabSpacing: CGFloat = 8
     /// Strictly less than 28pt snaps to edge tab (27 -> snap, 28/29 -> remain free).
     public static let snapEdgeDistance: CGFloat = 28
+    /// Expanded floating window must overhang left/right safe bounds strictly > 24pt to collapse to tab;
+    /// overhanging <= 24pt or resting within `snapEdgeDistance` parks cleanly along the edge while staying expanded.
+    public static let expandedHideOverhangDistance: CGFloat = 24
+    /// Maximum horizontal overhang (pt) allowed while dragging an expanded floating window.
+    public static let expandedDragMaxOverhang: CGFloat = 72
     /// Strictly greater than 40pt pulls a PiP 收纳标签 out into a free bubble (39/40 -> stay tab, 41 -> bubble).
     public static let tabPullOutDistance: CGFloat = 40
     /// Minimum inward horizontal velocity (pt/s) on release to flick-expand a PiP 收纳标签.
@@ -313,6 +318,19 @@ public enum SFFloatingStateMachine {
         return nil
     }
 
+    public static func hideOverhangSideIfExceeded(frame: CGRect, within safe: CGRect) -> SFDockSide? {
+        let overhangLeft = safe.minX - frame.minX
+        let overhangRight = frame.maxX - safe.maxX
+        let leftHide = overhangLeft > SFFloatingThresholds.expandedHideOverhangDistance
+        let rightHide = overhangRight > SFFloatingThresholds.expandedHideOverhangDistance
+        if leftHide && rightHide {
+            return overhangRight >= overhangLeft ? .right : .left
+        }
+        if rightHide { return .right }
+        if leftHide { return .left }
+        return nil
+    }
+
     public static func resolveTabPanAxis(
         current: SFTabPanAxis,
         inwardDelta: CGFloat,
@@ -468,13 +486,22 @@ public enum SFFloatingStateMachine {
                 return Outcome(record: current, snappedToEdge: false, changedMode: false)
             }
             let clamped = clampExpanded(frame, within: safe)
-            if let side = snapSideIfWithinThreshold(frame: frame, within: safe) {
+            if let side = hideOverhangSideIfExceeded(frame: frame, within: safe) {
                 let effectiveBand = tabBand ?? safe
                 next.dockSide = side
                 next.mode = .tab
                 next.lastCollapsedMode = .tab
                 next.tabEdgeRatio = tabEdgeRatio(forCenterY: clamped.midY, within: effectiveBand)
                 return Outcome(record: next, snappedToEdge: true, changedMode: current.mode != .tab)
+            }
+            if let side = snapSideIfWithinThreshold(frame: frame, within: safe) {
+                let padX = min(8, safe.width * 0.04)
+                var parked = clamped
+                parked.origin.x = (side == .left)
+                    ? (safe.minX + padX)
+                    : max(safe.minX + padX, safe.maxX - clamped.width - padX)
+                next.lastExpandedFrame = parked
+                return Outcome(record: next, snappedToEdge: true, changedMode: false)
             }
             next.lastExpandedFrame = clamped
             // IMPORTANT: Do NOT overwrite normalizedBubbleCenter when moving/resizing the expanded window!
