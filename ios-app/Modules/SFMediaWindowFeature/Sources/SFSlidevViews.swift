@@ -64,7 +64,7 @@ public final class SFSlidevCropOverlayView: UIView {
         actionBar.layer.cornerRadius = 18
         actionBar.layer.cornerCurve = .continuous
         actionBar.layer.borderWidth = 1
-        actionBar.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(actionBar, color: SFDesignTokens.hairlineBorder, width: actionBar.layer.borderWidth)
         addSubview(actionBar)
 
         configureBarBtn(cancelBtn, title: "取消", primary: false) { [weak self] in
@@ -124,8 +124,8 @@ public final class SFSlidevCropOverlayView: UIView {
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
-        cfg.baseBackgroundColor = primary ? SFDesignTokens.brandAccent : SFDesignTokens.surfaceSecondary
-        cfg.baseForegroundColor = primary ? .white : .label
+        cfg.baseBackgroundColor = primary ? SFDesignTokens.actionFill : SFDesignTokens.surfaceSecondary
+        cfg.baseForegroundColor = primary ? SFDesignTokens.onActionFill : .label
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -146,8 +146,14 @@ public final class SFSlidevCropOverlayView: UIView {
         let bw = min(max(120, bounds.width - 16), max(200, barSize.width))
         let bh: CGFloat = 36
         actionBar.frame = CGRect(x: bounds.midX - bw * 0.5, y: max(48, bounds.height - bh - 12), width: bw, height: bh)
-        actionBar.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         updateOverlayUI()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false {
+            updateOverlayUI()
+        }
     }
 
     private func updateOverlayUI() {
@@ -275,6 +281,17 @@ public final class SFSlidevDrawingPillView: UIView {
     )
     private let toolPickerBtn = SFDesignTokens.compactButton()
     private let sep1 = UIView()
+    private final class PaletteSlot: UIView {
+        var onResize: ((CGFloat) -> Void)?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onResize?(bounds.width)
+        }
+    }
+
+    private let colorHost = PaletteSlot()
+    private let colorRow = UIStackView()
+    private let compactColor = SFDesignTokens.compactButton()
     private var colorButtons: [(index: Int, button: UIButton)] = []
     private let sep2 = UIView()
     private let undoBtn = SFDesignTokens.compactButton()
@@ -314,7 +331,7 @@ public final class SFSlidevDrawingPillView: UIView {
         toolPickerBtn.layer.cornerCurve = .continuous
         toolPickerBtn.showsMenuAsPrimaryAction = true
         toolPickerBtn.setImage(
-            UIImage(systemName: "pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
+            UIImage(systemName: "pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)),
             for: .normal
         )
         toolPickerBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
@@ -325,6 +342,42 @@ public final class SFSlidevDrawingPillView: UIView {
         styleSep(sep1)
         stack.addArrangedSubview(sep1)
 
+        // A compressible slot keeps the tools and undo/redo accessible even at 304pt.
+        let paletteWidth = CGFloat(Self.colorChoices.count * 28 - 6)
+        let preferredWidth = colorHost.widthAnchor.constraint(equalToConstant: paletteWidth)
+        preferredWidth.priority = .defaultHigh
+        colorRow.axis = .horizontal
+        colorRow.alignment = .center
+        colorRow.spacing = 6
+        colorRow.translatesAutoresizingMaskIntoConstraints = false
+        colorHost.addSubview(colorRow)
+        compactColor.translatesAutoresizingMaskIntoConstraints = false
+        compactColor.layer.cornerRadius = 12
+        compactColor.layer.cornerCurve = .continuous
+        compactColor.showsMenuAsPrimaryAction = true
+        compactColor.accessibilityIdentifier = "slidev.colorMenu"
+        compactColor.isHidden = true
+        SFDesignTokens.applyIconInteraction(to: compactColor, tooltip: "选择批注颜色")
+        colorHost.addSubview(compactColor)
+        NSLayoutConstraint.activate([
+            preferredWidth,
+            colorHost.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            colorHost.heightAnchor.constraint(equalToConstant: 44),
+            colorRow.heightAnchor.constraint(equalTo: colorHost.heightAnchor),
+            colorRow.centerXAnchor.constraint(equalTo: colorHost.centerXAnchor),
+            colorRow.centerYAnchor.constraint(equalTo: colorHost.centerYAnchor),
+            compactColor.widthAnchor.constraint(equalToConstant: 24),
+            compactColor.heightAnchor.constraint(equalToConstant: 24),
+            compactColor.centerXAnchor.constraint(equalTo: colorHost.centerXAnchor),
+            compactColor.centerYAnchor.constraint(equalTo: colorHost.centerYAnchor)
+        ])
+        colorHost.onResize = { [weak self] width in
+            let compact = width + 0.5 < paletteWidth
+            guard let self, self.colorRow.isHidden != compact else { return }
+            self.colorRow.isHidden = compact
+            self.compactColor.isHidden = !compact
+        }
+        stack.addArrangedSubview(colorHost)
         for choice in Self.colorChoices {
             let dot = SFDesignTokens.compactButton(type: .custom)
             dot.translatesAutoresizingMaskIntoConstraints = false
@@ -341,7 +394,7 @@ public final class SFSlidevDrawingPillView: UIView {
             }, for: .touchUpInside)
             dot.addInteraction(UIContextMenuInteraction(delegate: self))
             colorButtons.append((choice.index, dot))
-            stack.addArrangedSubview(dot)
+            colorRow.addArrangedSubview(dot)
         }
 
         styleSep(sep2)
@@ -437,7 +490,7 @@ public final class SFSlidevDrawingPillView: UIView {
             let image = UIImage(systemName: symbol)
             if mode == drawing.mode {
                 toolPickerBtn.setImage(
-                    UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
+                    UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)),
                     for: .normal
                 )
             }
@@ -447,15 +500,26 @@ public final class SFSlidevDrawingPillView: UIView {
         }
         menuChildren.append(UIMenu(title: "线宽", children: widthItems))
         toolPickerBtn.menu = UIMenu(children: menuChildren)
+        let active = Self.colorChoices.first { $0.index == drawing.colorIndex }
+        compactColor.backgroundColor = active.map { Self.color(fromHex: $0.hex) } ?? .label
+        compactColor.accessibilityValue = active?.name
+        compactColor.menu = UIMenu(children: Self.colorChoices.map { choice in
+            UIAction(title: choice.name, state: drawing.colorIndex == choice.index ? .on : .off) { [weak self] _ in
+                self?.onDrauuCommand?(.setColor(choice.index))
+            }
+        })
         updateColorRings()
     }
 
     private func updateColorRings() {
         let isDark = traitCollection.userInterfaceStyle == .dark
         let ringColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        compactColor.layer.borderColor = ringColor.cgColor
+        compactColor.layer.borderWidth = 1.5
         let subtleBorder = (isDark ? UIColor.white : UIColor.black).withAlphaComponent(0.16).cgColor
         for item in colorButtons {
             let selected = (item.index == currentDrawing.colorIndex)
+            item.button.accessibilityTraits = selected ? [.button, .selected] : .button
             if selected {
                 item.button.layer.borderWidth = 2
                 item.button.layer.borderColor = ringColor.cgColor
@@ -848,9 +912,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     private func styleOverlayButtons() {
         let isDark = traitCollection.userInterfaceStyle == .dark
         let secondaryBg = SFDesignTokens.surfaceSecondary.resolvedColor(with: traitCollection)
-        let primaryBg = isDark
-            ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
-            : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+        let primaryBg = SFDesignTokens.actionFill
 
         var backCfg = UIButton.Configuration.filled()
         backCfg.title = "‹ 返回课件"
@@ -905,7 +967,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         openCfg.title = "打开课件"
         openCfg.cornerStyle = .capsule
         openCfg.baseBackgroundColor = primaryBg
-        openCfg.baseForegroundColor = .white
+        openCfg.baseForegroundColor = SFDesignTokens.onActionFill
         openCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
         openCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -1119,6 +1181,8 @@ public final class SFSlidevHeaderBar: UIView {
 
             actionsStack.trailingAnchor.constraint(equalTo: controlsStack.leadingAnchor, constant: -8),
             actionsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actionsStack.heightAnchor.constraint(equalToConstant: 44),
+            controlsStack.heightAnchor.constraint(equalToConstant: 44),
 
             controlsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             controlsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1221,6 +1285,9 @@ public final class SFSlidevHeaderBar: UIView {
     ) {
         button.translatesAutoresizingMaskIntoConstraints = false
         SFDesignTokens.styleHeaderAction(button, symbol: symbol, label: label)
+        if button === minimizeBtn || button === closeBtn {
+            button.setPreferredSymbolConfiguration(.init(pointSize: 13, weight: .semibold), forImageIn: .normal)
+        }
         button.clipsToBounds = true
         button.widthAnchor.constraint(equalToConstant: 32).isActive = true
         button.heightAnchor.constraint(equalToConstant: 32).isActive = true

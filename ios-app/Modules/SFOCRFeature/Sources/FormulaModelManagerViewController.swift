@@ -616,11 +616,11 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
         mirrorField.placeholder = "自定义 HTTPS 镜像（如 https://hf-mirror.com）"
         mirrorField.font = .systemFont(ofSize: 13, weight: .regular)
-        mirrorField.backgroundColor = traitCollection.userInterfaceStyle == .dark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        mirrorField.backgroundColor = SFDesignTokens.recessed
         mirrorField.layer.cornerRadius = 10
         mirrorField.layer.cornerCurve = .continuous
         mirrorField.layer.borderWidth = 1
-        mirrorField.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(mirrorField, color: SFDesignTokens.hairlineBorder, width: mirrorField.layer.borderWidth)
         mirrorField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
         mirrorField.leftViewMode = .always
         mirrorField.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -1426,8 +1426,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
                 card.actionBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
             } else if installed {
                 card.actionBtn.setTitle("校验并设为首选", for: .normal)
-                card.actionBtn.backgroundColor = SFDesignTokens.primaryFill
-                card.actionBtn.setTitleColor(.white, for: .normal)
+                card.actionBtn.backgroundColor = SFDesignTokens.actionFill
+                card.actionBtn.setTitleColor(SFDesignTokens.onActionFill, for: .normal)
             } else {
                 card.actionBtn.setTitle(partial > 0 ? "继续下载" : "下载 / 导入", for: .normal)
                 card.actionBtn.backgroundColor = UIColor.tertiarySystemFill
@@ -1449,7 +1449,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
                 card.container.layer.borderWidth = 1.2
                 card.container.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).withAlphaComponent(0.45).cgColor
             } else {
-                card.container.layer.borderWidth = 0.8
+                card.container.layer.borderWidth = 0.5
                 card.container.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.35).cgColor
             }
         }
@@ -1481,8 +1481,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         modelScopeBtn.isHidden = !model.hasModelScopeSource
         if model.hasModelScopeSource {
             modelScopeBtn.setTitle("从 ModelScope 主源下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
-            modelScopeBtn.backgroundColor = SFDesignTokens.primaryFill
-            modelScopeBtn.setTitleColor(.white, for: .normal)
+            modelScopeBtn.backgroundColor = SFDesignTokens.actionFill
+            modelScopeBtn.setTitleColor(SFDesignTokens.onActionFill, for: .normal)
             hfMirrorBtn.setTitle("从 HF-Mirror 国内镜像下载", for: .normal)
             hfMirrorBtn.backgroundColor = SFDesignTokens.selectionFill
             hfMirrorBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
@@ -1491,8 +1491,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             huggingFaceBtn.setTitleColor(.label, for: .normal)
         } else {
             hfMirrorBtn.setTitle("从 HF-Mirror 国内镜像下载（约 \(Self.formatBytes(model.totalExpectedBytes))）", for: .normal)
-            hfMirrorBtn.backgroundColor = SFDesignTokens.primaryFill
-            hfMirrorBtn.setTitleColor(.white, for: .normal)
+            hfMirrorBtn.backgroundColor = SFDesignTokens.actionFill
+            hfMirrorBtn.setTitleColor(SFDesignTokens.onActionFill, for: .normal)
             huggingFaceBtn.setTitle("从 Hugging Face 官方下载", for: .normal)
             huggingFaceBtn.backgroundColor = SFDesignTokens.selectionFill
             huggingFaceBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
@@ -1621,7 +1621,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         l.layer.masksToBounds = true
         if let borderColor {
             l.layer.borderWidth = 0.8
-            l.layer.borderColor = borderColor.cgColor
+            SFDesignTokens.setBorder(l, color: borderColor, width: l.layer.borderWidth)
         }
         l.setContentHuggingPriority(.required, for: .horizontal)
         l.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1688,7 +1688,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
     private func showAlert(title: String, message: String) {
         let alert = SFGlassDialog(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "好", style: .default))
+        alert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
         present(alert, animated: true)
     }
 

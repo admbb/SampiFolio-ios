@@ -150,7 +150,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         insertGlass.accessibilityIdentifier = "dock.insertMaterial"
         glassContent.addSubview(insertGlass)
 
-        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = true
         scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
         mainGlass.contentView.addSubview(scroll)
@@ -175,7 +175,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         )
         insertBtn.tintColor = SFDesignTokens.brandAccent
         insertBtn.backgroundColor = .clear
-        SFDesignTokens.applyIconInteraction(to: insertBtn, tooltip: "插入到画布")
+        SFDesignTokens.applyIconInteraction(to: insertBtn, tooltip: "插入画布")
         insertBtn.accessibilityIdentifier = "dock.insertButton"
         insertBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -1342,9 +1342,7 @@ final class ToolOptionsBubbleView: UIView {
                 ? SFDesignTokens.brandAccent.withAlphaComponent(0.14)
                 : SFDesignTokens.surfaceSecondary
             b.layer.borderWidth = selected ? 1 : 0
-            b.layer.borderColor = selected
-                ? SFDesignTokens.brandAccent.withAlphaComponent(0.45).cgColor
-                : nil
+            SFDesignTokens.setBorder(b, color: SFDesignTokens.brandAccent.withAlphaComponent(0.45), width: b.layer.borderWidth)
         }
     }
 
@@ -1428,6 +1426,7 @@ final class BrushStrokePreviewView: UIView {
     }
 
     private func updateColors() {
+        eraserRingLayer.strokeColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
         let isDark = traitCollection.userInterfaceStyle == .dark
         backgroundColor = isDark
             ? UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
@@ -1461,7 +1460,6 @@ final class BrushStrokePreviewView: UIView {
             let d = min(38, max(10, CGFloat(currentBrush.width) * 0.78))
             let rect = CGRect(x: bounds.midX - d * 0.5, y: bounds.midY - d * 0.5, width: d, height: d)
             eraserRingLayer.path = UIBezierPath(ovalIn: rect).cgPath
-            eraserRingLayer.strokeColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
         } else {
             eraserRingLayer.isHidden = true
             strokeLayer.isHidden = false
@@ -1483,10 +1481,10 @@ final class BrushStrokePreviewView: UIView {
 }
 
 /// Custom 5pt rounded track slider with 20×20 shadowed white thumb.
-final class BrushTrackSlider: UIControl {
+final class BrushTrackSlider: UIControl, UIPointerInteractionDelegate {
     var minimumValue: Float = 1
     var maximumValue: Float = 20
-    var value: Float = 3 { didSet { setNeedsLayout() } }
+    var value: Float = 3 { didSet { accessibilityValue = String(format: "%.1f", value); setNeedsLayout() } }
     var activeTrackColor: UIColor = SFDesignTokens.brandAccent { didSet { setNeedsLayout() } }
 
     private let bgTrack = UIView()
@@ -1495,6 +1493,11 @@ final class BrushTrackSlider: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityLabel = "笔刷粗细"
+        accessibilityTraits = .adjustable
+        accessibilityValue = String(format: "%.1f", value)
+        addInteraction(UIPointerInteraction(delegate: self))
         bgTrack.isUserInteractionEnabled = false
         bgTrack.backgroundColor = SFDesignTokens.surfaceSecondary
         bgTrack.layer.cornerRadius = 2.5
@@ -1529,6 +1532,20 @@ final class BrushTrackSlider: UIControl {
         thumb.frame = CGRect(x: pad + trackW * clamped - 10, y: bounds.midY - 10, width: 20, height: 20)
     }
 
+    override func accessibilityIncrement() { adjust(by: 0.5) }
+    override func accessibilityDecrement() { adjust(by: -0.5) }
+
+    private func adjust(by step: Float) {
+        let next = min(maximumValue, max(minimumValue, value + step))
+        guard isEnabled, next != value else { return }
+        value = next
+        sendActions(for: .valueChanged)
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(shape: .roundedRect(thumb.frame, radius: thumb.bounds.height / 2), constrainedAxes: [])
+    }
+
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         updateValue(for: touch.location(in: self))
         return true
@@ -1549,10 +1566,10 @@ final class BrushTrackSlider: UIControl {
 }
 
 /// Custom 5pt track slider with 3×3 checkerboard background + ink alpha gradient.
-final class OpacityGradientSlider: UIControl {
+final class OpacityGradientSlider: UIControl, UIPointerInteractionDelegate {
     var minimumValue: Float = 0.15
     var maximumValue: Float = 1.0
-    var value: Float = 1.0 { didSet { setNeedsLayout() } }
+    var value: Float = 1.0 { didSet { accessibilityValue = String(format: "%.0f%%", value * 100); setNeedsLayout() } }
     var tintColorForGradient: UIColor = SFDesignTokens.brandAccent {
         didSet { updateGradient() }
     }
@@ -1563,6 +1580,11 @@ final class OpacityGradientSlider: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityLabel = "不透明度"
+        accessibilityTraits = .adjustable
+        accessibilityValue = String(format: "%.0f%%", value * 100)
+        addInteraction(UIPointerInteraction(delegate: self))
         trackContainer.isUserInteractionEnabled = false
         trackContainer.clipsToBounds = true
         trackContainer.layer.cornerRadius = 2.5
@@ -1587,6 +1609,13 @@ final class OpacityGradientSlider: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false {
+            updateGradient()
+        }
+    }
+
     private func updateGradient() {
         gradientLayer.colors = [
             tintColorForGradient.withAlphaComponent(0.10).cgColor,
@@ -1603,6 +1632,20 @@ final class OpacityGradientSlider: UIControl {
         trackContainer.frame = CGRect(x: pad, y: bounds.midY - 2.5, width: trackW, height: 5)
         gradientLayer.frame = trackContainer.bounds
         thumb.frame = CGRect(x: pad + trackW * clamped - 10, y: bounds.midY - 10, width: 20, height: 20)
+    }
+
+    override func accessibilityIncrement() { adjust(by: 0.05) }
+    override func accessibilityDecrement() { adjust(by: -0.05) }
+
+    private func adjust(by step: Float) {
+        let next = min(maximumValue, max(minimumValue, value + step))
+        guard isEnabled, next != value else { return }
+        value = next
+        sendActions(for: .valueChanged)
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(shape: .roundedRect(thumb.frame, radius: thumb.bounds.height / 2), constrainedAxes: [])
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {

@@ -305,7 +305,7 @@ public final class AIServiceSettingsViewController: UIViewController {
 
         // Quick-add preset capsule strip (DeepSeek / 豆包 / OpenAI / Gemini)
         let presetScroll = UIScrollView()
-        presetScroll.showsHorizontalScrollIndicator = false
+        presetScroll.showsHorizontalScrollIndicator = true
         presetScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
         let presetRow = UIStackView()
         presetRow.axis = .horizontal
@@ -504,7 +504,7 @@ public final class AIServiceSettingsViewController: UIViewController {
                 self.onChanged?()
             })
         }
-        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             guard let self, let alert else { return }
             let alias = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let endpoint = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

@@ -279,7 +279,7 @@ final class AppSettingsViewController: UIViewController {
         ) { [weak self] in
             SFInsertHubLayoutStore.reset()
             let toast = SFGlassDialog(title: "已恢复插入面板默认排序", message: nil, preferredStyle: .alert)
-            toast.addAction(SFDialogAction(title: "好", style: .default))
+            toast.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
             self?.present(toast, animated: true)
         }
 
@@ -578,10 +578,7 @@ final class AppSettingsViewController: UIViewController {
         )
 
         let resetAllBtn = SFDesignTokens.button()
-        resetAllBtn.setTitle("恢复两个圆盘默认大小", for: .normal)
-        resetAllBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
-        resetAllBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        resetAllBtn.contentHorizontalAlignment = .leading
+        resetAllBtn.configuration = SFDesignTokens.actionConfiguration("恢复两个圆盘默认大小", role: .secondary)
         resetAllBtn.accessibilityHint = "将左右两个圆盘同时恢复为 100%"
         resetAllBtn.addAction(UIAction { [weak self] _ in
             SFBrushControlPreferences.resetWheelScale()
@@ -710,7 +707,7 @@ final class AppSettingsViewController: UIViewController {
             dot.backgroundColor = SFInkPaletteStore.color(from: argb)
             dot.layer.cornerRadius = 6
             dot.layer.borderWidth = 0.5
-            dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+            SFDesignTokens.setBorder(dot, color: UIColor.label.withAlphaComponent(0.18), width: dot.layer.borderWidth)
             dot.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 dot.widthAnchor.constraint(equalToConstant: 12),
@@ -828,32 +825,7 @@ final class AppSettingsViewController: UIViewController {
     }
 
     private func card(_ rows: [UIView]) -> UIView {
-        let stack = vertical([], gap: 0)
-        stack.layer.cornerRadius = 20
-        stack.layer.cornerCurve = .continuous
-        stack.backgroundColor = UIColor { traits in
-            let color = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-            return color.withAlphaComponent(traits.accessibilityContrast == .high ? 1 : 0.83)
-        }
-        for (index, row) in rows.enumerated() {
-            if index > 0 {
-                let inset = UIView()
-                let line = UIView()
-                line.translatesAutoresizingMaskIntoConstraints = false
-                line.backgroundColor = .separator
-                inset.addSubview(line)
-                NSLayoutConstraint.activate([
-                    line.leadingAnchor.constraint(equalTo: inset.leadingAnchor, constant: 50),
-                    line.trailingAnchor.constraint(equalTo: inset.trailingAnchor, constant: -16),
-                    line.topAnchor.constraint(equalTo: inset.topAnchor),
-                    line.bottomAnchor.constraint(equalTo: inset.bottomAnchor),
-                    line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale))
-                ])
-                stack.addArrangedSubview(inset)
-            }
-            stack.addArrangedSubview(row)
-        }
-        return stack
+        SFGlassComponents.card(rows, displayScale: traitCollection.displayScale)
     }
 
     private func row(_ text: String, icon: String, accessory: UIView) -> UIStackView {
@@ -1078,7 +1050,7 @@ final class BrushQuickSlotsSettingsViewController: UIViewController {
             let circle = UIView()
             circle.layer.cornerRadius = 18
             circle.layer.borderWidth = 1.2
-            circle.layer.borderColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
+            SFDesignTokens.setBorder(circle, color: SFDesignTokens.brandAccent, width: circle.layer.borderWidth)
             circle.translatesAutoresizingMaskIntoConstraints = false
             circle.widthAnchor.constraint(equalToConstant: 36).isActive = true
             circle.heightAnchor.constraint(equalToConstant: 36).isActive = true

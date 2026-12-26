@@ -294,6 +294,13 @@ final class FloatingWindowCoordinator {
         bringToFront(id)
     }
 
+    func minimizeIfExpanded(_ window: SFFloatingToolWindow) -> Bool {
+        guard let entry = entries[window.windowID], entry.windowView === window,
+              !entry.isExternallyDocked, entry.record.mode == .expanded else { return false }
+        minimize(window.windowID)
+        return true
+    }
+
     /// Unified minimize returning the window to its last collapsed form & position
     /// (defaults to free bubble near the window on very first minimize).
     func minimize(_ id: SFFloatingWindowID) {

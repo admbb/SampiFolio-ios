@@ -143,7 +143,7 @@ final class QuickToolsBarView: UIView, UIGestureRecognizerDelegate {
         glass.contentView.addSubview(separator)
 
         gridScroll.showsVerticalScrollIndicator = false
-        gridScroll.showsHorizontalScrollIndicator = false
+        gridScroll.showsHorizontalScrollIndicator = true
         gridScroll.contentInsetAdjustmentBehavior = .never
         glass.contentView.addSubview(gridScroll)
         gridScroll.addSubview(gridContainer)

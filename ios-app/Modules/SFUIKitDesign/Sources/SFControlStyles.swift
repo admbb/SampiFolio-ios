@@ -1,16 +1,24 @@
 import UIKit
 
 public extension SFDesignTokens {
-    static let ink = UIColor(red: 29 / 255, green: 39 / 255, blue: 59 / 255, alpha: 1)
+    static let ink = UIColor(red: 29 / 255.0, green: 39 / 255.0, blue: 59 / 255.0, alpha: 1)
     static let actionFill = UIColor { traits in
         traits.userInterfaceStyle == .dark ? brandAccent.resolvedColor(with: traits) : ink
     }
     // White on the light blue dark-mode accent is only 2.83:1.
     static let onActionFill = UIColor { $0.userInterfaceStyle == .dark ? ink : .white }
+    static let actionFillPressed = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return traits.accessibilityContrast == .high
+                ? UIColor(red: 0.60, green: 0.78, blue: 1, alpha: 1)
+                : UIColor(red: 0.22, green: 0.57, blue: 0.95, alpha: 1)
+        }
+        return UIColor(red: 0.06, green: 0.09, blue: 0.14, alpha: 1)
+    }
     static let recessed = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? surfaceSecondary.resolvedColor(with: traits)
-            : UIColor(red: 239 / 255, green: 241 / 255, blue: 243 / 255, alpha: 1)
+            : UIColor(red: 239 / 255.0, green: 241 / 255.0, blue: 243 / 255.0, alpha: 1)
     }
     static let warmCard = UIColor { traits in
         traits.userInterfaceStyle == .dark
@@ -77,6 +85,14 @@ public extension SFDesignTokens {
             config.baseForegroundColor = .systemRed
         }
         return config
+    }
+
+    @MainActor static func endTextEditing(in view: UIView) -> Bool {
+        if view.isFirstResponder && (view is UIKeyInput || NSStringFromClass(type(of: view)).contains("WKContentView")) {
+            view.resignFirstResponder()
+            return true
+        }
+        return view.subviews.contains { endTextEditing(in: $0) }
     }
 
     @MainActor static func styleEmptyState(_ label: UILabel, text: String) {
@@ -152,8 +168,12 @@ private final class SFCompactButton: UIButton {
         }
         let own = distance(frame)
         return !parent.subviews.contains { other in
-            other !== self && !other.isHidden && other.alpha > 0.01 && other.isUserInteractionEnabled &&
-                (other is UIControl || other.gestureRecognizers?.isEmpty == false) && distance(other.frame) < own
+            guard other !== self, !other.isHidden, other.alpha > 0.01, other.isUserInteractionEnabled else { return false }
+            if other.frame.contains(p) { return true }
+            guard other is UIControl || other.gestureRecognizers?.isEmpty == false else { return false }
+            let gap = distance(other.frame)
+            return gap < own || (gap == own && (other.frame.minX < frame.minX ||
+                (other.frame.minX == frame.minX && other.frame.minY < frame.minY)))
         }
     }
 }

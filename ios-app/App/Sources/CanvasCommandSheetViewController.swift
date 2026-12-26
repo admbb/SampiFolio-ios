@@ -13,9 +13,7 @@ final class CanvasCommandSheetViewController: UIViewController {
 
     private let inputField = UITextField()
     private let parseButton: UIButton = {
-        var config = UIButton.Configuration.filled()
-        config.title = "解析"
-        config.baseBackgroundColor = SFDesignTokens.brandAccent
+        let config = SFDesignTokens.actionConfiguration("解析", role: .primary)
         return SFDesignTokens.button(configuration: config)
     }()
     private let statusLabel: UILabel = {
@@ -46,8 +44,7 @@ final class CanvasCommandSheetViewController: UIViewController {
         return label
     }()
     private let executeButton: UIButton = {
-        var config = UIButton.Configuration.filled()
-        config.title = "执行"
+        let config = SFDesignTokens.actionConfiguration("执行", role: .primary)
         return SFDesignTokens.button(configuration: config)
     }()
     private let previewStack = UIStackView()
@@ -69,7 +66,6 @@ final class CanvasCommandSheetViewController: UIViewController {
         title = "本地快捷指令"
         SFDesignTokens.styleForm(view)
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancelTapped))
 
         inputField.placeholder = "一句话指令，如：画一个二次函数图像"
         SFDesignTokens.styleInput(inputField)
@@ -134,6 +130,8 @@ final class CanvasCommandSheetViewController: UIViewController {
         tv.font = .preferredFont(forTextStyle: .body)
         tv.backgroundColor = SFDesignTokens.surfaceElevated
         tv.layer.cornerRadius = SFDesignTokens.cornerControl
+        tv.layer.cornerCurve = .continuous
+        SFDesignTokens.setBorder(tv)
         tv.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         tv.heightAnchor.constraint(equalToConstant: height).isActive = true
     }
@@ -142,9 +140,9 @@ final class CanvasCommandSheetViewController: UIViewController {
         // 仅为统一字体与颜色，已在声明处配置；此处保留占位避免误删。
     }
 
-    @objc private func cancelTapped() {
-        parseTask?.cancel()
-        dismiss(animated: true)
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || parent?.isBeingDismissed == true { parseTask?.cancel() }
     }
 
     @objc private func parseTapped() {

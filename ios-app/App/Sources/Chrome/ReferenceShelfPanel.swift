@@ -107,8 +107,8 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         collectionView.register(RefEmptyCell.self, forCellWithReuseIdentifier: Self.emptyReuseID)
         collectionView.register(RefSectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: Self.headerReuseID)
 
-        if !isEmbedded {
-            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground, showsFallbackBorder: false)
+        if !isEmbedded && !(parent is SFGlassPanelController) {
+            let glass = SFGlassMaterialView(shape: .rounded(SFDesignTokens.cornerPanel), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
             glass.translatesAutoresizingMaskIntoConstraints = false
             glass.isUserInteractionEnabled = false
             view.addSubview(glass)
@@ -168,7 +168,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle, isViewLoaded {
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false, isViewLoaded {
             collectionView.reloadData()
         }
     }
@@ -979,7 +979,7 @@ private final class RefPageCell: UICollectionViewCell {
     func configure(pageIndex: Int, isCurrent: Bool, isBookmarked: Bool, token: String) {
         requestToken = token
         thumbView.layer.borderWidth = isCurrent ? 2 : 0.5
-        thumbView.layer.borderColor = (isCurrent ? SFDesignTokens.brandAccent : UIColor.separator.withAlphaComponent(0.4)).cgColor
+        SFDesignTokens.setBorder(thumbView, color: (isCurrent ? SFDesignTokens.brandAccent : UIColor.separator.withAlphaComponent(0.4)), width: thumbView.layer.borderWidth)
         badgeView.backgroundColor = isCurrent ? SFDesignTokens.brandAccent : .clear
         numberLabel.text = "\(pageIndex + 1)"
         numberLabel.textColor = isCurrent ? .white : .secondaryLabel

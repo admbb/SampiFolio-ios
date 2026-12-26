@@ -1003,6 +1003,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     private let graphView = GraphViewportView()
 
     private let footerBar = UIView()
+    private let footerActions = UIStackView()
     private let outerScroll = UIScrollView()
 
     private var webReady = false
@@ -1084,7 +1085,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         let symbolHost = UIView()
         symbolHost.translatesAutoresizingMaskIntoConstraints = false
         symbolCollectionView.backgroundColor = .clear
-        symbolCollectionView.showsHorizontalScrollIndicator = false
+        symbolCollectionView.showsHorizontalScrollIndicator = true
         symbolCollectionView.showsVerticalScrollIndicator = false
         symbolCollectionView.dataSource = self
         symbolCollectionView.delegate = self
@@ -1205,6 +1206,14 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
+        let buttons = footerActions.arrangedSubviews
+        let required = buttons.reduce(CGFloat(28), { $0 + $1.intrinsicContentSize.width })
+            + CGFloat(max(0, buttons.count - 1)) * footerActions.spacing
+        let vertical = required > size.width || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if footerActions.axis != (vertical ? .vertical : .horizontal) {
+            footerActions.axis = vertical ? .vertical : .horizontal
+            footerActions.alignment = vertical ? .fill : .center
+        }
         let isLarge = (size.width >= 580 && size.height >= 620)
         let cat = traitCollection.preferredContentSizeCategory
         let crossedThreshold = (isLargeSymbolLayout != isLarge)
@@ -1249,10 +1258,6 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             symbolLayout.invalidateLayout()
         }
 
-        resultCard.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        inputField.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        paramAField.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        paramBField.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         symbolFadeView.updateColor()
     }
 
@@ -1346,7 +1351,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         resultCard.layer.cornerRadius = 12
         resultCard.layer.cornerCurve = .continuous
         resultCard.layer.borderWidth = 0.5
-        resultCard.layer.borderColor = UIColor.separator.cgColor
+        SFDesignTokens.setBorder(resultCard, color: UIColor.separator, width: resultCard.layer.borderWidth)
         resultCard.clipsToBounds = true
         resultCard.setContentHuggingPriority(.defaultLow, for: .vertical)
         resultCard.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -1487,7 +1492,8 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
 
-        let row = UIStackView(arrangedSubviews: [insertFormulaBtn, ggbBtn, UIView(), insertGraphBtn])
+        let row = footerActions
+        [insertFormulaBtn, ggbBtn, insertGraphBtn].forEach(row.addArrangedSubview)
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 8
@@ -1503,8 +1509,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             row.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 8),
             row.bottomAnchor.constraint(equalTo: footerBar.bottomAnchor, constant: -10),
             row.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -14),
-            row.heightAnchor.constraint(equalToConstant: 38)
+            row.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -14)
         ])
     }
 
@@ -1521,12 +1526,8 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             return out
         }
         if primary {
-            cfg.baseBackgroundColor = UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? SFDesignTokens.brandAccent.resolvedColor(with: traits)
-                    : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-            }
-            cfg.baseForegroundColor = .white
+            cfg.baseBackgroundColor = SFDesignTokens.actionFill
+            cfg.baseForegroundColor = SFDesignTokens.onActionFill
         } else {
             cfg.baseBackgroundColor = SFDesignTokens.surfaceElevated
             cfg.baseForegroundColor = .label
@@ -1535,8 +1536,8 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         }
         b.configuration = cfg
         b.titleLabel?.numberOfLines = 1
-        b.setContentCompressionResistancePriority(.required, for: .horizontal)
-        b.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        b.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }
@@ -1550,7 +1551,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         field.layer.cornerRadius = 10
         field.layer.cornerCurve = .continuous
         field.layer.borderWidth = 0.5
-        field.layer.borderColor = UIColor.separator.cgColor
+        SFDesignTokens.setBorder(field, color: UIColor.separator, width: field.layer.borderWidth)
         field.borderStyle = .none
         field.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
         let prefixLabel = UILabel()

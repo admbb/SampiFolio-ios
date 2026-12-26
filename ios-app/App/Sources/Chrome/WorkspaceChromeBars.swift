@@ -1516,7 +1516,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         b.layer.cornerRadius = d * 0.5
         b.backgroundColor = .clear
         b.layer.borderWidth = 1.2
-        b.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(b, color: UIColor.separator, width: b.layer.borderWidth)
     }
 
     private func refreshSettingsButtonIcon() {
@@ -1646,7 +1646,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                 core.layer.cornerRadius = coreD * 0.5
                 core.frame = sfSnappedFrame(center: CGPoint(x: outerD * 0.5, y: outerD * 0.5), size: coreSize, scale: px)
                 core.layer.borderWidth = 0.5
-                core.layer.borderColor = UIColor.label.withAlphaComponent(0.14).cgColor
+                SFDesignTokens.setBorder(core, color: UIColor.label.withAlphaComponent(0.14), width: core.layer.borderWidth)
                 b.addSubview(core)
 
                 let name = SFDesignTokens.inkPalette.firstIndex(of: argb).map { names[$0] }
@@ -2960,7 +2960,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             dot.backgroundColor = inkColor
             dot.layer.cornerRadius = dotD * 0.5
             dot.layer.borderWidth = 0.5
-            dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+            SFDesignTokens.setBorder(dot, color: UIColor.label.withAlphaComponent(0.18), width: dot.layer.borderWidth)
             midBtn.addSubview(dot)
             midBtn.layer.borderColor = (isWriting ? inkColor : sepColor).cgColor
             midBtn.accessibilityLabel = "画笔颜色"
@@ -3000,7 +3000,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             ? SFDesignTokens.brandAccent
             : (isWriting ? SFInkPaletteStore.color(from: currentBrush.colorARGB) : .secondaryLabel)
         dot.layer.borderWidth = 0.5
-        dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+        SFDesignTokens.setBorder(dot, color: UIColor.label.withAlphaComponent(0.18), width: dot.layer.borderWidth)
         botBtn.addSubview(dot)
         botBtn.layer.borderColor = (activeTempSourceIndex == 2 ? SFDesignTokens.brandAccent : sepColor).cgColor
         botBtn.accessibilityLabel = isEraser ? "局部橡皮大小" : "画笔粗细"
@@ -3107,7 +3107,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         let candD = 30 * scale
         let r = SFQuickWheelGeometry.singleRadius
         let track = SFQuickWheelGeometry.singleOuterTrack
-        let sep = UIColor.separator.resolvedColor(with: traitCollection)
+        let sep = UIColor.separator
 
         switch kind {
         case .tools:
@@ -3145,7 +3145,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
                 dot.layer.cornerRadius = dotD * 0.5
                 dot.backgroundColor = ink
                 dot.layer.borderWidth = 0.5
-                dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+                SFDesignTokens.setBorder(dot, color: UIColor.label.withAlphaComponent(0.18), width: dot.layer.borderWidth)
                 v.addSubview(dot)
                 tempOverlay.addSubview(v)
                 tempCandidates.append(TempCandidate(center: c, view: v, intent: .selectColor(argb), accessibilityLabel: SFInkPaletteStore.formatHex(argb)))
@@ -3224,7 +3224,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
         let v = UIView(frame: sfSnappedFrame(center: center, size: CGSize(width: diameter, height: diameter), scale: px))
         v.layer.cornerRadius = diameter * 0.5
         v.layer.borderWidth = 1.2
-        v.layer.borderColor = border.cgColor
+        SFDesignTokens.setBorder(v, color: border, width: v.layer.borderWidth)
         v.backgroundColor = UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).withAlphaComponent(0.75)
         v.isUserInteractionEnabled = false
         return v
@@ -3257,9 +3257,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
             let active = (i == next)
             c.view.layer.borderWidth = active ? 2.2 : 1.2
             if c.intent == .clearCurrentPage {
-                c.view.layer.borderColor = (active ? UIColor.systemRed : UIColor.systemRed.withAlphaComponent(0.55)).resolvedColor(with: traitCollection).cgColor
+                SFDesignTokens.setBorder(c.view, color: (active ? UIColor.systemRed : UIColor.systemRed.withAlphaComponent(0.55)), width: c.view.layer.borderWidth)
             } else {
-                c.view.layer.borderColor = (active ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+                SFDesignTokens.setBorder(c.view, color: (active ? SFDesignTokens.brandAccent : UIColor.separator), width: c.view.layer.borderWidth)
             }
         }
     }

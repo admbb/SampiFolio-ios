@@ -348,25 +348,6 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         preferredContentSize = CGSize(width: 460, height: isEditCoverOnly ? 440 : 600)
         view.backgroundColor = .clear
 
-        let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        glass.isUserInteractionEnabled = false
-        view.addSubview(glass)
-
-        let titleLabel = UILabel()
-        titleLabel.text = isEditCoverOnly ? "更换封面" : "新建笔记"
-        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        titleLabel.textColor = .label
-        titleLabel.accessibilityTraits = .header
-
-        let closeBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭") { [weak self] in
-            self?.dismiss(animated: true)
-        }
-
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), closeBtn])
-        header.alignment = .center
-        header.translatesAutoresizingMaskIntoConstraints = false
-
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
@@ -468,8 +449,8 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
 
         var cfg = UIButton.Configuration.filled()
         cfg.title = isEditCoverOnly ? "保存封面" : "创建笔记本"
-        cfg.baseBackgroundColor = SFDesignTokens.brandAccent
-        cfg.baseForegroundColor = .white
+        cfg.baseBackgroundColor = SFDesignTokens.actionFill
+        cfg.baseForegroundColor = SFDesignTokens.onActionFill
         cfg.cornerStyle = .capsule
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -481,23 +462,12 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         confirmBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         confirmBtn.addAction(UIAction { [weak self] _ in self?.handleConfirm() }, for: .touchUpInside)
 
-        view.addSubview(header)
         view.addSubview(scroll)
         view.addSubview(footerSep)
         view.addSubview(confirmBtn)
 
         NSLayoutConstraint.activate([
-            glass.topAnchor.constraint(equalTo: view.topAnchor),
-            glass.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            glass.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            glass.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
-            header.heightAnchor.constraint(equalToConstant: 44),
-
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: footerSep.topAnchor),
@@ -591,7 +561,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         control.layer.cornerCurve = .continuous
         control.backgroundColor = SFDesignTokens.surfaceElevated
         control.layer.borderWidth = 1
-        control.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(control, color: SFDesignTokens.hairlineBorder, width: control.layer.borderWidth)
         control.heightAnchor.constraint(equalToConstant: 46).isActive = true
         control.accessibilityLabel = "\(cover.rawValue)封面"
 
@@ -654,7 +624,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         b.layer.cornerRadius = 12
         b.layer.cornerCurve = .continuous
         b.layer.borderWidth = 1
-        b.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(b, color: SFDesignTokens.hairlineBorder, width: b.layer.borderWidth)
         b.heightAnchor.constraint(equalToConstant: 46).isActive = true
 
         var cfg = UIButton.Configuration.plain()
@@ -685,9 +655,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
         for (cover, ctrl) in swatchButtons {
             let isSelected = !hasCustom && cover == selectedCover
             ctrl.layer.borderWidth = isSelected ? 2 : 1
-            ctrl.layer.borderColor = isSelected
-                ? SFDesignTokens.brandAccent.cgColor
-                : SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+            SFDesignTokens.setBorder(ctrl, color: isSelected ? SFDesignTokens.brandAccent : SFDesignTokens.hairlineBorder, width: ctrl.layer.borderWidth)
             ctrl.viewWithTag(901)?.isHidden = !isSelected
         }
         restoreDefaultBtn.isHidden = !hasCustom

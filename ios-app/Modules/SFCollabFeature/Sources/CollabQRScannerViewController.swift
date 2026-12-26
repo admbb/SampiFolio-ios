@@ -134,7 +134,7 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
             updatePreviewOrientation()
 
             let guide = UIView()
-            guide.layer.borderColor = SFDesignTokens.accent.cgColor
+            SFDesignTokens.setBorder(guide, color: SFDesignTokens.accent, width: guide.layer.borderWidth)
             guide.layer.borderWidth = 2.5
             guide.layer.cornerRadius = 18
             guide.isUserInteractionEnabled = false

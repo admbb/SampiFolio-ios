@@ -222,7 +222,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         updateAppearanceColors()
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false {
             applySyntaxHighlight()
             schedulePreviewUpdate(immediate: true)
             renderPresetList()
@@ -419,7 +419,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         symScrollWrap.translatesAutoresizingMaskIntoConstraints = false
         symScrollWrap.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
-        symScroll.showsHorizontalScrollIndicator = false
+        symScroll.showsHorizontalScrollIndicator = true
         symScroll.translatesAutoresizingMaskIntoConstraints = false
         symScrollWrap.addSubview(symScroll)
 
@@ -610,13 +610,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         }, for: .touchUpInside)
 
         var insertCfg = UIButton.Configuration.filled()
-        insertCfg.title = "插入到画布"
-        insertCfg.baseBackgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? SFDesignTokens.brandAccent.resolvedColor(with: traits)
-                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-        }
-        insertCfg.baseForegroundColor = .white
+        insertCfg.title = "插入画布"
+        insertCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        insertCfg.baseForegroundColor = SFDesignTokens.onActionFill
         insertCfg.cornerStyle = .capsule
         insertCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -751,7 +747,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         card.layer.cornerRadius = 12
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 0.5
-        card.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(card, color: SFDesignTokens.hairlineBorder, width: card.layer.borderWidth)
         card.heightAnchor.constraint(equalToConstant: 74).isActive = true
 
         let titleLabel = UILabel()

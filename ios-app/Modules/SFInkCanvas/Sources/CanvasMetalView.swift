@@ -139,6 +139,10 @@ public final class CanvasMetalView: UIView {
     public var isOnLastPageForSwipeNew: (() -> Bool)?
     /// Fired when a qualifying A4 page-edge horizontal swipe ends.
     public var onPageSwipeRequested: ((Int) -> Void)?
+    public var newPageAccent: UIColor = .systemIndigo {
+        didSet { refreshNewPageColors() }
+    }
+    private var isNewPageReady = false
     private let swipeNewPagePill = UIView()
     private let swipeNewPageIcon = UIImageView()
     private let swipeNewPageLabel = UILabel()
@@ -228,7 +232,6 @@ public final class CanvasMetalView: UIView {
                 ? UIColor(red: 0x23 / 255.0, green: 0x26 / 255.0, blue: 0x2C / 255.0, alpha: 0.92)
                 : UIColor(white: 1.0, alpha: 0.92)
         }
-        swipeNewPagePill.layer.borderColor = UIColor.separator.cgColor
         swipeNewPagePill.alpha = 0
         swipeNewPagePill.isHidden = true
         swipeNewPageIcon.image = UIImage(
@@ -259,7 +262,7 @@ public final class CanvasMetalView: UIView {
             object: nil
         )
         if #available(iOS 17.0, *) {
-            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: CanvasMetalView, _) in
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (view: CanvasMetalView, _) in
                 view.syncAppearance()
             }
         }
@@ -274,6 +277,7 @@ public final class CanvasMetalView: UIView {
     }
 
     public func syncAppearance() {
+        refreshNewPageColors()
         let isDark = traitCollection.userInterfaceStyle == .dark
         compositor.isDarkAppearance = isDark
         equalsGuide.isDarkTheme = currentTheme.resolvedColors(darkMode: isDark).isDark
@@ -334,7 +338,6 @@ public final class CanvasMetalView: UIView {
         let pillW: CGFloat = 136
         let pillH: CGFloat = 36
         swipeNewPagePill.frame = CGRect(x: max(12, bounds.width - pillW - 14), y: bounds.midY - pillH * 0.5, width: pillW, height: pillH)
-        swipeNewPagePill.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         if bounds.width > 0 && bounds.height > 0 && bounds.size != lastViewport {
             if lastViewport == .zero {
                 physics.viewportSize = bounds.size
@@ -733,12 +736,17 @@ public final class CanvasMetalView: UIView {
         gestureRouter.attach(to: self)
     }
 
-    private func setSwipeNewPageHint(visible: Bool, ready: Bool) {
-        let accent: UIColor = ready ? .systemBlue : .secondaryLabel
+    private func refreshNewPageColors() {
+        let accent: UIColor = isNewPageReady ? newPageAccent : .secondaryLabel
         swipeNewPageIcon.tintColor = accent
         swipeNewPageLabel.textColor = accent
-        swipeNewPagePill.layer.borderColor = (ready ? UIColor.systemBlue.withAlphaComponent(0.55) : UIColor.separator)
+        swipeNewPagePill.layer.borderColor = (isNewPageReady ? newPageAccent.withAlphaComponent(0.55) : UIColor.separator)
             .resolvedColor(with: traitCollection).cgColor
+    }
+
+    private func setSwipeNewPageHint(visible: Bool, ready: Bool) {
+        isNewPageReady = ready
+        refreshNewPageColors()
         if visible {
             if swipeNewPagePill.isHidden {
                 swipeNewPagePill.isHidden = false

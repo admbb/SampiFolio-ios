@@ -252,7 +252,7 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
         moduleChipBar.translatesAutoresizingMaskIntoConstraints = false
         moduleChipBar.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
-        moduleChipScroll.showsHorizontalScrollIndicator = false
+        moduleChipScroll.showsHorizontalScrollIndicator = true
         moduleChipScroll.alwaysBounceHorizontal = true
         moduleChipScroll.translatesAutoresizingMaskIntoConstraints = false
 
@@ -324,8 +324,8 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         var insertAllCfg = UIButton.Configuration.filled()
         insertAllCfg.cornerStyle = .capsule
-        insertAllCfg.baseBackgroundColor = SFDesignTokens.primaryFill
-        insertAllCfg.baseForegroundColor = .white
+        insertAllCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        insertAllCfg.baseForegroundColor = SFDesignTokens.onActionFill
         insertAllCfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12)
         insertAllCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -765,7 +765,8 @@ public final class SFFormulaLibraryEntryCell: UICollectionViewCell {
         contentView.backgroundColor = .clear
 
         SFDesignTokens.styleContentSurface(cardView)
-        cardView.layer.cornerRadius = 15
+        cardView.layer.cornerRadius = SFDesignTokens.cornerCard
+        cardView.layer.cornerCurve = .continuous
         cardView.layer.borderWidth = 0.5
         cardView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         cardView.translatesAutoresizingMaskIntoConstraints = false
@@ -1021,7 +1022,8 @@ private final class FormulaSheetCell: UICollectionViewCell {
         contentView.backgroundColor = .clear
 
         SFDesignTokens.styleContentSurface(cardView)
-        cardView.layer.cornerRadius = 15
+        cardView.layer.cornerRadius = SFDesignTokens.cornerCard
+        cardView.layer.cornerCurve = .continuous
         cardView.layer.borderWidth = 0.5
         cardView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         cardView.translatesAutoresizingMaskIntoConstraints = false

@@ -198,7 +198,7 @@ public enum SFGlassComponents {
         return inset
     }
 
-    /// Translucent grouped card matching `AppSettingsViewController` (`cornerRadius = 20`, 0.83 alpha).
+    /// Translucent grouped card with an adaptive hairline.
     public static func card(_ rows: [UIView], separatorLeading: CGFloat = 50, displayScale: CGFloat = 2) -> UIView {
         let stack = vertical([], gap: 0)
         stack.layer.cornerRadius = SFDesignTokens.cornerCard

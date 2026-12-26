@@ -6,7 +6,11 @@ import SFUIKitDesign
 ///
 /// 展示可编辑的建议标题、3–5 条课堂要点与重点提示；提供复制与「插入文本卡」。
 /// 页面无独立的标题数据模型，因此标题只提供复制、不提供「应用标题」按钮（不虚构持久化字段）。
-final class PageSummarySheetViewController: UIViewController {
+final class PageSummarySheetViewController: UIViewController, SFPanelActionProviding {
+    var panelAction: UIAction {
+        UIAction(title: "复制全部", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copyAllTapped() }
+    }
+
 
     private let suggestion: PageSummarySuggestion
     private let onInsertText: (String) -> Void
@@ -29,9 +33,6 @@ final class PageSummarySheetViewController: UIViewController {
         title = "本页总结"
         SFDesignTokens.styleForm(view)
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancelTapped))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "复制全部", style: .done, target: self, action: #selector(copyAllTapped))
-        navigationItem.rightBarButtonItem?.tintColor = SFDesignTokens.brandText
 
         titleField.text = suggestion.title
         titleField.placeholder = "建议标题"
@@ -92,6 +93,8 @@ final class PageSummarySheetViewController: UIViewController {
         tv.font = .preferredFont(forTextStyle: .body)
         tv.backgroundColor = SFDesignTokens.surfaceElevated
         tv.layer.cornerRadius = SFDesignTokens.cornerControl
+        tv.layer.cornerCurve = .continuous
+        SFDesignTokens.setBorder(tv)
         tv.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         tv.heightAnchor.constraint(equalToConstant: height).isActive = true
     }
@@ -129,16 +132,14 @@ final class PageSummarySheetViewController: UIViewController {
         let card = UIStackView(arrangedSubviews: [buttonsRow, control])
         card.axis = .vertical
         card.spacing = 10
-        card.backgroundColor = SFDesignTokens.surfaceElevated
-        card.layer.cornerRadius = SFDesignTokens.cornerControl
+        SFDesignTokens.styleContentSurface(card)
         card.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         card.isLayoutMarginsRelativeArrangement = true
         return card
     }
 
     private func copyAction(textProvider: @escaping () -> String?) -> UIButton {
-        var config = UIButton.Configuration.gray()
-        config.title = "复制"
+        let config = SFDesignTokens.actionConfiguration("复制", role: .secondary)
         let button = SFDesignTokens.button(configuration: config)
         button.addAction(UIAction { [weak self] _ in
             guard let text = textProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
@@ -149,8 +150,7 @@ final class PageSummarySheetViewController: UIViewController {
     }
 
     private func insertAction(textProvider: @escaping () -> String?) -> UIButton {
-        var config = UIButton.Configuration.tinted()
-        config.title = "插入画布"
+        let config = SFDesignTokens.actionConfiguration("插入画布", role: .primary)
         let button = SFDesignTokens.button(configuration: config)
         button.addAction(UIAction { [weak self] _ in
             guard let self, let text = textProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
@@ -167,7 +167,6 @@ final class PageSummarySheetViewController: UIViewController {
         }
     }
 
-    @objc private func cancelTapped() { dismiss(animated: true) }
 
     @objc private func copyAllTapped() {
         var parts: [String] = []

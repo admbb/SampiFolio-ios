@@ -303,15 +303,7 @@ public final class AIPromptSettingsViewController: UIViewController {
         stagesStack.spacing = 10
         rebuildStageCards(toolbar: toolbar)
 
-        let saveBtn = SFDesignTokens.button()
-        saveBtn.setTitle("保存全部设置", for: .normal)
-        SFDesignTokens.styleActionButton(saveBtn)
-        saveBtn.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? SFDesignTokens.brandAccent.resolvedColor(with: traits)
-                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-        }
-        saveBtn.setTitleColor(.white, for: .normal)
+        let saveBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("保存全部设置", role: .primary))
         saveBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         saveBtn.addAction(UIAction { [weak self] _ in self?.savePrompts() }, for: .touchUpInside)
 
@@ -377,7 +369,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             card.layer.cornerRadius = 12
             card.layer.cornerCurve = .continuous
             card.layer.borderWidth = 0.5
-            card.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+            SFDesignTokens.setBorder(card, color: SFDesignTokens.hairlineBorder, width: card.layer.borderWidth)
 
             let nameField = UITextField()
             nameField.text = SFAIPromptSettingsStore.displayName(for: stage)
@@ -541,7 +533,7 @@ public final class AIPromptSettingsViewController: UIViewController {
         alert.addTextField { $0.placeholder = "短标题（如：画示意图）" }
         alert.addTextField { $0.placeholder = "完整提问内容" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             let t = (alert?.textFields?[0].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let p = (alert?.textFields?[1].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, !p.isEmpty else { return }

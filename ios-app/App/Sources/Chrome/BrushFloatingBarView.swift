@@ -604,7 +604,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
                 core.layer.cornerRadius = coreD * 0.5
                 core.frame = CGRect(x: (outerD - coreD) * 0.5, y: (outerD - coreD) * 0.5, width: coreD, height: coreD)
                 core.layer.borderWidth = 0.5
-                core.layer.borderColor = UIColor.label.withAlphaComponent(0.14).cgColor
+                SFDesignTokens.setBorder(core, color: UIColor.label.withAlphaComponent(0.14), width: core.layer.borderWidth)
                 b.addSubview(core)
 
                 let name = SFDesignTokens.inkPalette.firstIndex(of: argb).map { names[$0] }

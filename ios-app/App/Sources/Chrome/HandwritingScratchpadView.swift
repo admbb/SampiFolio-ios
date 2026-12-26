@@ -263,7 +263,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         bar.translatesAutoresizingMaskIntoConstraints = false
 
         let barScroll = UIScrollView()
-        barScroll.showsHorizontalScrollIndicator = false
+        barScroll.showsHorizontalScrollIndicator = true
         barScroll.alwaysBounceHorizontal = false
         barScroll.addSubview(bar)
         NSLayoutConstraint.activate([
@@ -696,7 +696,7 @@ private final class ScratchpadTemplateCell: UICollectionViewCell {
         preview.style = style
         preview.theme = nil
         preview.layer.borderWidth = selected ? 2.2 : 0.6
-        preview.layer.borderColor = (selected ? SFDesignTokens.brandAccent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(preview, color: (selected ? SFDesignTokens.brandAccent : UIColor.separator), width: preview.layer.borderWidth)
         badge.isHidden = !selected
         titleLabel.text = style.displayName
         titleLabel.textColor = selected ? SFDesignTokens.brandText : .label

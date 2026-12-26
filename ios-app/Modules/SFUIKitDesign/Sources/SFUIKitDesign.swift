@@ -10,15 +10,14 @@ public enum SFDesignTokens {
         accessibilityIdentifier: String? = nil, onTap: (() -> Void)? = nil
     ) -> UIButton {
         var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         configuration.baseForegroundColor = .label
         configuration.contentInsets = .zero
         configuration.background.backgroundColor = .clear
-        let button = UIButton(configuration: configuration)
+        let button = SFDesignTokens.button(configuration: configuration)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = accessibilityLabel
         button.accessibilityIdentifier = accessibilityIdentifier
-        applyNoPlatterHover(to: button)
         let glass = SFGlassMaterialView(interactive: false, shape: .capsule, style: .regular)
         glass.isUserInteractionEnabled = false
         glass.translatesAutoresizingMaskIntoConstraints = false
@@ -41,7 +40,7 @@ public enum SFDesignTokens {
     @MainActor
     public static func updateGlassCircleHeaderButton(_ button: UIButton, symbol: String) {
         var configuration = button.configuration
-        configuration?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        configuration?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         button.configuration = configuration
     }
 
@@ -239,9 +238,7 @@ public enum SFDesignTokens {
 
     @MainActor
     public static func floatingButton() -> UIButton {
-        let button = UIButton(type: .system)
-        applyNoPlatterHover(to: button)
-        return button
+        SFDesignTokens.button()
     }
 
     /// Idempotently enables pointer magnetism, VoiceOver label, and hover tooltip on icon-only buttons.

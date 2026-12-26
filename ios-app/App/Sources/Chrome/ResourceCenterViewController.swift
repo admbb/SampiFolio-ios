@@ -110,7 +110,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         // 32 pt category scroll with 28 pt capsule chips + 18 pt right-edge fade mask
         catWrap.translatesAutoresizingMaskIntoConstraints = false
         catWrap.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        catScroll.showsHorizontalScrollIndicator = false
+        catScroll.showsHorizontalScrollIndicator = true
         catScroll.delegate = self
         catScroll.translatesAutoresizingMaskIntoConstraints = false
         catWrap.addSubview(catScroll)
@@ -312,8 +312,8 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         newCfg.title = "新建笔记"
         newCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         newCfg.imagePadding = 6
-        newCfg.baseBackgroundColor = SFDesignTokens.brandAccent
-        newCfg.baseForegroundColor = .white
+        newCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        newCfg.baseForegroundColor = SFDesignTokens.onActionFill
         newCfg.cornerStyle = .capsule
         newCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -697,6 +697,11 @@ private final class ResourceDashedGuideButton: UIButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        borderLayer.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

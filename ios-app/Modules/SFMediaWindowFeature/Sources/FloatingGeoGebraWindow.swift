@@ -966,7 +966,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         addSubview(webView)
         addSubview(cropGuideView)
 
-        bannerView.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        bannerView.backgroundColor = SFDesignTokens.surfaceElevated
         bannerView.layer.cornerRadius = 12
         bannerView.layer.cornerCurve = .continuous
         bannerView.isHidden = true
@@ -978,9 +978,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         bannerLabel.numberOfLines = 2
         bannerView.addSubview(bannerLabel)
 
-        retryBtn.setTitle("重试", for: .normal)
-        retryBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        retryBtn.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
+        var retry = SFDesignTokens.actionConfiguration("重试", role: .secondary)
+        retry.contentInsets = .zero
+        retry.buttonSize = .small
+        retryBtn.configuration = retry
         retryBtn.isHidden = true
         retryBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -997,12 +998,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         lastIconOnlyInsert = iconOnly
         let actionTitle = editingCardID != nil ? "更新卡片" : "插入画布"
         var cfg = UIButton.Configuration.filled()
-        cfg.baseBackgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? SFDesignTokens.brandAccent
-                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-        }
-        cfg.baseForegroundColor = .white
+        cfg.baseBackgroundColor = SFDesignTokens.actionFill
+        cfg.baseForegroundColor = SFDesignTokens.onActionFill
         cfg.cornerStyle = .capsule
         if iconOnly {
             cfg.image = UIImage(systemName: "photo.on.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
@@ -1324,7 +1321,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         actionDivider.isHidden = !showDivider
         if showDivider {
             rx -= 1
-            actionDivider.frame = CGRect(x: rx, y: rowY - 8, width: 0.5, height: 16)
+            actionDivider.frame = CGRect(x: rx, y: rowY - 8, width: 1, height: 16)
             rx -= gap
         }
 
@@ -1891,7 +1888,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         let alert = SFGlassDialog(title: "保存为自定义模板", message: "将当前 GeoGebra 构造保存在本机离线模板库", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "模板名称（如：极值与切线）" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             guard let self else { return }
             let rawName = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let name = rawName.isEmpty ? "未命名构造" : rawName
@@ -2115,12 +2112,7 @@ public final class ReferencePDFWindowView: UIView {
             ])
         } else {
             let emptyLabel = UILabel()
-            emptyLabel.text = "无法打开 PDF 文件：\(url.lastPathComponent)\n请确认文件未损坏且具有读取权限。"
-            emptyLabel.font = .preferredFont(forTextStyle: .callout)
-            emptyLabel.adjustsFontForContentSizeCategory = true
-            emptyLabel.textColor = .secondaryLabel
-            emptyLabel.textAlignment = .center
-            emptyLabel.numberOfLines = 0
+            SFDesignTokens.styleEmptyState(emptyLabel, text: "无法打开 PDF 文件：\(url.lastPathComponent)\n请确认文件未损坏且具有读取权限。")
             emptyLabel.translatesAutoresizingMaskIntoConstraints = false
             addSubview(emptyLabel)
             NSLayoutConstraint.activate([

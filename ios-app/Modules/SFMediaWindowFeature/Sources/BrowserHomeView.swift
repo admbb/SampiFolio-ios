@@ -91,7 +91,7 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
         searchContainer.layer.cornerRadius = 12
         searchContainer.layer.cornerCurve = .continuous
         searchContainer.layer.borderWidth = 0.5
-        searchContainer.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(searchContainer, color: SFDesignTokens.hairlineBorder, width: searchContainer.layer.borderWidth)
         searchContainer.layer.shadowColor = UIColor.black.cgColor
         searchContainer.layer.shadowOpacity = 0.05
         searchContainer.layer.shadowRadius = 10
@@ -189,7 +189,7 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
         recentCard.layer.cornerRadius = 14
         recentCard.layer.cornerCurve = .continuous
         recentCard.layer.borderWidth = 0.5
-        recentCard.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(recentCard, color: SFDesignTokens.hairlineBorder, width: recentCard.layer.borderWidth)
         recentList.axis = .vertical
         recentList.spacing = 0
         recentList.translatesAutoresizingMaskIntoConstraints = false
@@ -259,8 +259,6 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        searchContainer.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        recentCard.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         updateFavGridMetrics(force: false)
     }
 
@@ -337,7 +335,7 @@ private final class BrowserBookmarkCell: UICollectionViewCell {
         contentView.layer.cornerRadius = 14
         contentView.layer.cornerCurve = .continuous
         contentView.layer.borderWidth = 0.5
-        contentView.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(contentView, color: SFDesignTokens.hairlineBorder, width: contentView.layer.borderWidth)
 
         badge.layer.cornerRadius = 9
         badge.layer.cornerCurve = .continuous
@@ -396,6 +394,5 @@ private final class BrowserBookmarkCell: UICollectionViewCell {
         let host = SFBrowserBookmark.shortHost(for: bm.urlString)
         hostLbl.text = host
         accessibilityLabel = "\(bm.title)，\(host)"
-        contentView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
     }
 }

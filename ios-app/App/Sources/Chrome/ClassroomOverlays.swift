@@ -1117,10 +1117,10 @@ final class CanvasOverlayLayerView: UIView {
                 styleResizableCard(v)
             } else if selected == i {
                 v.layer.borderWidth = 2
-                v.layer.borderColor = SFDesignTokens.accent.cgColor
+                SFDesignTokens.setBorder(v, color: SFDesignTokens.accent, width: v.layer.borderWidth)
             } else if v is GeoGebraCardView {
                 v.layer.borderWidth = 1
-                v.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+                SFDesignTokens.setBorder(v, color: SFDesignTokens.hairlineBorder, width: v.layer.borderWidth)
             } else {
                 if supportsCornerResize(cards[i]) {
                     v.layer.cornerRadius = 10
@@ -1183,7 +1183,7 @@ final class CanvasOverlayLayerView: UIView {
             original = v.frame
             cardBar.isHidden = true
             v.layer.borderWidth = 2
-            v.layer.borderColor = tintColor.cgColor
+            SFDesignTokens.setBorder(v, color: tintColor, width: v.layer.borderWidth)
         }
         var r = original
         if let pan = gesture as? UIPanGestureRecognizer {

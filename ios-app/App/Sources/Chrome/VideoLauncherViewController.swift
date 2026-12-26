@@ -87,8 +87,8 @@ final class VideoLauncherViewController: UIViewController {
         openConfig.title = "打开浮窗"
         openConfig.image = UIImage(systemName: "play.fill")
         openConfig.imagePadding = 6
-        openConfig.baseBackgroundColor = SFDesignTokens.primaryFill
-        openConfig.baseForegroundColor = .white
+        openConfig.baseBackgroundColor = SFDesignTokens.actionFill
+        openConfig.baseForegroundColor = SFDesignTokens.onActionFill
         openConfig.cornerStyle = .fixed
         openConfig.background.cornerRadius = SFDesignTokens.cornerControl
         openConfig.titleLineBreakMode = .byWordWrapping
@@ -104,14 +104,14 @@ final class VideoLauncherViewController: UIViewController {
             let targetBg: UIColor
             let targetFg: UIColor
             if !button.isEnabled {
-                targetBg = SFDesignTokens.primaryFill.withAlphaComponent(0.38)
-                targetFg = UIColor.white.withAlphaComponent(0.75)
+                targetBg = SFDesignTokens.actionFill.withAlphaComponent(0.38)
+                targetFg = SFDesignTokens.onActionFill.withAlphaComponent(0.75)
             } else if button.isHighlighted {
-                targetBg = SFDesignTokens.primaryFillPressed
-                targetFg = .white
+                targetBg = SFDesignTokens.actionFillPressed
+                targetFg = SFDesignTokens.onActionFill
             } else {
-                targetBg = SFDesignTokens.primaryFill
-                targetFg = .white
+                targetBg = SFDesignTokens.actionFill
+                targetFg = SFDesignTokens.onActionFill
             }
             if button.configuration?.baseBackgroundColor != targetBg {
                 button.configuration?.baseBackgroundColor = targetBg
@@ -151,7 +151,8 @@ final class VideoLauncherViewController: UIViewController {
         historyStack.spacing = 8
 
         coverCard.isHidden = true
-        coverCard.layer.cornerRadius = 20
+        coverCard.layer.cornerRadius = SFDesignTokens.cornerCard
+        SFDesignTokens.setBorder(coverCard)
         coverCard.layer.cornerCurve = .continuous
         coverCard.clipsToBounds = true
         coverCard.backgroundColor = UIColor { traits in
@@ -161,6 +162,7 @@ final class VideoLauncherViewController: UIViewController {
         coverImageView.contentMode = .scaleAspectFill
         coverImageView.clipsToBounds = true
         coverImageView.layer.cornerRadius = 8
+        coverImageView.layer.cornerCurve = .continuous
         coverImageView.widthAnchor.constraint(equalToConstant: 88).isActive = true
         coverImageView.heightAnchor.constraint(equalToConstant: 56).isActive = true
         coverTitleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)

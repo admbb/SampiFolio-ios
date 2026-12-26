@@ -304,7 +304,7 @@ private final class PaperPreviewCell: UICollectionViewCell {
         preview.layer.cornerRadius = 14
         preview.layer.cornerCurve = .continuous
         preview.layer.borderWidth = 0.5
-        preview.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(preview, color: SFDesignTokens.hairlineBorder, width: preview.layer.borderWidth)
         preview.clipsToBounds = true
         preview.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -332,7 +332,7 @@ private final class PaperPreviewCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         preview.layer.borderWidth = 0.5
-        preview.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(preview, color: SFDesignTokens.hairlineBorder, width: preview.layer.borderWidth)
         label.text = nil
         accessibilityLabel = nil
         accessibilityTraits = .button
@@ -342,7 +342,7 @@ private final class PaperPreviewCell: UICollectionViewCell {
         preview.style = style
         preview.theme = theme
         preview.layer.borderWidth = selected ? 2 : 0.5
-        preview.layer.borderColor = (selected ? SFDesignTokens.accent : UIColor.separator).resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(preview, color: (selected ? SFDesignTokens.accent : UIColor.separator), width: preview.layer.borderWidth)
         label.text = style.displayName
         accessibilityLabel = style.displayName
         accessibilityTraits = selected ? [.button, .selected] : .button

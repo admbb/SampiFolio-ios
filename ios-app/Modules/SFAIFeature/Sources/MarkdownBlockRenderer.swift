@@ -386,6 +386,7 @@ public final class MarkdownBlockStackView: UIView {
             let box = UIView()
             box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.06)
             box.layer.cornerRadius = 8
+        box.layer.cornerCurve = .continuous
             let bar = UIView()
             bar.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.75)
             bar.layer.cornerRadius = 1.5
@@ -412,8 +413,9 @@ public final class MarkdownBlockStackView: UIView {
             let box = UIView()
             box.backgroundColor = .tertiarySystemBackground
             box.layer.cornerRadius = 10
+        box.layer.cornerCurve = .continuous
             box.layer.borderWidth = 0.5
-            box.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+            SFDesignTokens.setBorder(box, color: .separator)
             separatorBorderViews.append(box)
             let header = UILabel()
             header.text = language.isEmpty ? "代码" : language
@@ -441,8 +443,9 @@ public final class MarkdownBlockStackView: UIView {
             let box = UIView()
             box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.07)
             box.layer.cornerRadius = 10
+        box.layer.cornerCurve = .continuous
             box.layer.borderWidth = 0.5
-            box.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).withAlphaComponent(0.25).cgColor
+            SFDesignTokens.setBorder(box, color: SFDesignTokens.accent.withAlphaComponent(0.25))
             accentBorderViews.append(box)
 
             let formula = UILabel()

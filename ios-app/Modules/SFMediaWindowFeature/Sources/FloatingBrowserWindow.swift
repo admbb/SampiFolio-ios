@@ -81,7 +81,7 @@ final class BrowserCropOverlayView: UIView {
         actionBar.layer.cornerRadius = 18
         actionBar.layer.cornerCurve = .continuous
         actionBar.layer.borderWidth = 1
-        actionBar.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(actionBar, color: SFDesignTokens.hairlineBorder, width: actionBar.layer.borderWidth)
         addSubview(actionBar)
 
         configureBarBtn(cancelBtn, title: "取消", primary: false) { [weak self] in
@@ -135,8 +135,8 @@ final class BrowserCropOverlayView: UIView {
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
-        cfg.baseBackgroundColor = primary ? SFDesignTokens.brandAccent : SFDesignTokens.surfaceSecondary
-        cfg.baseForegroundColor = primary ? .white : .label
+        cfg.baseBackgroundColor = primary ? SFDesignTokens.actionFill : SFDesignTokens.surfaceSecondary
+        cfg.baseForegroundColor = primary ? SFDesignTokens.onActionFill : .label
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
         cfg.titleLineBreakMode = .byTruncatingTail
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
@@ -158,8 +158,14 @@ final class BrowserCropOverlayView: UIView {
         let bw = min(bounds.width - 16, max(210, barSize.width))
         let bh: CGFloat = 36
         actionBar.frame = CGRect(x: bounds.midX - bw * 0.5, y: max(48, bounds.height - bh - 12), width: bw, height: bh)
-        actionBar.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         updateOverlayUI()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false {
+            updateOverlayUI()
+        }
     }
 
     private func updateOverlayUI() {
@@ -293,6 +299,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     private let customHeaderView = BrowserHeaderLayoutView()
     public var headerView: UIView { customHeaderView }
     private let headerHairline = UIView()
+    private let controlsDivider = UIView()
     private let backBtn = SFDesignTokens.compactButton()
     private let forwardBtn = SFDesignTokens.compactButton()
     private let homeBtn = SFDesignTokens.compactButton()
@@ -611,6 +618,9 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         headerHairline.backgroundColor = SFDesignTokens.hairlineBorder
         headerHairline.isUserInteractionEnabled = false
         headerView.addSubview(headerHairline)
+        controlsDivider.backgroundColor = .separator
+        controlsDivider.isUserInteractionEnabled = false
+        headerView.addSubview(controlsDivider)
 
         configureNavBtn(backBtn, symbol: "chevron.left", label: "后退")
         backBtn.addAction(UIAction { [weak self] _ in
@@ -628,16 +638,15 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         configureNavBtn(homeBtn, symbol: "house", label: "返回首页", activeColorProvider: { [weak self] in
             guard let self else { return .label }
             if self.displayMode == .home {
-                return self.traitCollection.userInterfaceStyle == .dark
-                    ? SFDesignTokens.brandAccent
-                    : UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0)
+                return SFDesignTokens.iconHoverTint
             }
             return .label
         })
-        homeBtn.layer.cornerRadius = 15
+        homeBtn.layer.cornerRadius = 16
         homeBtn.layer.cornerCurve = .continuous
         homeBtn.addAction(UIAction { [weak self] _ in self?.showHomePage() }, for: .touchUpInside)
 
+        addressPill.accessibilityIdentifier = "browser.addressPill"
         addressPill.layer.cornerRadius = 17
         addressPill.layer.cornerCurve = .continuous
         addressPill.clipsToBounds = true
@@ -696,18 +705,18 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     private func configureNavBtn(_ b: UIButton, symbol: String, label: String, activeColorProvider: (() -> UIColor)? = nil) {
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)), for: .normal)
         b.tintColor = activeColorProvider?() ?? .label
         SFDesignTokens.applyPureIconHoverInteraction(to: b, tooltip: label, activeColorProvider: activeColorProvider)
     }
 
     private func buildPopupOverlay() {
         popupContainer.backgroundColor = SFDesignTokens.surfaceElevated
-        popupContainer.layer.cornerRadius = 16
+        popupContainer.layer.cornerRadius = SFDesignTokens.cornerCard
         popupContainer.layer.cornerCurve = .continuous
         popupContainer.clipsToBounds = true
-        popupContainer.layer.borderWidth = 1
-        popupContainer.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        popupContainer.layer.borderWidth = 0.5
+        SFDesignTokens.setBorder(popupContainer, color: SFDesignTokens.hairlineBorder, width: popupContainer.layer.borderWidth)
         popupContainer.isHidden = true
         addSubview(popupContainer)
 
@@ -817,7 +826,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
         let rowY: CGFloat = 30
         let compact = hw < 380
-        let btnSize: CGFloat = 30
+        let btnSize: CGFloat = 32
+        let oldVisibility = (forwardBtn.isHidden, reloadBtn.isHidden)
         let gap: CGFloat = compact ? 4 : 6
 
         var lx: CGFloat = compact ? 6 : 8
@@ -830,23 +840,30 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             lx += btnSize + gap
         }
 
-        homeBtn.frame = CGRect(x: lx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
-        lx += btnSize + gap
+        // Home remains in the bookmark menu. Reserve space for editable text first.
+        homeBtn.isHidden = hw - lx - 2 * (btnSize + gap) - 12 < 92
+        if !homeBtn.isHidden {
+            homeBtn.frame = CGRect(x: lx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
+            lx += btnSize + gap
+        }
 
-        var rx = hw - 6
+        controlsDivider.frame = CGRect(x: hw - 6, y: rowY - 8, width: 1, height: 16)
+        controlsDivider.isHidden = hw < 180
+        var rx = hw - (controlsDivider.isHidden ? 6 : 12)
         rx -= btnSize
         bookmarkBtn.frame = CGRect(x: rx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
         rx -= gap
 
-        let pillW = max(92, rx - lx)
+        let pillW = max(0, rx - lx)
         addressPill.frame = CGRect(x: lx, y: rowY - 17, width: pillW, height: 34)
 
         let showInlineTrailing = (displayMode != .home) && !compact
         let inlineRightReserve: CGFloat = showInlineTrailing ? 58 : (displayMode != .home ? 30 : 8)
-        urlField.frame = CGRect(x: 12, y: 0, width: max(40, pillW - 12 - inlineRightReserve), height: 34)
+        urlField.frame = CGRect(x: 12, y: 0, width: max(0, pillW - 12 - inlineRightReserve), height: 34)
         starBtn.frame = CGRect(x: pillW - (showInlineTrailing ? 56 : 30), y: 2, width: 28, height: 30)
         reloadBtn.isHidden = (displayMode == .home) || compact
         reloadBtn.frame = CGRect(x: pillW - 29, y: 2, width: 28, height: 30)
+        if oldVisibility != (forwardBtn.isHidden, reloadBtn.isHidden) { refreshBookmarkMenu() }
     }
 
     // MARK: - Menus & Actions
@@ -952,7 +969,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             $0.placeholder = "站点名称"
         }
         dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
-        dialog.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak dialog] _ in
+        dialog.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak dialog] _ in
             let next = dialog?.textFields?.first?.text ?? ""
             if self?.store.renameBookmark(id: bm.id, newTitle: next) == true {
                 self?.showToast("已更新名称")
@@ -1156,7 +1173,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             return
         }
         let alert = SFGlassDialog(title: frame.request.url?.host ?? "网页提示", message: message, preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "好", style: .default) { _ in completionHandler() })
+        alert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true) { _ in completionHandler() })
         presenter.present(alert, animated: true)
     }
 

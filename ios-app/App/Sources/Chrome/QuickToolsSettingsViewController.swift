@@ -5,6 +5,14 @@ import SFUIKitDesign
 /// Supports wheel / bar / hidden 3-way switch, shared options, outer/arc toggles,
 /// and independent configuration for dual-ring (9 slots), single-ring (6 slots), and bar (1–10 slots).
 final class QuickToolsSettingsViewController: UIViewController {
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeFromKeyboard))]
+    }
+
+    @objc private func closeFromKeyboard() {
+        if !SFDesignTokens.endTextEditing(in: view) && presentedViewController == nil { dismiss(animated: true) }
+    }
+
     let workspaceId: String
     var onChanged: (() -> Void)?
 
@@ -474,7 +482,7 @@ final class QuickToolListEditorViewController: UIViewController {
             message: "请先选择其他工具，或在「右侧快捷工具」设置中切换为「隐藏」。",
             preferredStyle: .alert
         )
-        dialog.addAction(SFDialogAction(title: "知道了", style: .default))
+        dialog.addAction(SFDialogAction(title: "知道了", style: .default, allowsCommandReturn: true))
         present(dialog, animated: true)
     }
 }

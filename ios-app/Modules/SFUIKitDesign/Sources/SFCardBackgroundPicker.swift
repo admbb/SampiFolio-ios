@@ -44,18 +44,18 @@ public final class SFCardBackgroundPicker: UIView {
     public override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
+        heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 8
+        stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.heightAnchor.constraint(equalToConstant: 26)
+            stack.heightAnchor.constraint(equalToConstant: 44)
         ])
 
         for preset in Self.presets {
@@ -88,7 +88,7 @@ public final class SFCardBackgroundPicker: UIView {
         }
     }
 
-    private final class SwatchButton: UIControl {
+    private final class SwatchButton: UIControl, UIPointerInteractionDelegate {
         let preset: Preset
         private let ringLayer = CAShapeLayer()
         private let fillView = UIView()
@@ -102,8 +102,9 @@ public final class SFCardBackgroundPicker: UIView {
             self.preset = preset
             super.init(frame: .zero)
             translatesAutoresizingMaskIntoConstraints = false
-            widthAnchor.constraint(equalToConstant: 26).isActive = true
-            heightAnchor.constraint(equalToConstant: 26).isActive = true
+            widthAnchor.constraint(equalToConstant: 32).isActive = true
+            heightAnchor.constraint(equalToConstant: 44).isActive = true
+            addInteraction(UIPointerInteraction(delegate: self))
             accessibilityLabel = preset.accessibilityName
             accessibilityTraits = .button
 
@@ -140,9 +141,13 @@ public final class SFCardBackgroundPicker: UIView {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+        func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+            UIPointerStyle(shape: .roundedRect(fillView.frame, radius: 11), constrainedAxes: [])
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
-            let ringRect = bounds.insetBy(dx: 1, dy: 1)
+            let ringRect = CGRect(x: bounds.midX - 12, y: bounds.midY - 12, width: 24, height: 24)
             ringLayer.frame = bounds
             ringLayer.path = UIBezierPath(ovalIn: ringRect).cgPath
 

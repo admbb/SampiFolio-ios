@@ -137,6 +137,16 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleRunOrStop))]
     }
 
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = headerView.bounds.width
+        guard width > 0 else { return }
+        let buttonWidth = engineButton.intrinsicContentSize.width + runButton.intrinsicContentSize.width
+        let remaining = width - buttonWidth - 32 - 1 - 18 - 32
+        if headerIcon.isHidden != (remaining < 116) { headerIcon.isHidden = remaining < 116 }
+        if headerTitle.isHidden != (remaining < 46) { headerTitle.isHidden = remaining < 46 }
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
@@ -215,13 +225,6 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         traitCollection.userInterfaceStyle == .dark
     }
 
-    private func primaryCTAColor() -> UIColor {
-        if isDarkInterface {
-            return SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
-        }
-        return UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-    }
-
     private func brandSoftFill() -> UIColor {
         SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
             .withAlphaComponent(isDarkInterface ? 0.22 : 0.14)
@@ -292,7 +295,9 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         headerTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         engineButton.showsMenuAsPrimaryAction = true
-        engineButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        engineButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        engineButton.titleLabel?.minimumScaleFactor = 0.75
+        engineButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         engineButton.setContentHuggingPriority(.required, for: .horizontal)
         engineButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         SFDesignTokens.applyNoPlatterHover(to: engineButton)
@@ -402,15 +407,15 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             editorTopBar.topAnchor.constraint(equalTo: editorCard.topAnchor),
             editorTopBar.leadingAnchor.constraint(equalTo: editorCard.leadingAnchor),
             editorTopBar.trailingAnchor.constraint(equalTo: editorCard.trailingAnchor),
-            editorTopBar.heightAnchor.constraint(equalToConstant: 28),
+            editorTopBar.heightAnchor.constraint(equalToConstant: 44),
 
             editorTopLabel.leadingAnchor.constraint(equalTo: editorTopBar.leadingAnchor, constant: 12),
             editorTopLabel.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
 
-            editorClearButton.trailingAnchor.constraint(equalTo: editorTopBar.trailingAnchor, constant: -6),
+            editorClearButton.trailingAnchor.constraint(equalTo: editorTopBar.trailingAnchor, constant: -10),
             editorClearButton.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
 
-            editorCopyButton.trailingAnchor.constraint(equalTo: editorClearButton.leadingAnchor, constant: -4),
+            editorCopyButton.trailingAnchor.constraint(equalTo: editorClearButton.leadingAnchor, constant: -20),
             editorCopyButton.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
 
             editorTopDivider.topAnchor.constraint(equalTo: editorTopBar.bottomAnchor),
@@ -628,7 +633,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         cfg.cornerStyle = .capsule
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
         cfg.imagePadding = 5
-        cfg.baseForegroundColor = .white
+        cfg.baseForegroundColor = SFDesignTokens.onActionFill
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = .systemFont(ofSize: 12.5, weight: .semibold)
@@ -642,13 +647,14 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
                     systemName: "stop.fill",
                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
                 )
-                cfg.baseBackgroundColor = UIColor.systemRed.withAlphaComponent(isDarkInterface ? 0.85 : 0.88)
+                cfg.baseBackgroundColor = UIColor.systemRed.withAlphaComponent(0.12)
+                cfg.baseForegroundColor = .systemRed
                 runButton.isEnabled = true
                 runButton.accessibilityLabel = "停止云端运行"
             } else {
                 cfg.title = "运行中"
                 cfg.showsActivityIndicator = true
-                cfg.baseBackgroundColor = primaryCTAColor().withAlphaComponent(0.75)
+                cfg.baseBackgroundColor = SFDesignTokens.actionFill.withAlphaComponent(0.75)
                 runButton.isEnabled = false
                 runButton.accessibilityLabel = "运行中"
             }
@@ -658,7 +664,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
                 systemName: "play.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
             )
-            cfg.baseBackgroundColor = primaryCTAColor()
+            cfg.baseBackgroundColor = SFDesignTokens.actionFill
             runButton.isEnabled = true
             runButton.accessibilityLabel = "运行代码"
         }
@@ -773,8 +779,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         insertCfg.cornerStyle = .capsule
         insertCfg.buttonSize = .small
         insertCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-        insertCfg.baseBackgroundColor = primaryCTAColor()
-        insertCfg.baseForegroundColor = .white
+        insertCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        insertCfg.baseForegroundColor = SFDesignTokens.onActionFill
         insertCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -872,7 +878,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     private func strip(_ row: UIStackView, _ height: CGFloat) -> UIScrollView {
         let scroll = UIScrollView()
-        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = true
         row.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(row)
         let guide = scroll.contentLayoutGuide

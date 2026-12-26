@@ -1259,7 +1259,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         view.layer.cornerRadius = 14
         view.layer.cornerCurve = .continuous
         view.layer.borderWidth = 0.5
-        view.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(view, color: SFDesignTokens.hairlineBorder, width: view.layer.borderWidth)
     }
 
     private func makeInsetDivider() -> UIView {
@@ -1358,13 +1358,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private func stylePrimaryCTA(_ b: UIButton, title: String) {
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
-        b.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? SFDesignTokens.brandAccent
-                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-        }
-        b.setTitleColor(.white, for: .normal)
-        b.layer.cornerRadius = 14
+        b.backgroundColor = SFDesignTokens.actionFill
+        b.setTitleColor(SFDesignTokens.onActionFill, for: .normal)
+        b.layer.cornerRadius = 23
         b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(equalToConstant: 46).isActive = true
     }
@@ -1374,7 +1370,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         b.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
         b.backgroundColor = SFDesignTokens.accentRose.withAlphaComponent(0.12)
         b.setTitleColor(SFDesignTokens.accentRose, for: .normal)
-        b.layer.cornerRadius = 14
+        b.layer.cornerRadius = 23
         b.layer.cornerCurve = .continuous
         b.heightAnchor.constraint(equalToConstant: 46).isActive = true
     }

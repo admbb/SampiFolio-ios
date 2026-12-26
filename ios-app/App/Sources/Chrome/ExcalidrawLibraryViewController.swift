@@ -230,13 +230,11 @@ final class ExcalidrawLibraryViewController: UIViewController {
         searchField.placeholder = Tab.bundled.searchPlaceholder
         searchField.font = .systemFont(ofSize: 14, weight: .regular)
         searchField.textColor = .label
-        searchField.backgroundColor = traitCollection.userInterfaceStyle == .dark
-            ? SFDesignTokens.surfaceSecondary
-            : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        searchField.backgroundColor = SFDesignTokens.recessed
         searchField.layer.cornerRadius = 10
         searchField.layer.cornerCurve = .continuous
         searchField.layer.borderWidth = 1
-        searchField.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(searchField, color: SFDesignTokens.hairlineBorder, width: searchField.layer.borderWidth)
         let searchIconWrap = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 36))
         let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)))
         searchIcon.tintColor = .secondaryLabel
@@ -315,7 +313,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         marketToolbar.isHidden = true
 
         // Filter Chips (bundled & mine)
-        chipScrollView.showsHorizontalScrollIndicator = false
+        chipScrollView.showsHorizontalScrollIndicator = true
         chipScrollView.alwaysBounceHorizontal = true
         chipScrollView.isHidden = false
         chipScrollView.heightAnchor.constraint(equalToConstant: 30).isActive = true
@@ -381,8 +379,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
         var actionCfg = UIButton.Configuration.filled()
         actionCfg.cornerStyle = .capsule
-        actionCfg.baseBackgroundColor = SFDesignTokens.primaryFill
-        actionCfg.baseForegroundColor = .white
+        actionCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        actionCfg.baseForegroundColor = SFDesignTokens.onActionFill
         actionCfg.contentInsets = .init(top: 10, leading: 18, bottom: 10, trailing: 18)
         emptyActionBtn.configuration = actionCfg
         emptyActionBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -954,7 +952,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         bar.layer.cornerRadius = 14
         bar.layer.cornerCurve = .continuous
         bar.layer.borderWidth = 0.5
-        bar.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(bar, color: SFDesignTokens.hairlineBorder, width: bar.layer.borderWidth)
         SFDesignTokens.applyFloatingShadow(to: bar, opacity: 0.16, radius: 12, offsetY: 4)
 
         let msg = UILabel()
@@ -1553,7 +1551,7 @@ extension ExcalidrawLibraryViewController: UICollectionViewDataSource, UICollect
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             var actions: [UIMenuElement] = [
-                UIAction(title: "插入到画布", image: UIImage(systemName: "plus")) { [weak self] _ in
+                UIAction(title: "插入画布", image: UIImage(systemName: "plus")) { [weak self] _ in
                     self?.insertElement(entry, at: indexPath)
                 }
             ]
@@ -1832,7 +1830,7 @@ private final class MarketLibraryCell: UICollectionViewCell {
         super.init(frame: frame)
         SFDesignTokens.styleContentSurface(contentView)
         contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = SFDesignTokens.hairlineBorder.withAlphaComponent(0.28).cgColor
+        SFDesignTokens.setBorder(contentView, color: SFDesignTokens.hairlineBorder.withAlphaComponent(0.28), width: contentView.layer.borderWidth)
 
         thumbContainer.backgroundColor = SFDesignTokens.subtleFill.withAlphaComponent(0.6)
         thumbContainer.layer.cornerRadius = 12
@@ -1970,8 +1968,8 @@ private final class MarketLibraryCell: UICollectionViewCell {
             cfg.title = "安装"
             cfg.image = UIImage(systemName: "square.and.arrow.down")
             cfg.imagePadding = 5
-            cfg.baseBackgroundColor = SFDesignTokens.primaryFill
-            cfg.baseForegroundColor = .white
+            cfg.baseBackgroundColor = SFDesignTokens.actionFill
+            cfg.baseForegroundColor = SFDesignTokens.onActionFill
             cfg.buttonSize = .small
             statusCapsule.configuration = cfg
             statusCapsule.isEnabled = true

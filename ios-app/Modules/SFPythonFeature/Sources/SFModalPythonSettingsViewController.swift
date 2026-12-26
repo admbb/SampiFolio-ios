@@ -102,7 +102,7 @@ public final class SFModalPythonSettingsViewController: UIViewController {
         configureActionButton(clearButton, title: "清除凭据", background: UIColor.systemRed.withAlphaComponent(0.12), foreground: .systemRed)
         clearButton.addAction(UIAction { [weak self] _ in self?.clearCredentials() }, for: .touchUpInside)
 
-        configureActionButton(saveButton, title: "保存", background: SFDesignTokens.primaryFill, foreground: .white)
+        configureActionButton(saveButton, title: "保存", background: SFDesignTokens.actionFill, foreground: SFDesignTokens.onActionFill)
         saveButton.addAction(UIAction { [weak self] _ in self?.saveConfiguration() }, for: .touchUpInside)
 
         let actions = SFAdaptiveActionStack(arrangedSubviews: [testButton, clearButton, saveButton])

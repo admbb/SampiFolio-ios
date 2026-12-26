@@ -18,13 +18,13 @@ public final class BrowserAddressDropdownView: UIView {
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.5
-        layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(self, color: SFDesignTokens.hairlineBorder, width: self.layer.borderWidth)
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.12
         layer.shadowRadius = 16
         layer.shadowOffset = CGSize(width: 0, height: 6)
 
-        chipScroll.showsHorizontalScrollIndicator = false
+        chipScroll.showsHorizontalScrollIndicator = true
         chipScroll.translatesAutoresizingMaskIntoConstraints = false
         chipStack.axis = .horizontal
         chipStack.spacing = 6
@@ -80,7 +80,6 @@ public final class BrowserAddressDropdownView: UIView {
     }
 
     public func update(query: String, currentURL: String?, bookmarks: [SFBrowserBookmark], history: [SFBrowserHistoryItem]) {
-        layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
 
         // Horizontal bookmarks chip strip (hidden if empty)
         chipStack.arrangedSubviews.forEach { $0.removeFromSuperview() }

@@ -67,7 +67,7 @@ final class WorkspacePresentationRouter {
         }
         guard !presenter.isBeingDismissed else { return }
         let alert = SFGlassDialog(title: "SampiFolio", message: message, preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "好", style: .default))
+        alert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
         presenter.present(alert, animated: true)
     }
 

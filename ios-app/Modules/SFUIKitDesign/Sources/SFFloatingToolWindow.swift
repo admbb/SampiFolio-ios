@@ -47,7 +47,7 @@ public final class SFResizeArcBadgeView: UIView {
         didSet { if oldValue != isHighlighted { updateStroke() } }
     }
 
-    public init(cornerRadius: CGFloat = 24, bandInset: CGFloat = 8, corner: Corner = .bottomRight) {
+    public init(cornerRadius: CGFloat = SFDesignTokens.cornerPanel, bandInset: CGFloat = 8, corner: Corner = .bottomRight) {
         self.cornerRadiusValue = cornerRadius
         self.bandInset = bandInset
         self.corner = corner
@@ -156,9 +156,9 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     private let resizeHandle = UIView()
-    private let resizeBadge = SFResizeArcBadgeView(cornerRadius: 24, bandInset: 8, corner: .bottomRight)
+    private let resizeBadge = SFResizeArcBadgeView(cornerRadius: SFDesignTokens.cornerPanel, bandInset: 8, corner: .bottomRight)
     private let leftResizeHandle = UIView()
-    private let leftResizeBadge = SFResizeArcBadgeView(cornerRadius: 24, bandInset: 8, corner: .bottomLeft)
+    private let leftResizeBadge = SFResizeArcBadgeView(cornerRadius: SFDesignTokens.cornerPanel, bandInset: 8, corner: .bottomLeft)
     private let leftEdgeHandle = UIView()
     private let rightEdgeHandle = UIView()
     private let bottomEdgeHandle = UIView()
@@ -531,7 +531,7 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     /// Installs a single-row custom header inside the 52pt shell titleBar (V9 §8.1, §14.2).
-    /// Removes default icon, default title, separator hairline, and the 22pt bottom mask on `contentContainer`.
+    /// Removes default icon, default title, separator hairline, and the bottom corner mask on `contentContainer`.
     public func installCustomHeader(
         _ customView: UIView,
         showsMaximizeButton: Bool = true,
@@ -1001,7 +1001,16 @@ extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
 @available(iOS 13.4, *)
 extension SFFloatingToolWindow: UIPointerInteractionDelegate {
     public func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        return nil
+        guard let handle = interaction.view else { return nil }
+        if handle === leftEdgeHandle || handle === rightEdgeHandle {
+            return UIPointerStyle(shape: .beam(length: 20, axis: .vertical), constrainedAxes: [])
+        }
+        if handle === bottomEdgeHandle {
+            return UIPointerStyle(shape: .beam(length: 20, axis: .horizontal), constrainedAxes: [])
+        }
+        let x = handle === leftResizeHandle ? handle.bounds.minX : handle.bounds.maxX - 18
+        let target = CGRect(x: x, y: handle.bounds.maxY - 18, width: 18, height: 18)
+        return UIPointerStyle(shape: .roundedRect(target, radius: 5), constrainedAxes: [])
     }
 }
 

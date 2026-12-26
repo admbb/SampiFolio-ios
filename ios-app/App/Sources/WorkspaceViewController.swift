@@ -563,6 +563,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
 
         self.metalContext = ctx
+        canvas.newPageAccent = SFDesignTokens.brandAccent
         self.canvasView = canvas
         overlayView.pencilForwardTarget = canvas
         spotlight.pencilForwardTarget = canvas
@@ -1125,7 +1126,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             page.cards.remove(at: index)
             self.store(page)
         })
-        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             guard let self, self.presentationRevision == revision, self.pageOverlay.cards.indices.contains(index),
                   self.pageOverlay.cards[index] == card, let value = alert?.textFields?.first?.text else { return }
             var page = self.pageOverlay
@@ -2169,7 +2170,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         }
         if useSideDock {
-            sidePanel.show(vc, title: "插入到画布", in: self, style: .insertOnly)
+            sidePanel.show(vc, title: "插入画布", in: self, style: .insertOnly)
         } else {
             presentSheet(vc)
         }
@@ -2586,7 +2587,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                         self.report("创建笔记失败：\(err.localizedDescription)")
                     }
                 }
-                self.present(SFGlassPanelController(root: sheet, width: 460, keepBackground: true), animated: true)
+                self.present(SFGlassPanelController(root: sheet, width: 460), animated: true)
             }
             vc.trashCount = self?.trashStore.activeCount() ?? 0
             vc.onOpenTrash = { [weak self] in self?.presentTrash() }
@@ -2826,6 +2827,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func presentWorkspaceForm(_ root: UIViewController) {
+        let nav = UINavigationController(rootViewController: root)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 760, height: 620)
+        nav.view.backgroundColor = SFDesignTokens.formBackground
+        nav.view.tintColor = SFDesignTokens.brandText
+        nav.sheetPresentationController?.prefersGrabberVisible = false
+        nav.sheetPresentationController?.preferredCornerRadius = SFDesignTokens.cornerPanel
+        present(nav, animated: true)
+    }
+
     private func presentSummarySheet(_ suggestion: PageSummarySuggestion) {
         let revision = overlayRevision
         let book = activeNotebookId
@@ -2833,9 +2845,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let self, self.overlayRevision == revision, self.activeNotebookId == book else { return }
             self.insertSummaryText(text)
         }
-        let nav = UINavigationController(rootViewController: sheet)
-        nav.modalPresentationStyle = .formSheet
-        present(nav, animated: true)
+        present(SFGlassPanelController(root: sheet, width: 540), animated: true)
     }
 
     private func insertSummaryText(_ text: String) {
@@ -2850,9 +2860,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let sheet = CanvasCommandSheetViewController(assistant: localAssistant) { [weak self] suggestion in
             self?.executeCanvasCommand(suggestion)
         }
-        let nav = UINavigationController(rootViewController: sheet)
-        nav.modalPresentationStyle = .formSheet
-        present(nav, animated: true)
+        present(SFGlassPanelController(root: sheet, width: 540), animated: true)
     }
 
     private func executeCanvasCommand(_ suggestion: CanvasCommandSuggestion) {
@@ -3300,14 +3308,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 )
             }
         }
-        let nav = UINavigationController(rootViewController: vc)
-        nav.modalPresentationStyle = .formSheet
-        nav.preferredContentSize = CGSize(width: 760, height: 620)
-        if let sheet = nav.sheetPresentationController {
-            sheet.prefersGrabberVisible = false
-            sheet.preferredCornerRadius = 22
-        }
-        present(nav, animated: true)
+        presentWorkspaceForm(vc)
     }
 
     private func showUndoToast(message: String, onUndo: @escaping () -> Void) {
@@ -3968,7 +3969,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         alert.addTextField { $0.text = meta.title; $0.placeholder = "标题" }
         alert.addTextField { $0.text = meta.subject; $0.placeholder = "学科" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             guard let self else { return }
             let fields = alert?.textFields ?? []
             let rawTitle = fields.first?.text ?? ""
@@ -4118,12 +4119,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             collaboration.removeFromParent()
         }
         collaboration.onRequestPanelDismiss = nil
-        let nav = UINavigationController(rootViewController: collaboration)
-        nav.modalPresentationStyle = .formSheet
-        nav.preferredContentSize = CGSize(width: 760, height: 620)
-        nav.sheetPresentationController?.prefersGrabberVisible = false
-        nav.sheetPresentationController?.preferredCornerRadius = 22
-        present(nav, animated: true)
+        presentWorkspaceForm(collaboration)
     }
 
     private func updateWebStreamingState(viewerCount: Int) {
@@ -5018,14 +5014,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             target: vc,
             action: #selector(AppSettingsViewController.closeSettingsModal)
         )
-        let nav = UINavigationController(rootViewController: vc)
-        nav.modalPresentationStyle = .formSheet
-        nav.preferredContentSize = CGSize(width: 760, height: 620)
-        if let sheet = nav.sheetPresentationController {
-            sheet.prefersGrabberVisible = false
-            sheet.preferredCornerRadius = 22
-        }
-        present(nav, animated: true)
+        presentWorkspaceForm(vc)
     }
 
     private func presentNotebookShelf() {
@@ -5160,7 +5149,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             tf.keyboardType = .numberPad
         }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "跳转", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             guard let self, let liveEng = self.engine, self.activeNotebookId == notebookId else { return }
             let liveTotal = max(1, Int(sf_engine_page_count(liveEng)))
             let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5412,7 +5401,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let alert = SFGlassDialog(title: "重命名收藏", message: nil, preferredStyle: .alert)
             alert.addTextField { $0.text = item.title }
             alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-            alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
                 guard let self, let name = alert?.textFields?.first?.text else { return }
                 self.slidevSession.bookmarkStore.rename(item.url, title: name)
                 self.slidevSession.refreshBookmarkMetadata()
@@ -5871,9 +5860,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     override var canBecomeFirstResponder: Bool { true }
 
     override var keyCommands: [UIKeyCommand]? {
-        if isEditingTextInput() {
-            return nil
-        }
+        guard presentedViewController == nil, view.isUserInteractionEnabled else { return nil }
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeOverlayCommand))
+        if isEditingTextInput() { return [escape] }
         let undo = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleUndoCommand))
         undo.discoverabilityTitle = "撤销"
         let redo = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleRedoCommand))
@@ -5894,7 +5883,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         zoomInPlus.discoverabilityTitle = "放大画布"
         let zoomOut = UIKeyCommand(input: "-", modifierFlags: .command, action: #selector(handleZoomOutCommand))
         zoomOut.discoverabilityTitle = "缩小画布"
-        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscapeOverlayCommand))
         let tools: [(String, String)] = [
             ("1", "钢笔"),
             ("2", "铅笔"),
@@ -5933,11 +5921,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     @objc private func handleEscapeOverlayCommand() {
-        if !spotlight.isHidden { spotlight.closeSpotlight(); return }
-        if scratchpadExpanded { floatingWindows.minimize(scratchpadWindowID); return }
-        if !timerPill.isHidden { timerPill.pause(); timerPill.isHidden = true; syncTopChrome(); return }
-        if sidePanel.isShowing { sidePanel.hide(); return }
-        if bookshelfDrawer.isOpen { bookshelfDrawer.dismissDrawer(); return }
+        guard presentedViewController == nil, view.isUserInteractionEnabled else { return }
+        if SFDesignTokens.endTextEditing(in: view) { return }
+        // The frontmost surface owns Escape, including when it is a custom dockable tool.
+        for surface in view.subviews.reversed() where !surface.isHidden && surface.alpha > 0.01 {
+            if surface === spotlight { spotlight.closeSpotlight(); return }
+            if surface === sidePanel && sidePanel.isShowing { sidePanel.hide(); return }
+            if surface === bookshelfDrawer && bookshelfDrawer.isOpen { bookshelfDrawer.dismissDrawer(); return }
+            if surface === timerPill { timerPill.pause(); timerPill.isHidden = true; syncTopChrome(); return }
+            if let window = surface as? SFFloatingToolWindow, floatingWindows.minimizeIfExpanded(window) { return }
+        }
     }
 
     private func isEditingTextInput() -> Bool {

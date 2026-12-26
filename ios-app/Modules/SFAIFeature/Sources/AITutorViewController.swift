@@ -73,7 +73,6 @@ final class AIEmptyStateView: UIView {
         // Foreground centered guidance
         badgeView.layer.cornerRadius = 15
         badgeView.layer.cornerCurve = .continuous
-        badgeView.layer.shadowColor = SFDesignTokens.brandAccent.cgColor
         badgeView.layer.shadowOpacity = 0.16
         badgeView.layer.shadowRadius = 10
         badgeView.layer.shadowOffset = CGSize(width: 0, height: 3)
@@ -140,7 +139,14 @@ final class AIEmptyStateView: UIView {
         contentStack.spacing = 8
         contentStack.setCustomSpacing(16, after: subLbl)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(contentStack)
+        let scroll = UIScrollView()
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        scroll.addSubview(contentStack)
+        let content = scroll.contentLayoutGuide
+        let fit = content.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+        fit.priority = .defaultLow
 
         NSLayoutConstraint.activate([
             wmTopLeft.topAnchor.constraint(equalTo: topAnchor, constant: 12),
@@ -152,11 +158,18 @@ final class AIEmptyStateView: UIView {
             badgeIcon.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
 
             grid.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 12),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12)
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            content.heightAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.heightAnchor),
+            fit,
+            contentStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 12),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -12)
         ])
 
         updateThemeColors()
@@ -240,6 +253,7 @@ final class AIEmptyStateView: UIView {
     }
 
     private func updateThemeColors() {
+        badgeView.layer.shadowColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor
         let isDark = traitCollection.userInterfaceStyle == .dark
         let accent = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
 
@@ -492,13 +506,10 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func updateCardBordersAndColors() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        let fill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
-        [newChatBtn, headerOverflowBtn].forEach { $0.backgroundColor = fill }
-        headerDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
-        let cardBG = isDark ? SFDesignTokens.surfaceElevated : UIColor(red: 0.969, green: 0.973, blue: 0.965, alpha: 1.0)
-        answerCard.backgroundColor = cardBG
-        inputCard.backgroundColor = isDark ? SFDesignTokens.surfaceElevated : .white
+        [newChatBtn, headerOverflowBtn].forEach { $0.backgroundColor = SFDesignTokens.headerButtonFill }
+        headerDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.55)
+        answerCard.backgroundColor = SFDesignTokens.warmCard
+        inputCard.backgroundColor = SFDesignTokens.surfaceElevated
         let border = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         answerCard.layer.borderColor = border
         inputCard.layer.borderColor = border
@@ -566,8 +577,9 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
         let lx: CGFloat = 12
         headerIcon.frame = CGRect(x: lx, y: rowY - 10, width: 20, height: 20)
-        let titleX = lx + 26
-        let titleW = max(24, rx - titleX - 4)
+        headerIcon.isHidden = rx - lx < 94
+        let titleX = lx + (headerIcon.isHidden ? 0 : 26)
+        let titleW = max(0, rx - titleX - 4)
         headerTitle.frame = CGRect(x: titleX, y: rowY - 12, width: titleW, height: 24)
     }
 
@@ -576,7 +588,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func buildBody() {
         // Shared Answer Card (integrated toolbar + content + pure-UIKit empty state)
         answerCard.translatesAutoresizingMaskIntoConstraints = false
-        answerCard.layer.cornerRadius = 16
+        answerCard.layer.cornerRadius = SFDesignTokens.cornerCard
         answerCard.layer.cornerCurve = .continuous
         answerCard.layer.borderWidth = 0.5
         answerCard.clipsToBounds = true
@@ -682,7 +694,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         }
 
         cardBanner.translatesAutoresizingMaskIntoConstraints = false
-        cardBanner.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.95)
+        cardBanner.backgroundColor = SFDesignTokens.surfaceElevated
         cardBanner.layer.cornerRadius = 10
         cardBanner.layer.cornerCurve = .continuous
         cardBanner.isHidden = true
@@ -697,7 +709,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
         // Follow-up strip (ONLY shown when an answer exists)
         quickPromptScroll.translatesAutoresizingMaskIntoConstraints = false
-        quickPromptScroll.showsHorizontalScrollIndicator = false
+        quickPromptScroll.showsHorizontalScrollIndicator = true
         quickPromptScroll.showsVerticalScrollIndicator = false
         quickPromptScroll.clipsToBounds = true
         quickPromptStack.axis = .horizontal
@@ -709,7 +721,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
         // Bottom-docked Input Card
         inputCard.translatesAutoresizingMaskIntoConstraints = false
-        inputCard.layer.cornerRadius = 16
+        inputCard.layer.cornerRadius = SFDesignTokens.cornerCard
         inputCard.layer.cornerCurve = .continuous
         inputCard.layer.borderWidth = 0.5
         inputCard.clipsToBounds = true
@@ -791,14 +803,36 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         sendStopBtn.addAction(UIAction { [weak self] _ in self?.handleSendOrStop() }, for: .touchUpInside)
 
         [attachChip, promptField, promptPlaceholder, stageBtn, modelBtn, cameraBtn, sendStopBtn].forEach { inputCard.addSubview($0) }
-        [answerCard, quickPromptScroll, inputCard].forEach { view.addSubview($0) }
+        // At minimum height the toolbar, prompt chips and editor exceed the viewport.
+        let bodyScroll = UIScrollView()
+        bodyScroll.accessibilityIdentifier = "ai.bodyScroll"
+        bodyScroll.translatesAutoresizingMaskIntoConstraints = false
+        bodyScroll.contentInsetAdjustmentBehavior = .never
+        bodyScroll.keyboardDismissMode = .interactive
+        view.addSubview(bodyScroll)
+        [answerCard, quickPromptScroll, inputCard].forEach { bodyScroll.addSubview($0) }
+        let body = bodyScroll.contentLayoutGuide
+        let viewport = bodyScroll.frameLayoutGuide
+        let fitHeight = body.heightAnchor.constraint(equalTo: viewport.heightAnchor)
+        fitHeight.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            bodyScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bodyScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bodyScroll.topAnchor.constraint(equalTo: view.topAnchor),
+            bodyScroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            body.widthAnchor.constraint(equalTo: viewport.widthAnchor),
+            body.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor),
+            fitHeight,
+            answerBodyContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
+            responseModeSeg.trailingAnchor.constraint(lessThanOrEqualTo: copyBtn.leadingAnchor, constant: -4)
+        ])
 
         inputHeightConstraint = promptField.heightAnchor.constraint(equalToConstant: 42)
 
         NSLayoutConstraint.activate([
-            answerCard.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            answerCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            answerCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            answerCard.topAnchor.constraint(equalTo: body.topAnchor, constant: 4),
+            answerCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 8),
+            answerCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -8),
             answerCard.bottomAnchor.constraint(equalTo: quickPromptScroll.topAnchor, constant: -6),
 
             answerToolbar.topAnchor.constraint(equalTo: answerCard.topAnchor),
@@ -858,8 +892,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             cardBannerLabel.leadingAnchor.constraint(equalTo: cardBanner.leadingAnchor, constant: 10),
             cardBannerLabel.trailingAnchor.constraint(equalTo: cardBanner.trailingAnchor, constant: -10),
 
-            quickPromptScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            quickPromptScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            quickPromptScroll.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 8),
+            quickPromptScroll.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -8),
             quickPromptScroll.bottomAnchor.constraint(equalTo: inputCard.topAnchor, constant: -4),
             promptRowHeightConstraint,
 
@@ -869,9 +903,9 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             quickPromptStack.trailingAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.trailingAnchor),
             quickPromptStack.heightAnchor.constraint(equalTo: quickPromptScroll.frameLayoutGuide.heightAnchor),
 
-            inputCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            inputCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            inputCard.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            inputCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 8),
+            inputCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -8),
+            inputCard.bottomAnchor.constraint(equalTo: body.topAnchor, constant: -8),
 
             attachChip.topAnchor.constraint(equalTo: inputCard.topAnchor, constant: 8),
             attachChip.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 10),
@@ -911,7 +945,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             modelBtn.heightAnchor.constraint(equalToConstant: 30),
 
             cameraBtn.centerYAnchor.constraint(equalTo: stageBtn.centerYAnchor),
-            cameraBtn.trailingAnchor.constraint(lessThanOrEqualTo: sendStopBtn.leadingAnchor, constant: -8),
+            cameraBtn.trailingAnchor.constraint(equalTo: sendStopBtn.leadingAnchor, constant: -8),
             cameraBtn.widthAnchor.constraint(equalToConstant: 30),
             cameraBtn.heightAnchor.constraint(equalToConstant: 30),
 
@@ -1102,29 +1136,14 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func updateSendStopButton() {
         let hasText = !(promptField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasService = SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        let primaryBg = isDark
-            ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
-            : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-
-        if isStreaming {
-            sendStopBtn.backgroundColor = primaryBg
-            sendStopBtn.setImage(UIImage(systemName: "stop.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
-            sendStopBtn.tintColor = .white
-            sendStopBtn.accessibilityLabel = "停止生成"
-        } else if hasText && hasService {
-            sendStopBtn.backgroundColor = primaryBg
-            sendStopBtn.setImage(UIImage(systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
-            sendStopBtn.tintColor = .white
-            sendStopBtn.accessibilityLabel = "发送提问"
-        } else {
-            sendStopBtn.backgroundColor = isDark
-                ? SFDesignTokens.surfaceSecondary
-                : UIColor(red: 0xEF / 255.0, green: 0xF1 / 255.0, blue: 0xF3 / 255.0, alpha: 1.0)
-            sendStopBtn.setImage(UIImage(systemName: "arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
-            sendStopBtn.tintColor = .tertiaryLabel
-            sendStopBtn.accessibilityLabel = "发送提问"
-        }
+        let setup = !isStreaming && !hasService
+        let active = isStreaming || (hasText && hasService)
+        sendStopBtn.isEnabled = active || setup
+        sendStopBtn.backgroundColor = active ? SFDesignTokens.actionFill : SFDesignTokens.recessed
+        sendStopBtn.tintColor = active ? SFDesignTokens.onActionFill : (setup ? .label : .tertiaryLabel)
+        let config = UIImage.SymbolConfiguration(pointSize: isStreaming ? 12 : 15, weight: .bold)
+        sendStopBtn.setImage(UIImage(systemName: isStreaming ? "stop.fill" : (setup ? "gearshape.fill" : "arrow.up"), withConfiguration: config), for: .normal)
+        sendStopBtn.accessibilityLabel = isStreaming ? "停止生成" : (setup ? "配置 AI 服务" : "发送提问")
     }
 
     private func handleSendOrStop() {
@@ -1132,6 +1151,10 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             cancelPendingRequest()
             restoreUnansweredPrompt()
             showTransientBanner(answerText.isEmpty ? "已停止生成" : "已停止生成，可复制或插入已输出内容")
+            return
+        }
+        guard SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true else {
+            presentServiceSettings()
             return
         }
         sendPrompt()

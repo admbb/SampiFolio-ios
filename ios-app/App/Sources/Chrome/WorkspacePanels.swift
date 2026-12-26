@@ -20,7 +20,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
     private let scrim = UIView()
     private let panel = UIView()
-    private let panelGlass = SFGlassMaterialView(shape: .rightCorners(24), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
+    private let panelGlass = SFGlassMaterialView(shape: .rightCorners(SFDesignTokens.cornerPanel), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
     private let listStack = UIStackView()
     private let library = NotebookLibraryStore()
     private let searchField = UISearchTextField()
@@ -73,7 +73,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.backgroundColor = .clear
-        panel.layer.cornerRadius = 24
+        panel.layer.cornerRadius = SFDesignTokens.cornerPanel
         panel.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         panel.layer.cornerCurve = .continuous
         panel.layer.shadowColor = UIColor.black.cgColor
@@ -638,11 +638,11 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         if isCurrent {
             rowContainer.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.11)
             rowContainer.layer.borderWidth = 0.5
-            rowContainer.layer.borderColor = SFDesignTokens.brandAccent.withAlphaComponent(0.35).cgColor
+            SFDesignTokens.setBorder(rowContainer, color: SFDesignTokens.brandAccent.withAlphaComponent(0.35), width: rowContainer.layer.borderWidth)
         } else {
             rowContainer.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.65)
             rowContainer.layer.borderWidth = 0.5
-            rowContainer.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+            SFDesignTokens.setBorder(rowContainer, color: SFDesignTokens.hairlineBorder, width: rowContainer.layer.borderWidth)
         }
         return rowContainer
     }
@@ -664,7 +664,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
             self?.dismissDrawer()
             self?.onCreateNotebook?(title, subject, cover, customJPEG, style)
         }
-        let panelVC = SFGlassPanelController(root: sheet, width: 460, keepBackground: true)
+        let panelVC = SFGlassPanelController(root: sheet, width: 460)
         onPresentPanel?(panelVC)
     }
 
@@ -688,7 +688,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
             self.onUpdateNotebookMeta?(updated)
             self.reloadList()
         }
-        let panelVC = SFGlassPanelController(root: sheet, width: 460, keepBackground: true)
+        let panelVC = SFGlassPanelController(root: sheet, width: 460)
         onPresentPanel?(panelVC)
     }
 
@@ -957,7 +957,7 @@ final class InsertHubViewController: UIViewController, UICollectionViewDataSourc
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "插入到画布"
+        title = "插入画布"
         preferredContentSize = CGSize(width: 360, height: 570)
         view.backgroundColor = .clear
 
@@ -976,16 +976,17 @@ final class InsertHubViewController: UIViewController, UICollectionViewDataSourc
         collectionView.register(InsertRowCell.self, forCellWithReuseIdentifier: Self.rowReuseID)
         collectionView.register(InsertSectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: Self.headerReuseID)
 
-        if !isEmbedded {
+        if !isEmbedded && !(parent is SFGlassPanelController) {
             // Standalone sheet presentation gets the same 52pt minimal header (no pin, no divider).
-            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground, showsFallbackBorder: false)
+            let glass = SFGlassMaterialView(shape: .rounded(SFDesignTokens.cornerPanel), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
             glass.translatesAutoresizingMaskIntoConstraints = false
             glass.isUserInteractionEnabled = false
             view.addSubview(glass)
 
             let titleLabel = UILabel()
-            titleLabel.text = "插入到画布"
-            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.text = "插入画布"
+            titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
+            titleLabel.adjustsFontForContentSizeCategory = true
             titleLabel.textColor = .label
             titleLabel.accessibilityTraits = .header
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1294,11 +1295,8 @@ private final class InsertHotCell: UICollectionViewCell {
         super.init(frame: frame)
         card.layer.cornerRadius = 14
         card.layer.cornerCurve = .continuous
-        card.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.08)
-                : UIColor.white.withAlphaComponent(0.62)
-        }
+        card.backgroundColor = SFDesignTokens.warmCard
+        SFDesignTokens.setBorder(card)
         card.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(card)
 
@@ -1365,11 +1363,8 @@ private final class InsertRowCell: UICollectionViewCell {
         super.init(frame: frame)
         card.layer.cornerRadius = 14
         card.layer.cornerCurve = .continuous
-        card.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.08)
-                : UIColor.white.withAlphaComponent(0.62)
-        }
+        card.backgroundColor = SFDesignTokens.warmCard
+        SFDesignTokens.setBorder(card)
         card.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(card)
 
@@ -1435,7 +1430,13 @@ private final class InsertRowCell: UICollectionViewCell {
 /// - Classroom 2×2 (48pt): `课堂计时器`, `聚光灯演示`, `局域网协作`, `外接投影` (UIMenu, no arrow)
 /// - Conditional page tape bar (shown only when `tapeCount > 0`)
 /// - Library 3-up (68pt): `资源中心`, `公式速查`, `题库错题`
-final class MoreHubViewController: UIViewController {
+final class MoreHubViewController: UIViewController, SFPanelActionProviding {
+    var panelAction: UIAction {
+        UIAction(title: "应用设置", image: UIImage(systemName: "gearshape.fill")) { [weak self] _ in
+            self?.dispatchAction(.openAppSettings)
+        }
+    }
+
     enum Action {
         case exportPDF
         case exportAllPDF
@@ -1560,15 +1561,16 @@ final class MoreHubViewController: UIViewController {
         libRow.distribution = .fillEqually
         contentStack.addArrangedSubview(libRow)
 
-        if !isEmbedded {
-            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground, showsFallbackBorder: false)
+        if !isEmbedded && !(parent is SFGlassPanelController) {
+            let glass = SFGlassMaterialView(shape: .rounded(SFDesignTokens.cornerPanel), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
             glass.translatesAutoresizingMaskIntoConstraints = false
             glass.isUserInteractionEnabled = false
             view.addSubview(glass)
 
             let titleLabel = UILabel()
             titleLabel.text = "更多"
-            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
+            titleLabel.adjustsFontForContentSizeCategory = true
             titleLabel.textColor = .label
             titleLabel.accessibilityTraits = .header
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1698,19 +1700,17 @@ final class MoreHubViewController: UIViewController {
         if active {
             return SFDesignTokens.brandAccent.withAlphaComponent(0.14)
         }
-        return UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.08)
-                : UIColor.white.withAlphaComponent(0.62)
-        }
+        return SFDesignTokens.warmCard
     }
 
     private func makeHotTile(title: String, symbol: String, active: Bool, action: (() -> Void)?) -> UIButton {
         let btn = SFDesignTokens.button()
         btn.accessibilityLabel = title
-        btn.layer.cornerRadius = 14
+        btn.layer.cornerRadius = SFDesignTokens.cornerCard
+        SFDesignTokens.setBorder(btn)
         btn.layer.cornerCurve = .continuous
         btn.backgroundColor = Self.cardBackground(active: active)
+        btn.accessibilityTraits = active ? [.button, .selected] : .button
         btn.heightAnchor.constraint(equalToConstant: 68).isActive = true
 
         let fg: UIColor = active ? SFDesignTokens.brandText : .label
@@ -1753,9 +1753,11 @@ final class MoreHubViewController: UIViewController {
     private func makeCompactRow(title: String, symbol: String, active: Bool, action: (() -> Void)?) -> UIButton {
         let btn = SFDesignTokens.button()
         btn.accessibilityLabel = title
-        btn.layer.cornerRadius = 14
+        btn.layer.cornerRadius = SFDesignTokens.cornerCard
+        SFDesignTokens.setBorder(btn)
         btn.layer.cornerCurve = .continuous
         btn.backgroundColor = Self.cardBackground(active: active)
+        btn.accessibilityTraits = active ? [.button, .selected] : .button
         btn.heightAnchor.constraint(equalToConstant: 48).isActive = true
 
         let fg: UIColor = active ? SFDesignTokens.brandText : .label
@@ -1819,7 +1821,7 @@ final class MoreHubViewController: UIViewController {
 /// Non-modal right-edge docked panel host aligned with Android `sideSheet` on wide landscape iPads.
 /// Keeps the Metal canvas interactive beside it and supports pinning while inserting multiple items.
 /// Custom Liquid Glass hub for the top-right `⊞` Math Toolbox button (V16 §I).
-/// Shares identical concentric `24 pt` / `14 pt` geometry, single-layer glass, no Pin,
+/// Shares identical concentric `20 pt` / `14 pt` geometry, single-layer glass, no Pin,
 /// no header divider, and zero overlap with `MoreHubViewController`.
 final class MathToolboxHubViewController: UIViewController {
     enum Action: Equatable {
@@ -1941,15 +1943,16 @@ final class MathToolboxHubViewController: UIViewController {
         contentStack.addArrangedSubview(winRow3)
         contentStack.addArrangedSubview(winRow4)
 
-        if !isEmbedded {
-            let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
+        if !isEmbedded && !(parent is SFGlassPanelController) {
+            let glass = SFGlassMaterialView(shape: .rounded(SFDesignTokens.cornerPanel), fallbackColor: SFDesignTokens.formBackground, showsFallbackBorder: false)
             glass.translatesAutoresizingMaskIntoConstraints = false
             glass.isUserInteractionEnabled = false
             view.addSubview(glass)
 
             let titleLabel = UILabel()
             titleLabel.text = "数学工具箱"
-            titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+            titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
+            titleLabel.adjustsFontForContentSizeCategory = true
             titleLabel.textColor = .label
             titleLabel.accessibilityTraits = .header
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -2030,7 +2033,8 @@ final class MathToolboxHubViewController: UIViewController {
     private func makeTile(title: String, symbol: String, handler: @escaping () -> Void) -> UIButton {
         let btn = SFDesignTokens.button()
         btn.backgroundColor = SFDesignTokens.surfaceElevated
-        btn.layer.cornerRadius = 14
+        btn.layer.cornerRadius = SFDesignTokens.cornerCard
+        SFDesignTokens.setBorder(btn)
         btn.layer.cornerCurve = .continuous
         btn.accessibilityLabel = title
         btn.heightAnchor.constraint(equalToConstant: 68).isActive = true
@@ -2066,12 +2070,9 @@ final class MathToolboxHubViewController: UIViewController {
     private func makeCompactCard(title: String, symbol: String, active: Bool, handler: @escaping () -> Void) -> UIButton {
         let btn = SFDesignTokens.button()
         btn.backgroundColor = active ? SFDesignTokens.brandAccent.withAlphaComponent(0.14) : SFDesignTokens.surfaceElevated
-        btn.layer.cornerRadius = 14
+        btn.layer.cornerRadius = SFDesignTokens.cornerCard
+        SFDesignTokens.setBorder(btn, color: active ? SFDesignTokens.brandAccent : SFDesignTokens.hairlineBorder)
         btn.layer.cornerCurve = .continuous
-        if active {
-            btn.layer.borderWidth = 1
-            btn.layer.borderColor = SFDesignTokens.brandAccent.withAlphaComponent(0.45).cgColor
-        }
         btn.accessibilityLabel = title
         btn.accessibilityTraits = active ? [.button, .selected] : .button
         btn.heightAnchor.constraint(equalToConstant: 48).isActive = true
@@ -2137,13 +2138,14 @@ final class SideDockedPanelHostView: UIView {
         isHidden = true
         backgroundColor = .clear
         if !SFDesignTokens.usesNativeGlass {
-            layer.cornerRadius = 24
+            layer.cornerRadius = SFDesignTokens.cornerPanel
             layer.cornerCurve = .continuous
             SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.10, radius: 18, offsetY: 6)
         }
         addSubview(glass)
 
-        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.minimumScaleFactor = 0.72
         titleLabel.textColor = .label

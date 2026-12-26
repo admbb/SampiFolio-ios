@@ -438,7 +438,6 @@ public final class ScientificCalculatorView: UIView {
     private let historyStack = UIStackView()
     private let expressionField = UITextField()
     private let resultLabel = UILabel()
-    private var digitButtons: [UIButton] = []
 
     private var lastAnswer: Double = 0
     private var committed = false
@@ -447,7 +446,7 @@ public final class ScientificCalculatorView: UIView {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = SFDesignTokens.formBackground
+        backgroundColor = .clear
         setupUI()
     }
 
@@ -540,7 +539,7 @@ public final class ScientificCalculatorView: UIView {
         historyWrap.translatesAutoresizingMaskIntoConstraints = false
         historyWrap.heightAnchor.constraint(equalToConstant: 28).isActive = true
         historyWrap.isHidden = true
-        historyScroll.showsHorizontalScrollIndicator = false
+        historyScroll.showsHorizontalScrollIndicator = true
         historyScroll.translatesAutoresizingMaskIntoConstraints = false
         historyWrap.addSubview(historyScroll)
         historyStack.axis = .horizontal
@@ -780,8 +779,8 @@ public final class ScientificCalculatorView: UIView {
         iCfg.image = UIImage(systemName: "function", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
         iCfg.imagePadding = 5
         iCfg.cornerStyle = .capsule
-        iCfg.baseBackgroundColor = SFDesignTokens.brandAccent
-        iCfg.baseForegroundColor = .white
+        iCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        iCfg.baseForegroundColor = SFDesignTokens.onActionFill
         iCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
             copy.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -855,7 +854,6 @@ public final class ScientificCalculatorView: UIView {
     }
 
     private func makeCalcKeyButton(_ key: String, height: CGFloat, isScientific: Bool) -> UIButton {
-        let isDark = traitCollection.userInterfaceStyle == .dark
         let btn = SFDesignTokens.button()
         btn.setTitle(key, for: .normal)
         btn.layer.cornerRadius = isScientific ? 10 : 12
@@ -881,34 +879,28 @@ public final class ScientificCalculatorView: UIView {
         let isFn = ["⌫", "AC", "Ans"].contains(key)
 
         if isScientific {
-            btn.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+            btn.backgroundColor = SFDesignTokens.recessed
             btn.setTitleColor(.label, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         } else if key == "=" {
-            btn.backgroundColor = SFDesignTokens.brandAccent
-            btn.setTitleColor(.white, for: .normal)
+            btn.backgroundColor = SFDesignTokens.actionFill
+            btn.setTitleColor(SFDesignTokens.onActionFill, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: 20, weight: .bold)
         } else if isOp {
-            btn.backgroundColor = isDark ? SFDesignTokens.selectionFill : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0)
-            btn.setTitleColor(isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0), for: .normal)
+            btn.backgroundColor = SFDesignTokens.selectionFill
+            btn.setTitleColor(.label, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: 19, weight: .semibold)
         } else if isFn {
-            btn.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
+            btn.backgroundColor = SFDesignTokens.recessed
             btn.setTitleColor(key == "AC" ? UIColor(red: 0.788, green: 0.357, blue: 0.282, alpha: 1.0) : .label, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: key == "Ans" ? 13 : 16, weight: .semibold)
         } else if isDigit {
-            btn.backgroundColor = isDark ? .secondarySystemGroupedBackground : .white
+            btn.backgroundColor = SFDesignTokens.surfaceElevated
             btn.setTitleColor(.label, for: .normal)
             btn.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 18, weight: .semibold)
-            btn.layer.borderWidth = 1
-            btn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-            btn.layer.shadowColor = UIColor.black.cgColor
-            btn.layer.shadowOpacity = isDark ? 0 : 0.04
-            btn.layer.shadowRadius = 2
-            btn.layer.shadowOffset = CGSize(width: 0, height: 1)
-            digitButtons.append(btn)
+            SFDesignTokens.setBorder(btn)
         } else {
-            btn.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+            btn.backgroundColor = SFDesignTokens.recessed
             btn.setTitleColor(.label, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         }

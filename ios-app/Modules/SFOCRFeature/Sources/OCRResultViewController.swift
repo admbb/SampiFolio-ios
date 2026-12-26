@@ -293,7 +293,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         card.layer.cornerRadius = 12
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 0.5
-        card.layer.borderColor = SFDesignTokens.hairlineBorder.cgColor
+        SFDesignTokens.setBorder(card, color: SFDesignTokens.hairlineBorder, width: card.layer.borderWidth)
         card.clipsToBounds = true
         card.heightAnchor.constraint(equalToConstant: 84).isActive = true
         card.accessibilityLabel = "原图，轻点查看大图"
@@ -584,7 +584,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         }
         aiBtn.isHidden = onSendToAI == nil
         let transfers = UIScrollView()
-        transfers.showsHorizontalScrollIndicator = false
+        transfers.showsHorizontalScrollIndicator = true
         let transferRow = UIStackView(arrangedSubviews: [altInsertBtn, ggbBtn, calcBtn, pythonBtn, aiBtn])
         transferRow.axis = .horizontal
         transferRow.distribution = .fill
@@ -638,12 +638,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
         var primaryCfg = UIButton.Configuration.filled()
         primaryCfg.title = "插入公式"
-        primaryCfg.baseBackgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? SFDesignTokens.brandAccent.resolvedColor(with: traits)
-                : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
-        }
-        primaryCfg.baseForegroundColor = .white
+        primaryCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        primaryCfg.baseForegroundColor = SFDesignTokens.onActionFill
         primaryCfg.cornerStyle = .capsule
         primaryCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -1035,7 +1031,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             message: "\(originNote)，已阻止自动写入以防错插。\n你可以先复制结果，或切回原页面后再插入。",
             preferredStyle: .alert
         )
-        dialog.addAction(SFDialogAction(title: "复制结果", style: .default) { [weak self] _ in
+        dialog.addAction(SFDialogAction(title: "复制结果", style: .default, allowsCommandReturn: true) { [weak self] _ in
             UIPasteboard.general.string = contentToCopy
             self?.setStatus("已复制")
         })

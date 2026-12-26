@@ -142,8 +142,7 @@ final class ProblemTaggingSheetViewController: UIViewController {
         let card = UIStackView(arrangedSubviews: [header, control])
         card.axis = .vertical
         card.spacing = 10
-        card.backgroundColor = SFDesignTokens.surfaceElevated
-        card.layer.cornerRadius = SFDesignTokens.cornerControl
+        SFDesignTokens.styleContentSurface(card)
         card.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         card.isLayoutMarginsRelativeArrangement = true
         return card

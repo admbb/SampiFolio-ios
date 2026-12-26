@@ -114,16 +114,10 @@ public final class PageManagerSheetViewController: UIViewController {
         outerStack.addArrangedSubview(pageContentContainer)
 
         let addBtn = SFDesignTokens.button()
-        addBtn.setTitle("新建空白页", for: .normal)
-        addBtn.setImage(UIImage(systemName: "plus"), for: .normal)
-        var addStyle = UIButton.Configuration.plain()
+        var addStyle = SFDesignTokens.actionConfiguration("新建空白页", role: .primary)
+        addStyle.image = UIImage(systemName: "plus")
         addStyle.imagePadding = 8
-        addStyle.baseForegroundColor = .white
         addBtn.configuration = addStyle
-        SFDesignTokens.styleActionButton(addBtn)
-        addBtn.backgroundColor = SFDesignTokens.primaryFill
-        addBtn.setTitleColor(.white, for: .normal)
-        addBtn.layer.cornerRadius = 12
         addBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         addBtn.addAction(UIAction { [weak self] _ in
             self?.onAddPage?()
@@ -337,7 +331,7 @@ public final class PageManagerSheetViewController: UIViewController {
         let alert = SFGlassDialog(title: "跳转到页面", message: "输入页码（1–\(pageCount)）", preferredStyle: .alert)
         alert.addTextField { $0.keyboardType = .numberPad; $0.placeholder = "\(self.currentPageIndex + 1)" }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
+        alert.addAction(SFDialogAction(title: "跳转", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard let num = Int(raw), (1...self.pageCount).contains(num) else {
@@ -346,7 +340,7 @@ public final class PageManagerSheetViewController: UIViewController {
                     message: "请输入 1 到 \(self.pageCount) 之间的整数页码。",
                     preferredStyle: .alert
                 )
-                err.addAction(SFDialogAction(title: "好", style: .default))
+                err.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
                 self.present(err, animated: true)
                 return
             }
@@ -544,14 +538,13 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func setupContentUI() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
 
         // Single 34 pt mode segmented control
         modeSeg.selectedSegmentIndex = 0
-        modeSeg.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.918, green: 0.925, blue: 0.914, alpha: 1.0)
-        modeSeg.selectedSegmentTintColor = isDark ? .secondarySystemGroupedBackground : .white
+        modeSeg.backgroundColor = SFDesignTokens.recessed
+        modeSeg.selectedSegmentTintColor = SFDesignTokens.surfaceElevated
         modeSeg.setTitleTextAttributes([
-            .foregroundColor: isDark ? UIColor.white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0),
+            .foregroundColor: UIColor.label,
             .font: UIFont.systemFont(ofSize: 13, weight: .semibold)
         ], for: .selected)
         modeSeg.setTitleTextAttributes([
@@ -576,11 +569,11 @@ public final class ProblemBankViewController: UIViewController {
         searchField.placeholder = "搜索标题、知识点、标签、题干…"
         searchField.accessibilityLabel = "搜索题目"
         searchField.font = .systemFont(ofSize: 14, weight: .regular)
-        searchField.backgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.937, green: 0.945, blue: 0.953, alpha: 1.0)
+        searchField.backgroundColor = SFDesignTokens.recessed
         searchField.layer.cornerRadius = 10
         searchField.layer.cornerCurve = .continuous
         searchField.layer.borderWidth = 1
-        searchField.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(searchField, color: SFDesignTokens.hairlineBorder, width: searchField.layer.borderWidth)
         let searchIconWrap = UIView(frame: CGRect(x: 0, y: 0, width: 34, height: 36))
         let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)))
         searchIcon.tintColor = .secondaryLabel
@@ -622,7 +615,7 @@ public final class ProblemBankViewController: UIViewController {
         filterToggleBtn.layer.cornerRadius = 10
         filterToggleBtn.layer.cornerCurve = .continuous
         filterToggleBtn.layer.borderWidth = 1
-        filterToggleBtn.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(filterToggleBtn, color: SFDesignTokens.hairlineBorder, width: filterToggleBtn.layer.borderWidth)
         SFDesignTokens.applyIconInteraction(to: filterToggleBtn, tooltip: "展开或收起筛选")
         filterToggleBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
         filterToggleBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -641,7 +634,7 @@ public final class ProblemBankViewController: UIViewController {
         // Horizontal 28 pt chips with 18 pt right-edge fade mask
         stageWrap.translatesAutoresizingMaskIntoConstraints = false
         stageWrap.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        stageScroll.showsHorizontalScrollIndicator = false
+        stageScroll.showsHorizontalScrollIndicator = true
         stageScroll.translatesAutoresizingMaskIntoConstraints = false
         stageWrap.addSubview(stageScroll)
         stageStack.spacing = 6
@@ -755,7 +748,7 @@ public final class ProblemBankViewController: UIViewController {
         }, for: .valueChanged)
 
         let tagScroll = UIScrollView()
-        tagScroll.showsHorizontalScrollIndicator = false
+        tagScroll.showsHorizontalScrollIndicator = true
         tagChipsStack.spacing = 6
         tagChipsStack.alignment = .center
         tagChipsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -817,13 +810,12 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func updateScopeMenu() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
         var cfg = UIButton.Configuration.filled()
         cfg.title = (scope == .currentNotebook) ? "当前本 ▾" : "全部笔记 ▾"
         cfg.cornerStyle = .capsule
-        cfg.baseBackgroundColor = isDark ? .tertiarySystemFill : SFDesignTokens.surfaceElevated
+        cfg.baseBackgroundColor = SFDesignTokens.recessed
         cfg.baseForegroundColor = .secondaryLabel
-        cfg.background.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        cfg.background.strokeColor = SFDesignTokens.hairlineBorder
         cfg.background.strokeWidth = 1
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
@@ -853,7 +845,6 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func buildNormalFooterBar() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
         let sep = UIView()
         sep.backgroundColor = SFDesignTokens.hairlineBorder
         sep.translatesAutoresizingMaskIntoConstraints = false
@@ -864,7 +855,7 @@ public final class ProblemBankViewController: UIViewController {
         bCfg.title = "批量选题"
         bCfg.image = UIImage(systemName: "checklist", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         bCfg.imagePadding = 6
-        bCfg.baseBackgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.925, green: 0.933, blue: 0.922, alpha: 1.0)
+        bCfg.baseBackgroundColor = SFDesignTokens.recessed
         bCfg.baseForegroundColor = .label
         bCfg.cornerStyle = .capsule
         bCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
@@ -886,8 +877,8 @@ public final class ProblemBankViewController: UIViewController {
         aCfg.title = "录入当前页"
         aCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         aCfg.imagePadding = 6
-        aCfg.baseBackgroundColor = SFDesignTokens.brandAccent
-        aCfg.baseForegroundColor = .white
+        aCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        aCfg.baseForegroundColor = SFDesignTokens.onActionFill
         aCfg.cornerStyle = .capsule
         aCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -949,8 +940,8 @@ public final class ProblemBankViewController: UIViewController {
         cfg.title = "生成讲义 PDF"
         cfg.image = UIImage(systemName: "doc.richtext")
         cfg.imagePadding = 6
-        cfg.baseBackgroundColor = SFDesignTokens.brandAccent
-        cfg.baseForegroundColor = .white
+        cfg.baseBackgroundColor = SFDesignTokens.actionFill
+        cfg.baseForegroundColor = SFDesignTokens.onActionFill
         cfg.cornerStyle = .capsule
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
         exportBtn.configuration = cfg
@@ -1146,11 +1137,8 @@ public final class ProblemBankViewController: UIViewController {
         activeTint: UIColor? = nil,
         action: @escaping () -> Void
     ) -> UIButton {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        let resolvedFill = activeFill ?? (isDark
-            ? SFDesignTokens.brandAccent.withAlphaComponent(0.28)
-            : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0))
-        let resolvedTint = activeTint ?? (isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0))
+        let resolvedFill = activeFill ?? SFDesignTokens.selectionFill
+        let resolvedTint = activeTint ?? UIColor.label
         let b = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
@@ -1161,7 +1149,7 @@ public final class ProblemBankViewController: UIViewController {
         }
         cfg.baseBackgroundColor = active ? resolvedFill : SFDesignTokens.surfaceElevated
         cfg.baseForegroundColor = active ? resolvedTint : .secondaryLabel
-        cfg.background.strokeColor = active ? .clear : SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        cfg.background.strokeColor = active ? .clear : SFDesignTokens.hairlineBorder
         cfg.background.strokeWidth = active ? 0 : 1
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 11, bottom: 4, trailing: 11)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
@@ -1284,8 +1272,7 @@ public final class ProblemBankViewController: UIViewController {
         card.backgroundColor = isSelected ? SFDesignTokens.selectionFill : SFDesignTokens.surfaceElevated
         card.layer.cornerRadius = SFDesignTokens.cornerCard
         card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = isSelected ? 1.5 : 0
-        card.layer.borderColor = isSelected ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection).cgColor : nil
+        SFDesignTokens.setBorder(card, color: isSelected ? SFDesignTokens.brandAccent : SFDesignTokens.hairlineBorder, width: isSelected ? 1 : 0.5)
 
         let inner = UIStackView()
         inner.axis = .vertical
@@ -1309,8 +1296,8 @@ public final class ProblemBankViewController: UIViewController {
             orderBadge.text = selectedIdx.map { "\($0 + 1)" } ?? "+"
             orderBadge.font = .preferredFont(forTextStyle: .caption1).withWeight(.bold)
             orderBadge.textAlignment = .center
-            orderBadge.textColor = isSelected ? .white : SFDesignTokens.brandText
-            orderBadge.backgroundColor = isSelected ? SFDesignTokens.primaryFill : SFDesignTokens.selectionFill
+            orderBadge.textColor = isSelected ? SFDesignTokens.onActionFill : SFDesignTokens.brandText
+            orderBadge.backgroundColor = isSelected ? SFDesignTokens.actionFill : SFDesignTokens.selectionFill
             orderBadge.layer.cornerRadius = 13
             orderBadge.layer.masksToBounds = true
             orderBadge.translatesAutoresizingMaskIntoConstraints = false
@@ -1781,7 +1768,7 @@ public final class ProblemBankViewController: UIViewController {
 
     private func showInfo(title: String, message: String) {
         let alert = SFGlassDialog(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "好", style: .default))
+        alert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
         present(alert, animated: true)
     }
 }
@@ -1812,14 +1799,11 @@ private final class ProblemEditorViewController: UIViewController {
     private var tagTask: Task<Void, Never>?
     private var ocrTask: Task<Void, Never>?
     private let tagButton: UIButton = {
-        var config = UIButton.Configuration.filled()
-        config.title = "本地智能打标"
-        config.baseBackgroundColor = SFDesignTokens.brandAccent
+        let config = SFDesignTokens.actionConfiguration("本地智能打标", role: .primary)
         return SFDesignTokens.button(configuration: config)
     }()
     private let ocrButton: UIButton = {
-        var config = UIButton.Configuration.gray()
-        config.title = "识别图片文字"
+        let config = SFDesignTokens.actionConfiguration("识别图片文字", role: .secondary)
         return SFDesignTokens.button(configuration: config)
     }()
     private let tagStatusLabel: UILabel = {
@@ -2291,7 +2275,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
         previewImageView.backgroundColor = .white
         previewImageView.layer.cornerRadius = 8
         previewImageView.layer.borderWidth = 0.5
-        previewImageView.layer.borderColor = UIColor.separator.cgColor
+        SFDesignTokens.setBorder(previewImageView, color: UIColor.separator, width: previewImageView.layer.borderWidth)
         previewImageView.clipsToBounds = true
         previewImageView.translatesAutoresizingMaskIntoConstraints = false
         previewImageView.heightAnchor.constraint(equalToConstant: 310).isActive = true
@@ -2345,8 +2329,8 @@ public final class HandoutPreviewSheetViewController: UIViewController {
         expCfg.title = "导出 / 分享 PDF"
         expCfg.image = UIImage(systemName: "square.and.arrow.up")
         expCfg.imagePadding = 8
-        expCfg.baseBackgroundColor = SFDesignTokens.primaryFill
-        expCfg.baseForegroundColor = .white
+        expCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        expCfg.baseForegroundColor = SFDesignTokens.onActionFill
         expCfg.cornerStyle = .medium
         expCfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18)
         exportBtn.configuration = expCfg
@@ -2541,7 +2525,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
             try currentPDFData.write(to: fileURL, options: [.atomic])
         } catch {
             let err = SFGlassDialog(title: "导出失败", message: error.localizedDescription, preferredStyle: .alert)
-            err.addAction(SFDialogAction(title: "好", style: .default))
+            err.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
             present(err, animated: true)
             return
         }
@@ -2658,7 +2642,7 @@ public final class WebDavSettingsViewController: UIViewController {
         refreshLastBackupLabel()
 
         deltaAutoSwitch.onTintColor = SFDesignTokens.switchTint
-        deltaAutoSwitch.accessibilityLabel = "本本自动增量同步"
+        deltaAutoSwitch.accessibilityLabel = "当前笔记本自动增量同步"
         deltaAutoSwitch.isOn = isDeltaSyncEnabledForBook
         deltaAutoSwitch.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -2681,7 +2665,7 @@ public final class WebDavSettingsViewController: UIViewController {
         }, for: .valueChanged)
 
         let deltaTitle = UILabel()
-        deltaTitle.text = "本本自动增量同步"
+        deltaTitle.text = "当前笔记本自动增量同步"
         deltaTitle.font = .preferredFont(forTextStyle: .body)
         deltaTitle.adjustsFontForContentSizeCategory = true
         let deltaAutoRow = UIStackView(arrangedSubviews: [deltaTitle, UIView(), deltaAutoSwitch])
@@ -2693,30 +2677,30 @@ public final class WebDavSettingsViewController: UIViewController {
         deltaStatusLabel.textColor = .secondaryLabel
         deltaStatusLabel.text = "状态：离线 / 未运行 · 待传 0 · 上/下载 0 B"
 
-        let deltaSyncBtn = makeBtn("立即双向增量同步 (sync-v1)", color: SFDesignTokens.brandAccent) { [weak self] in
+        let deltaSyncBtn = makeBtn("立即双向增量同步（sync-v1）", role: .primary) { [weak self] in
             self?.triggerIncrementalSync()
         }
-        let openTrashBtn = makeBtn("打开回收站", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
+        let openTrashBtn = makeBtn("打开回收站", role: .secondary) { [weak self] in
             self?.onOpenTrashRequested?()
         }
 
-        let testBtn = makeBtn("保存并检测连通性", color: SFDesignTokens.primaryFill) { [weak self] in
+        let testBtn = makeBtn("保存并检测连通性", role: .secondary) { [weak self] in
             self?.testConnection()
         }
-        let backupBtn = makeBtn("立即上传整本备份（旧版）", color: SFDesignTokens.accent.withAlphaComponent(0.14), textColor: SFDesignTokens.accent) { [weak self] in
+        let backupBtn = makeBtn("立即上传整本备份（旧版）", role: .secondary) { [weak self] in
             self?.triggerBackup()
         }
-        let listBtn = makeBtn("查看远端设备备份并合并（旧版）", color: SFDesignTokens.accentIndigo.withAlphaComponent(0.14), textColor: SFDesignTokens.accentIndigo) { [weak self] in
+        let listBtn = makeBtn("查看远端设备备份并合并（旧版）", role: .secondary) { [weak self] in
             self?.listRemoteDevices()
         }
-        let mergeBtn = makeBtn("按设备 UUID 手动合并（旧版）", color: SFDesignTokens.subtleFill, textColor: .label) { [weak self] in
+        let mergeBtn = makeBtn("按设备 UUID 手动合并（旧版）", role: .secondary) { [weak self] in
             self?.promptMerge()
         }
 
         let stack = UIStackView(arrangedSubviews: [
             urlField, userField, passField,
             testBtn,
-            SFDesignTokens.sectionLabel("双向增量同步 (sync-v1)"),
+            SFDesignTokens.sectionLabel("双向增量同步（sync-v1）"),
             deltaSyncBtn, deltaAutoRow, deltaStatusLabel, openTrashBtn,
             SFDesignTokens.sectionLabel("整本备份与恢复（旧版兼容）"),
             backupBtn, listBtn, mergeBtn,
@@ -2890,12 +2874,8 @@ public final class WebDavSettingsViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
-        let b = SFDesignTokens.button()
-        b.setTitle(title, for: .normal)
-        SFDesignTokens.styleActionButton(b)
-        b.backgroundColor = color
-        b.setTitleColor(textColor, for: .normal)
+    private func makeBtn(_ title: String, role: SFDesignTokens.ActionRole, action: @escaping () -> Void) -> UIButton {
+        let b = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration(title, role: role))
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
@@ -2938,8 +2918,8 @@ private final class DashedProblemEmptyCard: UIView {
         cfg.title = "录入当前页"
         cfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
         cfg.imagePadding = 5
-        cfg.baseBackgroundColor = SFDesignTokens.brandAccent
-        cfg.baseForegroundColor = .white
+        cfg.baseBackgroundColor = SFDesignTokens.actionFill
+        cfg.baseForegroundColor = SFDesignTokens.onActionFill
         cfg.cornerStyle = .capsule
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
@@ -2967,6 +2947,11 @@ private final class DashedProblemEmptyCard: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        borderLayer.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

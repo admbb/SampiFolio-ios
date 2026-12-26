@@ -31,11 +31,7 @@ final class CalcEquationSolverPanelView: UIView {
         fieldsStack.axis = .vertical
         fieldsStack.spacing = 6
 
-        let solveBtn = SFDesignTokens.button()
-        solveBtn.setTitle("求解并展示步骤", for: .normal)
-        SFDesignTokens.styleActionButton(solveBtn)
-        solveBtn.backgroundColor = SFDesignTokens.primaryFill
-        solveBtn.setTitleColor(.white, for: .normal)
+        let solveBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("求解并展示步骤", role: .primary))
         solveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         solveBtn.addAction(UIAction { [weak self] _ in self?.solve() }, for: .touchUpInside)
 
@@ -335,11 +331,7 @@ final class CalcTablePanelView: UIView {
         rangeRow.spacing = 6
         rangeRow.distribution = .fillEqually
 
-        let genBtn = SFDesignTokens.button()
-        genBtn.setTitle("生成取值表", for: .normal)
-        SFDesignTokens.styleActionButton(genBtn)
-        genBtn.backgroundColor = SFDesignTokens.primaryFill
-        genBtn.setTitleColor(.white, for: .normal)
+        let genBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("生成取值表", role: .primary))
         genBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         genBtn.addAction(UIAction { [weak self] _ in self?.generate() }, for: .touchUpInside)
 
@@ -776,7 +768,7 @@ final class CalcSpecialPanelView: UIView {
     @objc private func dismissKeyboard() { endEditing(true) }
 
     private func setupUI() {
-        opScroll.showsHorizontalScrollIndicator = false
+        opScroll.showsHorizontalScrollIndicator = true
         opScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         opStack.spacing = 6
         opStack.translatesAutoresizingMaskIntoConstraints = false
@@ -824,11 +816,7 @@ final class CalcSpecialPanelView: UIView {
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 0
 
-        let runBtn = SFDesignTokens.button()
-        runBtn.setTitle("计算", for: .normal)
-        SFDesignTokens.styleActionButton(runBtn)
-        runBtn.backgroundColor = SFDesignTokens.primaryFill
-        runBtn.setTitleColor(.white, for: .normal)
+        let runBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("计算", role: .primary))
         runBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         runBtn.addAction(UIAction { [weak self] _ in self?.execute() }, for: .touchUpInside)
 
@@ -885,8 +873,8 @@ final class CalcSpecialPanelView: UIView {
         selectedOp = SFHighSchoolCalcEngine.operations[idx]
         for case let b as UIButton in opStack.arrangedSubviews {
             let active = b.tag == idx
-            let fill = active ? SFDesignTokens.primaryFill : UIColor.tertiarySystemFill
-            let fg: UIColor = active ? .white : .label
+            let fill = active ? SFDesignTokens.actionFill : UIColor.tertiarySystemFill
+            let fg: UIColor = active ? SFDesignTokens.onActionFill : .label
             b.backgroundColor = fill
             b.setTitleColor(fg, for: .normal)
             b.accessibilityTraits = active ? [.button, .selected] : .button
@@ -898,7 +886,7 @@ final class CalcSpecialPanelView: UIView {
             }
             b.configurationUpdateHandler = { button in
                 let targetFill: UIColor = active
-                    ? (button.isHighlighted ? SFDesignTokens.primaryFillPressed : SFDesignTokens.primaryFill)
+                    ? (button.isHighlighted ? SFDesignTokens.actionFillPressed : SFDesignTokens.actionFill)
                     : UIColor.tertiarySystemFill
                 let targetAlpha: CGFloat = (!active && button.isHighlighted) ? 0.65 : 1.0
                 if button.backgroundColor != targetFill {

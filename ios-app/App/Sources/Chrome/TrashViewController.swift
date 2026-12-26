@@ -154,12 +154,7 @@ final class TrashViewController: UIViewController {
         scrollView.keyboardDismissMode = .interactive
         scrollView.addSubview(listStack)
 
-        emptyLabel.text = "回收站是空的\n删除的笔记和页面会在此保留 30 天"
-        emptyLabel.numberOfLines = 0
-        emptyLabel.textAlignment = .center
-        emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
-        emptyLabel.adjustsFontForContentSizeCategory = true
-        emptyLabel.textColor = .secondaryLabel
+        SFDesignTokens.styleEmptyState(emptyLabel, text: "回收站是空的\n删除的笔记和页面会在此保留 30 天")
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         footerBar.backgroundColor = SFDesignTokens.formBackground
@@ -169,13 +164,16 @@ final class TrashViewController: UIViewController {
         footerLine.translatesAutoresizingMaskIntoConstraints = false
         footerBar.addSubview(footerLine)
 
-        styleFooterBtn(emptyTrashBtn, title: "清空回收站", color: SFDesignTokens.accentRose.withAlphaComponent(0.14), fg: SFDesignTokens.accentRose)
+        emptyTrashBtn.configuration = SFDesignTokens.actionConfiguration("清空回收站", role: .destructive)
+        emptyTrashBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
         emptyTrashBtn.addAction(UIAction { [weak self] _ in self?.confirmEmptyTrash() }, for: .touchUpInside)
 
-        styleFooterBtn(batchRestoreBtn, title: "恢复所选", color: SFDesignTokens.brandAccent, fg: .white)
+        batchRestoreBtn.configuration = SFDesignTokens.actionConfiguration("恢复所选", role: .primary)
+        batchRestoreBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
         batchRestoreBtn.addAction(UIAction { [weak self] _ in self?.restoreSelected() }, for: .touchUpInside)
 
-        styleFooterBtn(batchPurgeBtn, title: "彻底删除", color: SFDesignTokens.accentRose, fg: .white)
+        batchPurgeBtn.configuration = SFDesignTokens.actionConfiguration("彻底删除", role: .destructive)
+        batchPurgeBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
         batchPurgeBtn.addAction(UIAction { [weak self] _ in self?.confirmBatchPurge() }, for: .touchUpInside)
 
         let footerStack = UIStackView(arrangedSubviews: [emptyTrashBtn, batchRestoreBtn, batchPurgeBtn])
@@ -257,16 +255,6 @@ final class TrashViewController: UIViewController {
         reloadItems()
     }
 
-    private func styleFooterBtn(_ b: UIButton, title: String, color: UIColor, fg: UIColor) {
-        b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        b.backgroundColor = color
-        b.setTitleColor(fg, for: .normal)
-        b.layer.cornerRadius = 12
-        b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
-    }
-
     private func toggleSelectionMode() {
         isSelecting.toggle()
         if !isSelecting { selectedIDs.removeAll() }
@@ -337,7 +325,7 @@ final class TrashViewController: UIViewController {
         card.layer.cornerRadius = 14
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 0.5
-        card.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(card, color: SFDesignTokens.hairlineBorder, width: card.layer.borderWidth)
 
         let thumbView = UIImageView()
         thumbView.contentMode = .scaleAspectFit
@@ -414,8 +402,10 @@ final class TrashViewController: UIViewController {
                 UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
                 for: .normal
             )
+            check.accessibilityLabel = "选择\(item.title)"
+            check.accessibilityTraits = isSelected ? [.button, .selected] : .button
             check.tintColor = isSelected ? SFDesignTokens.brandAccent : .tertiaryLabel
-            check.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            check.widthAnchor.constraint(equalToConstant: 44).isActive = true
             check.heightAnchor.constraint(equalToConstant: 44).isActive = true
             check.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
@@ -434,9 +424,8 @@ final class TrashViewController: UIViewController {
 
         if !isSelecting {
             let restoreBtn = SFDesignTokens.button()
-            restoreBtn.setTitle("恢复", for: .normal)
-            restoreBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-            restoreBtn.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
+            restoreBtn.configuration = SFDesignTokens.actionConfiguration("恢复", role: .secondary)
+            restoreBtn.accessibilityLabel = "恢复\(item.title)"
             restoreBtn.isEnabled = !expired
             restoreBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
             restoreBtn.addAction(UIAction { [weak self] _ in
@@ -448,6 +437,7 @@ final class TrashViewController: UIViewController {
             let infoBtn = SFDesignTokens.compactButton()
             infoBtn.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)), for: .normal)
             infoBtn.tintColor = .secondaryLabel
+            infoBtn.accessibilityLabel = "\(item.title)的更多操作"
             infoBtn.showsMenuAsPrimaryAction = true
             var menuActions: [UIMenuElement] = [
                 UIAction(title: "查看详情", image: UIImage(systemName: "doc.text")) { [weak self] _ in
@@ -474,7 +464,7 @@ final class TrashViewController: UIViewController {
                 self?.confirmPermanentDelete(item)
             })
             infoBtn.menu = UIMenu(children: menuActions)
-            infoBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
+            infoBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
             infoBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
             row.addArrangedSubview(restoreBtn)
@@ -498,7 +488,7 @@ final class TrashViewController: UIViewController {
         let expStr = fmt.string(from: Date(timeIntervalSince1970: item.expiresAtUTC))
         let msg = "删除时间：\(delStr)\n到期时间：\(expStr)\n删除代次：\(item.deleteID.prefix(8))\n" + (item.purgeHoldReason.map { "保留原因：\($0)" } ?? "状态：可恢复或彻底删除")
         let alert = SFGlassDialog(title: item.title, message: msg, preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "好", style: .default))
+        alert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
         present(alert, animated: true)
     }
 
@@ -519,7 +509,7 @@ final class TrashViewController: UIViewController {
             }
             if case .failure(let err) = res {
                 let errAlert = SFGlassDialog(title: "操作失败", message: err.localizedDescription, preferredStyle: .alert)
-                errAlert.addAction(SFDialogAction(title: "好", style: .default))
+                errAlert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
                 self.present(errAlert, animated: true)
             }
             self.reloadItems()
@@ -560,7 +550,7 @@ final class TrashViewController: UIViewController {
             self.reloadItems()
             if failed > 0 {
                 let warn = SFGlassDialog(title: "部分项目删除失败", message: "有 \(failed) 项未能删除，已保留在回收站供重试。", preferredStyle: .alert)
-                warn.addAction(SFDialogAction(title: "好", style: .default))
+                warn.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
                 self.present(warn, animated: true)
             }
             if targets.count > failed {
@@ -597,7 +587,7 @@ final class TrashViewController: UIViewController {
             self.reloadItems()
             if failed > 0 {
                 let warn = SFGlassDialog(title: "部分项目未能清空", message: "有 \(failed) 项已保留，可稍后重试。", preferredStyle: .alert)
-                warn.addAction(SFDialogAction(title: "好", style: .default))
+                warn.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
                 self.present(warn, animated: true)
             }
             if targets.count > failed {

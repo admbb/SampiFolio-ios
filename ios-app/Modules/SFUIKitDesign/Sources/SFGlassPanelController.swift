@@ -189,7 +189,9 @@ public class SFGlassPanelController: UIViewController {
         let customProvider = (child as? SFCustomPanelContentProviding).flatMap { $0.usesCustomPanelHeader ? $0 : nil }
         let width = panel.widthAnchor.constraint(equalToConstant: panelWidth)
         width.priority = UILayoutPriority(999)
-        let initialHeight: CGFloat = customProvider.map { max(220, $0.preferredPanelHeight) } ?? (child == nil ? 120 : 760)
+        let preferredHeight = child?.preferredContentSize.height ?? 0
+        let standardHeight: CGFloat = preferredHeight > 0 ? max(220, preferredHeight + 86) : 760
+        let initialHeight: CGFloat = customProvider.map { max(220, $0.preferredPanelHeight) } ?? (child == nil ? 120 : standardHeight)
         let height = panel.heightAnchor.constraint(equalToConstant: initialHeight)
         height.priority = UILayoutPriority(child == nil ? 100 : 998)
         heightConstraint = height
@@ -273,17 +275,22 @@ public class SFGlassPanelController: UIViewController {
         [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))]
     }
 
-    @objc private func escape() { requestClose() }
+    @objc private func escape() {
+        if !SFDesignTokens.endTextEditing(in: view) { requestClose() }
+    }
 }
 
 public struct SFDialogAction {
     fileprivate let title: String
     fileprivate let style: UIAlertAction.Style
+    /// Opt in only for reversible, non-destructive single actions.
+    fileprivate let allowsCommandReturn: Bool
     fileprivate let handler: ((SFDialogAction) -> Void)?
 
-    public init(title: String, style: UIAlertAction.Style, handler: ((SFDialogAction) -> Void)? = nil) {
+    public init(title: String, style: UIAlertAction.Style, allowsCommandReturn: Bool = false, handler: ((SFDialogAction) -> Void)? = nil) {
         self.title = title
         self.style = style
+        self.allowsCommandReturn = allowsCommandReturn
         self.handler = handler
     }
 }
@@ -388,6 +395,27 @@ public final class SFGlassDialog: SFGlassPanelController {
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         textFields?.first?.becomeFirstResponder()
+    }
+
+    private var keyboardAction: Int? {
+        let options = actions.indices.filter { actions[$0].style != .cancel }
+        guard !isList, options.count == 1, let index = options.first,
+              actions[index].style == .default, actions[index].allowsCommandReturn else { return nil }
+        return index
+    }
+
+    public override var keyCommands: [UIKeyCommand]? {
+        var result = super.keyCommands ?? []
+        if let index = keyboardAction {
+            let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(confirmFromKeyboard))
+            command.discoverabilityTitle = actions[index].title
+            result.append(command)
+        }
+        return result
+    }
+
+    @objc private func confirmFromKeyboard() {
+        if let index = keyboardAction { finish(index) }
     }
 
     fileprivate override func requestClose() {

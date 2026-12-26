@@ -99,8 +99,8 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
 
         var saveCfg = UIButton.Configuration.filled()
         saveCfg.title = "保存"
-        saveCfg.baseBackgroundColor = SFDesignTokens.primaryFill
-        saveCfg.baseForegroundColor = .white
+        saveCfg.baseBackgroundColor = SFDesignTokens.actionFill
+        saveCfg.baseForegroundColor = SFDesignTokens.onActionFill
         saveCfg.cornerStyle = .capsule
         saveCfg.contentInsets = .init(top: 8, leading: 16, bottom: 8, trailing: 16)
         saveBtn.configuration = saveCfg
@@ -148,7 +148,7 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
             swatch.backgroundColor = SFInkPaletteStore.color(from: currentBrushColorARGB)
             swatch.layer.cornerRadius = 8
             swatch.layer.borderWidth = 0.5
-            swatch.layer.borderColor = UIColor.label.withAlphaComponent(0.2).cgColor
+            SFDesignTokens.setBorder(swatch, color: UIColor.label.withAlphaComponent(0.2), width: swatch.layer.borderWidth)
             swatch.translatesAutoresizingMaskIntoConstraints = false
             swatch.widthAnchor.constraint(equalToConstant: 16).isActive = true
             swatch.heightAnchor.constraint(equalToConstant: 16).isActive = true
@@ -175,7 +175,7 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
         swatchButton.layer.cornerRadius = 16
         swatchButton.layer.cornerCurve = .continuous
         swatchButton.layer.borderWidth = 1
-        swatchButton.layer.borderColor = UIColor.separator.cgColor
+        SFDesignTokens.setBorder(swatchButton, color: UIColor.separator, width: swatchButton.layer.borderWidth)
         swatchButton.heightAnchor.constraint(equalToConstant: 56).isActive = true
         swatchButton.accessibilityLabel = "打开系统取色器"
         swatchButton.accessibilityHint = "使用系统取色器修改当前色位草稿"
@@ -411,14 +411,12 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
 
             if let ring = b.viewWithTag(100) {
                 ring.layer.borderWidth = isDropTarget ? 2.5 : (isSelected ? 2.0 : 1.0)
-                ring.layer.borderColor = (isDropTarget
-                    ? SFDesignTokens.brandAccent
-                    : (isSelected ? SFDesignTokens.brandAccent : UIColor.separator)).resolvedColor(with: traitCollection).cgColor
-                ring.backgroundColor = isDropTarget ? SFDesignTokens.selectionFill.resolvedColor(with: traitCollection) : .clear
+                SFDesignTokens.setBorder(ring, color: isDropTarget || isSelected ? SFDesignTokens.brandAccent : .separator, width: ring.layer.borderWidth)
+                ring.backgroundColor = isDropTarget ? SFDesignTokens.selectionFill : .clear
             }
             if let dot = b.viewWithTag(101) {
                 dot.backgroundColor = color
-                dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+                SFDesignTokens.setBorder(dot, color: UIColor.label.withAlphaComponent(0.18), width: dot.layer.borderWidth)
             }
             if let marker = b.viewWithTag(102) {
                 marker.isHidden = !isActiveBrush
@@ -439,7 +437,7 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
 
         let color = SFInkPaletteStore.color(from: currentSlot.colorARGB)
         swatchButton.backgroundColor = color
-        swatchButton.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        SFDesignTokens.setBorder(swatchButton, color: UIColor.separator, width: swatchButton.layer.borderWidth)
 
         if !hasValidationError {
             syncFieldsFromCurrentSlot()
