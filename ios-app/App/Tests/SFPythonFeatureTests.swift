@@ -356,8 +356,11 @@ final class SFModalPythonTests: XCTestCase {
         let firstStarted = expectation(description: "first request started")
         let secondStarted = expectation(description: "second request started")
         MockModalURLProtocol.delayedHandler = { [weak self] request, reply in
-            let body = self?.bodyData(from: request)
-            let source = (try? body.flatMap { JSONSerialization.jsonObject(with: $0) as? [String: String] })?["source"]
+            var source: String?
+            if let body = self?.bodyData(from: request),
+               let dict = (try? JSONSerialization.jsonObject(with: body)) as? [String: String] {
+                source = dict["source"]
+            }
             replyLock.lock()
             if source == "first" {
                 firstCompletion = reply
