@@ -90,7 +90,7 @@ public final class BrowserAddressDropdownView: UIView {
         let curKey = currentURL.flatMap(SFBrowserURLPolicy.canonicalKey(for:))
         for bm in bookmarks {
             let isCurrent = curKey != nil && SFBrowserURLPolicy.canonicalKey(for: bm.urlString) == curKey
-            let chip = UIButton(type: .system)
+            let chip = SFDesignTokens.button()
             var cfg = UIButton.Configuration.filled()
             cfg.title = bm.title
             cfg.cornerStyle = .capsule
@@ -155,7 +155,7 @@ public final class BrowserAddressDropdownView: UIView {
     }
 
     private func makeRow(symbol: String, tint: UIColor = .secondaryLabel, title: String, subtitle: String, action: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
         icon.tintColor = tint

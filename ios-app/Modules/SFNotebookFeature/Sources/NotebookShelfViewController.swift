@@ -61,7 +61,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
             let pageRGB = SFColorUtil.rgbaTuple(argb: resolved.page)
             let ruleRGB = SFColorUtil.rgbaTuple(argb: resolved.rule)
             let ruleColor = UIColor(red: CGFloat(ruleRGB.0), green: CGFloat(ruleRGB.1), blue: CGFloat(ruleRGB.2), alpha: max(0.28, CGFloat(ruleRGB.3)))
-            let tb = UIButton(type: .system)
+            let tb = SFDesignTokens.button()
             tb.accessibilityLabel = theme.displayName
             tb.accessibilityTraits = theme == currentTheme ? [.button, .selected] : .button
             let swatch = UIView()

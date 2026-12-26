@@ -24,7 +24,7 @@ public final class FloatingWindowContainerView: UIView {
     private var dragStartCenter: CGPoint = .zero
     private var resizeStartSize: CGSize = .zero
     private var restoredFrame: CGRect?
-    private let expandBtn = UIButton(type: .system)
+    private let expandBtn = SFDesignTokens.button()
     private let resizeHandle = UIView()
     private let resizeBadge = SFResizeArcBadgeView(cornerRadius: SFDesignTokens.cornerPanel, bandInset: 6)
     private var isResizingWindow = false
@@ -60,7 +60,7 @@ public final class FloatingWindowContainerView: UIView {
         expandBtn.translatesAutoresizingMaskIntoConstraints = false
         expandBtn.addAction(UIAction { [weak self] _ in self?.toggleMaximize() }, for: .touchUpInside)
 
-        let closeBtn = UIButton(type: .close)
+        let closeBtn = SFDesignTokens.button(type: .close)
         closeBtn.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         closeBtn.accessibilityLabel = "关闭窗口"
         closeBtn.tintColor = .secondaryLabel
@@ -706,14 +706,14 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     public var headerView: UIView { customHeaderView }
     private let headerTitle = UILabel()
     private let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
-    private let modeMenuBtn = UIButton(type: .system)
-    private let tplBtn = UIButton(type: .system)
-    private let saveTplBtn = UIButton(type: .system)
-    private let ggbBtn = UIButton(type: .system)
-    private let resetBtn = UIButton(type: .system)
-    private let overflowBtn = UIButton(type: .system)
+    private let modeMenuBtn = SFDesignTokens.compactButton()
+    private let tplBtn = SFDesignTokens.compactButton()
+    private let saveTplBtn = SFDesignTokens.compactButton()
+    private let ggbBtn = SFDesignTokens.compactButton()
+    private let resetBtn = SFDesignTokens.compactButton()
+    private let overflowBtn = SFDesignTokens.compactButton()
     private let actionDivider = UIView()
-    private let aspectBtn = UIButton(type: .system)
+    private let aspectBtn = SFDesignTokens.button()
     private let insertBtn = SFDesignTokens.floatingButton()
     private let insertNewBtn = SFDesignTokens.floatingButton()
     private let cropGuideView = GeoGebraCropGuideView()
@@ -721,7 +721,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     // Transient non-blocking banner (only visible while loading slowly or on error — zero footer height!)
     private let bannerView = UIView()
     private let bannerLabel = UILabel()
-    private let retryBtn = UIButton(type: .system)
+    private let retryBtn = SFDesignTokens.compactButton()
 
     public var onSnapshotExported: ((UIImage, Data) -> Void)?
     public var onCardExported: ((_ editingCardID: String?, _ image: UIImage, _ pngData: Data, _ ggbBase64: String, _ mode: String, _ aspectPreset: String) -> Void)?
@@ -894,7 +894,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         headerView.backgroundColor = .clear
 
         headerTitle.text = "GeoGebra"
-        headerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleToolTitle(headerTitle)
         headerTitle.textColor = .label
         headerTitle.lineBreakMode = .byTruncatingTail
         headerTitle.isUserInteractionEnabled = false
@@ -990,12 +990,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func styleCircleButton(_ b: UIButton, symbol: String, label: String) {
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
-        b.tintColor = .label
-        b.backgroundColor = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
-        b.layer.cornerRadius = 16
-        b.layer.cornerCurve = .continuous
-        b.accessibilityLabel = label
+        SFDesignTokens.styleHeaderAction(b, symbol: symbol, label: label)
     }
 
     private func configureInsertButton(iconOnly: Bool) {
@@ -2144,8 +2139,8 @@ public final class ReferencePDFWindowView: UIView {
 public final class VideoPlayerWindowView: UIView {
     private let player: AVPlayer
     private let playerLayer: AVPlayerLayer
-    private let playButton = UIButton(type: .system)
-    private let muteButton = UIButton(type: .system)
+    private let playButton = SFDesignTokens.button()
+    private let muteButton = SFDesignTokens.button()
     private let seekSlider = UISlider()
     private let statusLabel = UILabel()
     private var timeObserver: Any?

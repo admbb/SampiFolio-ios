@@ -25,7 +25,7 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
     // Top chrome (compact 3 layers)
     private let searchField = UITextField()
-    private let importBtn = UIButton(type: .system)
+    private let importBtn = SFDesignTokens.button()
     private let stageSeg = UISegmentedControl(items: ["全部", "小学", "初中", "高中", "大学", "公式表(20)"])
 
     // Layer 3A: Horizontal module filter chips + count
@@ -37,9 +37,9 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
     // Layer 3B: In-page formula sheet detail toolbar
     private let sheetDetailBar = UIView()
-    private let sheetBackBtn = UIButton(type: .system)
+    private let sheetBackBtn = SFDesignTokens.button()
     private let sheetDetailTitleLabel = UILabel()
-    private let sheetInsertAllBtn = UIButton(type: .system)
+    private let sheetInsertAllBtn = SFDesignTokens.button()
 
     // Reusable single-column list
     private var collectionView: UICollectionView!
@@ -467,7 +467,7 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
         let chipItems: [(String?, String)] = [(nil, "全部模块")] + modules.map { ($0, $0) }
         for (mod, title) in chipItems {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             var cfg = UIButton.Configuration.filled()
             cfg.title = title
             cfg.cornerStyle = .capsule
@@ -742,9 +742,9 @@ public final class SFFormulaLibraryEntryCell: UICollectionViewCell {
     private let nameLabel = UILabel()
     private let badgeContainer = UIView()
     private let badgeLabel = UILabel()
-    private let sourceBtn = UIButton(type: .system)
-    private let copyBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
+    private let sourceBtn = SFDesignTokens.compactButton()
+    private let copyBtn = SFDesignTokens.compactButton()
+    private let insertBtn = SFDesignTokens.button()
     private let formulaGrid = RecessedMicroGridView(cornerRadius: 12)
     private let formulaImageView = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -1007,8 +1007,8 @@ private final class FormulaSheetCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let badgeContainer = UIView()
     private let badgeLabel = UILabel()
-    private let browseBtn = UIButton(type: .system)
-    private let insertAllBtn = UIButton(type: .system)
+    private let browseBtn = SFDesignTokens.button()
+    private let insertAllBtn = SFDesignTokens.button()
     private let previewStack = UIStackView()
 
     private var previewSlots: [(grid: RecessedMicroGridView, label: UILabel, imageView: UIImageView, fallback: UILabel, key: SFFormulaRenderKey?)] = []

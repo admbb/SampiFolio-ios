@@ -113,7 +113,7 @@ public final class PageManagerSheetViewController: UIViewController {
         pageContentContainer.translatesAutoresizingMaskIntoConstraints = false
         outerStack.addArrangedSubview(pageContentContainer)
 
-        let addBtn = UIButton(type: .system)
+        let addBtn = SFDesignTokens.button()
         addBtn.setTitle("新建空白页", for: .normal)
         addBtn.setImage(UIImage(systemName: "plus"), for: .normal)
         var addStyle = UIButton.Configuration.plain()
@@ -130,7 +130,7 @@ public final class PageManagerSheetViewController: UIViewController {
             self?.dismiss(animated: true)
         }, for: .touchUpInside)
 
-        let jumpBtn = UIButton(type: .system)
+        let jumpBtn = SFDesignTokens.button()
         jumpBtn.setTitle("跳转", for: .normal)
         SFDesignTokens.styleActionButton(jumpBtn)
         jumpBtn.backgroundColor = SFDesignTokens.surfaceElevated
@@ -265,7 +265,7 @@ public final class PageManagerSheetViewController: UIViewController {
                 row.addArrangedSubview(thumb)
             }
 
-            let selectBtn = UIButton(type: .system)
+            let selectBtn = SFDesignTokens.button()
             let mark = bookmarkedPages.contains(idx) ? " ★" : ""
             let cur = idx == currentPageIndex ? "（当前）" : ""
             selectBtn.setTitle("第 \(idx + 1) 页\(mark) \(cur)", for: .normal)
@@ -281,7 +281,7 @@ public final class PageManagerSheetViewController: UIViewController {
                 self?.dismiss(animated: true)
             }, for: .touchUpInside)
 
-            let starBtn = UIButton(type: .system)
+            let starBtn = SFDesignTokens.button()
             starBtn.setImage(UIImage(systemName: bookmarkedPages.contains(idx) ? "star.fill" : "star"), for: .normal)
             starBtn.tintColor = .systemOrange
             starBtn.accessibilityLabel = bookmarkedPages.contains(idx) ? "移除第 \(idx + 1) 页书签" : "为第 \(idx + 1) 页添加书签"
@@ -317,7 +317,7 @@ public final class PageManagerSheetViewController: UIViewController {
                     self.dismiss(animated: true) { remove(idx) }
                 })
             }
-            let menuButton = UIButton(type: .system)
+            let menuButton = SFDesignTokens.button()
             menuButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
             menuButton.accessibilityLabel = "第 \(idx + 1) 页，更多操作"
             menuButton.showsMenuAsPrimaryAction = true
@@ -430,9 +430,9 @@ public final class ProblemBankViewController: UIViewController {
 
     private var bankMode: BankMode = .all
     private let modeSeg = UISegmentedControl(items: ["题库", "错题本", "知识点"])
-    private let scopeMenuBtn = UIButton(type: .system)
+    private let scopeMenuBtn = SFDesignTokens.button()
     private let searchField = UITextField()
-    private let filterToggleBtn = UIButton(type: .system)
+    private let filterToggleBtn = SFDesignTokens.button()
     private let stageWrap = UIView()
     private let stageScroll = UIScrollView()
     private let stageStack = UIStackView()
@@ -769,7 +769,7 @@ public final class ProblemBankViewController: UIViewController {
             tagChipsStack.heightAnchor.constraint(equalTo: tagScroll.frameLayoutGuide.heightAnchor)
         ])
 
-        let resetBtn = UIButton(type: .system)
+        let resetBtn = SFDesignTokens.button()
         resetBtn.setTitle("重置筛选", for: .normal)
         resetBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
         resetBtn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
@@ -859,7 +859,7 @@ public final class ProblemBankViewController: UIViewController {
         sep.translatesAutoresizingMaskIntoConstraints = false
         normalFooterBar.addSubview(sep)
 
-        let batchBtn = UIButton(type: .system)
+        let batchBtn = SFDesignTokens.button()
         var bCfg = UIButton.Configuration.filled()
         bCfg.title = "批量选题"
         bCfg.image = UIImage(systemName: "checklist", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -881,7 +881,7 @@ public final class ProblemBankViewController: UIViewController {
             self.reloadList()
         }, for: .touchUpInside)
 
-        let addBtn = UIButton(type: .system)
+        let addBtn = SFDesignTokens.button()
         var aCfg = UIButton.Configuration.filled()
         aCfg.title = "录入当前页"
         aCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -923,7 +923,7 @@ public final class ProblemBankViewController: UIViewController {
         batchCountLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
         batchCountLabel.textColor = .label
 
-        let doneBtn = UIButton(type: .system)
+        let doneBtn = SFDesignTokens.button()
         doneBtn.setTitle("完成", for: .normal)
         doneBtn.setTitleColor(.label, for: .normal)
         doneBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
@@ -934,7 +934,7 @@ public final class ProblemBankViewController: UIViewController {
             self.reloadList()
         }, for: .touchUpInside)
 
-        let clearBtn = UIButton(type: .system)
+        let clearBtn = SFDesignTokens.button()
         clearBtn.setTitle("清空", for: .normal)
         clearBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
         clearBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
@@ -944,7 +944,7 @@ public final class ProblemBankViewController: UIViewController {
             self?.reloadList()
         }, for: .touchUpInside)
 
-        let exportBtn = UIButton(type: .system)
+        let exportBtn = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = "生成讲义 PDF"
         cfg.image = UIImage(systemName: "doc.richtext")
@@ -1151,7 +1151,7 @@ public final class ProblemBankViewController: UIViewController {
             ? SFDesignTokens.brandAccent.withAlphaComponent(0.28)
             : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0))
         let resolvedTint = activeTint ?? (isDark ? .white : UIColor(red: 0.114, green: 0.153, blue: 0.231, alpha: 1.0))
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
@@ -1332,7 +1332,7 @@ public final class ProblemBankViewController: UIViewController {
         header.addArrangedSubview(titleLabel)
 
         // Favorite uses bookmark icon (distinct from difficulty star indicator!)
-        let favBtn = UIButton(type: .system)
+        let favBtn = SFDesignTokens.button()
         favBtn.setImage(UIImage(systemName: item.isFavorite ? "bookmark.fill" : "bookmark"), for: .normal)
         favBtn.tintColor = item.isFavorite ? SFDesignTokens.brandAccent : .secondaryLabel
         favBtn.accessibilityLabel = item.isFavorite ? "取消收藏" : "收藏"
@@ -1344,7 +1344,7 @@ public final class ProblemBankViewController: UIViewController {
         }, for: .touchUpInside)
         header.addArrangedSubview(favBtn)
 
-        let menuBtn = UIButton(type: .system)
+        let menuBtn = SFDesignTokens.button()
         menuBtn.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
         menuBtn.tintColor = .secondaryLabel
         menuBtn.accessibilityLabel = "\(item.title)，更多操作"
@@ -1362,7 +1362,7 @@ public final class ProblemBankViewController: UIViewController {
         badgeRow.alignment = .center
         badgeRow.addArrangedSubview(makeBadge(item.stage.rawValue, fill: SFDesignTokens.selectionFill, text: SFDesignTokens.brandText))
 
-        let masteryBtn = UIButton(type: .system)
+        let masteryBtn = SFDesignTokens.button()
         let masteryColor: UIColor
         let masteryBg: UIColor
         switch item.mastery {
@@ -1486,7 +1486,7 @@ public final class ProblemBankViewController: UIViewController {
         footer.addArrangedSubview(sourceBtn)
         footer.addArrangedSubview(UIView())
 
-        let insertBtn = UIButton(type: .system)
+        let insertBtn = SFDesignTokens.button()
         var insCfg = UIButton.Configuration.plain()
         insCfg.title = "插入当前页"
         insCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(scale: .small))
@@ -1550,7 +1550,7 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     private func makeSourceStatusButton(for item: SFProblemMeta) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
         btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
 
@@ -1815,12 +1815,12 @@ private final class ProblemEditorViewController: UIViewController {
         var config = UIButton.Configuration.filled()
         config.title = "本地智能打标"
         config.baseBackgroundColor = SFDesignTokens.brandAccent
-        return UIButton(configuration: config)
+        return SFDesignTokens.button(configuration: config)
     }()
     private let ocrButton: UIButton = {
         var config = UIButton.Configuration.gray()
         config.title = "识别图片文字"
-        return UIButton(configuration: config)
+        return SFDesignTokens.button(configuration: config)
     }()
     private let tagStatusLabel: UILabel = {
         let label = UILabel()
@@ -2212,8 +2212,8 @@ public final class HandoutPreviewSheetViewController: UIViewController {
     private let securityBanner = UILabel()
     private let previewImageView = UIImageView()
     private let pageLabel = UILabel()
-    private let prevPageBtn = UIButton(type: .system)
-    private let nextPageBtn = UIButton(type: .system)
+    private let prevPageBtn = SFDesignTokens.button()
+    private let nextPageBtn = SFDesignTokens.button()
     private let orderStack = UIStackView()
 
     private var currentPDFData = Data()
@@ -2340,7 +2340,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
         orderStack.axis = .vertical
         orderStack.spacing = 8
 
-        let exportBtn = UIButton(type: .system)
+        let exportBtn = SFDesignTokens.button()
         var expCfg = UIButton.Configuration.filled()
         expCfg.title = "导出 / 分享 PDF"
         expCfg.image = UIImage(systemName: "square.and.arrow.up")
@@ -2476,7 +2476,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
             titleLbl.numberOfLines = 1
             titleLbl.lineBreakMode = .byTruncatingTail
 
-            let upBtn = UIButton(type: .system)
+            let upBtn = SFDesignTokens.button()
             upBtn.setTitle("上移", for: .normal)
             upBtn.isEnabled = idx > 0
             upBtn.accessibilityLabel = "上移「\(item.title)」"
@@ -2490,7 +2490,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
                 self.regeneratePDF()
             }, for: .touchUpInside)
 
-            let downBtn = UIButton(type: .system)
+            let downBtn = SFDesignTokens.button()
             downBtn.setTitle("下移", for: .normal)
             downBtn.isEnabled = idx + 1 < orderedProblems.count
             downBtn.accessibilityLabel = "下移「\(item.title)」"
@@ -2504,7 +2504,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
                 self.regeneratePDF()
             }, for: .touchUpInside)
 
-            let rmBtn = UIButton(type: .system)
+            let rmBtn = SFDesignTokens.button()
             rmBtn.setImage(UIImage(systemName: "trash"), for: .normal)
             rmBtn.tintColor = .systemRed
             rmBtn.accessibilityLabel = "从讲义移除「\(item.title)」"
@@ -2891,7 +2891,7 @@ public final class WebDavSettingsViewController: UIViewController {
     }
 
     private func makeBtn(_ title: String, color: UIColor, textColor: UIColor = .white, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         b.setTitle(title, for: .normal)
         SFDesignTokens.styleActionButton(b)
         b.backgroundColor = color
@@ -2933,7 +2933,7 @@ private final class DashedProblemEmptyCard: UIView {
         subLabel.textAlignment = .center
         subLabel.numberOfLines = 0
 
-        let addBtn = UIButton(type: .system)
+        let addBtn = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = "录入当前页"
         cfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))

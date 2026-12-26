@@ -16,7 +16,7 @@ final class CanvasCommandSheetViewController: UIViewController {
         var config = UIButton.Configuration.filled()
         config.title = "解析"
         config.baseBackgroundColor = SFDesignTokens.brandAccent
-        return UIButton(configuration: config)
+        return SFDesignTokens.button(configuration: config)
     }()
     private let statusLabel: UILabel = {
         let label = UILabel()
@@ -48,7 +48,7 @@ final class CanvasCommandSheetViewController: UIViewController {
     private let executeButton: UIButton = {
         var config = UIButton.Configuration.filled()
         config.title = "执行"
-        return UIButton(configuration: config)
+        return SFDesignTokens.button(configuration: config)
     }()
     private let previewStack = UIStackView()
 

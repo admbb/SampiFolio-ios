@@ -11,8 +11,8 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
     private var webView: WKWebView?
     private let errorBanner = UIView()
     private let errorLabel = UILabel()
-    private let backBtn = UIButton(type: .system)
-    private let forwardBtn = UIButton(type: .system)
+    private let backBtn = SFDesignTokens.button()
+    private let forwardBtn = SFDesignTokens.button()
 
     public init(initialURL: URL? = nil, initialCommands: String? = nil) {
         self.initialURL = initialURL
@@ -92,7 +92,7 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
         forwardBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         forwardBtn.addAction(UIAction { [weak self] _ in self?.webView?.goForward() }, for: .touchUpInside)
 
-        let reloadBtn = UIButton(type: .system)
+        let reloadBtn = SFDesignTokens.button()
         reloadBtn.setImage(UIImage(systemName: "arrow.counterclockwise"), for: .normal)
         reloadBtn.accessibilityLabel = "重新加载"
         reloadBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true

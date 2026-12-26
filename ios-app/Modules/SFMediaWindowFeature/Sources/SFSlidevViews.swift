@@ -18,9 +18,9 @@ public final class SFSlidevCropOverlayView: UIView {
     private let cornerLayer = CAShapeLayer()
     private let hintLabel = UILabel()
     private let actionBar = UIView()
-    private let cancelBtn = UIButton(type: .system)
-    private let fullBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
+    private let cancelBtn = SFDesignTokens.button()
+    private let fullBtn = SFDesignTokens.button()
+    private let insertBtn = SFDesignTokens.button()
 
     private var dragMode: DragMode = .none
     private(set) var selectionRect: CGRect = .zero {
@@ -273,13 +273,13 @@ public final class SFSlidevDrawingPillView: UIView {
         fallbackColor: SFDesignTokens.surfaceElevated,
         showsFallbackBorder: false
     )
-    private let toolPickerBtn = UIButton(type: .system)
+    private let toolPickerBtn = SFDesignTokens.compactButton()
     private let sep1 = UIView()
     private var colorButtons: [(index: Int, button: UIButton)] = []
     private let sep2 = UIView()
-    private let undoBtn = UIButton(type: .system)
-    private let redoBtn = UIButton(type: .system)
-    private let clearDrawBtn = UIButton(type: .system)
+    private let undoBtn = SFDesignTokens.compactButton()
+    private let redoBtn = SFDesignTokens.compactButton()
+    private let clearDrawBtn = SFDesignTokens.compactButton()
     private var currentDrawing = SFSlidevDrauuState()
 
     public var onDrauuCommand: ((SFSlidevDrauuCommand) -> Void)?
@@ -326,7 +326,7 @@ public final class SFSlidevDrawingPillView: UIView {
         stack.addArrangedSubview(sep1)
 
         for choice in Self.colorChoices {
-            let dot = UIButton(type: .custom)
+            let dot = SFDesignTokens.compactButton(type: .custom)
             dot.translatesAutoresizingMaskIntoConstraints = false
             dot.backgroundColor = Self.color(fromHex: choice.hex)
             dot.layer.cornerRadius = 11
@@ -530,10 +530,10 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     private var currentURLForOverlay: URL?
     private var drauuEnabled = false
     private let bookmarksStack = UIStackView()
-    private let backButton = UIButton(type: .system)
-    private let bookmarkOverlayButton = UIButton(type: .system)
-    private let pasteButton = UIButton(type: .system)
-    private let openButton = UIButton(type: .system)
+    private let backButton = SFDesignTokens.button()
+    private let bookmarkOverlayButton = SFDesignTokens.button()
+    private let pasteButton = SFDesignTokens.button()
+    private let openButton = SFDesignTokens.button()
 
     public var onToggleBookmark: ((URL) -> Void)?
     public var onRenameBookmark: ((SFSlidevBookmarkStore.Item) -> Void)?
@@ -939,7 +939,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     }
 
     private func makeRow(_ url: URL, item: SFSlidevBookmarkStore.Item?, starred: Bool) -> UIView {
-        let open = UIButton(type: .system)
+        let open = SFDesignTokens.button()
         var cfg = UIButton.Configuration.plain()
         cfg.title = item?.title ?? url.absoluteString
         cfg.titleLineBreakMode = .byTruncatingMiddle
@@ -960,7 +960,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             self?.onSubmitURL?(url)
         }, for: .touchUpInside)
 
-        let action = UIButton(type: .system)
+        let action = SFDesignTokens.button()
         action.widthAnchor.constraint(equalToConstant: 36).isActive = true
         action.heightAnchor.constraint(equalToConstant: 36).isActive = true
         if let item {
@@ -1008,13 +1008,13 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
 @MainActor
 public final class SFSlidevHeaderBar: UIView {
-    private let urlPillBtn = UIButton(type: .system)
-    private let cropBtn = UIButton(type: .system)
-    private let annotateBtn = UIButton(type: .system)
-    private let aspectLockBtn = UIButton(type: .system)
+    private let urlPillBtn = SFDesignTokens.button()
+    private let cropBtn = SFDesignTokens.compactButton()
+    private let annotateBtn = SFDesignTokens.compactButton()
+    private let aspectLockBtn = SFDesignTokens.compactButton()
     private let headerDivider = UIView()
-    private let minimizeBtn = UIButton(type: .system)
-    private let closeBtn = UIButton(type: .system)
+    private let minimizeBtn = SFDesignTokens.compactButton()
+    private let closeBtn = SFDesignTokens.compactButton()
     private let hairline = UIView()
     private var lastState = SFSlidevSessionState()
 
@@ -1220,16 +1220,10 @@ public final class SFSlidevHeaderBar: UIView {
         action: @escaping () -> Void
     ) {
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.setImage(
-            UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
-            for: .normal
-        )
-        button.layer.cornerRadius = 16
-        button.layer.cornerCurve = .continuous
+        SFDesignTokens.styleHeaderAction(button, symbol: symbol, label: label)
         button.clipsToBounds = true
         button.widthAnchor.constraint(equalToConstant: 32).isActive = true
         button.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        SFDesignTokens.applyIconInteraction(to: button, tooltip: label)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 }

@@ -134,8 +134,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private let progressPhaseLabel = UILabel()
     private let progressView = UIProgressView(progressViewStyle: .default)
     private let progressDetailLabel = UILabel()
-    private let pauseResumeBtn = UIButton(type: .system)
-    private let cancelBtn = UIButton(type: .system)
+    private let pauseResumeBtn = SFDesignTokens.button()
+    private let cancelBtn = SFDesignTokens.button()
 
     // Lower section: collapsible download sources & maintenance
     private let dlCard = UIView()
@@ -143,16 +143,16 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     private let dlChevronView = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
     private let dlSummaryLabel = UILabel()
     private var isDownloadSourcesExpanded = false
-    private let modelScopeBtn = UIButton(type: .system)
-    private let hfMirrorBtn = UIButton(type: .system)
-    private let huggingFaceBtn = UIButton(type: .system)
+    private let modelScopeBtn = SFDesignTokens.button()
+    private let hfMirrorBtn = SFDesignTokens.button()
+    private let huggingFaceBtn = SFDesignTokens.button()
     private let mirrorField = UITextField()
-    private let customDownloadBtn = UIButton(type: .system)
-    private let importBtn = UIButton(type: .system)
-    private let verifyBtn = UIButton(type: .system)
-    private let redownloadBtn = UIButton(type: .system)
-    private let releaseBtn = UIButton(type: .system)
-    private let deleteBtn = UIButton(type: .system)
+    private let customDownloadBtn = SFDesignTokens.button()
+    private let importBtn = SFDesignTokens.button()
+    private let verifyBtn = SFDesignTokens.button()
+    private let redownloadBtn = SFDesignTokens.button()
+    private let releaseBtn = SFDesignTokens.button()
+    private let deleteBtn = SFDesignTokens.button()
     private let specLabel = UILabel()
 
     // Live per-model state tracking (honestly reflecting actual store/operation state)
@@ -271,7 +271,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
     private func buildComparisonCard(for modelID: FormulaModelID) -> ComparisonCardViews {
         let container = UIControl()
-        SFDesignTokens.styleContentSurface(container)
+        SFDesignTokens.styleContentSurface(container, drawsBorder: false)
         container.layer.borderWidth = 1
         container.layer.borderColor = UIColor.separator.withAlphaComponent(0.28).cgColor
         container.addAction(UIAction { [weak self] _ in
@@ -404,7 +404,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         managingLabel.textColor = SFDesignTokens.brandText
         managingLabel.textAlignment = .center
 
-        let actionBtn = UIButton(type: .system)
+        let actionBtn = SFDesignTokens.button()
         SFDesignTokens.styleActionButton(actionBtn)
         actionBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         actionBtn.addAction(UIAction { [weak self] _ in
@@ -634,7 +634,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         presetRow.spacing = 6
         presetRow.distribution = .fillEqually
         for preset in FormulaModelSpec.presetMirrors {
-            let chip = UIButton(type: .system)
+            let chip = SFDesignTokens.button()
             var cfg = UIButton.Configuration.filled()
             cfg.title = preset.label
             cfg.cornerStyle = .capsule
@@ -834,7 +834,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         let q8Row = UIStackView(arrangedSubviews: [q8Label, UIView(), q8Switch])
         q8Row.alignment = .center
 
-        let copyVlURLBtn = UIButton(type: .system)
+        let copyVlURLBtn = SFDesignTokens.button()
         configureButton(
             copyVlURLBtn,
             title: "复制 HF-Mirror 镜像地址",

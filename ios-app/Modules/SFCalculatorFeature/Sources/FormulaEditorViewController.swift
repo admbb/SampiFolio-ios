@@ -35,16 +35,16 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
     private let previewErrorLabel = UILabel()
 
     private let sizeStepper = UIView()
-    private let minusSizeBtn = UIButton(type: .system)
+    private let minusSizeBtn = SFDesignTokens.compactButton()
     private let sizeValueLabel = UILabel()
-    private let plusSizeBtn = UIButton(type: .system)
+    private let plusSizeBtn = SFDesignTokens.compactButton()
     private var selectedFontSize: Int = 34
 
     private let bgPicker = SFCardBackgroundPicker()
 
     private let latexContainer = UIView()
     private let latexView = UITextView()
-    private let clearInlineBtn = UIButton(type: .system)
+    private let clearInlineBtn = SFDesignTokens.compactButton()
 
     private let symScrollWrap = UIView()
     private let symScroll = UIScrollView()
@@ -68,9 +68,9 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
     private var presetImageViews: [SFFormulaThumbCacheKey: [UIImageView]] = [:]
 
-    private let copyBtn = UIButton(type: .system)
-    private let ggbBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
+    private let copyBtn = SFDesignTokens.button()
+    private let ggbBtn = SFDesignTokens.button()
+    private let insertBtn = SFDesignTokens.button()
 
     // Single reusable offscreen WKWebView for serial preset card rendering (alpha MUST be 1.0!)
     private let thumbWebView: WKWebView
@@ -461,7 +461,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         ]
 
         for entry in mappedSymbols {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             b.setTitle(entry.display, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: entry.display.count >= 3 ? 12 : 15, weight: .medium)
             b.setTitleColor(.label, for: .normal)
@@ -508,7 +508,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         row.spacing = 6
         row.alignment = .center
         for cat in PresetCategory.allCases {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             var cfg = UIButton.Configuration.filled()
             cfg.title = cat.title
             cfg.cornerStyle = .capsule

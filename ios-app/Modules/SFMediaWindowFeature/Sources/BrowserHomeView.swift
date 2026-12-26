@@ -174,7 +174,7 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
         titleLbl.font = .systemFont(ofSize: 15, weight: .semibold)
         titleLbl.textColor = .label
 
-        let clearBtn = UIButton(type: .system)
+        let clearBtn = SFDesignTokens.button()
         clearBtn.setTitle("清空最近访问", for: .normal)
         clearBtn.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         clearBtn.setTitleColor(.secondaryLabel, for: .normal)
@@ -221,7 +221,7 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
                 div.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
                 recentList.addArrangedSubview(div)
             }
-            let row = UIButton(type: .system)
+            let row = SFDesignTokens.button()
             row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             let icon = UIImageView(image: UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
             icon.tintColor = .secondaryLabel

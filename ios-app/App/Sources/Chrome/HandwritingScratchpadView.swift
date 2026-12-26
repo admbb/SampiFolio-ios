@@ -13,18 +13,18 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
 
     private let paperBackdrop = SFPaperPatternView()
     private let canvasView = PKCanvasView()
-    private let paperBtn = UIButton(type: .system)
+    private let paperBtn = SFDesignTokens.button()
     private let paperBtnPreview = SFPaperPatternView()
     private let colorButtonsStack = UIStackView()
     private var colorDotRings: [UIView] = []
-    private let thicknessBtn = UIButton(type: .system)
-    private let eraserBtn = UIButton(type: .system)
-    private let undoBtn = UIButton(type: .system)
-    private let redoBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
-    private let ocrBtn = UIButton(type: .system)
-    private let aiBtn = UIButton(type: .system)
-    private let clearBtn = UIButton(type: .system)
+    private let thicknessBtn = SFDesignTokens.button()
+    private let eraserBtn = SFDesignTokens.button()
+    private let undoBtn = SFDesignTokens.button()
+    private let redoBtn = SFDesignTokens.button()
+    private let insertBtn = SFDesignTokens.button()
+    private let ocrBtn = SFDesignTokens.button()
+    private let aiBtn = SFDesignTokens.button()
+    private let clearBtn = SFDesignTokens.button()
 
     // In-place glass 11-template picker overlay
     private let pickerDimmer = UIControl()
@@ -160,7 +160,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         colorButtonsStack.alignment = .center
         colorDotRings.removeAll()
         for (idx, item) in inkSwatches.enumerated() {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             b.accessibilityLabel = "草稿颜色，\(item.name)"
             b.widthAnchor.constraint(equalToConstant: 34).isActive = true
             b.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -338,7 +338,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
         headerTitle.adjustsFontForContentSizeCategory = true
         headerTitle.textColor = .label
 
-        let copyBtn = UIButton(type: .system)
+        let copyBtn = SFDesignTokens.button()
         var copyCfg = UIButton.Configuration.tinted()
         copyCfg.title = "采用当前画布模板"
         copyCfg.baseForegroundColor = SFDesignTokens.brandText
@@ -354,7 +354,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
             self.setTemplatePickerVisible(false)
         }, for: .touchUpInside)
 
-        let closeBtn = UIButton(type: .system)
+        let closeBtn = SFDesignTokens.button()
         closeBtn.setImage(UIImage(systemName: "xmark"), for: .normal)
         closeBtn.tintColor = .secondaryLabel
         closeBtn.accessibilityLabel = "关闭模板选择"

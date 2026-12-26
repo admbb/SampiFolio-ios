@@ -47,7 +47,7 @@ final class VideoLauncherViewController: UIViewController {
         urlField.accessibilityLabel = "视频或网页 HTTPS 链接"
         urlField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 
-        let pasteBtn = UIButton(type: .system)
+        let pasteBtn = SFDesignTokens.button()
         pasteBtn.setTitle("从剪贴板提取链接", for: .normal)
         pasteBtn.setImage(UIImage(systemName: "doc.on.clipboard"), for: .normal)
         SFDesignTokens.styleActionButton(pasteBtn)
@@ -57,7 +57,7 @@ final class VideoLauncherViewController: UIViewController {
         pasteBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         pasteBtn.addAction(UIAction { [weak self] _ in self?.extractFromClipboard() }, for: .touchUpInside)
 
-        let localBtn = UIButton(type: .system)
+        let localBtn = SFDesignTokens.button()
         localBtn.setTitle("选择本地视频", for: .normal)
         localBtn.setImage(UIImage(systemName: "folder"), for: .normal)
         SFDesignTokens.styleActionButton(localBtn)
@@ -82,7 +82,7 @@ final class VideoLauncherViewController: UIViewController {
         modeHint.textColor = .secondaryLabel
         modeHint.numberOfLines = 0
 
-        let openBtn = UIButton(type: .system)
+        let openBtn = SFDesignTokens.button()
         var openConfig = UIButton.Configuration.filled()
         openConfig.title = "打开浮窗"
         openConfig.image = UIImage(systemName: "play.fill")
@@ -131,7 +131,7 @@ final class VideoLauncherViewController: UIViewController {
         let historyHeader = UIStackView()
         historyHeader.alignment = .center
         let hLabel = SFGlassComponents.section("最近打开")
-        let clearBtn = UIButton(type: .system)
+        let clearBtn = SFDesignTokens.button()
         clearBtn.setTitle("清空历史", for: .normal)
         clearBtn.setImage(UIImage(systemName: "trash"), for: .normal)
         clearBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)

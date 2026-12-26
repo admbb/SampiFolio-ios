@@ -31,10 +31,10 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     private let headerIcon = UIImageView()
     private let headerTitle = UILabel()
-    private let engineButton = UIButton(type: .system)
+    private let engineButton = SFDesignTokens.button()
     private let engineChevron = UIImageView()
-    private let runButton = UIButton(type: .system)
-    private let resetButton = UIButton(type: .system)
+    private let runButton = SFDesignTokens.button()
+    private let resetButton = SFDesignTokens.compactButton()
     private let headerDivider = UIView()
 
     private let snippetsRow = UIStackView()
@@ -43,8 +43,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private let editorCard = UIView()
     private let editorTopBar = UIView()
     private let editorTopLabel = UILabel()
-    private let editorCopyButton = UIButton(type: .system)
-    private let editorClearButton = UIButton(type: .system)
+    private let editorCopyButton = SFDesignTokens.compactButton()
+    private let editorClearButton = SFDesignTokens.compactButton()
     private let editorTopDivider = UIView()
     private let editor = UITextView()
 
@@ -57,10 +57,10 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private let terminalDivider = UIView()
     private let terminal = UITextView()
 
-    private let update = UIButton(type: .system)
-    private let insert = UIButton(type: .system)
-    private let console = UIButton(type: .system)
-    private let textButton = UIButton(type: .system)
+    private let update = SFDesignTokens.button()
+    private let insert = SFDesignTokens.button()
+    private let console = SFDesignTokens.button()
+    private let textButton = SFDesignTokens.button()
 
     private var revision = 0
     private var output: SFPythonInsertion?
@@ -284,7 +284,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         headerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         headerTitle.text = "Python 演算"
-        headerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleToolTitle(headerTitle)
         headerTitle.textColor = .label
         headerTitle.adjustsFontSizeToFitWidth = true
         headerTitle.minimumScaleFactor = 0.72
@@ -310,16 +310,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             engineChevron.centerYAnchor.constraint(equalTo: engineButton.centerYAnchor)
         ])
 
-        resetButton.setImage(
-            UIImage(
-                systemName: "arrow.counterclockwise",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            ),
-            for: .normal
-        )
-        resetButton.accessibilityLabel = "重置环境"
-        resetButton.layer.cornerRadius = 16
-        resetButton.layer.cornerCurve = .continuous
+        SFDesignTokens.styleHeaderAction(resetButton, symbol: "arrow.counterclockwise", label: "重置环境")
         resetButton.clipsToBounds = true
         resetButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
         resetButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
@@ -866,7 +857,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             cfg.title = item.title
             cfg.cornerStyle = .capsule
             cfg.buttonSize = .small
-            let button = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in
+            let button = SFDesignTokens.button(configuration: cfg, primaryAction: UIAction { [weak self] _ in
                 guard let self else { return }
                 self.selectedSnippetTitle = item.title
                 self.applySnippet(item.title, code: item.code)

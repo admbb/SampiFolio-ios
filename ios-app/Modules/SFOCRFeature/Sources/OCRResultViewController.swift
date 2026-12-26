@@ -14,7 +14,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     private let sourceTagBanner = UIView()
     private let sourceTagLabel = UILabel()
     private let modeControl = UISegmentedControl(items: ["公式", "文字"])
-    private let onlineBtn = UIButton(type: .system)
+    private let onlineBtn = SFDesignTokens.button()
     private let gearBtn = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "gearshape.fill", accessibilityLabel: "识别设置与模型管理")
 
     private let fallbackBanner = UIView()
@@ -30,18 +30,18 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     private let previewDivider = UIView()
     private let textContainer = UIView()
     private let textView = UITextView()
-    private let clearInlineBtn = UIButton(type: .system)
+    private let clearInlineBtn = SFDesignTokens.compactButton()
 
     private var previewHeightConstraint: NSLayoutConstraint!
     private var textHeightConstraint: NSLayoutConstraint!
 
-    private let altInsertBtn = UIButton(type: .system)
+    private let altInsertBtn = SFDesignTokens.button()
     private let aiBtn = SFDesignTokens.floatingButton()
-    private let pythonBtn = UIButton(type: .system)
-    private let ggbBtn = UIButton(type: .system)
-    private let calcBtn = UIButton(type: .system)
-    private let copyBtn = UIButton(type: .system)
-    private let primaryInsertBtn = UIButton(type: .system)
+    private let pythonBtn = SFDesignTokens.button()
+    private let ggbBtn = SFDesignTokens.button()
+    private let calcBtn = SFDesignTokens.button()
+    private let copyBtn = SFDesignTokens.button()
+    private let primaryInsertBtn = SFDesignTokens.button()
 
     private var previewReady = false
     private var previewDebounce: DispatchWorkItem?
@@ -354,7 +354,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             out.font = .systemFont(ofSize: 11.5, weight: .semibold)
             return out
         }
-        let getModelBtn = UIButton(type: .system)
+        let getModelBtn = SFDesignTokens.button()
         getModelBtn.configuration = btnCfg
         getModelBtn.heightAnchor.constraint(equalToConstant: 28).isActive = true
         getModelBtn.setContentHuggingPriority(.required, for: .horizontal)

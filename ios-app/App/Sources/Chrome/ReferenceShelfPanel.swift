@@ -791,8 +791,8 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
 
 private final class RefSectionHeaderView: UICollectionReusableView {
     private let titleLabel = UILabel()
-    private let primaryBtn = UIButton(type: .system)
-    private let secondaryBtn = UIButton(type: .system)
+    private let primaryBtn = SFDesignTokens.button()
+    private let secondaryBtn = SFDesignTokens.button()
     private var primaryHandler: (() -> Void)?
     private var secondaryHandler: (() -> Void)?
 

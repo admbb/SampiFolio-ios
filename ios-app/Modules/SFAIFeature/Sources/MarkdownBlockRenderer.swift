@@ -453,7 +453,7 @@ public final class MarkdownBlockStackView: UIView {
             formula.adjustsFontForContentSizeCategory = true
             formula.textColor = .label
 
-            let copyBtn = UIButton(type: .system)
+            let copyBtn = SFDesignTokens.button()
             copyBtn.setTitle("复制 LaTeX", for: .normal)
             SFDesignTokens.styleActionButton(copyBtn)
             copyBtn.accessibilityLabel = "复制公式 LaTeX"
@@ -465,7 +465,7 @@ public final class MarkdownBlockStackView: UIView {
 
             var actionViews: [UIView] = [UIView(), copyBtn]
             if onInsertFormula != nil {
-                let insertBtn = UIButton(type: .system)
+                let insertBtn = SFDesignTokens.button()
                 insertBtn.setTitle("插入公式", for: .normal)
                 SFDesignTokens.styleActionButton(insertBtn)
                 insertBtn.accessibilityLabel = "插入公式到画布"

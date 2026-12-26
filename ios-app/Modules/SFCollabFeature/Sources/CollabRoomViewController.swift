@@ -140,24 +140,24 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     // Join controls
     private let endpointField = UITextField()
     private let roomCodeField = UITextField()
-    private let tokenRowBtn = UIButton(type: .system)
+    private let tokenRowBtn = SFDesignTokens.button()
     private let tokenStatusLabel = UILabel()
     private let tokenChevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
     private let tokenInputContainer = UIView()
     private let tokenField = UITextField()
     private var isJoinTokenExpanded = false
-    private let joinBtn = UIButton(type: .system)
-    private let leaveBtn = UIButton(type: .system)
+    private let joinBtn = SFDesignTokens.button()
+    private let leaveBtn = SFDesignTokens.button()
     private let statusLabel = UILabel()
     private let discoveryCard = UIView()
     private let listStack = UIStackView()
 
     // Host controls
     private var useRelayHost = false
-    private let hostModeBtn = UIButton(type: .system)
+    private let hostModeBtn = SFDesignTokens.button()
     private let hostRelayEndpointRow = UIView()
     private let hostRelayEndpointField = UITextField()
-    private let hostTokenRowBtn = UIButton(type: .system)
+    private let hostTokenRowBtn = SFDesignTokens.button()
     private let hostTokenStatusLabel = UILabel()
     private let hostTokenChevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
     private let hostTokenInputContainer = UIView()
@@ -168,10 +168,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private let qrImageView = UIImageView()
     private let hostRoomCodeLabel = UILabel()
     private let hostAddressLabel = UILabel()
-    private let hostCopyBtn = UIButton(type: .system)
-    private let hostRetryHttpBtn = UIButton(type: .system)
+    private let hostCopyBtn = SFDesignTokens.button()
+    private let hostRetryHttpBtn = SFDesignTokens.button()
     private let hostAllowEdits = UISwitch()
-    private let hostToggleBtn = UIButton(type: .system)
+    private let hostToggleBtn = SFDesignTokens.button()
     private let hostStatusLabel = UILabel()
 
     private var activePairingURL: String?
@@ -1415,7 +1415,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             self.listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             self.discoveryCard.isHidden = services.isEmpty
             for s in services {
-                let b = UIButton(type: .system)
+                let b = SFDesignTokens.button()
                 b.setTitle("• \(s.name) (\(s.domain))", for: .normal)
                 b.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
                 b.contentHorizontalAlignment = .leading

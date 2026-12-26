@@ -125,7 +125,7 @@ final class AppSettingsViewController: UIViewController {
             let subtitle = label("App Settings · 系统配置", .subheadline, color: .secondaryLabel)
             subtitle.numberOfLines = 1
             let titles = vertical([heading, subtitle], gap: 3)
-            let close = UIButton(type: .close)
+            let close = SFDesignTokens.button(type: .close)
             close.accessibilityLabel = "关闭设置"
             close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
             let header = UIStackView(arrangedSubviews: [titles, close])
@@ -198,7 +198,7 @@ final class AppSettingsViewController: UIViewController {
         }
         barOptionsStack.addArrangedSubview(padded(vertical([resetBarBtn], gap: 0), inset: 10))
 
-        let quickSlotsRow = UIButton(type: .system)
+        let quickSlotsRow = SFDesignTokens.button()
         quickSlotsRow.accessibilityLabel = "画笔快捷动作"
         let qsArrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
         qsArrow.tintColor = .tertiaryLabel
@@ -577,7 +577,7 @@ final class AppSettingsViewController: UIViewController {
             resetPercent: { SFQuickToolsPreferences.resetWheelScale() }
         )
 
-        let resetAllBtn = UIButton(type: .system)
+        let resetAllBtn = SFDesignTokens.button()
         resetAllBtn.setTitle("恢复两个圆盘默认大小", for: .normal)
         resetAllBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
         resetAllBtn.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
@@ -613,7 +613,7 @@ final class AppSettingsViewController: UIViewController {
         titleRow.alignment = .center
         titleRow.spacing = 8
 
-        let minusBtn = UIButton(type: .system)
+        let minusBtn = SFDesignTokens.button()
         minusBtn.setImage(UIImage(systemName: "minus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         minusBtn.accessibilityLabel = "缩小\(title)"
         minusBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
@@ -628,13 +628,13 @@ final class AppSettingsViewController: UIViewController {
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         slider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let plusBtn = UIButton(type: .system)
+        let plusBtn = SFDesignTokens.button()
         plusBtn.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         plusBtn.accessibilityLabel = "放大\(title)"
         plusBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
         plusBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
-        let resetBtn = UIButton(type: .system)
+        let resetBtn = SFDesignTokens.button()
         resetBtn.setImage(UIImage(systemName: "arrow.counterclockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         resetBtn.tintColor = .secondaryLabel
         resetBtn.accessibilityLabel = "重置\(title)为 100%"
@@ -727,7 +727,7 @@ final class AppSettingsViewController: UIViewController {
         hint: String,
         onTap: @escaping () -> Void
     ) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = SFDesignTokens.button()
         button.accessibilityLabel = title
         button.accessibilityHint = hint
         let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
@@ -886,7 +886,7 @@ final class AppSettingsViewController: UIViewController {
     }
 
     private func navigation(_ text: String, icon: String, _ open: (() -> Void)?) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = SFDesignTokens.button()
         button.accessibilityLabel = text
         let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
         arrow.tintColor = .tertiaryLabel
@@ -930,7 +930,7 @@ final class AppSettingsViewController: UIViewController {
         config.titleLineBreakMode = .byWordWrapping
         config.image = icon.flatMap { UIImage(systemName: $0) }
         config.imagePadding = 5
-        let button = UIButton(configuration: config, primaryAction: UIAction { _ in run() })
+        let button = SFDesignTokens.button(configuration: config, primaryAction: UIAction { _ in run() })
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return button
     }
@@ -1040,7 +1040,7 @@ final class BrushQuickSlotsSettingsViewController: UIViewController {
         listStack.axis = .vertical
         listStack.spacing = 8
 
-        let resetBtn = UIButton(type: .system)
+        let resetBtn = SFDesignTokens.button()
         var rcfg = UIButton.Configuration.gray()
         rcfg.title = "恢复默认排列"
         rcfg.image = UIImage(systemName: "arrow.counterclockwise")
@@ -1111,7 +1111,7 @@ final class BrushQuickSlotsSettingsViewController: UIViewController {
             slotTitle.adjustsFontForContentSizeCategory = true
             slotTitle.textColor = .secondaryLabel
 
-            let picker = UIButton(type: .system)
+            let picker = SFDesignTokens.button()
             var pcfg = UIButton.Configuration.tinted()
             pcfg.title = current.displayName
             pcfg.image = UIImage(systemName: "chevron.down")

@@ -201,7 +201,8 @@ public enum SFGlassComponents {
     /// Translucent grouped card matching `AppSettingsViewController` (`cornerRadius = 20`, 0.83 alpha).
     public static func card(_ rows: [UIView], separatorLeading: CGFloat = 50, displayScale: CGFloat = 2) -> UIView {
         let stack = vertical([], gap: 0)
-        stack.layer.cornerRadius = 20
+        stack.layer.cornerRadius = SFDesignTokens.cornerCard
+        SFDesignTokens.setBorder(stack)
         stack.layer.cornerCurve = .continuous
         stack.clipsToBounds = true
         stack.backgroundColor = UIColor { traits in
@@ -271,7 +272,7 @@ public enum SFGlassComponents {
         subtitle: String? = nil,
         onTap: @escaping () -> Void
     ) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = SFDesignTokens.button()
         button.accessibilityLabel = text
         if let subtitle, !subtitle.isEmpty {
             button.accessibilityHint = subtitle
@@ -305,7 +306,7 @@ public enum SFGlassComponents {
         config.titleLineBreakMode = .byWordWrapping
         config.image = icon.flatMap { UIImage(systemName: $0) }
         config.imagePadding = 5
-        let button = UIButton(configuration: config, primaryAction: UIAction { _ in run() })
+        let button = SFDesignTokens.button(configuration: config, primaryAction: UIAction { _ in run() })
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return button
     }

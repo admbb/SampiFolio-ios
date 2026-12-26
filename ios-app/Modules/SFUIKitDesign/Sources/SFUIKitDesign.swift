@@ -339,11 +339,11 @@ public enum SFDesignTokens {
     }
 
     /// A quiet content surface for forms, results, and previews.
-    public static func styleContentSurface(_ view: UIView) {
+    @MainActor public static func styleContentSurface(_ view: UIView, drawsBorder: Bool = true) {
         view.backgroundColor = surfaceElevated
         view.layer.cornerRadius = cornerCard
         view.layer.cornerCurve = .continuous
-        view.layer.borderWidth = 0
+        if drawsBorder { setBorder(view) }
     }
 
     public static func sectionLabel(_ text: String) -> UILabel {
@@ -356,9 +356,9 @@ public enum SFDesignTokens {
         return label
     }
     public static let cornerPill: CGFloat = 24
-    public static let cornerPanel: CGFloat = 24
+    public static let cornerPanel: CGFloat = 20
     public static let cornerCard: CGFloat = 14
-    public static let cornerControl: CGFloat = 13
+    public static let cornerControl: CGFloat = 12
 
     // Global Brand Blue palette (Brief v1 §02, sRGB).
     // Light #007AFF brandAccent; #0059C7/#80BEFF brandText; #005FCC primaryFill for >= 4.5:1 white text.
@@ -696,7 +696,7 @@ private final class SFPureIconHoverGestureRecognizer: UIHoverGestureRecognizer {
             guard btn.isEnabled, btn.window != nil else { return }
             isHovered = true
             let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.15
-            let targetTint = SFDesignTokens.iconHoverTint.resolvedColor(with: btn.traitCollection)
+            let targetTint = SFDesignTokens.iconHoverTint
             UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
                 Self.applyForeground(targetTint, to: btn)
                 if self.scaleImage && !UIAccessibility.isReduceMotionEnabled {
@@ -715,7 +715,7 @@ private final class SFPureIconHoverGestureRecognizer: UIHoverGestureRecognizer {
     private func restore(_ btn: UIButton) {
         guard isHovered || btn.imageView?.transform != .identity else { return }
         isHovered = false
-        let baseTint = (activeColorProvider?() ?? defaultBaseColor).resolvedColor(with: btn.traitCollection)
+        let baseTint = activeColorProvider?() ?? defaultBaseColor
         let dur: TimeInterval = UIAccessibility.isReduceMotionEnabled ? 0 : 0.15
         UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
             Self.applyForeground(baseTint, to: btn)

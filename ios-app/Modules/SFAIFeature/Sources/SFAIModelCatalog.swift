@@ -319,7 +319,7 @@ public final class AIServiceSettingsViewController: UIViewController {
             ("Gemini", SFAIModelCatalogStore.geminiPreset)
         ]
         for (label, factory) in presets {
-            let chip = UIButton(type: .system)
+            let chip = SFDesignTokens.button()
             var ccfg = UIButton.Configuration.filled()
             ccfg.title = label
             ccfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))
@@ -419,7 +419,7 @@ public final class AIServiceSettingsViewController: UIViewController {
 
             for model in profile.models {
                 let isSelected = selection?.profileID == profile.id && selection?.modelEntryID == model.id
-                let badge = UIButton(type: .system)
+                let badge = SFDesignTokens.button()
                 var bcfg = UIButton.Configuration.tinted()
                 bcfg.title = model.vision.displayName
                 bcfg.cornerStyle = .capsule
@@ -442,7 +442,7 @@ public final class AIServiceSettingsViewController: UIViewController {
                     }
                 ]))
                 badge.menu = UIMenu(title: "识图能力与操作", children: menuChildren)
-                let selectBtn = UIButton(type: .system)
+                let selectBtn = SFDesignTokens.button()
                 selectBtn.setImage(UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"), for: .normal)
                 selectBtn.tintColor = isSelected ? SFDesignTokens.brandAccent : .tertiaryLabel
                 selectBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true

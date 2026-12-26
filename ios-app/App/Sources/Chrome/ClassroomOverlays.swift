@@ -20,6 +20,7 @@ final class GeoGebraCardView: UIView {
 
     init(title: String) {
         super.init(frame: .zero)
+        SFDesignTokens.applyNoPlatterHover(to: badgeButton)
         // The card is composited under ink by Metal Pass 2b; this view is only a transparent
         // interaction hot region (hairline border + badge button). It never retains the decoded
         // UIImage and lets Apple Pencil write straight through the body.
@@ -293,8 +294,8 @@ final class CanvasOverlayLayerView: UIView {
     private let cardBar = SFFloatingPillView(axis: .horizontal)
     private var cCopy: UIButton!
     private var cCrop: UIButton!
-    private let cEdit = UIButton(type: .system)
-    private let cTapeToggle = UIButton(type: .system)
+    private let cEdit = SFDesignTokens.button()
+    private let cTapeToggle = SFDesignTokens.button()
     private(set) var selectedCardIndex: Int? {
         didSet {
             if selectedCardIndex != oldValue {
@@ -345,7 +346,7 @@ final class CanvasOverlayLayerView: UIView {
             label: String,
             action: (() -> Void)? = nil
         ) -> UIButton {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
             var cfg = UIButton.Configuration.plain()
             cfg.image = UIImage(systemName: symbol, withConfiguration: iconCfg)
@@ -463,7 +464,7 @@ final class CanvasOverlayLayerView: UIView {
             label: String,
             action: (() -> Void)? = nil
         ) -> UIButton {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
             var cfg = UIButton.Configuration.plain()
             cfg.image = UIImage(systemName: symbol, withConfiguration: iconCfg)
@@ -1314,7 +1315,7 @@ final class ClassroomTimerPillView: UIView {
     private var anchor: TimeInterval?
     private var duration = 0
     private var accumulated: TimeInterval = 0
-    private let toggle = UIButton(type: .system)
+    private let toggle = SFDesignTokens.button()
     var onFinish: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -1332,7 +1333,7 @@ final class ClassroomTimerPillView: UIView {
         toggle.accessibilityLabel = "开始计时"
         toggle.addAction(UIAction { [weak self] _ in self?.toggleTimer() }, for: .touchUpInside)
 
-        let close = UIButton(type: .system)
+        let close = SFDesignTokens.button()
         close.setImage(UIImage(systemName: "xmark"), for: .normal)
         close.accessibilityLabel = "关闭计时器"
         close.addAction(UIAction { [weak self] _ in
@@ -1340,7 +1341,7 @@ final class ClassroomTimerPillView: UIView {
             self?.isHidden = true
         }, for: .touchUpInside)
 
-        let mode = UIButton(type: .system)
+        let mode = SFDesignTokens.button()
         mode.setImage(UIImage(systemName: "timer"), for: .normal)
         mode.accessibilityLabel = "选择计时模式"
         mode.showsMenuAsPrimaryAction = true
@@ -1656,11 +1657,11 @@ final class SpotlightOverlayView: UIView, UIGestureRecognizerDelegate {
 
     private let controlBar = UIView()
     private let controlGlass = SFGlassMaterialView(interactive: false, shape: .capsule, fallbackColor: UIColor(white: 0.14, alpha: 0.94))
-    private let circleBtn = UIButton(type: .system)
-    private let rectBtn = UIButton(type: .system)
+    private let circleBtn = SFDesignTokens.button()
+    private let rectBtn = SFDesignTokens.button()
     private let divider = UIView()
-    private let moreBtn = UIButton(type: .system)
-    private let exitBtn = UIButton(type: .system)
+    private let moreBtn = SFDesignTokens.button()
+    private let exitBtn = SFDesignTokens.button()
     private var panGR: UIPanGestureRecognizer!
     private var pinchGR: UIPinchGestureRecognizer!
     private var doubleTapGR: UITapGestureRecognizer!

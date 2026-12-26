@@ -303,7 +303,7 @@ public final class AIPromptSettingsViewController: UIViewController {
         stagesStack.spacing = 10
         rebuildStageCards(toolbar: toolbar)
 
-        let saveBtn = UIButton(type: .system)
+        let saveBtn = SFDesignTokens.button()
         saveBtn.setTitle("保存全部设置", for: .normal)
         SFDesignTokens.styleActionButton(saveBtn)
         saveBtn.backgroundColor = UIColor { traits in
@@ -315,7 +315,7 @@ public final class AIPromptSettingsViewController: UIViewController {
         saveBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         saveBtn.addAction(UIAction { [weak self] _ in self?.savePrompts() }, for: .touchUpInside)
 
-        let addTplBtn = UIButton(type: .system)
+        let addTplBtn = SFDesignTokens.button()
         addTplBtn.setTitle("新增自定义快捷追问", for: .normal)
         addTplBtn.setImage(UIImage(systemName: "plus"), for: .normal)
         SFDesignTokens.styleActionButton(addTplBtn)
@@ -324,7 +324,7 @@ public final class AIPromptSettingsViewController: UIViewController {
         addTplBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
         addTplBtn.addAction(UIAction { [weak self] _ in self?.promptAddTemplate() }, for: .touchUpInside)
 
-        let resetBtn = UIButton(type: .system)
+        let resetBtn = SFDesignTokens.button()
         resetBtn.setTitle("恢复全部默认设置", for: .normal)
         SFDesignTokens.styleActionButton(resetBtn)
         resetBtn.setTitleColor(.systemRed, for: .normal)
@@ -393,7 +393,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             nameField.leftViewMode = .always
             nameField.heightAnchor.constraint(equalToConstant: 32).isActive = true
 
-            let resetOneBtn = UIButton(type: .system)
+            let resetOneBtn = SFDesignTokens.button()
             var rcfg = UIButton.Configuration.plain()
             rcfg.title = "恢复默认"
             rcfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
@@ -516,7 +516,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             lbl.font = .preferredFont(forTextStyle: .footnote)
             lbl.adjustsFontForContentSizeCategory = true
             lbl.numberOfLines = 2
-            let del = UIButton(type: .system)
+            let del = SFDesignTokens.button()
             del.setImage(UIImage(systemName: "trash"), for: .normal)
             del.tintColor = .systemRed
             del.accessibilityLabel = "删除模板 \(item.title)"

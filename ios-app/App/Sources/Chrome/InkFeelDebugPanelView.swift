@@ -55,7 +55,7 @@ final class InkFeelDebugPanelView: UIView {
         titleLabel.textColor = .label
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let closeBtn = UIButton(type: .system)
+        let closeBtn = SFDesignTokens.button()
         closeBtn.setImage(UIImage(
             systemName: "xmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)
@@ -197,7 +197,7 @@ final class InkFeelDebugPanelView: UIView {
     }
 
     private func makeActionButton(title: String, symbol: String) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.image = UIImage(

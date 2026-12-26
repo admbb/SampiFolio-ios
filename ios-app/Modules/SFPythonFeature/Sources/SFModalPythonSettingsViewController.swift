@@ -12,11 +12,11 @@ public final class SFModalPythonSettingsViewController: UIViewController {
     private let endpointField = UITextField()
     private let keyField = UITextField()
     private let secretField = UITextField()
-    private let toggleSecretButton = UIButton(type: .system)
+    private let toggleSecretButton = SFDesignTokens.button()
     private let statusLabel = UILabel()
-    private let testButton = UIButton(type: .system)
-    private let clearButton = UIButton(type: .system)
-    private let saveButton = UIButton(type: .system)
+    private let testButton = SFDesignTokens.button()
+    private let clearButton = SFDesignTokens.button()
+    private let saveButton = SFDesignTokens.button()
     private var isTesting = false
 
     public init(config: SFModalPythonConfig = .shared, executor: SFModalPythonExecutor? = nil) {

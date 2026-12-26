@@ -996,7 +996,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     private let resultCard = UIView()
     private let resultTopBox = UIView()
     private let opBadgeLabel = UILabel()
-    private let copyResultBtn = UIButton(type: .system)
+    private let copyResultBtn = SFDesignTokens.button()
     private let resultWebView: WKWebView
     private let outputLabel = UILabel()
     private let resultDivider = UIView()
@@ -1509,7 +1509,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     }
 
     private func makeCapsuleButton(title: String, primary: Bool, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
@@ -1566,7 +1566,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     private func buildOpButtonsPool() {
         opButtons.removeAll()
         for (label, op) in allOps {
-            let btn = UIButton(type: .system)
+            let btn = SFDesignTokens.button()
             btn.setTitle(label, for: .normal)
             btn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
             btn.titleLabel?.numberOfLines = 1

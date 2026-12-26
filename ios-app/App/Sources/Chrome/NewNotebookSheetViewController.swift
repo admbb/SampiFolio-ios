@@ -297,9 +297,9 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
     private let paperSeg = UISegmentedControl(items: ["方格", "横线", "点阵", "空白"])
     private let paperStyles: [SFPaperStyle] = [.grid, .lined, .dot, .blank]
     private var swatchButtons: [SFBookCover: UIControl] = [:]
-    private let restoreDefaultBtn = UIButton(type: .system)
+    private let restoreDefaultBtn = SFDesignTokens.button()
     private let uploadStatusLabel = UILabel()
-    private let confirmBtn = UIButton(type: .system)
+    private let confirmBtn = SFDesignTokens.button()
 
     private var selectedCover: SFBookCover = .navy
     private var selectedStyle: SFPaperStyle = .grid
@@ -536,7 +536,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
     }
 
     private func makeSubjectChip(_ name: String) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = name
         cfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
@@ -649,7 +649,7 @@ final class NewNotebookSheetViewController: UIViewController, PHPickerViewContro
     }
 
     private func makeUploadCard() -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         b.backgroundColor = SFDesignTokens.surfaceSecondary
         b.layer.cornerRadius = 12
         b.layer.cornerCurve = .continuous

@@ -103,8 +103,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     private let marketToolbar = UIStackView()
     private let mirrorSwitch = UISwitch()
-    private let refreshBtn = UIButton(type: .system)
-    private let importMarketBtn = UIButton(type: .system)
+    private let refreshBtn = SFDesignTokens.button()
+    private let importMarketBtn = SFDesignTokens.button()
 
     private let chipScrollView = UIScrollView()
     private let chipStack = UIStackView()
@@ -131,7 +131,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
     private let emptyIconView = UIImageView()
     private let emptyTitleLabel = UILabel()
     private let emptySubtitleLabel = UILabel()
-    private let emptyActionBtn = UIButton(type: .system)
+    private let emptyActionBtn = SFDesignTokens.button()
     private var emptyActionHandler: (() -> Void)?
 
     private let toastLabel = UILabel()
@@ -919,6 +919,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         }
 
         let button = LibraryFilterChipButton(configuration: config, primaryAction: UIAction { _ in onTap() })
+        SFDesignTokens.applyNoPlatterHover(to: button)
         button.uninstallLibrary = ownerLibForUninstall
         button.heightAnchor.constraint(equalToConstant: 28).isActive = true
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -963,7 +964,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         msg.numberOfLines = 1
         msg.lineBreakMode = .byTruncatingMiddle
 
-        let cancelBtn = UIButton(type: .system)
+        let cancelBtn = SFDesignTokens.button()
         cancelBtn.setTitle("取消", for: .normal)
         cancelBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         cancelBtn.setTitleColor(.secondaryLabel, for: .normal)
@@ -972,7 +973,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
             self?.uninstallConfirmBar = nil
         }, for: .touchUpInside)
 
-        let delBtn = UIButton(type: .system)
+        let delBtn = SFDesignTokens.button()
         delBtn.setTitle("卸载", for: .normal)
         delBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         delBtn.setTitleColor(.systemRed, for: .normal)
@@ -1816,8 +1817,8 @@ private final class MarketLibraryCell: UICollectionViewCell {
     private let thumbPlaceholder = UIImageView()
     private let titleLabel = UILabel()
     private let descLabel = UILabel()
-    private let statusCapsule = UIButton(type: .system)
-    private let cancelBtn = UIButton(type: .system)
+    private let statusCapsule = SFDesignTokens.button()
+    private let cancelBtn = SFDesignTokens.button()
     private let progressBar = UIProgressView(progressViewStyle: .default)
     private let spinner = UIActivityIndicatorView(style: .medium)
 

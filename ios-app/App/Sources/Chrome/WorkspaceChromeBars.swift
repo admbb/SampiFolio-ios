@@ -199,6 +199,7 @@ final class WorkspaceTopLeftPill: UIView, UIContextMenuInteractionDelegate {
 
         // V11 §16.2: transparent plain mode button, NO blue background, NO Unicode triangle.
         modeBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        SFDesignTokens.applyNoPlatterHover(to: modeBtn)
         modeBtn.showsMenuAsPrimaryAction = true
         modeBtn.accessibilityLabel = "切换画布模式"
         modeBtn.onMenuWillShow = { [weak self] in self?.beginHoldOpen() }

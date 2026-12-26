@@ -124,16 +124,16 @@ public final class SFResizeArcBadgeView: UIView {
 public final class SFFloatingToolWindow: UIView {
     public let windowID: SFFloatingWindowID
     public let contentContainer = UIView()
-    private let glass = SFGlassMaterialView(shape: .rounded(24), fallbackColor: .systemGroupedBackground)
+    private let glass = SFGlassMaterialView(shape: .rounded(SFDesignTokens.cornerPanel), fallbackColor: .systemGroupedBackground)
     private let titleBar = UIView()
     private let grabber = UIView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let sep: UIView
     private let controls = UIStackView()
-    private let minBtn = UIButton(type: .system)
-    private let maxBtn = UIButton(type: .system)
-    private let closeBtn = UIButton(type: .system)
+    private let minBtn = SFDesignTokens.button()
+    private let maxBtn = SFDesignTokens.button()
+    private let closeBtn = SFDesignTokens.button()
     private let customHeaderHost = UIView()
     private var contentTopToSepConstraint: NSLayoutConstraint!
     private var contentTopToTitleBarConstraint: NSLayoutConstraint!
@@ -208,7 +208,7 @@ public final class SFFloatingToolWindow: UIView {
         self.sep = SFGlassComponents.separator(leading: 0, trailing: 0, displayScale: 2)
         super.init(frame: record.lastExpandedFrame)
         backgroundColor = .clear
-        layer.cornerRadius = 24
+        layer.cornerRadius = SFDesignTokens.cornerPanel
         layer.cornerCurve = .continuous
         if !SFDesignTokens.usesNativeGlass {
             SFDesignTokens.applyFloatingShadow(to: self, opacity: 0.14, radius: 22, offsetY: 8)
@@ -235,7 +235,7 @@ public final class SFFloatingToolWindow: UIView {
         iconView.setContentHuggingPriority(.required, for: .horizontal)
 
         titleLabel.text = title
-        titleLabel.font = .preferredFont(forTextStyle: .subheadline)
+        SFDesignTokens.styleToolTitle(titleLabel)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -305,7 +305,7 @@ public final class SFFloatingToolWindow: UIView {
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.backgroundColor = .clear
         contentContainer.clipsToBounds = true
-        contentContainer.layer.cornerRadius = 22
+        contentContainer.layer.cornerRadius = SFDesignTokens.cornerPanel
         contentContainer.layer.cornerCurve = .continuous
         contentContainer.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
 
@@ -976,7 +976,9 @@ public final class SFFloatingToolWindow: UIView {
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         b.tintColor = .secondaryLabel
         SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
-        b.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        let width = b.widthAnchor.constraint(equalToConstant: 44)
+        width.priority = UILayoutPriority(999) // Hidden arranged controls must be able to collapse.
+        width.isActive = true
         b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }

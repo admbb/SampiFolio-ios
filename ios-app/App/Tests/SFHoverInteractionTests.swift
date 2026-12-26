@@ -107,7 +107,8 @@ final class SFHoverInteractionTests: XCTestCase {
         calc.layoutIfNeeded()
         let calcButtons = buttons(calc)
         XCTAssertFalse(calcButtons.isEmpty)
-        for button in calcButtons where button.isPointerInteractionEnabled {
+        for button in calcButtons {
+            XCTAssertTrue(button.isPointerInteractionEnabled, button.currentTitle ?? button.accessibilityLabel ?? "")
             XCTAssertNotNil(button.pointerStyleProvider, button.currentTitle ?? button.accessibilityLabel ?? "")
             if #available(iOS 17.0, *) {
                 XCTAssertNil(button.hoverStyle, button.currentTitle ?? button.accessibilityLabel ?? "")

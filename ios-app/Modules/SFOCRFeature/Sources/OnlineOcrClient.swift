@@ -254,7 +254,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         statusLabel.numberOfLines = 0
         statusLabel.text = "支持 DeepSeek / Gemini / 豆包 / 自定义 HTTPS OpenAI 兼容端点。仅在点击「在线识别」时上传当前裁切图。"
 
-        let saveBtn = UIButton(type: .system)
+        let saveBtn = SFDesignTokens.button()
         saveBtn.setTitle("保存设置", for: .normal)
         SFDesignTokens.styleActionButton(saveBtn)
         saveBtn.backgroundColor = SFDesignTokens.primaryFill

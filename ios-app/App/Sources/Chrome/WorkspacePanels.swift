@@ -25,8 +25,8 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     private let library = NotebookLibraryStore()
     private let searchField = UISearchTextField()
     private var searchDebounce: DispatchWorkItem?
-    private let sortBtn = UIButton(type: .system)
-    private let trashRowBtn = UIButton(type: .system)
+    private let sortBtn = SFDesignTokens.button()
+    private let trashRowBtn = SFDesignTokens.button()
     private let webdavDot = UIView()
     private var filterButtons: [FilterMode: UIButton] = [:]
     private var filterMode: FilterMode = .all
@@ -507,7 +507,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
     private func makeNotebookRow(_ meta: SFNotebookMeta) -> UIView {
         let isCurrent = meta.id == activeNotebookId
-        let row = UIButton(type: .system)
+        let row = SFDesignTokens.button()
         row.backgroundColor = .clear
         row.accessibilityLabel = "\(meta.title)，\(meta.subject)" + (isCurrent ? "，当前笔记本" : "")
         row.accessibilityHint = "轻点打开笔记本"
@@ -620,7 +620,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         ])
         row.menu = notebookMenu
 
-        let menuButton = UIButton(type: .system)
+        let menuButton = SFDesignTokens.button()
         menuButton.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
         menuButton.tintColor = .secondaryLabel
         menuButton.accessibilityLabel = "\(meta.title)，更多操作"
@@ -649,6 +649,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
     private func makeDashedGuideBox() -> UIView {
         let box = DashedGuideButton()
+        SFDesignTokens.applyNoPlatterHover(to: box)
         box.heightAnchor.constraint(equalToConstant: 56).isActive = true
         box.addAction(UIAction { [weak self] _ in
             self?.presentNewNotebookSheet()
@@ -725,7 +726,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     }
 
     private func makeTopActionButton(_ title: String, symbol: String, color: UIColor, fg: UIColor, topHighlight: Bool, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         var config = UIButton.Configuration.filled()
         config.title = title
         config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -767,7 +768,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     }
 
     private func makeFilterCapsule(_ title: String, mode: FilterMode) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.cornerStyle = .capsule
@@ -795,7 +796,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     }
 
     private func makeUtilTile(_ title: String, symbol: String, tint: UIColor, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         b.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         var cfg = UIButton.Configuration.plain()
@@ -1462,8 +1463,8 @@ final class MoreHubViewController: UIViewController {
     var projectionMenuProvider: (() -> UIMenu)?
     var onAction: ((Action) -> Void)?
 
-    private var exportBtn = UIButton(type: .system)
-    private var projectionBtn = UIButton(type: .system)
+    private var exportBtn = SFDesignTokens.button()
+    private var projectionBtn = SFDesignTokens.button()
     private var scrollView = UIScrollView()
     private var contentStack = UIStackView()
 
@@ -1705,7 +1706,7 @@ final class MoreHubViewController: UIViewController {
     }
 
     private func makeHotTile(title: String, symbol: String, active: Bool, action: (() -> Void)?) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.accessibilityLabel = title
         btn.layer.cornerRadius = 14
         btn.layer.cornerCurve = .continuous
@@ -1750,7 +1751,7 @@ final class MoreHubViewController: UIViewController {
     }
 
     private func makeCompactRow(title: String, symbol: String, active: Bool, action: (() -> Void)?) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.accessibilityLabel = title
         btn.layer.cornerRadius = 14
         btn.layer.cornerCurve = .continuous
@@ -1802,7 +1803,7 @@ final class MoreHubViewController: UIViewController {
     }
 
     private func makeTextPill(_ title: String, color: UIColor, action: Action) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         b.setTitle(title, for: .normal)
         b.setTitleColor(color, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -2027,7 +2028,7 @@ final class MathToolboxHubViewController: UIViewController {
     }
 
     private func makeTile(title: String, symbol: String, handler: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.backgroundColor = SFDesignTokens.surfaceElevated
         btn.layer.cornerRadius = 14
         btn.layer.cornerCurve = .continuous
@@ -2063,7 +2064,7 @@ final class MathToolboxHubViewController: UIViewController {
     }
 
     private func makeCompactCard(title: String, symbol: String, active: Bool, handler: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.backgroundColor = active ? SFDesignTokens.brandAccent.withAlphaComponent(0.14) : SFDesignTokens.surfaceElevated
         btn.layer.cornerRadius = 14
         btn.layer.cornerCurve = .continuous

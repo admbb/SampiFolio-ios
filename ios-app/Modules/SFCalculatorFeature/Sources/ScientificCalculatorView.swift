@@ -455,7 +455,7 @@ public final class ScientificCalculatorView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     private let sciGridContainer = UIStackView()
-    private let sciToggleBtn = UIButton(type: .system)
+    private let sciToggleBtn = SFDesignTokens.button()
     private let historyWrap = UIView()
     private let historyFadeMask = CAGradientLayer()
     private let calcFooterBar = UIView()
@@ -499,7 +499,7 @@ public final class ScientificCalculatorView: UIView {
             self.sciToggleBtn.configuration = next
         }, for: .touchUpInside)
 
-        let workbenchBtn = UIButton(type: .system)
+        let workbenchBtn = SFDesignTokens.button()
         var wbCfg = UIButton.Configuration.filled()
         wbCfg.title = "求导 / 绘图"
         wbCfg.image = UIImage(systemName: "chart.xyaxis.line", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
@@ -757,7 +757,7 @@ public final class ScientificCalculatorView: UIView {
         sep.translatesAutoresizingMaskIntoConstraints = false
         calcFooterBar.addSubview(sep)
 
-        let copyBtn = UIButton(type: .system)
+        let copyBtn = SFDesignTokens.button()
         var cCfg = UIButton.Configuration.filled()
         cCfg.title = "复制结果"
         cCfg.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
@@ -774,7 +774,7 @@ public final class ScientificCalculatorView: UIView {
         copyBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
         copyBtn.addAction(UIAction { [weak self] _ in self?.copyResultTap() }, for: .touchUpInside)
 
-        let insertBtn = UIButton(type: .system)
+        let insertBtn = SFDesignTokens.button()
         var iCfg = UIButton.Configuration.filled()
         iCfg.title = "插公式到画布"
         iCfg.image = UIImage(systemName: "function", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
@@ -856,7 +856,7 @@ public final class ScientificCalculatorView: UIView {
 
     private func makeCalcKeyButton(_ key: String, height: CGFloat, isScientific: Bool) -> UIButton {
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let btn = UIButton(type: .system)
+        let btn = SFDesignTokens.button()
         btn.setTitle(key, for: .normal)
         btn.layer.cornerRadius = isScientific ? 10 : 12
         btn.layer.cornerCurve = .continuous
@@ -1045,7 +1045,7 @@ public final class ScientificCalculatorView: UIView {
         }
         historyStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for item in historyItems {
-            let chip = UIButton(type: .system)
+            let chip = SFDesignTokens.button()
             chip.setTitle("#\(item.id) \(item.expr) = \(item.result)", for: .normal)
             chip.titleLabel?.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             chip.setTitleColor(.secondaryLabel, for: .normal)

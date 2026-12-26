@@ -139,7 +139,7 @@ final class PageSummarySheetViewController: UIViewController {
     private func copyAction(textProvider: @escaping () -> String?) -> UIButton {
         var config = UIButton.Configuration.gray()
         config.title = "复制"
-        let button = UIButton(configuration: config)
+        let button = SFDesignTokens.button(configuration: config)
         button.addAction(UIAction { [weak self] _ in
             guard let text = textProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
             UIPasteboard.general.string = text
@@ -151,7 +151,7 @@ final class PageSummarySheetViewController: UIViewController {
     private func insertAction(textProvider: @escaping () -> String?) -> UIButton {
         var config = UIButton.Configuration.tinted()
         config.title = "插入画布"
-        let button = UIButton(configuration: config)
+        let button = SFDesignTokens.button(configuration: config)
         button.addAction(UIAction { [weak self] _ in
             guard let self, let text = textProvider()?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
             self.onInsertText(text)

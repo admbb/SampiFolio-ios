@@ -33,9 +33,9 @@ final class BrowserCropOverlayView: UIView {
     private let cornerLayer = CAShapeLayer()
     private let hintLabel = UILabel()
     private let actionBar = UIView()
-    private let cancelBtn = UIButton(type: .system)
-    private let fullBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
+    private let cancelBtn = SFDesignTokens.button()
+    private let fullBtn = SFDesignTokens.button()
+    private let insertBtn = SFDesignTokens.button()
 
     private var dragMode: DragMode = .none
     private(set) var selectionRect: CGRect = .zero {
@@ -293,14 +293,14 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     private let customHeaderView = BrowserHeaderLayoutView()
     public var headerView: UIView { customHeaderView }
     private let headerHairline = UIView()
-    private let backBtn = UIButton(type: .system)
-    private let forwardBtn = UIButton(type: .system)
-    private let homeBtn = UIButton(type: .system)
+    private let backBtn = SFDesignTokens.compactButton()
+    private let forwardBtn = SFDesignTokens.compactButton()
+    private let homeBtn = SFDesignTokens.compactButton()
     private let addressPill = UIView()
     private let urlField = UITextField()
-    private let starBtn = UIButton(type: .system)
-    private let reloadBtn = UIButton(type: .system)
-    private let bookmarkBtn = UIButton(type: .system)
+    private let starBtn = SFDesignTokens.compactButton()
+    private let reloadBtn = SFDesignTokens.compactButton()
+    private let bookmarkBtn = SFDesignTokens.compactButton()
 
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let cropOverlay = BrowserCropOverlayView()
@@ -311,7 +311,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     private let popupContainer = UIView()
     private let popupHeader = UIView()
     private let popupTitleLabel = UILabel()
-    private let popupCloseBtn = UIButton(type: .system)
+    private let popupCloseBtn = SFDesignTokens.compactButton()
     private var popupWebView: WKWebView?
 
     private var progressObservation: NSKeyValueObservation?

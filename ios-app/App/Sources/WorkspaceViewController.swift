@@ -1184,7 +1184,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.addSubview(topRightPill)
 
         // Focus mode exit pill (visible only in focus mode)
-        let exitBtn = UIButton(type: .system)
+        let exitBtn = SFDesignTokens.button()
         exitBtn.setImage(UIImage(systemName: "arrow.down.right.and.arrow.up.left"), for: .normal)
         exitBtn.setTitle(" 退出专注", for: .normal)
         exitBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -3326,7 +3326,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         msg.textColor = .white
         msg.numberOfLines = 1
 
-        let undoBtn = UIButton(type: .system)
+        let undoBtn = SFDesignTokens.button()
         undoBtn.setTitle("撤销", for: .normal)
         undoBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
         undoBtn.setTitleColor(UIColor(red: 0x60/255, green: 0xA5/255, blue: 1.0, alpha: 1.0), for: .normal)

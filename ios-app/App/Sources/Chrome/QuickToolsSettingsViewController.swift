@@ -42,7 +42,7 @@ final class QuickToolsSettingsViewController: UIViewController {
 
         let heading = SFGlassComponents.label("右侧快捷工具", .title2, weight: .bold)
         heading.accessibilityTraits = .header
-        let close = UIButton(type: .close)
+        let close = SFDesignTokens.button(type: .close)
         close.accessibilityLabel = "关闭"
         close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [heading, UIView(), close])
@@ -333,7 +333,7 @@ final class QuickToolListEditorViewController: UIViewController {
         lbl.textColor = .secondaryLabel
         lbl.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
-        let picker = UIButton(type: .system)
+        let picker = SFDesignTokens.button()
         var cfg = UIButton.Configuration.tinted()
         cfg.title = current?.displayName ?? "留空"
         cfg.image = current.flatMap { UIImage(systemName: $0.sfSymbolName) }
@@ -380,7 +380,7 @@ final class QuickToolListEditorViewController: UIViewController {
         title.font = .preferredFont(forTextStyle: .body)
         title.textColor = isOn ? .label : .secondaryLabel
 
-        let upBtn = UIButton(type: .system)
+        let upBtn = SFDesignTokens.button()
         upBtn.setImage(UIImage(systemName: "chevron.left"), for: .normal)
         upBtn.accessibilityLabel = "前移 \(tool.displayName)"
         upBtn.isEnabled = (enabledIndex ?? 0) > 0 && isOn
@@ -395,7 +395,7 @@ final class QuickToolListEditorViewController: UIViewController {
             self?.onChanged?()
         }, for: .touchUpInside)
 
-        let downBtn = UIButton(type: .system)
+        let downBtn = SFDesignTokens.button()
         downBtn.setImage(UIImage(systemName: "chevron.right"), for: .normal)
         downBtn.accessibilityLabel = "后移 \(tool.displayName)"
         downBtn.isEnabled = isOn && (enabledIndex ?? enabledCount) < enabledCount - 1

@@ -121,12 +121,12 @@ final class AIEmptyStateView: UIView {
 
         var summaryConfig = UIButton.Configuration.tinted()
         summaryConfig.title = "本页总结"
-        let summaryButton = UIButton(configuration: summaryConfig)
+        let summaryButton = SFDesignTokens.button(configuration: summaryConfig)
         summaryButton.addAction(UIAction { [weak self] _ in self?.onSummarizePage?() }, for: .touchUpInside)
 
         var commandConfig = UIButton.Configuration.tinted()
         commandConfig.title = "快捷指令"
-        let commandButton = UIButton(configuration: commandConfig)
+        let commandButton = SFDesignTokens.button(configuration: commandConfig)
         commandButton.addAction(UIAction { [weak self] _ in self?.onCanvasCommand?() }, for: .touchUpInside)
 
         let actionRow = UIStackView(arrangedSubviews: [summaryButton, commandButton])
@@ -320,8 +320,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     public var headerView: UIView { customHeaderView }
     private let headerIcon = UIImageView()
     private let headerTitle = UILabel()
-    private let newChatBtn = UIButton(type: .system)
-    private let headerOverflowBtn = UIButton(type: .system)
+    private let newChatBtn = SFDesignTokens.compactButton()
+    private let headerOverflowBtn = SFDesignTokens.compactButton()
     private let headerDivider = UIView()
 
     // Answer card with embedded header toolbar (auto-hidden in empty state)
@@ -329,8 +329,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private let answerToolbar = UIView()
     private let answerToolbarSep = UIView()
     private let responseModeSeg = UISegmentedControl(items: ["公式排版", "原文"])
-    private let copyBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
+    private let copyBtn = SFDesignTokens.compactButton()
+    private let insertBtn = SFDesignTokens.button()
     private let answerBodyContainer = UIView()
     private let responseView = UITextView()
     private let markdownView = MarkdownBlockStackView()
@@ -350,17 +350,17 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private let attachChip = UIView()
     private let attachThumb = UIImageView()
     private let attachChipLabel = UILabel()
-    private let attachRemoveBtn = UIButton(type: .system)
+    private let attachRemoveBtn = SFDesignTokens.compactButton()
     private var attachChipHeightConstraint: NSLayoutConstraint!
 
     private let promptField = UITextView()
     private let promptPlaceholder = UILabel()
     private var inputHeightConstraint: NSLayoutConstraint!
 
-    private let stageBtn = UIButton(type: .system)
-    private let modelBtn = UIButton(type: .system)
-    private let cameraBtn = UIButton(type: .system)
-    private let sendStopBtn = UIButton(type: .system)
+    private let stageBtn = SFDesignTokens.button()
+    private let modelBtn = SFDesignTokens.button()
+    private let cameraBtn = SFDesignTokens.compactButton()
+    private let sendStopBtn = SFDesignTokens.compactButton()
 
     // State
     public var workspaceID: String = "default" {
@@ -516,7 +516,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         headerIcon.isUserInteractionEnabled = false
 
         headerTitle.text = "AI 数学助教"
-        headerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        SFDesignTokens.styleToolTitle(headerTitle)
         headerTitle.textColor = .label
         headerTitle.lineBreakMode = .byTruncatingTail
         headerTitle.isUserInteractionEnabled = false
@@ -545,12 +545,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func styleCircleHeaderBtn(_ b: UIButton, symbol: String, label: String, action: @escaping () -> Void) {
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)), for: .normal)
-        b.tintColor = .label
-        b.backgroundColor = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
-        b.layer.cornerRadius = 16
-        b.layer.cornerCurve = .continuous
-        b.accessibilityLabel = label
+        SFDesignTokens.styleHeaderAction(b, symbol: symbol, label: label)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
@@ -943,7 +938,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             ("出 2 道变式题", "基于此题考点出 2 道难度递进的同类巩固题，答案另列。")
         ]
         for (title, prompt) in defaults + customs.map({ ($0.title, $0.prompt) }) {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             var cfg = UIButton.Configuration.filled()
             cfg.title = title
             cfg.cornerStyle = .capsule

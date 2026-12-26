@@ -31,7 +31,7 @@ final class CalcEquationSolverPanelView: UIView {
         fieldsStack.axis = .vertical
         fieldsStack.spacing = 6
 
-        let solveBtn = UIButton(type: .system)
+        let solveBtn = SFDesignTokens.button()
         solveBtn.setTitle("求解并展示步骤", for: .normal)
         SFDesignTokens.styleActionButton(solveBtn)
         solveBtn.backgroundColor = SFDesignTokens.primaryFill
@@ -39,7 +39,7 @@ final class CalcEquationSolverPanelView: UIView {
         solveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         solveBtn.addAction(UIAction { [weak self] _ in self?.solve() }, for: .touchUpInside)
 
-        let insertBtn = UIButton(type: .system)
+        let insertBtn = SFDesignTokens.button()
         insertBtn.setTitle("插公式", for: .normal)
         SFDesignTokens.styleActionButton(insertBtn)
         insertBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
@@ -335,7 +335,7 @@ final class CalcTablePanelView: UIView {
         rangeRow.spacing = 6
         rangeRow.distribution = .fillEqually
 
-        let genBtn = UIButton(type: .system)
+        let genBtn = SFDesignTokens.button()
         genBtn.setTitle("生成取值表", for: .normal)
         SFDesignTokens.styleActionButton(genBtn)
         genBtn.backgroundColor = SFDesignTokens.primaryFill
@@ -343,7 +343,7 @@ final class CalcTablePanelView: UIView {
         genBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         genBtn.addAction(UIAction { [weak self] _ in self?.generate() }, for: .touchUpInside)
 
-        let plotBtn = UIButton(type: .system)
+        let plotBtn = SFDesignTokens.button()
         plotBtn.setTitle("绘函数", for: .normal)
         SFDesignTokens.styleActionButton(plotBtn)
         plotBtn.backgroundColor = SFDesignTokens.accentIndigo.withAlphaComponent(0.15)
@@ -355,7 +355,7 @@ final class CalcTablePanelView: UIView {
             self?.onPlotRequested?(expr)
         }, for: .touchUpInside)
 
-        let insertTableBtn = UIButton(type: .system)
+        let insertTableBtn = SFDesignTokens.button()
         insertTableBtn.setTitle("插入表格", for: .normal)
         SFDesignTokens.styleActionButton(insertTableBtn)
         insertTableBtn.backgroundColor = SFDesignTokens.subtleFill
@@ -464,7 +464,7 @@ final class CalcMatrixPanelView: UIView {
     private let gridAStack = UIStackView()
     private let gridBStack = UIStackView()
     private let resultView = UITextView()
-    private let insertBtn = UIButton(type: .system)
+    private let insertBtn = SFDesignTokens.button()
     private var fieldsA: [UITextField] = []
     private var fieldsB: [UITextField] = []
     private var lastLatex: String?
@@ -580,7 +580,7 @@ final class CalcMatrixPanelView: UIView {
         row.spacing = 4
         row.distribution = .fillEqually
         for (title, tag) in ops {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             b.setTitle(title, for: .normal)
             SFDesignTokens.styleActionButton(b)
             b.backgroundColor = SFDesignTokens.selectionFill
@@ -760,7 +760,7 @@ final class CalcSpecialPanelView: UIView {
     private let inputField = UITextField()
     private let hintLabel = UILabel()
     private let resultView = UITextView()
-    private let plotBtn = UIButton(type: .system)
+    private let plotBtn = SFDesignTokens.button()
     private var selectedOp = SFHighSchoolCalcEngine.operations[0]
     private var plottableExpr: String?
 
@@ -790,7 +790,7 @@ final class CalcSpecialPanelView: UIView {
         ])
 
         for (i, op) in SFHighSchoolCalcEngine.operations.enumerated() {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             b.tag = i
             b.setTitle(op.name, for: .normal)
             b.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
@@ -824,7 +824,7 @@ final class CalcSpecialPanelView: UIView {
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 0
 
-        let runBtn = UIButton(type: .system)
+        let runBtn = SFDesignTokens.button()
         runBtn.setTitle("计算", for: .normal)
         SFDesignTokens.styleActionButton(runBtn)
         runBtn.backgroundColor = SFDesignTokens.primaryFill

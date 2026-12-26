@@ -18,15 +18,15 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
     private var slotButtons: [UIButton] = []
     private let slotTitleLabel = UILabel()
     private let currentHintLabel = UILabel()
-    private let swatchButton = UIButton(type: .system)
+    private let swatchButton = SFDesignTokens.button()
     private let hexField = UITextField()
     private let rField = UITextField()
     private let gField = UITextField()
     private let bField = UITextField()
     private let errorLabel = UILabel()
-    private let moveLeftBtn = UIButton(type: .system)
-    private let moveRightBtn = UIButton(type: .system)
-    private let saveBtn = UIButton(type: .system)
+    private let moveLeftBtn = SFDesignTokens.button()
+    private let moveRightBtn = SFDesignTokens.button()
+    private let saveBtn = SFDesignTokens.button()
     private var isProgrammaticFieldUpdate = false
     private var dragSourceIndex: Int?
     private var dragTargetIndex: Int?
@@ -89,7 +89,7 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
         let subtitle = SFGlassComponents.label("原地替换单个色位，拖动或用按钮调整顺序", .footnote, color: .secondaryLabel)
         let titleStack = SFGlassComponents.vertical([heading, subtitle], gap: 2)
 
-        let cancelBtn = UIButton(type: .system)
+        let cancelBtn = SFDesignTokens.button()
         cancelBtn.setTitle("取消", for: .normal)
         cancelBtn.titleLabel?.font = .preferredFont(forTextStyle: .body)
         cancelBtn.setTitleColor(.secondaryLabel, for: .normal)
@@ -318,7 +318,7 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
         }
         slotButtons.removeAll()
         for i in 0..<draftSlots.count {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             b.tag = i
             b.accessibilityTraits = .button
             b.heightAnchor.constraint(equalToConstant: 56).isActive = true

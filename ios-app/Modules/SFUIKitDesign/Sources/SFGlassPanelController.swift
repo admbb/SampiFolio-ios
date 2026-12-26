@@ -29,10 +29,10 @@ public final class SFGlassPanelView: UIVisualEffectView {
         effect = opaque ? nil : SFDesignTokens.floatingControlEffect()
         contentView.backgroundColor = opaque ? SFDesignTokens.formBackground.resolvedColor(with: traitCollection) : .clear
         layer.cornerCurve = .continuous
-        SFDesignTokens.configureGlassShape(self, shape: .rounded(24))
+        SFDesignTokens.configureGlassShape(self, shape: .rounded(SFDesignTokens.cornerPanel))
         if opaque {
             clipsToBounds = true
-            layer.cornerRadius = 24
+            layer.cornerRadius = SFDesignTokens.cornerPanel
         }
         let needsBorder = !SFDesignTokens.usesNativeGlass || opaque
         layer.borderWidth = needsBorder ? (1 / max(1, traitCollection.displayScale)) : 0
@@ -154,9 +154,9 @@ public class SFGlassPanelController: UIViewController {
         header.spacing = 10
         if let provider = child as? SFPanelActionProviding {
             let action = provider.panelAction
-            let button = UIButton(type: .system)
+            let button = SFDesignTokens.button()
             button.setImage(action.image, for: .normal)
-            button.accessibilityLabel = action.title
+            SFDesignTokens.applyIconInteraction(to: button, tooltip: action.title)
             button.addAction(action, for: .touchUpInside)
             button.widthAnchor.constraint(equalToConstant: 44).isActive = true
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -211,7 +211,7 @@ public class SFGlassPanelController: UIViewController {
         if let customProvider {
             header.isHidden = true
             panel.contentView.clipsToBounds = true
-            panel.contentView.layer.cornerRadius = 24
+            panel.contentView.layer.cornerRadius = SFDesignTokens.cornerPanel
             panel.contentView.layer.cornerCurve = .continuous
             NSLayoutConstraint.activate([
                 content.topAnchor.constraint(equalTo: body.topAnchor),
@@ -349,31 +349,12 @@ public final class SFGlassDialog: SFGlassPanelController {
 
         func makeButton(for index: Int, inCard: Bool) -> UIButton {
             let item = actions[index]
-            var config = UIButton.Configuration.plain()
-            config.title = item.title
-            config.titleLineBreakMode = .byWordWrapping
+            let primary = !isList && index == actions.firstIndex(where: { $0.style == .default })
+            let role: SFDesignTokens.ActionRole = item.style == .destructive ? .destructive : (primary ? .primary : .secondary)
+            var config = SFDesignTokens.actionConfiguration(item.title, role: role)
             config.contentInsets = .init(top: 12, leading: 16, bottom: 12, trailing: 16)
-            let primary = !isList && item.style == .default
-            config.baseForegroundColor = primary ? .white : item.style == .destructive ? .systemRed : .label
-            let button = UIButton(configuration: config)
-            if inCard {
-                button.backgroundColor = .clear
-            } else if primary {
-                button.backgroundColor = SFDesignTokens.primaryFill
-            } else if item.style == .cancel {
-                button.backgroundColor = UIColor { traits in
-                    UIColor.secondarySystemFill.resolvedColor(with: traits)
-                }
-            } else {
-                button.backgroundColor = UIColor { traits in
-                    let color = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-                    return color.withAlphaComponent(traits.accessibilityContrast == .high ? 1 : 0.88)
-                }
-            }
-            if !inCard {
-                button.layer.cornerCurve = .continuous
-                button.layer.cornerRadius = 16
-            }
+            if inCard { config.baseBackgroundColor = .clear }
+            let button = SFDesignTokens.button(configuration: config)
             button.accessibilityLabel = item.title
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             if isList && item.style != .cancel { button.contentHorizontalAlignment = .leading }

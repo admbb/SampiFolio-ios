@@ -67,8 +67,8 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
     private let catFadeMask = CAGradientLayer()
     private let sectionHeader = UIView()
     private let sectionTitleLabel = UILabel()
-    private let sortBtn = UIButton(type: .system)
-    private let trashBtn = UIButton(type: .system)
+    private let sortBtn = SFDesignTokens.button()
+    private let trashBtn = SFDesignTokens.button()
     private let listStack = UIStackView()
     private let footerView = UIView()
 
@@ -135,7 +135,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         catFadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
 
         for cat in Category.allCases {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.button()
             b.tag = cat.rawValue
             var cfg = UIButton.Configuration.filled()
             cfg.title = cat.title
@@ -288,7 +288,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         footerView.addSubview(sep)
 
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let importBtn = UIButton(type: .system)
+        let importBtn = SFDesignTokens.button()
         var impCfg = UIButton.Configuration.filled()
         impCfg.title = "导入文件"
         impCfg.image = UIImage(systemName: "square.and.arrow.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -307,7 +307,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
             self?.invokeAction { $0.onImportPDF?() }
         }, for: .touchUpInside)
 
-        let newBtn = UIButton(type: .system)
+        let newBtn = SFDesignTokens.button()
         var newCfg = UIButton.Configuration.filled()
         newCfg.title = "新建笔记"
         newCfg.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -512,7 +512,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         card.layer.shadowOffset = CGSize(width: 0, height: 1.5)
         card.heightAnchor.constraint(greaterThanOrEqualToConstant: 68).isActive = true
 
-        let tapBtn = UIButton(type: .system)
+        let tapBtn = SFDesignTokens.button()
         tapBtn.backgroundColor = .clear
         tapBtn.translatesAutoresizingMaskIntoConstraints = false
         tapBtn.accessibilityLabel = "\(meta.title)，\(meta.subject)"
@@ -560,7 +560,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
         infoStack.isUserInteractionEnabled = false
 
         let fav = isBookFavorite(meta)
-        let starBtn = UIButton(type: .system)
+        let starBtn = SFDesignTokens.button()
         starBtn.setImage(UIImage(systemName: fav ? "star.fill" : "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
         starBtn.tintColor = fav ? UIColor(red: 0.961, green: 0.651, blue: 0.137, alpha: 1.0) : .tertiaryLabel
         SFDesignTokens.applyIconInteraction(to: starBtn, tooltip: fav ? "取消收藏" : "收藏")
@@ -570,7 +570,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
             self?.toggleFavorite(for: meta)
         }, for: .touchUpInside)
 
-        let moreBtn = UIButton(type: .system)
+        let moreBtn = SFDesignTokens.button()
         moreBtn.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
         moreBtn.tintColor = .secondaryLabel
         moreBtn.showsMenuAsPrimaryAction = true
@@ -613,6 +613,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
 
     private func makeDashedGuideCard() -> UIView {
         let btn = ResourceDashedGuideButton()
+        SFDesignTokens.applyNoPlatterHover(to: btn)
         btn.heightAnchor.constraint(equalToConstant: 60).isActive = true
         btn.addAction(UIAction { [weak self] _ in
             self?.invokeAction { $0.onCreateNotebook?() }

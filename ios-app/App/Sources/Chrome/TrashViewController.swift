@@ -18,8 +18,8 @@ final class TrashViewController: UIViewController {
     var onDidPurgeItems: (() -> Void)?
 
     private let titleLabel = UILabel()
-    private let selectBtn = UIButton(type: .system)
-    private let closeBtn = UIButton(type: .system)
+    private let selectBtn = SFDesignTokens.button()
+    private let closeBtn = SFDesignTokens.button()
     private let filterSeg = UISegmentedControl(items: ["全部", "笔记本", "页面"])
     private let searchField = UISearchTextField()
     private let clockBanner = UIView()
@@ -28,9 +28,9 @@ final class TrashViewController: UIViewController {
     private let listStack = UIStackView()
     private let emptyLabel = UILabel()
     private let footerBar = UIView()
-    private let emptyTrashBtn = UIButton(type: .system)
-    private let batchRestoreBtn = UIButton(type: .system)
-    private let batchPurgeBtn = UIButton(type: .system)
+    private let emptyTrashBtn = SFDesignTokens.button()
+    private let batchRestoreBtn = SFDesignTokens.button()
+    private let batchPurgeBtn = SFDesignTokens.button()
 
     private static let thumbCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -408,7 +408,7 @@ final class TrashViewController: UIViewController {
         row.translatesAutoresizingMaskIntoConstraints = false
 
         if isSelecting {
-            let check = UIButton(type: .system)
+            let check = SFDesignTokens.compactButton()
             let isSelected = selectedIDs.contains(item.deleteID)
             check.setImage(
                 UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
@@ -433,7 +433,7 @@ final class TrashViewController: UIViewController {
         row.addArrangedSubview(textStack)
 
         if !isSelecting {
-            let restoreBtn = UIButton(type: .system)
+            let restoreBtn = SFDesignTokens.button()
             restoreBtn.setTitle("恢复", for: .normal)
             restoreBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
             restoreBtn.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
@@ -445,7 +445,7 @@ final class TrashViewController: UIViewController {
                 self.reloadItems()
             }, for: .touchUpInside)
 
-            let infoBtn = UIButton(type: .system)
+            let infoBtn = SFDesignTokens.compactButton()
             infoBtn.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)), for: .normal)
             infoBtn.tintColor = .secondaryLabel
             infoBtn.showsMenuAsPrimaryAction = true

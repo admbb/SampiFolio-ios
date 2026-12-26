@@ -89,7 +89,7 @@ final class CompareHeaderBar: UIView {
     var onPrevPage: (() -> Void)?
     var onNextPage: (() -> Void)?
     var onCopyCardsToMain: (() -> Void)?
-    private let copyBtn = UIButton(type: .system)
+    private let copyBtn = SFDesignTokens.button()
     var canCopyCards: Bool {
         get { copyBtn.isEnabled }
         set { copyBtn.isEnabled = newValue }
@@ -148,7 +148,7 @@ final class CompareHeaderBar: UIView {
     }
 
     private func makeIconBtn(_ symbol: String, label: String, tint: UIColor = .label, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.button()
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
         b.tintColor = tint
         b.accessibilityLabel = label
