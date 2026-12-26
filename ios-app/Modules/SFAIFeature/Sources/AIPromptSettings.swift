@@ -30,10 +30,56 @@ public struct SFAIChatMessage: Identifiable, Equatable {
     }
 }
 
-/// Process-lifetime conversation holder so switching between docked panel and sheet
-/// preserves active conversation history (last 3 turns per provider) and streaming results.
+/// Process-lifetime conversation holder isolated per workspace while keeping `shared` as the
+/// `"default"` workspace session for backwards compatibility.
 public final class AssistantConversation {
     public static let shared = AssistantConversation()
+    private static let lock = NSLock()
+    private static var sessions: [String: AssistantConversation] = ["default": shared]
+
+    public static func normalizedWorkspaceKey(_ workspaceID: String) -> String {
+        let trimmed = workspaceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "default" : trimmed
+    }
+
+    public static func session(for workspaceID: String) -> AssistantConversation {
+        let key = normalizedWorkspaceKey(workspaceID)
+        lock.lock()
+        defer { lock.unlock() }
+        if key == "default" {
+            sessions["default"] = shared
+            return shared
+        }
+        if let existing = sessions[key] {
+            return existing
+        }
+        let created = AssistantConversation()
+        sessions[key] = created
+        return created
+    }
+
+    public static func removeSession(for workspaceID: String) {
+        let key = normalizedWorkspaceKey(workspaceID)
+        lock.lock()
+        defer { lock.unlock() }
+        if key == "default" {
+            shared.clear()
+        } else {
+            sessions.removeValue(forKey: key)?.clear()
+        }
+    }
+
+    public static func resetAllSessions() {
+        lock.lock()
+        let existing = Array(sessions.values)
+        sessions = ["default": shared]
+        lock.unlock()
+        for session in existing where session !== shared {
+            session.clear()
+        }
+        shared.clear()
+    }
+
     public var messages: [SFAIChatMessage] = []
     public var latestAnswer: String = ""
     public var onUpdated: (() -> Void)?

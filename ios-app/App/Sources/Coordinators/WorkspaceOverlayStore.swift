@@ -160,6 +160,28 @@ final class WorkspaceOverlayStore {
         return (next, newBlobs)
     }
 
+    /// Estimates the encoded JSON byte size after externalizing inline image/GeoGebra bytes
+    /// to 64-char SHA-256 `assetHash` references, preventing oversized saves from writing orphan blobs.
+    static func estimatedExternalizedOverlayBytes(_ page: PageOverlay) -> Int? {
+        let placeholderHash = String(repeating: "0", count: 64)
+        var preview = page
+        for idx in preview.cards.indices {
+            switch preview.cards[idx] {
+            case .image(var card, let data) where !data.isEmpty:
+                card.assetHash = placeholderHash
+                card.assetByteCount = data.count
+                preview.cards[idx] = .image(card, Data())
+            case .geogebra(var card, let data) where !data.isEmpty:
+                card.assetHash = placeholderHash
+                card.assetByteCount = data.count
+                preview.cards[idx] = .geogebra(card, Data())
+            default:
+                continue
+            }
+        }
+        return try? JSONEncoder().encode(preview).count
+    }
+
     func store(
         _ page: PageOverlay,
         engine: OpaquePointer?,
@@ -195,7 +217,18 @@ final class WorkspaceOverlayStore {
             let finalPage: PageOverlay
             let newBlobs: [(hash: String, name: String, data: Data)]
             let mediaError: String?
-            if let blobStore {
+            let preflightBytes = (blobStore != nil)
+                ? Self.estimatedExternalizedOverlayBytes(page)
+                : (try? JSONEncoder().encode(page).count)
+            if !page.valid {
+                finalPage = page
+                newBlobs = []
+                mediaError = "无法保存卡片：卡片参数无效或超过限制。"
+            } else if let preflightBytes, preflightBytes > 1_048_576 {
+                finalPage = page
+                newBlobs = []
+                mediaError = "无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。"
+            } else if let blobStore {
                 do {
                     let result = try Self.externalizeMediaIfNeeded(page, using: blobStore)
                     finalPage = result.page
@@ -222,9 +255,8 @@ final class WorkspaceOverlayStore {
                     onComplete(false)
                     return
                 }
-                guard mediaError == nil,
-                      let encoded = encoded, encoded.count <= 1_048_576,
-                      String(decoding: encoded, as: UTF8.self).withCString({ sf_engine_set_page_overlay(engine, targetPageIndex, $0) }) else {
+                let sizeValid = (mediaError == nil && finalPage.valid && encoded != nil && encoded!.count <= 1_048_576)
+                guard sizeValid, let encoded else {
                     self.batches[targetPageIndex] = nil
                     self.pendingPages[targetPageIndex] = nil
                     self.generations[targetPageIndex] = UUID()
@@ -233,6 +265,27 @@ final class WorkspaceOverlayStore {
                         onRestoreCurrent(self.committed)
                     }
                     onError(mediaError ?? "无法保存卡片。每页卡片总大小上限为 1 MiB，请缩小图片或减少内容。")
+                    onComplete(false)
+                    return
+                }
+                let persisted = String(decoding: encoded, as: UTF8.self).withCString {
+                    sf_engine_set_page_overlay(engine, targetPageIndex, $0)
+                }
+                guard persisted else {
+                    let walErr = sf_engine_wal_last_error(engine)
+                    defer { sf_string_free(walErr.ptr) }
+                    let detail = (walErr.ok && walErr.ptr != nil) ? String(cString: walErr.ptr!) : ""
+                    self.batches[targetPageIndex] = nil
+                    self.pendingPages[targetPageIndex] = nil
+                    self.generations[targetPageIndex] = UUID()
+                    if targetPageIndex == activePageIndex {
+                        self.staged = nil
+                        onRestoreCurrent(self.committed)
+                    }
+                    let msg = detail.isEmpty
+                        ? "无法写入持久化日志，本次修改未保存，请检查存储空间后重试。"
+                        : "无法写入持久化日志（\(detail)），本次修改未保存。"
+                    onError(msg)
                     onComplete(false)
                     return
                 }

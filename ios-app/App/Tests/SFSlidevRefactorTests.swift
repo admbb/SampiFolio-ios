@@ -618,4 +618,48 @@ final class SFProjectionAndSplitTests: XCTestCase {
             XCTAssertEqual(timer.countdownRemaining, minutes * 60)
         }
     }
+
+    func testSlideCaptureDiscardedAfterPageSwitch() {
+        let rev = UUID()
+        let slideURL = URL(string: "http://127.0.0.1:3030/1")
+        let origin = WorkspaceViewController.SFSlidevCaptureOrigin(
+            workspaceId: "ws-1",
+            notebookId: "nb-1",
+            pageId: "pg-1",
+            overlayRevision: rev,
+            slideURL: slideURL,
+            slideIndex: 1
+        )
+        XCTAssertTrue(origin.matches(workspaceId: "ws-1", notebookId: "nb-1", pageId: "pg-1", overlayRevision: rev, slideURL: slideURL, slideIndex: 1))
+        XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-1", pageId: "pg-2", overlayRevision: rev, slideURL: slideURL, slideIndex: 1))
+        XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-2", pageId: "pg-1", overlayRevision: rev, slideURL: slideURL, slideIndex: 1))
+        XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-1", pageId: "pg-1", overlayRevision: UUID(), slideURL: slideURL, slideIndex: 1))
+        XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-1", pageId: "pg-1", overlayRevision: rev, slideURL: URL(string: "http://127.0.0.1:3030/2"), slideIndex: 2))
+    }
+
+    func testWebSnapshotIgnoresEarlierSlide() {
+        XCTAssertTrue(PresentationSceneDelegate.shouldAcceptWebSnapshot(
+            capturedID: 5, currentID: 5,
+            capturedContentRevision: 10, currentContentRevision: 10,
+            capturedSource: .slidevFullscreen, currentSource: .slidevFullscreen,
+            isTimerActive: true, isSameWebView: true, isSameWorkspace: true,
+            mode: .live, isWebLoading: false
+        ))
+        // Stale content revision after same-WebView slide navigation must be rejected.
+        XCTAssertFalse(PresentationSceneDelegate.shouldAcceptWebSnapshot(
+            capturedID: 5, currentID: 5,
+            capturedContentRevision: 10, currentContentRevision: 11,
+            capturedSource: .slidevFullscreen, currentSource: .slidevFullscreen,
+            isTimerActive: true, isSameWebView: true, isSameWorkspace: true,
+            mode: .live, isWebLoading: false
+        ))
+        // Source switch must also reject in-flight snapshot.
+        XCTAssertFalse(PresentationSceneDelegate.shouldAcceptWebSnapshot(
+            capturedID: 5, currentID: 5,
+            capturedContentRevision: 10, currentContentRevision: 10,
+            capturedSource: .slidevFullscreen, currentSource: .splitClean,
+            isTimerActive: true, isSameWebView: true, isSameWorkspace: true,
+            mode: .live, isWebLoading: false
+        ))
+    }
 }

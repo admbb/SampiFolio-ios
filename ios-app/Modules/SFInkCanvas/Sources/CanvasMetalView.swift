@@ -1052,7 +1052,7 @@ public final class CanvasMetalView: UIView {
             return
         }
         if let coalesced = event?.coalescedTouches(for: touch), !coalesced.isEmpty {
-            let phases = Self.coalescedEndPhases(count: coalesced.count)
+            let count = coalesced.count
             for (idx, c) in coalesced.enumerated() {
                 let rawW = physics.screenToWorld(c.preciseLocation(in: self))
                 let ptW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
@@ -1061,7 +1061,8 @@ public final class CanvasMetalView: UIView {
                 strokeEndWorld = ptW
                 strokeMinY = min(strokeMinY, ptW.y)
                 strokeMaxY = max(strokeMaxY, ptW.y)
-                pushTouchSample(c, phase: phases[idx].phase, extraFlags: phases[idx].extraFlags)
+                let p = Self.coalescedEndPhase(at: idx, count: count)
+                pushTouchSample(c, phase: p.phase, extraFlags: p.extraFlags)
             }
         } else {
             let rawEndW = physics.screenToWorld(touch.preciseLocation(in: self))
@@ -1152,17 +1153,22 @@ public final class CanvasMetalView: UIView {
         }
     }
 
+    /// Computes the `(phase, extraFlags)` for sample `index` in a coalesced `touchesEnded` sequence
+    /// without allocating an intermediate array on the hot path.
+    @inline(__always)
+    public static func coalescedEndPhase(at index: Int, count: Int) -> (phase: UInt8, extraFlags: UInt8) {
+        let isLast = (index == count - 1)
+        return (
+            phase: isLast ? UInt8(SF_SAMPLE_PHASE_ENDED) : UInt8(SF_SAMPLE_PHASE_MOVED),
+            extraFlags: isLast ? 0 : UInt8(SF_SAMPLE_FLAG_IS_COALESCED)
+        )
+    }
+
     /// Maps a coalesced `touchesEnded` sequence so earlier samples are `MOVED | IS_COALESCED`
     /// and only the final sample is `ENDED`.
     public static func coalescedEndPhases(count: Int) -> [(phase: UInt8, extraFlags: UInt8)] {
         guard count > 0 else { return [] }
-        return (0..<count).map { idx in
-            let isLast = (idx == count - 1)
-            return (
-                phase: isLast ? UInt8(SF_SAMPLE_PHASE_ENDED) : UInt8(SF_SAMPLE_PHASE_MOVED),
-                extraFlags: isLast ? 0 : UInt8(SF_SAMPLE_FLAG_IS_COALESCED)
-            )
-        }
+        return (0..<count).map { Self.coalescedEndPhase(at: $0, count: count) }
     }
 
     /// Sanitizes raw touch telemetry so non-finite / out-of-range values never trap or poison Rust Core.

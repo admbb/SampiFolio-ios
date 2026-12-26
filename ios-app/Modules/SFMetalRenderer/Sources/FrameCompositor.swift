@@ -1148,6 +1148,12 @@ public final class FrameCompositor {
                         waiting = true
                     }
                 }
+                for card in pageUnderInkCards where card.worldRect.intersects(safeRect) {
+                    if self.underInkCardCache.requestEntry(for: card, onReady: {}) == nil
+                        && !self.underInkCardCache.hasFailed(for: card) {
+                        waiting = true
+                    }
+                }
                 if waiting {
                     if Date() >= deadline { finish(nil) } else { scheduleTracked(after: 0.04) { waitForBake() } }
                     return

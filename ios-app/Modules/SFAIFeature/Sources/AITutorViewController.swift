@@ -363,7 +363,19 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private let sendStopBtn = UIButton(type: .system)
 
     // State
-    public var workspaceID: String = "default"
+    public var workspaceID: String = "default" {
+        didSet {
+            guard oldValue != workspaceID, isViewLoaded, !isStreaming else { return }
+            answerText = ""
+            responseView.text = ""
+            restoreLatestConversation()
+            applyResponseDisplayMode()
+            updateAnswerActions()
+        }
+    }
+    private var conversation: AssistantConversation {
+        AssistantConversation.session(for: workspaceID)
+    }
     public var isEmbedded: Bool = false
     public var attachedSnapshot: UIImage? {
         didSet {
@@ -1123,6 +1135,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func handleSendOrStop() {
         if isStreaming {
             cancelPendingRequest()
+            restoreUnansweredPrompt()
             showTransientBanner(answerText.isEmpty ? "已停止生成" : "已停止生成，可复制或插入已输出内容")
             return
         }
@@ -1193,7 +1206,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         }
 
         let providerKey = "\(workspaceID)|\(current.profile.endpoint)|\(current.model.modelID)"
-        let history = AssistantConversation.shared.historyPayload(for: providerKey, maxTurns: 3)
+        let history = conversation.historyPayload(for: providerKey, maxTurns: 3)
         let systemPrompt = SFAIPromptSettingsStore.effectiveSystemPrompt(for: selectedStage)
         guard let body = try? SFAIModelCatalogStore.buildChatRequestBody(
             modelID: current.model.modelID,
@@ -1242,13 +1255,14 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                     self.renderStreamingText()
                     let hasText = !self.answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     if hasText {
-                        AssistantConversation.shared.latestAnswer = self.answerText
-                        AssistantConversation.shared.messages.append(SFAIChatMessage(isUser: true, text: self.lastSubmittedPrompt, provider: self.lastProviderKey, complete: true))
-                        AssistantConversation.shared.messages.append(SFAIChatMessage(isUser: false, text: self.answerText, provider: self.lastProviderKey, complete: true))
-                        if AssistantConversation.shared.messages.count > 60 {
-                            AssistantConversation.shared.messages = Array(AssistantConversation.shared.messages.suffix(60))
+                        let session = self.conversation
+                        session.latestAnswer = self.answerText
+                        session.messages.append(SFAIChatMessage(isUser: true, text: self.lastSubmittedPrompt, provider: self.lastProviderKey, complete: true))
+                        session.messages.append(SFAIChatMessage(isUser: false, text: self.answerText, provider: self.lastProviderKey, complete: true))
+                        if session.messages.count > 60 {
+                            session.messages = Array(session.messages.suffix(60))
                         }
-                        AssistantConversation.shared.onUpdated?()
+                        session.onUpdated?()
                         self.hideBanner()
                         self.responseModeSeg.selectedSegmentIndex = 0 // switch to 公式排版 after completion
                         self.applyResponseDisplayMode()
@@ -1346,7 +1360,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func clearConversationState() {
         cancelPendingRequest()
-        AssistantConversation.shared.clear()
+        conversation.clear()
         answerText = ""
         responseView.text = ""
         promptField.text = ""
@@ -1382,8 +1396,9 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func restoreLatestConversation() {
-        if !AssistantConversation.shared.latestAnswer.isEmpty {
-            answerText = AssistantConversation.shared.latestAnswer
+        let session = conversation
+        if !session.latestAnswer.isEmpty {
+            answerText = session.latestAnswer
             responseView.text = answerText
         }
     }

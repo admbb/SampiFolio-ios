@@ -1004,4 +1004,141 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         XCTAssertFalse(trashB.isNotebookTrashed(book.id), "D1 -> R1 -> D2 -> R2 must converge to active in ONE sync")
         XCTAssertTrue(libB.loadNotebooks().contains(where: { $0.id == book.id }))
     }
+
+    // MARK: - P3-02: Fault-injection tests for WAL rejection, delete realignment, and restore durability
+
+    func testOverlayRejectedByWALDoesNotCommit() throws {
+        let device: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+        let config = SFEngineConfig(device_id: device, tile_pool_capacity: 16, max_live_vertices: 256, max_compute_cubics: 256, max_compute_styles: 16)
+        let engine = try XCTUnwrap(sf_engine_create(config))
+        defer { sf_engine_destroy(engine) }
+
+        let store = WorkspaceOverlayStore()
+        let initial = PageOverlay()
+        store.markReadable(initial)
+
+        var invalid = PageOverlay()
+        invalid.cards.append(.text(SFTextCard(worldRect: CGRect(x: 0, y: 0, width: 100, height: 40), text: "oversized", fontSize: 999)))
+
+        let lockView = UIView()
+        let exp = expectation(description: "overlay store rejected")
+        var didRestore = false
+        var didApply = false
+        var didReportError = false
+        store.store(
+            invalid,
+            engine: engine,
+            targetPageIndex: 0,
+            activePageIndex: 0,
+            lockView: lockView,
+            onRestoreCurrent: { _ in didRestore = true },
+            onAppliedCurrent: { _ in didApply = true },
+            onError: { _ in didReportError = true },
+            onComplete: { ok in
+                XCTAssertFalse(ok)
+                exp.fulfill()
+            }
+        )
+        wait(for: [exp], timeout: 5.0)
+        XCTAssertFalse(didApply)
+        XCTAssertTrue(didRestore)
+        XCTAssertTrue(didReportError)
+        XCTAssertEqual(store.current, initial)
+    }
+
+    func testDeleteFlushFailureRealignsCanvas() throws {
+        let lib = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let nb = lib.createNotebook(title: "删除故障测试")
+
+        var enginePages = ["pg-a", "pg-b", "pg-c"]
+        let result = trash.softDeletePage(
+            notebookID: nb.id,
+            notebookTitle: nb.title,
+            pageID: "pg-b",
+            prevPageID: "pg-a",
+            nextPageID: "pg-c",
+            originalIndex: 1,
+            snapshotJSON: #"{"pageId":"pg-b","strokes":[]}"#,
+            flushAfterDelete: { false },
+            commitEngineDelete: {
+                enginePages.removeAll { $0 == "pg-b" }
+                return true
+            }
+        )
+        if case .failure(let err) = result {
+            XCTAssertEqual(err as? SFTrashError, .persistenceFailedAfterEngineDelete)
+        } else {
+            XCTFail("Expected persistenceFailedAfterEngineDelete when flush fails after engine delete")
+        }
+        XCTAssertEqual(enginePages, ["pg-a", "pg-c"])
+
+        // Verify workspace realignment helper keeps canvas index and engine pageID aligned.
+        let vc = WorkspaceViewController()
+        vc.loadViewIfNeeded()
+        vc.realignAfterFailedPageDelete(deletedIndex: 1, previousIndex: 1)
+        let currentIdx = Int(vc.presentationCanvas?.currentPageIndex ?? 0)
+        XCTAssertGreaterThanOrEqual(currentIdx, 0)
+    }
+
+    func testRestoreRetryRequiresDurability() throws {
+        let lib = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let nb = lib.createNotebook(title: "恢复刷盘测试")
+
+        let item = try trash.softDeletePage(
+            notebookID: nb.id,
+            notebookTitle: nb.title,
+            pageID: "pg-restore-dur",
+            prevPageID: "pg-0",
+            nextPageID: nil,
+            originalIndex: 1,
+            snapshotJSON: #"{"pageId":"pg-restore-dur","strokes":[]}"#,
+            commitEngineDelete: { true }
+        ).get()
+
+        var inMemory = false
+        var flushSucceeds = false
+
+        // Attempt 1: engine inserts page into memory, then flush fails -> must stay trashed.
+        let first = trash.restorePage(
+            deleteID: item.deleteID,
+            library: lib,
+            existingPageIndex: { _, pid in (inMemory && pid == "pg-restore-dur") ? 1 : nil },
+            confirmDurabilityInParent: { flushSucceeds }
+        ) { _, _ in
+            inMemory = true
+            return flushSucceeds ? 1 : nil
+        }
+        if case .success = first { XCTFail("First restore must fail when flush fails") }
+        XCTAssertTrue(inMemory)
+        XCTAssertEqual(trash.activeCount(), 1)
+
+        // Attempt 2: page is already in engine memory, flush STILL fails -> MUST NOT finish restore!
+        let second = trash.restorePage(
+            deleteID: item.deleteID,
+            library: lib,
+            existingPageIndex: { _, pid in (inMemory && pid == "pg-restore-dur") ? 1 : nil },
+            confirmDurabilityInParent: { flushSucceeds }
+        ) { _, _ in
+            XCTFail("Should not re-insert page already in memory")
+            return 1
+        }
+        if case .success = second { XCTFail("Retry must fail until durability flush succeeds") }
+        XCTAssertEqual(trash.activeCount(), 1)
+
+        // Attempt 3: durability flush succeeds -> now trash item transitions to restored.
+        flushSucceeds = true
+        let third = trash.restorePage(
+            deleteID: item.deleteID,
+            library: lib,
+            existingPageIndex: { _, pid in (inMemory && pid == "pg-restore-dur") ? 1 : nil },
+            confirmDurabilityInParent: { flushSucceeds }
+        ) { _, _ in
+            XCTFail("Should not re-insert page already in memory")
+            return 1
+        }
+        XCTAssertEqual(try third.get(), .restoredInParent(notebookID: nb.id, pageIndex: 1))
+        XCTAssertEqual(trash.activeCount(), 0)
+    }
 }

@@ -29,6 +29,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private var output: SFPythonInsertion?
     private var ready = false
     private var pending: (() -> Void)?
+    private var lastRenderableResult: SFPythonResult?
+    private var lastWebCrashTime: CFTimeInterval = 0
     private let examples = [
         ("化简", "sp.simplify((x**2 - 1) / (x - 1))"),
         ("解方程", "import sympy as sp\nsp.solve(x**2 - 5*x + 6, x)"),
@@ -102,9 +104,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         preview.backgroundColor = .clear
         preview.navigationDelegate = self
         preview.isUserInteractionEnabled = false
-        if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
-            preview.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        }
+        loadPreviewHTML()
         update.setTitle("更新原卡片", for: .normal)
         update.isHidden = true
         update.addAction(UIAction { [weak self] _ in self?.execute(updating: true) }, for: .touchUpInside)
@@ -188,6 +188,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         revision += 1
         pending = nil
         output = nil
+        lastRenderableResult = nil
         terminal.text = ""
         [insert, terminal, console, textButton, preview].forEach { $0.isHidden = true }
     }
@@ -220,12 +221,19 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
                 if text.isEmpty { self.log("执行完成，末行输入表达式可预览结果。") }
                 return
             }
+            self.lastRenderableResult = result
             self.preview.isHidden = false
             self.view.layoutIfNeeded()
             let render = { [weak self] in
                 self?.render(result, updating: updating, token: token)
             }
             if self.ready { render() } else { self.pending = { render() } }
+        }
+    }
+
+    private func loadPreviewHTML() {
+        if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
+            preview.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
     }
 
@@ -238,6 +246,24 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         ready = true
         pending?()
         pending = nil
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        ready = false
+        pending = nil
+        let now = CACurrentMediaTime()
+        guard now - lastWebCrashTime > 15 else {
+            log("预览渲染进程重复停止，请重新点击运行")
+            return
+        }
+        lastWebCrashTime = now
+        if let saved = lastRenderableResult {
+            let token = revision
+            pending = { [weak self] in
+                self?.render(saved, updating: false, token: token)
+            }
+        }
+        loadPreviewHTML()
     }
 
     private func render(_ result: SFPythonResult, updating: Bool, token: Int) {

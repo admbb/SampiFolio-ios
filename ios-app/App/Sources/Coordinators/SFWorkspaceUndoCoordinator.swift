@@ -34,6 +34,7 @@ final class SFWorkspaceUndoCoordinator {
     private var undoStack: [SFWorkspaceUndoRecord] = []
     private var redoStack: [SFWorkspaceUndoRecord] = []
     private var observedSequence: UInt64
+    private var hasTrimmedHistory = false
     private(set) var isBusy = false
 
     init(maxHistoryDepth: Int = 64, backend: SFWorkspaceUndoBackend) {
@@ -42,7 +43,7 @@ final class SFWorkspaceUndoCoordinator {
         self.observedSequence = backend.inkPushSeq()
     }
 
-    var canUndo: Bool { !isBusy && (!undoStack.isEmpty || backend.canUndoInk()) }
+    var canUndo: Bool { !isBusy && (!undoStack.isEmpty || (!hasTrimmedHistory && backend.canUndoInk())) }
     var canRedo: Bool { !isBusy && !redoStack.isEmpty }
 
     @discardableResult
@@ -50,7 +51,11 @@ final class SFWorkspaceUndoCoordinator {
         guard !isBusy else { return false }
         let seq = backend.inkPushSeq()
         guard seq > observedSequence else { return false }
-        let count = Int(min(seq - observedSequence, UInt64(maxHistoryDepth)))
+        let delta = seq - observedSequence
+        if delta > UInt64(maxHistoryDepth) {
+            hasTrimmedHistory = true
+        }
+        let count = Int(min(delta, UInt64(maxHistoryDepth)))
         observedSequence = seq
         for _ in 0..<count { push(.ink(label: label)) }
         return true
@@ -96,6 +101,7 @@ final class SFWorkspaceUndoCoordinator {
         let record: SFWorkspaceUndoRecord
         if undoing {
             guard let candidate = undoStack.last else {
+                guard !hasTrimmedHistory else { completion(nil); return }
                 guard backend.undoInk() else { completion(nil); return }
                 let fallback = SFWorkspaceUndoRecord.ink(label: "笔迹")
                 redoStack.append(fallback); backend.wakeCanvas(); backend.onStateChanged(); completion(fallback); return
@@ -129,13 +135,16 @@ final class SFWorkspaceUndoCoordinator {
     }
 
     func reset() {
-        undoStack.removeAll(); redoStack.removeAll(); observedSequence = backend.inkPushSeq()
+        undoStack.removeAll(); redoStack.removeAll(); hasTrimmedHistory = false; observedSequence = backend.inkPushSeq()
         backend.onStateChanged()
     }
 
     private func push(_ record: SFWorkspaceUndoRecord) {
         undoStack.append(record)
-        if undoStack.count > maxHistoryDepth { undoStack.removeFirst(undoStack.count - maxHistoryDepth) }
+        if undoStack.count > maxHistoryDepth {
+            hasTrimmedHistory = true
+            undoStack.removeFirst(undoStack.count - maxHistoryDepth)
+        }
         redoStack.removeAll()
         backend.onStateChanged()
     }

@@ -109,7 +109,7 @@ impl AsyncWalWriter {
         self.lease.take()
     }
 
-    fn spawn_with_file(mut file: File) -> Result<Self, String> {
+    pub fn spawn_with_file(mut file: File) -> Result<Self, String> {
         let poisoned = Arc::new(AtomicBool::new(false));
         let last_err = Arc::new(Mutex::new(None));
         let thread_poisoned = Arc::clone(&poisoned);
@@ -267,6 +267,14 @@ impl AsyncWalWriter {
             missing.remove(&id);
         }
         result
+    }
+
+    /// Enqueues a record transactionally: if rejected (poisoned, frame invalid, >32 MiB queued,
+    /// or channel full), returns `Err` without latching an unresolved gap in `rejected`, because
+    /// the caller aborts the corresponding in-memory state mutation.
+    #[inline]
+    pub fn append_transactional(&self, record: WalRecord) -> Result<(), String> {
+        self.try_append(record)
     }
 
     fn try_append(&self, record: WalRecord) -> Result<(), String> {
@@ -525,5 +533,70 @@ mod tests {
         drop(held);
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn transactional_append_rejection_does_not_poison_future_flush() {
+        let path = std::env::temp_dir().join(format!(
+            "sf-wal-tx-{}-{}.wal",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let hdr = WalFileHeader {
+            notebook_id: [11; 16],
+            created_at_ms: 0,
+            base_clock: 0,
+            flags: 0,
+        };
+        let writer = AsyncWalWriter::open(&path, hdr).unwrap();
+        let mut oversized = sample_record(1);
+        oversized.payload.resize(crate::format::MAX_FRAME_LEN, 0);
+        assert!(writer.append_transactional(oversized).is_err());
+        writer.flush().unwrap();
+
+        // Simulate queued byte limit exceeded (>32 MiB).
+        writer
+            .queued_bytes
+            .store(32 * 1024 * 1024, Ordering::Relaxed);
+        assert!(writer.append_transactional(sample_record(2)).is_err());
+        writer.queued_bytes.store(0, Ordering::Relaxed);
+        writer.flush().unwrap();
+
+        writer.append_transactional(sample_record(3)).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let recovered = crate::reader::recover_wal(&path, false).unwrap();
+        assert_eq!(recovered.records.len(), 1);
+        assert_eq!(recovered.max_clock, 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn transactional_append_fails_when_writer_poisoned() {
+        let dir = std::env::temp_dir().join(format!(
+            "sf_wal_tx_poison_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_path = dir.join("readonly.sfwal");
+        std::fs::write(&wal_path, b"seed").unwrap();
+        let ro_file = File::open(&wal_path).unwrap();
+        let writer = AsyncWalWriter::spawn_with_file(ro_file).unwrap();
+
+        assert!(writer.append_transactional(sample_record(1)).is_ok());
+        assert!(writer.flush().is_err());
+        assert!(writer.is_poisoned());
+        assert!(writer.append_transactional(sample_record(2)).is_err());
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

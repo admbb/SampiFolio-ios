@@ -145,4 +145,51 @@ final class SFWorkspaceUndoCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.canUndo)
         XCTAssertFalse(coordinator.canRedo)
     }
+
+    func testCompositeUndoBeyondHistoryLimit() {
+        var sequence: UInt64 = 0
+        var ink = 0
+        var overlay = PageOverlay()
+        let before = PageOverlay()
+        var after = PageOverlay()
+        after.cards.append(.formula(SFFormulaItem(worldRect: CGRect(x: 10, y: 10, width: 120, height: 48), latex: "x^2")))
+        let coordinator = SFWorkspaceUndoCoordinator(maxHistoryDepth: 4, backend: SFWorkspaceUndoBackend(
+            inkPushSeq: { sequence },
+            undoInk: { guard ink > 0 else { return false }; ink -= 1; return true },
+            redoInk: { ink += 1; return true },
+            canUndoInk: { ink > 0 },
+            applyOverlay: { page, _, completion in overlay = page; completion(true) },
+            wakeCanvas: {},
+            onStateChanged: {}
+        ))
+
+        // Composite formula replacement (1 ink mutation + 1 overlay mutation).
+        coordinator.performCompositeTransaction(label: "公式替换", pageIndex: 0, before: before, after: after, mutateInk: {
+            sequence += 1; ink += 1; return true
+        }) { XCTAssertTrue($0) }
+        XCTAssertEqual(ink, 1)
+        XCTAssertEqual(overlay, after)
+
+        // Push 4 more ink strokes, trimming the composite record out of the Swift history window.
+        for _ in 0..<4 {
+            sequence += 1
+            ink += 1
+            XCTAssertTrue(coordinator.syncInkMutationIfCommitted())
+        }
+
+        // Undo the 4 retained ink strokes.
+        for _ in 0..<4 {
+            var undone: SFWorkspaceUndoRecord?
+            coordinator.undo { undone = $0 }
+            XCTAssertEqual(undone?.label, "笔迹")
+        }
+
+        // History boundary was trimmed: MUST refuse raw Rust fallback so the composite op is never split.
+        XCTAssertFalse(coordinator.canUndo)
+        var extraUndo: SFWorkspaceUndoRecord?
+        coordinator.undo { extraUndo = $0 }
+        XCTAssertNil(extraUndo)
+        XCTAssertEqual(ink, 1, "Rust ink must not be undone once the composite record was trimmed")
+        XCTAssertEqual(overlay, after)
+    }
 }

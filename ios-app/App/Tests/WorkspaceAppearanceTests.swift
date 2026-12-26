@@ -2385,6 +2385,82 @@ final class WorkspaceAppearanceTests: XCTestCase {
         collapsedTab.removeFromSuperview()
     }
 
+    func testPythonCardUpdatedTwice() throws {
+        let rect = CGRect(x: 20, y: 20, width: 200, height: 120)
+        let initial = SFFormulaItem(worldRect: rect, latex: "x", pythonSource: "x")
+        var cards: [OverlayCard] = [.formula(initial)]
+        var expected: OverlayCard = cards[0]
+
+        // First update succeeds and refreshes expected card from committed storage.
+        let firstIdx = try XCTUnwrap(WorkspaceViewController.resolvePythonCardUpdateTarget(
+            originNotebookId: "nb-1",
+            currentNotebookId: "nb-1",
+            originPageId: "pg-1",
+            currentPageId: "pg-1",
+            targetCardID: initial.id,
+            expectedCard: expected,
+            cards: cards
+        ))
+        var updated1 = initial
+        updated1.latex = "x^{2}"
+        updated1.pythonSource = "x**2"
+        cards[firstIdx] = .formula(updated1)
+        expected = cards[firstIdx]
+
+        // Second consecutive update in the same floating window must still succeed.
+        let secondIdx = WorkspaceViewController.resolvePythonCardUpdateTarget(
+            originNotebookId: "nb-1",
+            currentNotebookId: "nb-1",
+            originPageId: "pg-1",
+            currentPageId: "pg-1",
+            targetCardID: initial.id,
+            expectedCard: expected,
+            cards: cards
+        )
+        XCTAssertEqual(secondIdx, 0)
+
+        // Switching page must block updating the old card.
+        XCTAssertNil(WorkspaceViewController.resolvePythonCardUpdateTarget(
+            originNotebookId: "nb-1",
+            currentNotebookId: "nb-1",
+            originPageId: "pg-1",
+            currentPageId: "pg-2",
+            targetCardID: initial.id,
+            expectedCard: expected,
+            cards: cards
+        ))
+    }
+
+    func testOCRInsertFailureKeepsResult() throws {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let vc = OCRResultViewController(sourceImage: img, mode: .formula)
+        vc.isEmbedded = true
+        var closed = false
+        var attempted = false
+        vc.onClosePanel = { closed = true }
+        vc.onCommitFormula = { _, completion in
+            attempted = true
+            completion(false)
+        }
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 320, height: 540)
+        vc.view.layoutIfNeeded()
+
+        let views = descendants(vc.view)
+        let field = try XCTUnwrap(views.compactMap { $0 as? UITextView }.first { $0.accessibilityLabel == "识别结果，可编辑" })
+        field.text = "x^2 + 1"
+        let insertBtn = try XCTUnwrap(views.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "插入公式" })
+        insertBtn.sendActions(for: .touchUpInside)
+
+        XCTAssertTrue(attempted)
+        XCTAssertFalse(closed, "OCR panel must stay open when async commit fails")
+        XCTAssertEqual(field.text, "x^2 + 1")
+        XCTAssertTrue(insertBtn.isEnabled)
+    }
+
     private func attachPreview(_ view: UIView, name: String) {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

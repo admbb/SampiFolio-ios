@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import SFUIKitDesign
+import SFCalculatorFeature
 @testable import SampiFolioApp
 
 /// Unit tests for the Wave 2 hover-tint base (`applyHoverTintInteraction`).
@@ -93,5 +94,23 @@ final class SFHoverInteractionTests: XCTestCase {
         let button = UIButton(type: .system)
         SFDesignTokens.applyHoverTintInteraction(to: button, tooltip: "测试")
         XCTAssertEqual(button.accessibilityLabel, "测试")
+    }
+
+    @MainActor
+    func testScientificCalculatorKeysDisableHoverPlatter() {
+        func buttons(_ root: UIView) -> [UIButton] {
+            if let button = root as? UIButton { return [button] }
+            return root.subviews.flatMap { buttons($0) }
+        }
+        let calc = ScientificCalculatorView(frame: CGRect(x: 0, y: 0, width: 380, height: 520))
+        calc.layoutIfNeeded()
+        let calcButtons = buttons(calc)
+        XCTAssertFalse(calcButtons.isEmpty)
+        for button in calcButtons where button.isPointerInteractionEnabled {
+            XCTAssertNotNil(button.pointerStyleProvider, button.currentTitle ?? button.accessibilityLabel ?? "")
+            if #available(iOS 17.0, *) {
+                XCTAssertNil(button.hoverStyle, button.currentTitle ?? button.accessibilityLabel ?? "")
+            }
+        }
     }
 }

@@ -253,7 +253,7 @@ def _add(a, b):
     return a + b
 
 
-def run(source, session="default", reset=False):
+def run(source, session="default", reset=False, timeout_seconds=5.0):
     result = {"stdout": "", "stderr": "", "latex": "", "svgs": []}
     out, err = _Output(), _Output()
     plt = None
@@ -307,7 +307,7 @@ def run(source, session="default", reset=False):
         if tree.body and isinstance(tree.body[-1], ast.Expr):
             tree.body[-1] = ast.Assign([ast.Name("_answer", ast.Store())], tree.body[-1].value)
         code = compile(ast.fix_missing_locations(tree), "<classroom>", "exec")
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + float(timeout_seconds)
 
         def check_time():
             if time.monotonic() >= deadline:

@@ -1,5 +1,28 @@
 import Foundation
 
+public struct SFMathnoteExportReport: Equatable {
+    public let json: String
+    public let missingHashes: Set<String>
+    public let corruptedHashes: Set<String>
+    public let affectedPages: [Int]
+
+    public var isComplete: Bool {
+        missingHashes.isEmpty && corruptedHashes.isEmpty
+    }
+
+    public init(
+        json: String,
+        missingHashes: Set<String> = [],
+        corruptedHashes: Set<String> = [],
+        affectedPages: [Int] = []
+    ) {
+        self.json = json
+        self.missingHashes = missingHashes
+        self.corruptedHashes = corruptedHashes
+        self.affectedPages = affectedPages
+    }
+}
+
 /// Bidirectional `.mathnote` v2 media blob hydration (export) and externalization (import).
 /// Keeps exported `.mathnote` archives self-contained for Android MathBoard Studio parity while
 /// stripping media payloads out of `PageOverlay` JSON into `SFMediaBlobStore` on import.
@@ -10,14 +33,26 @@ public enum SFMathnoteBlobCodec {
         mathnoteJSON: String,
         blobStore: SFMediaBlobStore
     ) -> String {
+        hydrateMediaBlobsForExportChecked(mathnoteJSON: mathnoteJSON, blobStore: blobStore).json
+    }
+
+    /// Checked variant that verifies SHA-256 checksums for every referenced blob and reports
+    /// missing or corrupted hashes along with affected 1-based page numbers.
+    public static func hydrateMediaBlobsForExportChecked(
+        mathnoteJSON: String,
+        blobStore: SFMediaBlobStore
+    ) -> SFMathnoteExportReport {
         guard let rawData = mathnoteJSON.data(using: .utf8),
               var root = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
               var pages = root["pages"] as? [[String: Any]] else {
-            return mathnoteJSON
+            return SFMathnoteExportReport(json: mathnoteJSON)
         }
 
         var mediaBlobs = (root["media_blobs"] as? [String: String]) ?? [:]
         var changed = false
+        var missingHashes = Set<String>()
+        var corruptedHashes = Set<String>()
+        var affectedPages = Set<Int>()
 
         for pIdx in pages.indices {
             var page = pages[pIdx]
@@ -38,9 +73,25 @@ public enum SFMathnoteBlobCodec {
                         if let cardID = model["id"] as? String {
                             referencedInPage[cardID] = hash
                         }
-                        if mediaBlobs[hash] == nil, let bytes = blobStore.load(hash: hash) {
-                            mediaBlobs[hash] = bytes.base64EncodedString()
-                            changed = true
+                        var existingValid = false
+                        if let existingB64 = mediaBlobs[hash],
+                           let existingBytes = Data(base64Encoded: existingB64, options: .ignoreUnknownCharacters),
+                           !existingBytes.isEmpty,
+                           SFMediaBlobStore.sha256Hex(existingBytes) == hash {
+                            existingValid = true
+                        }
+                        if !existingValid {
+                            if let bytes = blobStore.load(hash: hash, verifyChecksum: true) {
+                                mediaBlobs[hash] = bytes.base64EncodedString()
+                                changed = true
+                            } else {
+                                if blobStore.exists(hash: hash) {
+                                    corruptedHashes.insert(hash)
+                                } else {
+                                    missingHashes.insert(hash)
+                                }
+                                affectedPages.insert(pIdx + 1)
+                            }
                         }
                     }
                 }
@@ -66,14 +117,25 @@ public enum SFMathnoteBlobCodec {
             }
         }
 
-        guard changed else { return mathnoteJSON }
-        root["media_blobs"] = mediaBlobs
-        root["pages"] = pages
-        guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]),
-              let str = String(data: out, encoding: .utf8) else {
-            return mathnoteJSON
+        let finalJSON: String
+        if changed {
+            root["media_blobs"] = mediaBlobs
+            root["pages"] = pages
+            if let out = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]),
+               let str = String(data: out, encoding: .utf8) {
+                finalJSON = str
+            } else {
+                finalJSON = mathnoteJSON
+            }
+        } else {
+            finalJSON = mathnoteJSON
         }
-        return str
+        return SFMathnoteExportReport(
+            json: finalJSON,
+            missingHashes: missingHashes,
+            corruptedHashes: corruptedHashes,
+            affectedPages: affectedPages.sorted()
+        )
     }
 
     /// Externalizes inline Base64 and top-level `media_blobs` / `blobs` entries from an imported

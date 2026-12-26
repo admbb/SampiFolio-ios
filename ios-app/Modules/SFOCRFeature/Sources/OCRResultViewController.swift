@@ -64,9 +64,12 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     public var onConfirmInsert: ((String?) -> Bool)?
 
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
+    public var onCommitFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
     public var onReplaceFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
     public var canReplaceOriginal = false
     public var onInsertText: ((SFTextCard) -> Void)?
+    public var onCommitText: ((SFTextCard, @escaping (Bool) -> Void) -> Void)?
+    private var isCommittingInsert = false
     public var onSendToAI: ((String, SFOCRMode) -> Void)? {
         didSet { aiBtn.isHidden = onSendToAI == nil }
     }
@@ -770,17 +773,34 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     private func insertAsFormula() {
+        guard !isCommittingInsert else { return }
         let t = SFLatexSanitizer.sanitize(textView.text ?? "")
         guard !t.isEmpty else {
             setStatus("内容为空")
             return
         }
         guard confirmInsertIfNeeded(contentToCopy: t) else { return }
-        onInsertFormula?(SFFormulaItem(
+        let item = SFFormulaItem(
             worldRect: CGRect(origin: CGPoint(x: 120, y: 200), size: formulaSize(t)),
             latex: t,
             bgColorARGB: bgPicker.selectedARGB
-        ))
+        )
+        if let onCommitFormula {
+            isCommittingInsert = true
+            primaryInsertBtn.isEnabled = false
+            onCommitFormula(item) { [weak self] success in
+                guard let self else { return }
+                self.isCommittingInsert = false
+                self.primaryInsertBtn.isEnabled = true
+                if success {
+                    self.finish()
+                } else {
+                    self.setStatus("插入失败，请检查当前页卡片数量或容量上限")
+                }
+            }
+            return
+        }
+        onInsertFormula?(item)
         finish()
     }
 
@@ -798,17 +818,34 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     private func insertAsTextCard() {
+        guard !isCommittingInsert else { return }
         let t = textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else {
             setStatus("内容为空")
             return
         }
         guard confirmInsertIfNeeded(contentToCopy: t) else { return }
-        onInsertText?(SFTextCard(
+        let card = SFTextCard(
             worldRect: CGRect(origin: CGPoint(x: 120, y: 240), size: textSize(t)),
             text: t,
             bgColorARGB: bgPicker.selectedARGB
-        ))
+        )
+        if let onCommitText {
+            isCommittingInsert = true
+            primaryInsertBtn.isEnabled = false
+            onCommitText(card) { [weak self] success in
+                guard let self else { return }
+                self.isCommittingInsert = false
+                self.primaryInsertBtn.isEnabled = true
+                if success {
+                    self.finish()
+                } else {
+                    self.setStatus("插入失败，请检查当前页卡片数量或容量上限")
+                }
+            }
+            return
+        }
+        onInsertText?(card)
         finish()
     }
 

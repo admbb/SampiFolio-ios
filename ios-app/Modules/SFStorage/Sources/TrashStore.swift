@@ -38,6 +38,7 @@ public enum SFTrashError: LocalizedError, Equatable {
     case snapshotWriteFailed(String)
     case snapshotCorrupted
     case engineCommitFailed
+    case persistenceFailedAfterEngineDelete
     case clockAnomalyPaused
     case conflictPurgedRemotely(deleteID: String)
     case duplicateIDBlocked
@@ -51,6 +52,7 @@ public enum SFTrashError: LocalizedError, Equatable {
         case .snapshotWriteFailed(let msg): return "写入恢复快照失败：\(msg)"
         case .snapshotCorrupted: return "恢复快照校验失败，已保留原状态。"
         case .engineCommitFailed: return "引擎未确认提交，已保留恢复快照。"
+        case .persistenceFailedAfterEngineDelete: return "页面已从内存移除，但持久化刷盘或回收站目录保存失败，已转为受保护恢复快照。"
         case .clockAnomalyPaused: return "检测到系统时间异常回退，已暂停不可逆到期清理，请先校准时间。"
         case .conflictPurgedRemotely: return "远端已彻底清除该删除代次，仅允许另存为新 ID。"
         case .duplicateIDBlocked: return "检测到同 ID 现存笔记本，已阻止覆盖。"
@@ -1029,7 +1031,7 @@ public final class TrashStore {
             }
             guard flushAfterDelete() else {
                 recoverPendingIntents()
-                return .failure(SFTrashError.engineCommitFailed)
+                return .failure(SFTrashError.persistenceFailedAfterEngineDelete)
             }
 
             index.items.append(item)
@@ -1051,7 +1053,7 @@ public final class TrashStore {
             }
             guard saveIndexLocked() else {
                 recoverPendingIntents()
-                return .failure(SFTrashError.catalogUnavailable)
+                return .failure(SFTrashError.persistenceFailedAfterEngineDelete)
             }
             clearIntentLocked()
             return .success(item)
@@ -1306,6 +1308,7 @@ public final class TrashStore {
         forceStandaloneNewNotebook: Bool = false,
         deviceID: String = "local-device",
         existingPageIndex: ((_ notebookID: String, _ pageID: String) -> Int?)? = nil,
+        confirmDurabilityInParent: (() -> Bool)? = nil,
         commitToNewNotebook: ((_ meta: SFNotebookMeta, _ snapshot: String) -> Bool)? = nil,
         intoEngine: (_ item: SFTrashItem, _ snapshotJSON: String) -> Int?
     ) -> Result<SFPageRestoreOutcome, Error> {
@@ -1406,9 +1409,12 @@ public final class TrashStore {
 
                 let recoveredMeta = tx.targetNotebookMeta
                 let preparedSnap = Self.rewriteSnapshotPageID(snapJSON, to: tx.restoredPageID ?? "pg-r-\(Self.stableToken(from: deleteID))")
+                let candidateWal = rootURL.appendingPathComponent("\(recoveredMeta.id).sfwal")
+                if tx.engineCommitted && !FileManager.default.fileExists(atPath: candidateWal.path) {
+                    tx.engineCommitted = false
+                }
                 if !tx.engineCommitted {
                     // Clean up any partial WAL from a previously failed engine commit before retrying.
-                    let candidateWal = rootURL.appendingPathComponent("\(recoveredMeta.id).sfwal")
                     try? FileManager.default.removeItem(at: candidateWal)
                     if let commitToNewNotebook {
                         guard commitToNewNotebook(recoveredMeta, preparedSnap) else {
@@ -1479,12 +1485,18 @@ public final class TrashStore {
             let alreadyPresentIdx = existingPageIndex?(item.notebookID, targetPageID)
             let insertedIndex: Int
             if let alreadyPresentIdx {
+                if let confirmDurabilityInParent, !confirmDurabilityInParent() {
+                    return .failure(SFTrashError.engineCommitFailed)
+                }
                 insertedIndex = alreadyPresentIdx
                 tx.engineCommitted = true
                 tx.restoredPageIndex = alreadyPresentIdx
                 restoreMap[deleteID] = tx
                 _ = saveRestoreTransactionsLocked(restoreMap)
-            } else if tx.engineCommitted, let recordedIdx = tx.restoredPageIndex {
+            } else if existingPageIndex == nil, tx.engineCommitted, let recordedIdx = tx.restoredPageIndex {
+                if let confirmDurabilityInParent, !confirmDurabilityInParent() {
+                    return .failure(SFTrashError.engineCommitFailed)
+                }
                 insertedIndex = recordedIdx
             } else {
                 let preparedSnap = (targetPageID == item.pageID) ? snapJSON : Self.rewriteSnapshotPageID(snapJSON, to: targetPageID)

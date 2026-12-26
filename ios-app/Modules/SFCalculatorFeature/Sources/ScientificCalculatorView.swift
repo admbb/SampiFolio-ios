@@ -913,13 +913,7 @@ public final class ScientificCalculatorView: UIView {
             btn.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         }
 
-        if #available(iOS 15.0, *) {
-            btn.isPointerInteractionEnabled = true
-            btn.pointerStyleProvider = { b, effect, _ in
-                let inset = b.bounds.insetBy(dx: 2, dy: 2)
-                return UIPointerStyle(effect: effect, shape: .roundedRect(inset, radius: isScientific ? 8 : 10))
-            }
-        }
+        SFDesignTokens.applyNoPlatterHover(to: btn)
         btn.addAction(UIAction { [weak self, weak btn] _ in
             self?.keyHaptic.impactOccurred()
             if let btn, !UIAccessibility.isReduceMotionEnabled {

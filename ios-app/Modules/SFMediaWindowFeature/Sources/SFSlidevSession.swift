@@ -291,9 +291,15 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     public static let minDockRatio: CGFloat = 0.25
     public static let maxDockRatio: CGFloat = 0.50
 
+    public private(set) var contentRevision: UInt64 = 0
     public private(set) var state: SFSlidevSessionState = SFSlidevSessionState() {
         didSet {
             if state != oldValue {
+                if state.currentURL != oldValue.currentURL
+                    || state.currentSlideIndex != oldValue.currentSlideIndex
+                    || state.drauu != oldValue.drauu {
+                    contentRevision &+= 1
+                }
                 onStateChanged?(state)
             }
         }
@@ -658,6 +664,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
                 state.currentSlideIndex = idx
             }
         }
+        contentRevision &+= 1
         probeSlidevTotalSlides()
     }
 

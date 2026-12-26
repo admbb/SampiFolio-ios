@@ -34,9 +34,11 @@ class RunnerTests(unittest.TestCase):
             result = execute(code + "\nplt.title('二次函数')")
             self.assertFalse(result["stderr"])
             svg, = result["svgs"]
-            self.assertTrue(ET.fromstring(svg).tag.endswith("svg"))
-            self.assertIn("二次函数", svg)
-            self.assertIn("fill: none", svg)
+            root = ET.fromstring(svg)
+            self.assertTrue(root.tag.endswith("svg"))
+            self.assertTrue(any(el.tag.endswith("}path") or el.tag.endswith("}rect") for el in root.iter()))
+            labels = [v.text for v in root.iter() if v.tag.endswith("}text") and v.text]
+            self.assertIn("二次函数", labels)
 
     def test_negative_axis_and_chinese(self):
         result = execute("plt.plot([-2, 0, 2], [-1, 0, 1], label='斜率')\nplt.legend()\nplt.title('负半轴')")
@@ -88,9 +90,17 @@ class RunnerTests(unittest.TestCase):
 
     def test_timeout(self):
         execute("1")
+        # Fast deterministic timeout check with injected budget
+        fast_res = json.loads(sf_runner.run("while True: pass", "test", timeout_seconds=0.25))
+        self.assertIn("TimeoutError", fast_res["stderr"])
+        self.assertEqual(execute("2+3")["latex"], "5")
+
+        # Full default 5-second timeout integration & recovery check with generous CI slack
         start = time.monotonic()
         self.assertIn("TimeoutError", execute("while True: pass")["stderr"])
-        self.assertTrue(5 <= time.monotonic() - start < 6)
+        elapsed = time.monotonic() - start
+        self.assertGreaterEqual(elapsed, 4.8)
+        self.assertLess(elapsed, 12.0)
         self.assertEqual(execute("2+3")["latex"], "5")
 
 

@@ -65,6 +65,69 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         return web
     }
     var projectedGeometry: WKWebView? { geoWindowView?.projectionWebView }
+    var projectedWebContentRevision: UInt64 {
+        switch presentationContentSource {
+        case .slidevFullscreen, .splitClean:
+            return slidevSession.contentRevision
+        case .geogebraFullscreen:
+            return geoWindowView?.contentRevision ?? 0
+        default:
+            return 0
+        }
+    }
+
+    struct GeoGebraCardOrigin: Equatable {
+        let notebookId: String
+        let pageId: String
+        let cardId: String
+    }
+
+    struct SFSlidevCaptureOrigin: Equatable {
+        let workspaceId: String
+        let notebookId: String
+        let pageId: String
+        let overlayRevision: UUID
+        let slideURL: URL?
+        let slideIndex: Int
+
+        func matches(
+            workspaceId: String,
+            notebookId: String,
+            pageId: String,
+            overlayRevision: UUID,
+            slideURL: URL?,
+            slideIndex: Int
+        ) -> Bool {
+            self.workspaceId == workspaceId
+                && self.notebookId == notebookId
+                && self.pageId == pageId
+                && self.overlayRevision == overlayRevision
+                && self.slideURL == slideURL
+                && self.slideIndex == slideIndex
+        }
+    }
+
+    /// Re-evaluates whether an in-place Python card update can apply to the current page
+    /// without relying on the global `presentationRevision` (which rotates on every save).
+    static func resolvePythonCardUpdateTarget(
+        originNotebookId: String,
+        currentNotebookId: String,
+        originPageId: String,
+        currentPageId: String,
+        targetCardID: String,
+        expectedCard: OverlayCard,
+        cards: [OverlayCard]
+    ) -> Int? {
+        guard originNotebookId == currentNotebookId,
+              originPageId == currentPageId,
+              let liveIndex = cards.firstIndex(where: { $0.cardID == targetCardID }),
+              cards[liveIndex] == expectedCard else {
+            return nil
+        }
+        return liveIndex
+    }
+
+    private var editingGeoGebraOrigin: GeoGebraCardOrigin?
 
     @objc private func syncExternalDisplay(_ notification: Notification? = nil) {
         topLeftPill.updateProjectionActive(PresentationSceneDelegate.hasConnectedExternalDisplay)
@@ -868,8 +931,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         )
     }
 
-    private func insert(_ item: OverlayCard, at point: CGPoint? = nil, centeredAt target: CGPoint? = nil, preserveStyle: Bool = false, successMessage: String? = nil) {
-        guard let canvas = canvasView else { return }
+    private func insert(_ item: OverlayCard, at point: CGPoint? = nil, centeredAt target: CGPoint? = nil, preserveStyle: Bool = false, successMessage: String? = nil, completion: ((Bool) -> Void)? = nil) {
+        guard let canvas = canvasView else { completion?(false); return }
         var card = item
         // Auto-adapt default dark ink only when the card has a transparent background on dark themes.
         if !preserveStyle, case .formula(var f) = card, paperTheme.isDark, ((f.bgColorARGB >> 24) & 0xFF) == 0, f.tintARGB == 0xFF0F172A {
@@ -896,6 +959,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         next.cards.append(card)
         store(next) { [weak self] success in
             if success, let successMessage { self?.showToast(successMessage) }
+            completion?(success)
         }
     }
 
@@ -927,35 +991,50 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         python.loadSource(source)
         python.onUpdate = nil
         guard let index, pageOverlay.cards.indices.contains(index) else { return }
-        let revision = presentationRevision
-        var expected = pageOverlay.cards[index]
+        let targetNotebookId = activeNotebookId
+        let targetPageId = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
+        let targetCardID = pageOverlay.cards[index].cardID
+        var expectedCard = pageOverlay.cards[index]
         python.onUpdate = { [weak self] value, code in
             guard let self else { return }
-            guard self.presentationRevision == revision, self.pageOverlay.cards.indices.contains(index),
-                  self.pageOverlay.cards[index] == expected else {
+            let currentPageId = self.pageIDString(at: Int(self.canvasView?.currentPageIndex ?? 0))
+            guard let liveIndex = Self.resolvePythonCardUpdateTarget(
+                originNotebookId: targetNotebookId,
+                currentNotebookId: self.activeNotebookId,
+                originPageId: targetPageId,
+                currentPageId: currentPageId,
+                targetCardID: targetCardID,
+                expectedCard: expectedCard,
+                cards: self.pageOverlay.cards
+            ) else {
                 self.showToast("原卡片已变化，请重新双击打开")
                 return
             }
             var next = self.pageOverlay
-            switch (expected, value) {
+            switch (expectedCard, value) {
             case (.formula(var item), .formula(let latex, _)):
                 item.latex = latex
                 item.pythonSource = code
-                next.cards[index] = .formula(item)
+                next.cards[liveIndex] = .formula(item)
             case (.image(var item, _), .image(let svg, let png)):
                 item.pythonSource = code
                 item.pythonSVG = svg
                 item.assetHash = nil
                 item.assetByteCount = nil
-                next.cards[index] = .image(item, png)
+                next.cards[liveIndex] = .image(item, png)
             default:
                 self.showToast("结果类型与原卡片不同，请插入新卡片")
                 return
             }
             self.store(next) { [weak self] success in
-                guard success, let self, self.presentationRevision == revision,
-                      self.pageOverlay.cards.indices.contains(index) else { return }
-                expected = self.pageOverlay.cards[index]
+                guard success, let self else { return }
+                let committedPageId = self.pageIDString(at: Int(self.canvasView?.currentPageIndex ?? 0))
+                guard self.activeNotebookId == targetNotebookId,
+                      committedPageId == targetPageId,
+                      let committedCard = self.pageOverlay.cards.first(where: { $0.cardID == targetCardID }) else {
+                    return
+                }
+                expectedCard = committedCard
                 self.showToast("原卡片已更新")
             }
         }
@@ -2400,6 +2479,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 return origin.matches(workspaceId: self.floatingWindows.workspaceId, notebookId: self.activeNotebookId,
                                       pageId: self.pageIDString(at: pageIdx), revision: self.overlayRevision)
             }
+            vc.onCommitFormula = { [weak self] item, completion in
+                guard let self else { completion(false); return }
+                self.insert(.formula(item), successMessage: "已插入公式", completion: completion)
+            }
             vc.onInsertFormula = { [weak self] item in
                 self?.insert(.formula(item), successMessage: "已插入公式")
             }
@@ -2428,6 +2511,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     }
                     completion(success)
                 }
+            }
+            vc.onCommitText = { [weak self] card, completion in
+                guard let self else { completion(false); return }
+                self.insert(.text(card), successMessage: "已插入文本卡片", completion: completion)
             }
             vc.onInsertText = { [weak self] card in
                 self?.insert(.text(card), successMessage: "已插入文本卡片")
@@ -2656,6 +2743,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         // OCR appends to the draft without replacing an existing attachment.
         if let vc = floatingWindows.entries[id]?.controller as? AITutorViewController {
+            vc.workspaceID = floatingWindows.workspaceId
             if let initialPrompt { vc.appendOrPrefillPrompt(initialPrompt) }
             else { vc.updateAttachmentSource(image: snapshot, label: sourceLabel) }
         }
@@ -2996,6 +3084,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let snapJSON = String(cString: snapPtr)
         let nbTitle = library.loadNotebooks().first(where: { $0.id == activeNotebookId })?.title ?? activeNotebookId
         let activeSyncScope = currentDeltaSyncScope(for: activeNotebookId)
+        var engineDeleted = false
         let deleteResult = trashStore.softDeletePage(
             notebookID: activeNotebookId,
             notebookTitle: nbTitle,
@@ -3010,6 +3099,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             flushAfterDelete: { sf_wal_flush_interactive(eng) },
             commitEngineDelete: {
                 guard pageID.withCString({ sf_engine_delete_page_by_id(eng, $0) }) else { return false }
+                engineDeleted = true
                 undoCoordinator.reset()
                 return true
             }
@@ -3027,8 +3117,31 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self?.restoreTrashedPage(trashed)
             }
         case .failure(let err):
+            if engineDeleted {
+                realignAfterFailedPageDelete(deletedIndex: liveIndex, previousIndex: cur)
+            }
             report("删除页面失败：\(err.localizedDescription)")
         }
+    }
+
+    func realignAfterFailedPageDelete(deletedIndex: Int, previousIndex: Int) {
+        guard let eng = engine else { return }
+        let newCount = max(1, Int(sf_engine_page_count(eng)))
+        thumbnailService.invalidateNotebook(activeNotebookId)
+        canvasView?.compositor.bakeScheduler.invalidatePending()
+        canvasView?.compositor.clearCaches()
+        sf_engine_clear_selection(eng)
+        overlayView.lassoScreenRect = nil
+        undoCoordinator.reset()
+        let alignedTarget: Int
+        if deletedIndex == previousIndex {
+            alignedTarget = min(deletedIndex, newCount - 1)
+        } else if deletedIndex < previousIndex {
+            alignedTarget = max(0, min(previousIndex - 1, newCount - 1))
+        } else {
+            alignedTarget = min(previousIndex, newCount - 1)
+        }
+        switchPage(to: alignedTarget)
     }
 
     private func requestSoftDeleteNotebook(_ meta: SFNotebookMeta) {
@@ -3102,6 +3215,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 guard let self, let eng = self.engine, notebookID == self.activeNotebookId else { return nil }
                 let count = Int(sf_engine_page_count(eng))
                 return (0..<count).first { self.pageIDString(at: $0) == pageID }
+            },
+            confirmDurabilityInParent: { [weak self] in
+                guard let self, let eng = self.engine else { return false }
+                return sf_wal_flush_interactive(eng)
             },
             commitToNewNotebook: { [weak self] meta, snapshot in
                 guard let self, let temporary = sf_engine_create(self.engineConfiguration()) else { return false }
@@ -4453,6 +4570,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func openGeoGebraCardForEditing(_ item: SFGeoGebraCard) {
+        let currentIdx = Int(canvasView?.currentPageIndex ?? 0)
+        editingGeoGebraOrigin = GeoGebraCardOrigin(
+            notebookId: activeNotebookId,
+            pageId: pageIDString(at: currentIdx),
+            cardId: item.id
+        )
         openOfflineGeoGebraWindow(initialCommands: nil)
         geoWindowView?.loadCardForEditing(
             cardID: item.id,
@@ -4468,90 +4591,168 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         pngData: Data,
         ggbBase64: String,
         mode: String,
-        aspectPreset: String
+        aspectPreset: String,
+        completion: ((Bool, String) -> Void)? = nil
     ) {
         if overlayStore.hasPendingWrites {
             let book = activeNotebookId
             WorkspaceInteractionLock.whenUnlocked(view) { [weak self] in
-                guard let self, self.activeNotebookId == book else { return }
-                self.handleGeoGebraCardExport(editingCardID: editingCardID, image: image, pngData: pngData,
-                                              ggbBase64: ggbBase64, mode: mode, aspectPreset: aspectPreset)
+                guard let self, self.activeNotebookId == book else {
+                    completion?(false, "当前笔记已切换，未保存 GeoGebra 卡片")
+                    return
+                }
+                self.handleGeoGebraCardExport(
+                    editingCardID: editingCardID,
+                    image: image,
+                    pngData: pngData,
+                    ggbBase64: ggbBase64,
+                    mode: mode,
+                    aspectPreset: aspectPreset,
+                    completion: completion
+                )
             }
             return
         }
         let previewData = Self.optimizeGeoGebraPreviewData(image, pngData: pngData)
         if let targetID = editingCardID {
-            // 1. Try current page in-place update
-            if let idx = pageOverlay.cards.firstIndex(where: {
-                if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
-                return false
-            }), case .geogebra(var existing, _) = pageOverlay.cards[idx] {
+            func applyUpdate(in overlay: PageOverlay, at idx: Int, pageIndex: Int, isCurrentPage: Bool) {
+                guard case .geogebra(var existing, _) = overlay.cards[idx] else {
+                    completion?(false, "未找到原卡片，请选择「另插新卡」")
+                    return
+                }
                 existing.mode = mode
                 existing.ggbBase64 = ggbBase64
                 existing.aspectPreset = aspectPreset
                 existing.updatedAt = Date().timeIntervalSince1970
                 let oldRect = existing.worldRect
                 let targetSize = computeGeoGebraWorldSize(for: image, aspectPreset: aspectPreset)
-                let scaleFactor = max(oldRect.width, oldRect.height) / max(1, max(targetSize.width, targetSize.height))
-                let newW = max(120, min(900, (targetSize.width * max(0.5, min(2.0, scaleFactor))).rounded()))
-                let newH = max(120, min(900, (targetSize.height * max(0.5, min(2.0, scaleFactor))).rounded()))
-                existing.worldRect = CGRect(x: oldRect.midX - newW * 0.5, y: oldRect.midY - newH * 0.5, width: newW, height: newH)
-                var next = pageOverlay
-                next.cards[idx] = .geogebra(existing, previewData)
-                store(next) { [weak self] ok in
-                    if ok { self?.showToast("已更新 GeoGebra 卡片") }
+                let newW: CGFloat
+                let newH: CGFloat
+                if isCurrentPage {
+                    let scaleFactor = max(oldRect.width, oldRect.height) / max(1, max(targetSize.width, targetSize.height))
+                    newW = max(120, min(900, (targetSize.width * max(0.5, min(2.0, scaleFactor))).rounded()))
+                    newH = max(120, min(900, (targetSize.height * max(0.5, min(2.0, scaleFactor))).rounded()))
+                } else {
+                    newW = targetSize.width
+                    newH = targetSize.height
                 }
+                existing.worldRect = CGRect(x: oldRect.midX - newW * 0.5, y: oldRect.midY - newH * 0.5, width: newW, height: newH)
+                var next = overlay
+                next.cards[idx] = .geogebra(existing, previewData)
+                let okMsg = isCurrentPage ? "已更新 GeoGebra 卡片" : "已更新第 \(pageIndex + 1) 页 GeoGebra 卡片"
+                let failMsg = "保存失败：超出单页 1 MiB 容量上限或日志不可写"
+                if isCurrentPage {
+                    store(next) { [weak self] ok in
+                        if ok { self?.showToast(okMsg) }
+                        completion?(ok, ok ? okMsg : failMsg)
+                    }
+                } else {
+                    store(next, at: UInt32(pageIndex), recordUndo: false) { [weak self] ok in
+                        if ok, let self {
+                            self.undoCoordinator.recordOverlayMutation(pageIndex: UInt32(pageIndex), before: overlay, after: next)
+                            self.showToast(okMsg)
+                        }
+                        completion?(ok, ok ? okMsg : failMsg)
+                    }
+                }
+            }
+
+            // 1. Try current page in-place update
+            let currentIdx = Int(canvasView?.currentPageIndex ?? 0)
+            if let idx = pageOverlay.cards.firstIndex(where: {
+                if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
+                return false
+            }) {
+                applyUpdate(in: pageOverlay, at: idx, pageIndex: currentIdx, isCurrentPage: true)
                 return
             }
-            // 2. Search other pages in the active notebook
-            if let eng = engine {
-                let currentIdx = Int(canvasView?.currentPageIndex ?? 0)
-                for p in 0..<currentPageCount where p != currentIdx {
-                    let res = sf_engine_page_overlay(eng, UInt32(p))
-                    guard res.ok, let ptr = res.ptr else {
-                        if let ptr = res.ptr { sf_string_free(ptr) }
-                        continue
-                    }
-                    let raw = String(cString: ptr)
-                    sf_string_free(ptr)
-                    guard raw != "{}",
-                          let beforeOverlay = try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)),
+
+            // 2. Try direct origin page lookup before scanning all pages, and decode candidates off-main.
+            guard let eng = engine else {
+                let msg = "未找到原卡片，请选择「另插新卡」"
+                showToast(msg)
+                completion?(false, msg)
+                return
+            }
+            let expectedNotebook = activeNotebookId
+            var candidateOrder: [Int] = []
+            if let origin = editingGeoGebraOrigin,
+               origin.notebookId == expectedNotebook,
+               origin.cardId == targetID,
+               let originIdx = (0..<currentPageCount).first(where: { pageIDString(at: $0) == origin.pageId }),
+               originIdx != currentIdx {
+                candidateOrder.append(originIdx)
+            }
+            for p in 0..<currentPageCount where p != currentIdx && !candidateOrder.contains(p) {
+                candidateOrder.append(p)
+            }
+            var candidates: [(pageIndex: Int, pageId: String, rawJSON: String)] = []
+            for p in candidateOrder {
+                let res = sf_engine_page_overlay(eng, UInt32(p))
+                guard res.ok, let ptr = res.ptr else {
+                    if let ptr = res.ptr { sf_string_free(ptr) }
+                    continue
+                }
+                let raw = String(cString: ptr)
+                sf_string_free(ptr)
+                if raw != "{}" && raw.contains(targetID) {
+                    candidates.append((pageIndex: p, pageId: pageIDString(at: p), rawJSON: raw))
+                }
+            }
+            guard !candidates.isEmpty else {
+                let msg = "未找到原卡片，请选择「另插新卡」"
+                showToast(msg)
+                completion?(false, msg)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var matched: (pageIndex: Int, pageId: String, overlay: PageOverlay, cardIndex: Int)?
+                for item in candidates {
+                    guard let beforeOverlay = try? JSONDecoder().decode(PageOverlay.self, from: Data(item.rawJSON.utf8)),
                           let idx = beforeOverlay.cards.firstIndex(where: {
                               if case .geogebra(let existing, _) = $0 { return existing.id == targetID }
                               return false
-                          }),
-                          case .geogebra(var existing, _) = beforeOverlay.cards[idx] else {
+                          }) else {
                         continue
                     }
-                    existing.mode = mode
-                    existing.ggbBase64 = ggbBase64
-                    existing.aspectPreset = aspectPreset
-                    existing.updatedAt = Date().timeIntervalSince1970
-                    let oldRect = existing.worldRect
-                    let targetSize = computeGeoGebraWorldSize(for: image, aspectPreset: aspectPreset)
-                    existing.worldRect = CGRect(
-                        x: oldRect.midX - targetSize.width * 0.5,
-                        y: oldRect.midY - targetSize.height * 0.5,
-                        width: targetSize.width,
-                        height: targetSize.height
-                    )
-                    var otherOverlay = beforeOverlay
-                    otherOverlay.cards[idx] = .geogebra(existing, previewData)
-                    store(otherOverlay, at: UInt32(p), recordUndo: false) { [weak self] success in
-                        guard success, let self else { return }
-                        self.undoCoordinator.recordOverlayMutation(pageIndex: UInt32(p), before: beforeOverlay, after: otherOverlay)
-                        self.showToast("已更新第 \(p + 1) 页 GeoGebra 卡片")
+                    matched = (item.pageIndex, item.pageId, beforeOverlay, idx)
+                    break
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { completion?(false, "工作区已关闭"); return }
+                    guard self.activeNotebookId == expectedNotebook,
+                          let matched,
+                          self.pageIDString(at: matched.pageIndex) == matched.pageId else {
+                        let msg = "未找到原卡片，请选择「另插新卡」"
+                        self.showToast(msg)
+                        completion?(false, msg)
+                        return
                     }
-                    return
+                    applyUpdate(in: matched.overlay, at: matched.cardIndex, pageIndex: matched.pageIndex, isCurrentPage: false)
                 }
             }
-            showToast("未找到原卡片，请选择「另插新卡」")
             return
         }
-        insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode, aspectPreset: aspectPreset, successMessage: "已插入 GeoGebra 卡片")
+        insertNewGeoGebraCard(
+            image: image,
+            previewData: previewData,
+            ggbBase64: ggbBase64,
+            mode: mode,
+            aspectPreset: aspectPreset,
+            successMessage: "已插入 GeoGebra 卡片",
+            completion: completion
+        )
     }
 
-    private func insertNewGeoGebraCard(image: UIImage, previewData: Data, ggbBase64: String, mode: String, aspectPreset: String, successMessage: String) {
+    private func insertNewGeoGebraCard(
+        image: UIImage,
+        previewData: Data,
+        ggbBase64: String,
+        mode: String,
+        aspectPreset: String,
+        successMessage: String,
+        completion: ((Bool, String) -> Void)? = nil
+    ) {
         let size = computeGeoGebraWorldSize(for: image, aspectPreset: aspectPreset)
         let card = SFGeoGebraCard(
             worldRect: CGRect(x: 140, y: 220, width: size.width, height: size.height),
@@ -4560,7 +4761,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             ggbBase64: ggbBase64,
             aspectPreset: aspectPreset
         )
-        insert(.geogebra(card, previewData), successMessage: successMessage)
+        insert(.geogebra(card, previewData), successMessage: successMessage) { ok in
+            completion?(ok, ok ? successMessage : "保存失败：超出单页 1 MiB 容量上限或日志不可写")
+        }
     }
 
     private func openOfflineGeoGebraWindow(initialCommands: String?) {
@@ -4574,6 +4777,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             minSize: CGSize(width: 352, height: 360),
             onCloseCleanup: { [weak self] in
                 self?.ggbImportRequest = UUID()
+                self?.editingGeoGebraOrigin = nil
                 self?.geoWindowView = nil
             },
             onShellCreated: { shell, vc in
@@ -4588,6 +4792,23 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             gv.onRequestImportGgb = { [weak self] in
                 self?.picking = .ggb
                 self?.openFilePicker(types: [UTType(filenameExtension: "ggb") ?? .data, .data])
+            }
+            gv.onCommitCardExport = { [weak self] editingCardID, image, pngData, ggbBase64, mode, aspectPreset, completion in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else {
+                        completion(false, "工作区已关闭")
+                        return
+                    }
+                    self.handleGeoGebraCardExport(
+                        editingCardID: editingCardID,
+                        image: image,
+                        pngData: pngData,
+                        ggbBase64: ggbBase64,
+                        mode: mode,
+                        aspectPreset: aspectPreset,
+                        completion: completion
+                    )
+                }
             }
             gv.onCardExported = { [weak self] editingCardID, image, pngData, ggbBase64, mode, aspectPreset in
                 DispatchQueue.main.async { [weak self] in
@@ -5533,7 +5754,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func captureSlidevToCanvas(normalizedRect: CGRect?) {
-        let slideIdx = slidevSession.state.currentSlideIndex
+        let originPageIdx = Int(canvasView?.currentPageIndex ?? 0)
+        let origin = SFSlidevCaptureOrigin(
+            workspaceId: floatingWindows.workspaceId,
+            notebookId: activeNotebookId,
+            pageId: pageIDString(at: originPageIdx),
+            overlayRevision: overlayRevision,
+            slideURL: slidevSession.state.currentURL,
+            slideIndex: slidevSession.state.currentSlideIndex
+        )
         Task { @MainActor [weak self] in
             guard let self else { return }
             let captured: UIImage?
@@ -5545,8 +5774,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             } else {
                 captured = await SFSlidevCanvasIngestion.captureFullSlide(session: self.slidevSession)
             }
+            let currentPageIdx = Int(self.canvasView?.currentPageIndex ?? 0)
+            guard origin.matches(
+                workspaceId: self.floatingWindows.workspaceId,
+                notebookId: self.activeNotebookId,
+                pageId: self.pageIDString(at: currentPageIdx),
+                overlayRevision: self.overlayRevision,
+                slideURL: self.slidevSession.state.currentURL,
+                slideIndex: self.slidevSession.state.currentSlideIndex
+            ) else {
+                self.showToast("页面或幻灯片已切换，已取消自动插入截图")
+                return
+            }
             guard let captured,
-                  let payload = SFSlidevCanvasIngestion.prepareCanvasImagePayload(image: captured, slideIndex: slideIdx),
+                  let payload = SFSlidevCanvasIngestion.prepareCanvasImagePayload(image: captured, slideIndex: origin.slideIndex),
                   let canvas = self.canvasView else {
                 self.showToast("抓取幻灯片失败，请确认课件已加载完成")
                 return

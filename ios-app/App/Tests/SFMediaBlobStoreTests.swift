@@ -329,4 +329,60 @@ final class SFMediaBlobStoreTests: XCTestCase {
         XCTAssertTrue(store.exists(hash: recentOrphanHash))
         XCTAssertFalse(store.exists(hash: oldOrphanHash))
     }
+
+    func testBlobReimportRepairsCorruption() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let original = Data("valid-image-payload-for-self-heal".utf8)
+        let hash = try store.put(original)
+        let blobURL = try XCTUnwrap(store.blobURL(for: hash))
+
+        // Corrupt the on-disk blob file.
+        try Data("corrupted!".utf8).write(to: blobURL, options: .atomic)
+        store.purgeMemoryCache()
+        XCTAssertNil(store.load(hash: hash, verifyChecksum: true))
+
+        // Re-importing verified bytes must atomically replace the corrupted file on disk.
+        try store.putVerified(original, expectedHash: hash)
+        store.purgeMemoryCache()
+        XCTAssertEqual(store.load(hash: hash, verifyChecksum: true), original)
+    }
+
+    func testMathnoteExportRejectsMissingBlob() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let missingHash = String(repeating: "a", count: 64)
+        let corruptPayload = Data("expected-valid-bytes".utf8)
+        let corruptHash = try store.put(corruptPayload)
+        let corruptURL = try XCTUnwrap(store.blobURL(for: corruptHash))
+        try Data("tampered".utf8).write(to: corruptURL, options: .atomic)
+        store.purgeMemoryCache()
+
+        let raw = """
+        {
+          "version": 2,
+          "media_blobs": {},
+          "pages": [
+            {
+              "sfOverlay": {
+                "cards": [
+                  { "image": { "_0": { "id": "c1", "assetHash": "\(missingHash)" } } }
+                ]
+              }
+            },
+            {
+              "sfOverlay": {
+                "cards": [
+                  { "image": { "_0": { "id": "c2", "assetHash": "\(corruptHash)" } } }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let report = SFMathnoteBlobCodec.hydrateMediaBlobsForExportChecked(mathnoteJSON: raw, blobStore: store)
+        XCTAssertFalse(report.isComplete)
+        XCTAssertEqual(report.missingHashes, [missingHash])
+        XCTAssertEqual(report.corruptedHashes, [corruptHash])
+        XCTAssertEqual(report.affectedPages, [1, 2])
+    }
 }

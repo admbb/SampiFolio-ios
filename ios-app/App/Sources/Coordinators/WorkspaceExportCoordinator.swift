@@ -126,18 +126,53 @@ final class WorkspaceExportCoordinator {
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let out = directory.appendingPathComponent("\(notebookId).mathnote")
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let hydrated = blobStore.map { SFMathnoteBlobCodec.hydrateMediaBlobsForExport(mathnoteJSON: json, blobStore: $0) } ?? json
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-                try hydrated.write(to: out, atomically: true, encoding: .utf8)
-                DispatchQueue.main.async {
-                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
+        DispatchQueue.global(qos: .userInitiated).async { [weak presenter, weak sourceView] in
+            let report: SFMathnoteExportReport
+            if let blobStore {
+                report = SFMathnoteBlobCodec.hydrateMediaBlobsForExportChecked(mathnoteJSON: json, blobStore: blobStore)
+            } else {
+                report = SFMathnoteExportReport(json: json)
             }
+            func writeAndShare(_ content: String) {
+                DispatchQueue.global(qos: .userInitiated).async { [weak presenter, weak sourceView] in
+                    do {
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                        try content.write(to: out, atomically: true, encoding: .utf8)
+                        DispatchQueue.main.async {
+                            guard let presenter, let sourceView else {
+                                try? FileManager.default.removeItem(at: directory)
+                                return
+                            }
+                            Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
+                        }
+                    } catch {
+                        try? FileManager.default.removeItem(at: directory)
+                        DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
+                    }
+                }
+            }
+            guard report.isComplete else {
+                DispatchQueue.main.async {
+                    guard let presenter else { return }
+                    let pagesText = report.affectedPages.map(String.init).joined(separator: "、")
+                    var details: [String] = []
+                    if !report.missingHashes.isEmpty { details.append("缺失 \(report.missingHashes.count) 项") }
+                    if !report.corruptedHashes.isEmpty { details.append("损坏 \(report.corruptedHashes.count) 项") }
+                    let summary = "检测到以下资源不完整（\(details.joined(separator: "，"))），涉及第 \(pagesText) 页。已暂停完整备份导出。"
+                    let alert = SFGlassDialog(
+                        title: "备份资源不完整",
+                        message: summary,
+                        preferredStyle: .alert
+                    )
+                    alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+                    alert.addAction(SFDialogAction(title: "仍导出不完整备份", style: .destructive) { _ in
+                        writeAndShare(report.json)
+                    })
+                    presenter.present(alert, animated: true)
+                }
+                return
+            }
+            writeAndShare(report.json)
         }
     }
 
@@ -237,58 +272,81 @@ final class WorkspaceExportCoordinator {
             let pOpacity: Float = hideGrid ? 0.0 : (Float(opacityRaw) / 100.0)
 
             let res = sf_engine_page_overlay(eng, pIdx)
-            defer { sf_string_free(res.ptr) }
-            var decoded = PageOverlay()
+            let rawOverlay: String?
             if !res.ok || res.ptr == nil {
-                failedOverlayPages.append(idx + 1)
-                NSLog("WorkspaceExportCoordinator: failed to read overlay on page %d for notebook %@", idx + 1, notebookId)
+                rawOverlay = nil
+                if let ptr = res.ptr { sf_string_free(ptr) }
             } else {
-                let rawOverlay = String(cString: res.ptr!)
-                if rawOverlay != "{}" {
-                    do {
-                        decoded = try JSONDecoder().decode(PageOverlay.self, from: Data(rawOverlay.utf8))
-                    } catch {
-                        failedOverlayPages.append(idx + 1)
-                        NSLog("WorkspaceExportCoordinator: failed to decode overlay on page %d for notebook %@: %@", idx + 1, notebookId, error.localizedDescription)
+                rawOverlay = String(cString: res.ptr!)
+                sf_string_free(res.ptr)
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                var decoded = PageOverlay()
+                var decodeFailed = false
+                if let rawOverlay {
+                    if rawOverlay != "{}" {
+                        do {
+                            decoded = try JSONDecoder().decode(PageOverlay.self, from: Data(rawOverlay.utf8))
+                        } catch {
+                            decodeFailed = true
+                            NSLog("WorkspaceExportCoordinator: failed to decode overlay on page %d for notebook %@: %@", idx + 1, notebookId, error.localizedDescription)
+                        }
+                    }
+                } else {
+                    decodeFailed = true
+                    NSLog("WorkspaceExportCoordinator: failed to read overlay on page %d for notebook %@", idx + 1, notebookId)
+                }
+                if let blobStore {
+                    for hash in decoded.referencedAssetHashes() {
+                        _ = blobStore.load(hash: hash)
                     }
                 }
-            }
-            let pageFormulas = decoded.cards.compactMap { card -> SFFormulaItem? in
-                if case .formula(let item) = card { return item }
-                return nil
-            }
-            let pageUnderInkCards = decoded.cards.compactMap { $0.underInkCard(blobStore: blobStore) }
-
-            canvas.compositor.renderOffscreenPageImageAsync(
-                engine: eng,
-                pageIndex: pIdx,
-                pageSize: pageSize,
-                renderScale: 1.0,
-                style: pStyle,
-                opacity: pOpacity,
-                densityScale: density,
-                theme: paperTheme,
-                pageFormulas: pageFormulas,
-                pageUnderInkCards: pageUnderInkCards,
-                darkMode: isDarkAppearance,
-                followSystemDark: followSystemDark
-            ) { cgImage in
-                guard let img = cgImage else {
-                    onError("第 \(idx + 1) 页离屏渲染失败，已取消导出以避免空白页。")
-                    finishExport(success: false)
-                    return
+                let pageFormulas = decoded.cards.compactMap { card -> SFFormulaItem? in
+                    if case .formula(let item) = card { return item }
+                    return nil
                 }
-                pdfCtx.beginPDFPage(nil)
-                pdfCtx.draw(img, in: CGRect(origin: .zero, size: pageSize))
-                pdfCtx.saveGState()
-                pdfCtx.translateBy(x: 0, y: pageSize.height)
-                pdfCtx.scaleBy(x: 1, y: -1)
-                UIGraphicsPushContext(pdfCtx)
-                Self.drawOverlayCardsForPDF(decoded.cards)
-                UIGraphicsPopContext()
-                pdfCtx.restoreGState()
-                pdfCtx.endPDFPage()
-                exportPage(idx + 1)
+                let pageUnderInkCards = decoded.cards.compactMap { $0.underInkCard(blobStore: blobStore) }
+                let pageCards = decoded.cards
+                DispatchQueue.main.async {
+                    guard isStillValid() else {
+                        finishExport(success: false)
+                        return
+                    }
+                    if decodeFailed {
+                        failedOverlayPages.append(idx + 1)
+                    }
+                    canvas.compositor.renderOffscreenPageImageAsync(
+                        engine: eng,
+                        pageIndex: pIdx,
+                        pageSize: pageSize,
+                        renderScale: 1.0,
+                        style: pStyle,
+                        opacity: pOpacity,
+                        densityScale: density,
+                        theme: paperTheme,
+                        pageFormulas: pageFormulas,
+                        pageUnderInkCards: pageUnderInkCards,
+                        darkMode: isDarkAppearance,
+                        followSystemDark: followSystemDark
+                    ) { cgImage in
+                        guard let img = cgImage else {
+                            onError("第 \(idx + 1) 页离屏渲染失败，已取消导出以避免空白页。")
+                            finishExport(success: false)
+                            return
+                        }
+                        pdfCtx.beginPDFPage(nil)
+                        pdfCtx.draw(img, in: CGRect(origin: .zero, size: pageSize))
+                        pdfCtx.saveGState()
+                        pdfCtx.translateBy(x: 0, y: pageSize.height)
+                        pdfCtx.scaleBy(x: 1, y: -1)
+                        UIGraphicsPushContext(pdfCtx)
+                        Self.drawOverlayCardsForPDF(pageCards)
+                        UIGraphicsPopContext()
+                        pdfCtx.restoreGState()
+                        pdfCtx.endPDFPage()
+                        exportPage(idx + 1)
+                    }
+                }
             }
         }
 

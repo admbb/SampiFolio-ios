@@ -675,6 +675,10 @@ impl SFEngine {
     }
 
     fn record_overlay(&mut self, page_id: &str, raw: &str) {
+        let _ = self.try_record_overlay(page_id, raw);
+    }
+
+    fn try_record_overlay(&mut self, page_id: &str, raw: &str) -> Result<(), String> {
         let mut payload = encode_tombstone_payload("$overlay", 0);
         payload.extend_from_slice(raw.as_bytes());
         let rec = WalRecord {
@@ -688,8 +692,14 @@ impl SFEngine {
             },
             payload,
         };
-        self.crdt_state.apply(rec.clone());
-        self.append_wal_checked(rec);
+        if let Some(writer) = self.wal_writer.as_ref() {
+            if let Err(err) = writer.append_transactional(rec.clone()) {
+                self.record_wal_error(err.clone());
+                return Err(err);
+            }
+        }
+        self.crdt_state.apply(rec);
+        Ok(())
     }
 
     fn record_stroke_op(
@@ -1426,20 +1436,29 @@ pub unsafe extern "C" fn sf_engine_set_page_overlay(
     let (Some(eng), Some(raw)) = (owned_mut(engine), cstr_to_str(json)) else {
         return false;
     };
-    if raw.len() > 1024 * 1024 || sf_protocol::json::parse(raw).is_err() {
+    if raw.len() > 1024 * 1024 {
         return false;
     }
-    let Some(page) = eng.doc.pages.get_mut(index as usize) else {
+    let Ok(parsed) = sf_protocol::json::parse(raw) else {
         return false;
     };
-    page.overlay_json = raw.to_owned();
-    page.bookmarked = sf_protocol::json::parse(raw)
-        .ok()
-        .and_then(|v| v.get("bookmarked").and_then(|x| x.as_bool()))
+    let bookmarked = parsed
+        .get("bookmarked")
+        .and_then(|x| x.as_bool())
         .unwrap_or(false);
-    let id = page.id.clone();
-    eng.record_overlay(&id, raw);
-    true
+    let Some(id) = eng.doc.pages.get(index as usize).map(|p| p.id.clone()) else {
+        return false;
+    };
+    if eng.try_record_overlay(&id, raw).is_err() {
+        return false;
+    }
+    if let Some(page) = eng.doc.pages.get_mut(index as usize) {
+        page.overlay_json = raw.to_owned();
+        page.bookmarked = bookmarked;
+        true
+    } else {
+        false
+    }
 }
 
 #[no_mangle]
@@ -7505,5 +7524,74 @@ mod tests {
             sf_engine_destroy(eng_ref);
             sf_engine_destroy(eng_pred);
         }
+    }
+
+    #[test]
+    fn overlay_rejected_by_poisoned_wal_does_not_mutate_page_state() {
+        use std::ffi::{CStr, CString};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "sf_ffi_overlay_wal_reject_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_path = dir.join("readonly.sfwal");
+        std::fs::write(&wal_path, b"seed").unwrap();
+        let ro_file = std::fs::File::open(&wal_path).unwrap();
+        let writer = AsyncWalWriter::spawn_with_file(ro_file).unwrap();
+
+        unsafe {
+            let eng = sf_engine_create(SFEngineConfig {
+                device_id: [3; 16],
+                tile_pool_capacity: 16,
+                max_live_vertices: 256,
+                max_compute_cubics: 256,
+                max_compute_styles: 16,
+            });
+            assert!(!eng.is_null());
+
+            let initial = CString::new(r#"{"bookmarked":false,"cards":[]}"#).unwrap();
+            assert!(sf_engine_set_page_overlay(eng, 0, initial.as_ptr()));
+
+            // Attach read-only WAL writer and trigger poisoned state on flush.
+            (*eng).wal_writer = Some(writer);
+            let trigger = CString::new(r#"{"bookmarked":true,"cards":[]}"#).unwrap();
+            let _ = sf_engine_set_page_overlay(eng, 0, trigger.as_ptr());
+            assert!(!sf_wal_flush(eng));
+            assert!((*eng).wal_writer.as_ref().unwrap().is_poisoned());
+
+            // Capture committed state right before the rejected overlay write.
+            let before_res = sf_engine_page_overlay(eng, 0);
+            assert!(before_res.ok && !before_res.ptr.is_null());
+            let before_json = CStr::from_ptr(before_res.ptr).to_str().unwrap().to_owned();
+            sf_string_free(before_res.ptr);
+            let before_errors = sf_engine_wal_error_count(eng);
+
+            // Now overlay write MUST return false and leave memory unchanged.
+            let rejected = CString::new(r#"{"bookmarked":false,"cards":[{"id":"bad"}]}"#).unwrap();
+            assert!(!sf_engine_set_page_overlay(eng, 0, rejected.as_ptr()));
+
+            let after_res = sf_engine_page_overlay(eng, 0);
+            assert!(after_res.ok && !after_res.ptr.is_null());
+            let after_json = CStr::from_ptr(after_res.ptr).to_str().unwrap().to_owned();
+            sf_string_free(after_res.ptr);
+
+            assert_eq!(after_json, before_json);
+            assert!(sf_engine_wal_error_count(eng) > before_errors);
+            let err_res = sf_engine_wal_last_error(eng);
+            assert!(err_res.ok && !err_res.ptr.is_null());
+            let err_msg = CStr::from_ptr(err_res.ptr).to_str().unwrap().to_owned();
+            sf_string_free(err_res.ptr);
+            assert!(!err_msg.is_empty());
+
+            sf_engine_destroy(eng);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

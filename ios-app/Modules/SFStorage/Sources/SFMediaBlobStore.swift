@@ -91,6 +91,7 @@ public final class SFMediaBlobStore: @unchecked Sendable {
             return nil
         }
         if verifyChecksum && Self.sha256Hex(data) != norm {
+            memoryCache.removeObject(forKey: key)
             return nil
         }
         memoryCache.setObject(data as NSData, forKey: key, cost: data.count)
@@ -122,7 +123,11 @@ public final class SFMediaBlobStore: @unchecked Sendable {
     private func writeAtomicallyIfMissing(data: Data, hash: String) throws {
         let fm = FileManager.default
         let target = blobsDir.appendingPathComponent(hash)
-        if fm.fileExists(atPath: target.path) {
+        let targetExists = fm.fileExists(atPath: target.path)
+        if targetExists,
+           let existing = try? Data(contentsOf: target),
+           existing.count == data.count,
+           Self.sha256Hex(existing) == hash {
             return
         }
         try fm.createDirectory(at: blobsDir, withIntermediateDirectories: true)
@@ -138,10 +143,14 @@ public final class SFMediaBlobStore: @unchecked Sendable {
                 try? handle.close()
                 throw error
             }
-            do {
-                try fm.moveItem(at: tmp, to: target)
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                try? fm.removeItem(at: tmp)
+            if targetExists {
+                _ = try fm.replaceItemAt(target, withItemAt: tmp)
+            } else {
+                do {
+                    try fm.moveItem(at: tmp, to: target)
+                } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                    _ = try fm.replaceItemAt(target, withItemAt: tmp)
+                }
             }
         } catch {
             try? fm.removeItem(at: tmp)

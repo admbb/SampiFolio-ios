@@ -136,6 +136,14 @@ public final class UnderInkCardTextureCache {
         return Entry(texture: made.texture, naturalSize: made.naturalSize)
     }
 
+    /// Thread-safe check whether decoding `card` previously failed in the current cache epoch.
+    public func hasFailed(for card: SFUnderInkCard) -> Bool {
+        lock.lock()
+        let failed = failedKeys.contains(card.contentKey)
+        lock.unlock()
+        return failed
+    }
+
     /// Drops all decoded textures and cancels acceptance of any in-flight async decode.
     /// Call on page switch / memory warnings.
     public func clear() {

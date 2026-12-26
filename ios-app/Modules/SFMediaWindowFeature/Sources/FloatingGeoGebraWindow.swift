@@ -725,6 +725,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     public var onSnapshotExported: ((UIImage, Data) -> Void)?
     public var onCardExported: ((_ editingCardID: String?, _ image: UIImage, _ pngData: Data, _ ggbBase64: String, _ mode: String, _ aspectPreset: String) -> Void)?
+    public var onCommitCardExport: ((_ editingCardID: String?, _ image: UIImage, _ pngData: Data, _ ggbBase64: String, _ mode: String, _ aspectPreset: String, _ completion: @escaping (Bool, String) -> Void) -> Void)?
+    public private(set) var contentRevision: UInt64 = 0
     public var onRequestPresenter: (() -> UIViewController?)?
     public var onRequestImportGgb: (() -> Void)?
     public var shellWidthProvider: (() -> CGFloat)?
@@ -1523,6 +1525,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         guard report.mode == currentMode else { return }
         latestPlotGeneration = report.generation
         activePlotReport = report.valid ? report : nil
+        contentRevision &+= 1
         updateCropGuideFrameAndVisibility()
     }
 
@@ -1674,12 +1677,24 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         )
         switch cropResult {
         case .success(let img, let pngData):
-            if let onCardExported {
+            // Reject oversized constructions before reporting success or writing orphaned blobs.
+            if ggb.utf8.count > 960_000 {
+                showBanner("构造数据过大（超过单页 1 MiB 上限），请精简对象或插入静态快照", isError: true)
+                return
+            }
+            if let onCommitCardExport {
+                onCommitCardExport(req.editingCardID, img, pngData, ggb, req.mode, req.aspectPreset.rawValue) { [weak self] ok, message in
+                    DispatchQueue.main.async {
+                        self?.showBanner(message, isError: !ok)
+                    }
+                }
+            } else if let onCardExported {
                 onCardExported(req.editingCardID, img, pngData, ggb, req.mode, req.aspectPreset.rawValue)
+                showBanner(req.editingCardID != nil ? "已更新 GeoGebra 卡片" : "已插入 GeoGebra 卡片", isError: false)
             } else {
                 onSnapshotExported?(img, pngData)
+                showBanner(req.editingCardID != nil ? "已更新 GeoGebra 卡片" : "已插入 GeoGebra 卡片", isError: false)
             }
-            showBanner(req.editingCardID != nil ? "已更新 GeoGebra 卡片" : "已插入 GeoGebra 卡片", isError: false)
         case .mappingMismatch:
             webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.reportPlotRect && window.SampiFolioGeo.reportPlotRect();", completionHandler: nil)
             showBanner("绘图区映射不一致，请重试插入", isError: true)
@@ -1696,6 +1711,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         templateRequest = UUID()
         snapshotTag = nil
         recoveryFile = base64
+        contentRevision &+= 1
         guard isGeoReady else {
             pendingFile = base64
             return

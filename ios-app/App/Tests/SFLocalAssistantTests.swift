@@ -152,4 +152,34 @@ final class SFLocalAssistantTests: XCTestCase {
         XCTAssertFalse(input.hasText)
         XCTAssertFalse(input.hasImage)
     }
+
+    // MARK: - P3-02: Per-workspace AI conversation isolation
+
+    @MainActor
+    func testAssistantConversationIsolation() {
+        defer { AssistantConversation.resetAllSessions() }
+        AssistantConversation.resetAllSessions()
+
+        let sessionA = AssistantConversation.session(for: "workspace-A")
+        let sessionB = AssistantConversation.session(for: "workspace-B")
+        XCTAssertTrue(sessionA !== sessionB)
+        XCTAssertTrue(AssistantConversation.session(for: "default") === AssistantConversation.shared)
+
+        sessionA.latestAnswer = "Answer for A"
+        sessionA.messages.append(SFAIChatMessage(isUser: true, text: "Q-A", provider: "pA", complete: true))
+
+        // Opening AI Tutor in workspace B must not restore A's latest answer.
+        let tutorB = AITutorViewController()
+        tutorB.isEmbedded = true
+        tutorB.workspaceID = "workspace-B"
+        tutorB.loadViewIfNeeded()
+        XCTAssertEqual(sessionB.latestAnswer, "")
+        XCTAssertTrue(sessionB.messages.isEmpty)
+
+        // Clearing B must not wipe A's history or latest answer.
+        sessionB.latestAnswer = "Answer for B"
+        sessionB.clear()
+        XCTAssertEqual(sessionA.latestAnswer, "Answer for A")
+        XCTAssertEqual(sessionA.messages.count, 1)
+    }
 }
