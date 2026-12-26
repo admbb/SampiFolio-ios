@@ -528,7 +528,6 @@ final class CanvasOverlayLayerView: UIView {
                   case .image = self.cards[i] else { return }
             self.onCropImage?(i)
         }
-        cCrop.isHidden = true
         let cDup = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "复制卡片") { [weak self] in
             guard let i = self?.selectedCardIndex else { return }
             self?.onDuplicate?(i)
@@ -551,7 +550,7 @@ final class CanvasOverlayLayerView: UIView {
             self?.selectedCardIndex = nil
         }
 
-        [cTapeToggle, cEdit, cCrop!, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
+        [cTapeToggle, cEdit, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
         cardBar.isHidden = true
         addSubview(cardBar)
     }
@@ -1118,12 +1117,16 @@ final class CanvasOverlayLayerView: UIView {
                 v.layer.borderWidth = 0
             }
         }
+        if let i = selected, cards.indices.contains(i), case .image = cards[i] {
+            if cCrop.superview == nil { cardBar.contentStack.insertArrangedSubview(cCrop, at: 2) }
+        } else if cCrop.superview != nil {
+            cardBar.contentStack.removeArrangedSubview(cCrop)
+            cCrop.removeFromSuperview()
+        }
         guard canEditCards, let idx = selectedCardIndex, cardViews.indices.contains(idx) else {
             cardBar.isHidden = true
             return
         }
-        if case .image = cards[idx] { cCrop.isHidden = false }
-        else { cCrop.isHidden = true }
         if case .geogebra = cards[idx] {
             cEdit.accessibilityLabel = "编辑图形"
         } else {

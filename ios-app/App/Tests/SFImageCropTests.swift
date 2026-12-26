@@ -31,6 +31,9 @@ final class SFImageCropTests: XCTestCase {
         }
         let crop = try XCTUnwrap(findCrop(overlay))
         XCTAssertFalse(crop.isHidden)
+        XCTAssertNotNil(crop.configuration?.image)
+        XCTAssertNil(crop.configuration?.title)
+        XCTAssertNotNil(crop.pointerStyleProvider)
         var index: Int?
         overlay.onCropImage = { index = $0 }
         crop.sendActions(for: .touchUpInside)
@@ -49,7 +52,8 @@ final class SFImageCropTests: XCTestCase {
         overlay.display([.text(SFTextCard(worldRect: rect, text: "题目"))])
         overlay.position(worldToScreen: { $0 }, scale: 1)
         XCTAssertTrue(overlay.handleCanvasTapIfNeeded(at: center))
-        XCTAssertTrue(crop.isHidden)
+        XCTAssertNil(findCrop(overlay))
+        XCTAssertNil(crop.superview)
         overlay.fingerObjectEditingEnabled = false
         overlay.display([.tape(SFTapeMask(worldRect: rect))])
         overlay.position(worldToScreen: { $0 }, scale: 1)
