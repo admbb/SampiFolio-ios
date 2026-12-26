@@ -1,5 +1,15 @@
 # 交接日志
 
+## 2026-12-27 — UIKit 全站审查整改（基于 83b829d，待 iOS 验证）
+
+- P0-01 至 P0-03、P1-07 至 P1-09。网页紧凑顶栏保留地址栏和收藏菜单，Slidev 空间不足时用菜单选择五色。AI 保留至少 80pt 正文和滚动入口。计算器操作随标题宽度换行。Python 和 Slidev 保留原有窗口能力。
+- P0-04 至 P0-05、P1-01 至 P1-06、P1-12。数字键、搜索和镜像输入使用动态色。图层边框通过所属视图的 trait 环境重新解析，自绘层单独更新。画布翻页提示保留就绪态。面板、内容卡和输入默认圆角分别为 20、14、12pt。
+- P0-06 至 P0-07、P1-13。窄屏弹窗由外层负责材质、标题及关闭。摘要和本地指令沿用通用玻璃面板，设置、协作、回收站保留系统导航栈。
+- P0-08 至 P0-09、P1-10 至 P1-11。按钮工厂统一无背板悬停。主操作浅色用墨蓝底白字，深色用品牌蓝底墨蓝字，普通深色静态对比度约 5.28∶1。危险操作使用柔红。未配置 AI 服务时提供设置入口。
+- P2-01 至 P2-06。统一连续曲线、标题、图标和插入文案。回收站补全条目名和选中态。Esc 先结束编辑再处理最上层浮窗，⌘↵ 只允许显式启用的单一安全动作。调整滑杆读屏操作和手柄指针，保留 Pencil 手势。
+- Windows 可运行 python scripts/check-uikit-controls.py、python scripts/check-sf-symbols.py、pwsh -File scripts/check-agent-docs.ps1 和 bash scripts/check-architecture.sh。Swift 语法检查仅与基线比较，不含类型检查。
+- 待 macOS 用 XcodeGen 重新生成工程、构建及运行 UIKitConsistencyTests、SFHoverInteractionTests、WorkspaceAppearanceTests、SFSlidevRefactorTests、SFPythonFeatureTests、SettingsLayoutTests 和全套 XCTest。iPad 回归 280×220 AI（附件、键盘、流式停止）、320pt 网页与课件、停留切暗及高对比、最大辅助字号、VoiceOver、触控板和 Pencil 拖窗。检查控制台约束告警和状态保留。
+
 ## 2026-12-25 — 玻璃按钮、协作与撤销事务（待 iOS 验证）
 - 工作区新增玻璃按钮工厂、协作表单与流量显示、协作书架状态，以及卡片拖动预览调整。
 - Rust 导出 `sf_engine_undo_push_seq`；工作区与分屏画布接入撤销协调器，公式识别支持针对原选区的复合替换。卡片持久化失败时尝试撤销对应笔迹变更；这不是跨进程崩溃恢复的原子 WAL 事务。

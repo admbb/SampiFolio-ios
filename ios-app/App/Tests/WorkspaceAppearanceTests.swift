@@ -911,7 +911,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         // 7. SideDockedPanelHostView unified minimal header (no Pin, no divider, V16 §I)
         let hostVC = UIViewController()
         let panel = SideDockedPanelHostView()
-        panel.show(InsertHubViewController(), title: "插入到画布", in: hostVC, style: .insertOnly)
+        panel.show(InsertHubViewController(), title: "插入画布", in: hostVC, style: .insertOnly)
         XCTAssertNil(descendants(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "固定侧边面板" })
         XCTAssertFalse(panel.isPinned)
         panel.hide()
@@ -1699,7 +1699,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
         let buttons = descendants(vc.view).compactMap { $0 as? UIButton }
         XCTAssertTrue(buttons.contains { $0.configuration?.title == "送到 GGB" })
-        XCTAssertTrue(buttons.contains { $0.configuration?.title == "插入到画布" })
+        XCTAssertTrue(buttons.contains { $0.configuration?.title == "插入画布" })
         let plusBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "增大字号" })
         plusBtn.sendActions(for: .touchUpInside)
         XCTAssertEqual(vc.selectedFontSizeForTesting, 36)

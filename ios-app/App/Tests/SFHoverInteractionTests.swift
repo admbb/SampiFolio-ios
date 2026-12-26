@@ -12,6 +12,8 @@ final class SFHoverInteractionTests: XCTestCase {
     func testNoPlatterOnDockPillsAndWindowControls() {
         func buttons(_ root: UIView) -> [UIButton] {
             if let button = root as? UIButton { return [button] }
+            // UIKit owns the private buttons inside these controls.
+            if root is UITextField || root is UISegmentedControl || root is UISwitch { return [] }
             return root.subviews.flatMap { buttons($0) }
         }
         let icon = UIButton(type: .system)
@@ -101,6 +103,8 @@ final class SFHoverInteractionTests: XCTestCase {
     func testScientificCalculatorKeysDisableHoverPlatter() {
         func buttons(_ root: UIView) -> [UIButton] {
             if let button = root as? UIButton { return [button] }
+            // UIKit owns the private buttons inside these controls.
+            if root is UITextField || root is UISegmentedControl || root is UISwitch { return [] }
             return root.subviews.flatMap { buttons($0) }
         }
         let calc = ScientificCalculatorView(frame: CGRect(x: 0, y: 0, width: 380, height: 520))
@@ -120,6 +124,8 @@ final class SFHoverInteractionTests: XCTestCase {
     func testSlidevHeaderAndDrawingPillDisableHoverPlatter() {
         func buttons(_ root: UIView) -> [UIButton] {
             if let button = root as? UIButton { return [button] }
+            // UIKit owns the private buttons inside these controls.
+            if root is UITextField || root is UISegmentedControl || root is UISwitch { return [] }
             return root.subviews.flatMap { buttons($0) }
         }
         let header = SFSlidevHeaderBar(frame: CGRect(x: 0, y: 0, width: 380, height: 50))
