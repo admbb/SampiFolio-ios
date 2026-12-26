@@ -82,11 +82,38 @@ NSString *execute(NSString *source, NSString *session, BOOL reset) {
 }
 
 void SFRunPython(NSString *source, NSString *session, BOOL reset, void (^completion)(NSString *)) {
-    static dispatch_queue_t queue = dispatch_queue_create("com.sampifolio.python.serial", DISPATCH_QUEUE_SERIAL);
-    dispatch_async(queue, ^{
-        @autoreleasepool {
-            NSString *result = execute(source, session, reset);
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(result); });
-        }
+    // GCD serial queues can migrate between OS threads. Keep one native thread
+    // for CPython's saved thread state, import locks and extension TLS.
+    static NSCondition *condition;
+    static NSMutableArray *pending;
+    static NSThread *worker;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        condition = [NSCondition new];
+        pending = [NSMutableArray array];
+        worker = [[NSThread alloc] initWithBlock:^{
+            while (true) {
+                @autoreleasepool {
+                    [condition lock];
+                    while (pending.count == 0) [condition wait];
+                    dispatch_block_t next = (dispatch_block_t)pending.firstObject;
+                    [pending removeObjectAtIndex:0];
+                    [condition unlock];
+                    next();
+                }
+            }
+        }];
+        worker.name = @"com.sampifolio.python.serial";
+        worker.stackSize = 8 * 1024 * 1024;
+        worker.qualityOfService = NSQualityOfServiceUserInitiated;
+        [worker start];
     });
+    dispatch_block_t task = ^{
+        NSString *result = execute(source, session, reset);
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(result); });
+    };
+    [condition lock];
+    [pending addObject:[task copy]];
+    [condition signal];
+    [condition unlock];
 }

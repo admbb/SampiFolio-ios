@@ -5,54 +5,60 @@ import SFModel
 final class SFPythonFeatureTests: XCTestCase {
     private lazy var executor = SFOfflinePythonExecutor()
 
-    private func runCode(_ code: String) async -> SFPythonResult {
-        await withCheckedContinuation { continuation in
-            executor.execute(code) { result in
-                XCTAssertTrue(Thread.isMainThread)
-                continuation.resume(returning: result)
-            }
+    private func runCode(_ code: String) async throws -> SFPythonResult {
+        let done = expectation(description: "Python callback")
+        var output: SFPythonResult?
+        executor.execute(code) { result in
+            XCTAssertTrue(Thread.isMainThread)
+            output = result
+            done.fulfill()
         }
+        await fulfillment(of: [done], timeout: 30)
+        return try XCTUnwrap(output)
     }
 
-    func testSolveAndOCR() async {
-        let result = await runCode("sp.solve(x**2 - 5*x + 6, x)")
+    func testSolve() async throws {
+        let result = try await runCode("sp.solve(x**2 - 5*x + 6, x)")
         XCTAssertEqual(result.stderr, "")
         XCTAssertTrue(result.latex.contains("2") && result.latex.contains("3"))
-        let ocr = await runCode("from sympy.parsing.latex import parse_latex\nsp.simplify(parse_latex('x+x'))")
+    }
+
+    func testOCR() async throws {
+        let ocr = try await runCode("from sympy.parsing.latex import parse_latex\nsp.simplify(parse_latex('x+x'))")
         XCTAssertEqual(ocr.stderr, "")
         XCTAssertEqual(ocr.latex, "2 x")
     }
 
     func testChinesePlot() async throws {
-        let result = await runCode("plt.plot([0, 1, 2], [0, 1, 4])\nplt.title('二次函数')")
+        let result = try await runCode("plt.plot([0, 1, 2], [0, 1, 4])\nplt.title('二次函数')")
         XCTAssertEqual(result.stderr, "")
         let svg = try XCTUnwrap(result.svgs.first)
         XCTAssertTrue(svg.contains("<svg") && svg.contains("二次函数") && svg.contains("</svg>"))
         XCTAssertFalse(svg.contains("�"))
     }
 
-    func testRestrictedModules() async {
+    func testRestrictedModules() async throws {
         for module in ["ctypes", "socket", "subprocess", "urllib", "http", "pip"] {
-            let result = await runCode("import " + module)
+            let result = try await runCode("import " + module)
             XCTAssertTrue(result.stderr.contains("禁用"), module)
         }
     }
 
-    func testTimeoutAndRecovery() async {
-        _ = await runCode("1")
+    func testTimeoutAndRecovery() async throws {
+        _ = try await runCode("1")
         let start = ProcessInfo.processInfo.systemUptime
         let heartbeat = expectation(description: "main queue remains responsive")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 4)
             heartbeat.fulfill()
         }
-        let result = await runCode("while True: pass")
+        let result = try await runCode("while True: pass")
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         XCTAssertTrue(result.stderr.contains("TimeoutError"))
         XCTAssertGreaterThanOrEqual(elapsed, 5)
         XCTAssertLessThan(elapsed, 6)
         await fulfillment(of: [heartbeat], timeout: 1)
-        let recovery = await runCode("1+2")
+        let recovery = try await runCode("1+2")
         XCTAssertEqual(recovery.latex, "3")
     }
 

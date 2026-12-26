@@ -217,6 +217,9 @@ def run(source, session="default", reset=False):
             _sessions.pop(session, None)
             return json.dumps(result)
         tree, modules = _check(source)
+        if os.environ.get("XCTestConfigurationFilePath"):
+            import faulthandler
+            faulthandler.dump_traceback_later(15)
         import sympy as sp
         env = {"__builtins__": {}, "print": print, "parse_latex": _parse, "plot_expr": _plot_expr, "sum": sum,
                "len": len, "round": round, "abs": abs, "_bounded": _bounded, "_add": _add}
@@ -278,6 +281,8 @@ def run(source, session="default", reset=False):
         result["stderr"] = type(exc).__name__ + ": " + str(exc)[:2000]
     finally:
         sys.settrace(previous)
+        if os.environ.get("XCTestConfigurationFilePath") and "faulthandler" in locals():
+            faulthandler.cancel_dump_traceback_later()
         if plt is not None:
             plt.close("all")
     result["stdout"] = out.getvalue()
