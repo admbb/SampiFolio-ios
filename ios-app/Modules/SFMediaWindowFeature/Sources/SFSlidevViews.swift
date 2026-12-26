@@ -133,6 +133,7 @@ public final class SFSlidevCropOverlayView: UIView {
             return out
         }
         btn.configuration = cfg
+        SFDesignTokens.applyNoPlatterHover(to: btn)
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
@@ -254,12 +255,270 @@ public final class SFSlidevCropOverlayView: UIView {
     }
 }
 
-// MARK: - Slidev Stage View (Kept-Alive WebView + URL Entry + Crop)
+// MARK: - Floating Bottom Drawing Pill
+
+@MainActor
+public final class SFSlidevDrawingPillView: UIView {
+    /// Slidev 51.8 brushColors indices: 0=#FF595E, 1=#FFCA3A, 2=#8AC926, 3=#1982C4, 4=#6A4C93, 5=#FFFFFF, 6=#000000
+    public static let colorChoices: [(index: Int, hex: Int, name: String)] = [
+        (0, 0xFF595E, "批注红"),
+        (3, 0x1982C4, "教学蓝"),
+        (1, 0xFFCA3A, "琥珀橙"),
+        (2, 0x8AC926, "翡翠绿"),
+        (6, 0x000000, "曜石黑")
+    ]
+
+    private let glass = SFGlassMaterialView(
+        shape: .capsule,
+        fallbackColor: SFDesignTokens.surfaceElevated,
+        showsFallbackBorder: false
+    )
+    private let toolPickerBtn = UIButton(type: .system)
+    private let sep1 = UIView()
+    private var colorButtons: [(index: Int, button: UIButton)] = []
+    private let sep2 = UIView()
+    private let undoBtn = UIButton(type: .system)
+    private let redoBtn = UIButton(type: .system)
+    private let clearDrawBtn = UIButton(type: .system)
+    private var currentDrawing = SFSlidevDrauuState()
+
+    public var onDrauuCommand: ((SFSlidevDrauuCommand) -> Void)?
+
+    public var colorButtonsForTesting: [(index: Int, button: UIButton)] { colorButtons }
+    public var undoButtonForTesting: UIButton { undoBtn }
+    public var redoButtonForTesting: UIButton { redoBtn }
+    public var clearButtonForTesting: UIButton { clearDrawBtn }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.12
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        glass.layer.borderWidth = 0.5
+        glass.clipsToBounds = true
+        addSubview(glass)
+
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        glass.contentView.addSubview(stack)
+
+        toolPickerBtn.translatesAutoresizingMaskIntoConstraints = false
+        toolPickerBtn.layer.cornerRadius = 16
+        toolPickerBtn.layer.cornerCurve = .continuous
+        toolPickerBtn.showsMenuAsPrimaryAction = true
+        toolPickerBtn.setImage(
+            UIImage(systemName: "pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
+            for: .normal
+        )
+        toolPickerBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        toolPickerBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        SFDesignTokens.applyIconInteraction(to: toolPickerBtn, tooltip: "绘图工具")
+        stack.addArrangedSubview(toolPickerBtn)
+
+        styleSep(sep1)
+        stack.addArrangedSubview(sep1)
+
+        for choice in Self.colorChoices {
+            let dot = UIButton(type: .custom)
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.backgroundColor = Self.color(fromHex: choice.hex)
+            dot.layer.cornerRadius = 11
+            dot.layer.cornerCurve = .continuous
+            dot.clipsToBounds = false
+            dot.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            dot.accessibilityLabel = choice.name
+            SFDesignTokens.applyNoPlatterHover(to: dot)
+            dot.addAction(UIAction { [weak self] _ in
+                self?.onDrauuCommand?(.setColor(choice.index))
+            }, for: .touchUpInside)
+            dot.addInteraction(UIContextMenuInteraction(delegate: self))
+            colorButtons.append((choice.index, dot))
+            stack.addArrangedSubview(dot)
+        }
+
+        styleSep(sep2)
+        stack.addArrangedSubview(sep2)
+
+        configureActionButton(undoBtn, symbol: "arrow.uturn.backward", label: "撤销") { [weak self] in
+            self?.onDrauuCommand?(.undo)
+        }
+        configureActionButton(redoBtn, symbol: "arrow.uturn.forward", label: "重做") { [weak self] in
+            self?.onDrauuCommand?(.redo)
+        }
+        configureActionButton(clearDrawBtn, symbol: "trash", label: "清空本页批注") { [weak self] in
+            self?.onDrauuCommand?(.clear)
+        }
+        [undoBtn, redoBtn, clearDrawBtn].forEach(stack.addArrangedSubview)
+
+        let heightConstraint = heightAnchor.constraint(equalToConstant: 44)
+        heightConstraint.priority = .required
+        NSLayoutConstraint.activate([
+            heightConstraint,
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: glass.contentView.centerYAnchor)
+        ])
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+                (self: Self, _) in
+                self.applyThemeColors()
+            }
+        }
+        applyThemeColors()
+        update(drawing: SFSlidevDrauuState())
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        glass.layer.cornerRadius = bounds.height * 0.5
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height * 0.5).cgPath
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            applyThemeColors()
+        }
+    }
+
+    public func applyThemeColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let hairline = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        let sepColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        glass.layer.borderColor = hairline.cgColor
+        toolPickerBtn.backgroundColor = isDark
+            ? SFDesignTokens.surfaceElevated.resolvedColor(with: traitCollection)
+            : .white
+        toolPickerBtn.tintColor = .label
+        sep1.backgroundColor = sepColor
+        sep2.backgroundColor = sepColor
+        undoBtn.tintColor = .label
+        redoBtn.tintColor = .label
+        clearDrawBtn.tintColor = .systemRed
+        updateColorRings()
+    }
+
+    public func update(drawing: SFSlidevDrauuState) {
+        currentDrawing = drawing
+        undoBtn.isEnabled = drawing.canUndo
+        redoBtn.isEnabled = drawing.canRedo
+        clearDrawBtn.isEnabled = drawing.canClear
+
+        let tools: [(SFSlidevDrawingMode, String, String)] = [
+            (.stylus, "自由画笔", "pencil"),
+            (.line, "直线", "line.diagonal"),
+            (.arrow, "箭头", "arrow.up.right"),
+            (.rectangle, "矩形", "rectangle"),
+            (.ellipse, "椭圆", "oval"),
+            (.eraseLine, "橡皮擦", "eraser")
+        ]
+        let widthItems = [(2, "细"), (4, "中"), (8, "粗")].map { width, name in
+            UIAction(title: name) { [weak self] _ in self?.onDrauuCommand?(.setWidth(width)) }
+        }
+        var menuChildren: [UIMenuElement] = tools.map { mode, name, symbol in
+            let image = UIImage(systemName: symbol)
+            if mode == drawing.mode {
+                toolPickerBtn.setImage(
+                    UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
+                    for: .normal
+                )
+            }
+            return UIAction(title: name, image: image, state: drawing.mode == mode ? .on : .off) { [weak self] _ in
+                self?.onDrauuCommand?(.setMode(mode))
+            }
+        }
+        menuChildren.append(UIMenu(title: "线宽", children: widthItems))
+        toolPickerBtn.menu = UIMenu(children: menuChildren)
+        updateColorRings()
+    }
+
+    private func updateColorRings() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let ringColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        let subtleBorder = (isDark ? UIColor.white : UIColor.black).withAlphaComponent(0.16).cgColor
+        for item in colorButtons {
+            let selected = (item.index == currentDrawing.colorIndex)
+            if selected {
+                item.button.layer.borderWidth = 2
+                item.button.layer.borderColor = ringColor.cgColor
+                item.button.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+            } else {
+                item.button.layer.borderWidth = 0.5
+                item.button.layer.borderColor = subtleBorder
+                item.button.transform = .identity
+            }
+        }
+    }
+
+    private func styleSep(_ view: UIView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        view.heightAnchor.constraint(equalToConstant: 18).isActive = true
+    }
+
+    private func configureActionButton(_ button: UIButton, symbol: String, label: String, action: @escaping () -> Void) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setImage(
+            UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+            for: .normal
+        )
+        button.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        SFDesignTokens.applyIconInteraction(to: button, tooltip: label)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    }
+
+    private static func color(fromHex hex: Int) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+    }
+}
+
+extension SFSlidevDrawingPillView: UIContextMenuInteractionDelegate {
+    public func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            UIMenu(title: "线宽", children: [(2, "细"), (4, "中"), (8, "粗")].map { width, name in
+                UIAction(title: name) { [weak self] _ in
+                    self?.onDrauuCommand?(.setWidth(width))
+                }
+            })
+        }
+    }
+}
+
+// MARK: - Slidev Stage View (Soft 16:9 Stage + Floating Drawing Pill + Address Overlay + Crop)
 
 @MainActor
 public final class SFSlidevStageView: UIView, UITextFieldDelegate {
+    public let stageBackingView = UIView()
     private let webContainer = UIView()
     public let cropOverlay = SFSlidevCropOverlayView()
+    public let drawingPillView = SFSlidevDrawingPillView()
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let addressOverlay = UIView()
     private let urlField = UITextField()
@@ -268,28 +527,50 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     private weak var mountedWebView: WKWebView?
     private weak var historyStore: SFSlidevURLHistoryStore?
     private weak var bookmarkStore: SFSlidevBookmarkStore?
+    private var currentURLForOverlay: URL?
+    private var drauuEnabled = false
     private let bookmarksStack = UIStackView()
     private let backButton = UIButton(type: .system)
+    private let bookmarkOverlayButton = UIButton(type: .system)
+    private let pasteButton = UIButton(type: .system)
+    private let openButton = UIButton(type: .system)
+
     public var onToggleBookmark: ((URL) -> Void)?
     public var onRenameBookmark: ((SFSlidevBookmarkStore.Item) -> Void)?
     public var onSubmitURL: ((URL) -> Void)?
     public var onCropConfirmed: ((CGRect) -> Void)?
     public var onCropCancelled: (() -> Void)?
+    public var onDrauuCommand: ((SFSlidevDrauuCommand) -> Void)? {
+        didSet { drawingPillView.onDrauuCommand = onDrauuCommand }
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = SFDesignTokens.surfaceElevated
+        backgroundColor = .clear
         clipsToBounds = true
 
+        stageBackingView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stageBackingView)
+
         webContainer.translatesAutoresizingMaskIntoConstraints = false
-        webContainer.backgroundColor = .black
-        addSubview(webContainer)
+        webContainer.backgroundColor = .clear
+        webContainer.layer.cornerRadius = 12
+        webContainer.layer.cornerCurve = .continuous
+        webContainer.layer.borderWidth = 0.5
+        webContainer.clipsToBounds = true
+        stageBackingView.addSubview(webContainer)
 
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         progressBar.trackTintColor = .clear
         progressBar.progressTintColor = SFDesignTokens.brandAccent
         progressBar.isHidden = true
-        addSubview(progressBar)
+        stageBackingView.addSubview(progressBar)
+
+        drawingPillView.translatesAutoresizingMaskIntoConstraints = false
+        drawingPillView.isHidden = true
+        drawingPillView.alpha = 0
+        drawingPillView.onDrauuCommand = { [weak self] cmd in self?.onDrauuCommand?(cmd) }
+        stageBackingView.addSubview(drawingPillView)
 
         buildAddressOverlay()
         addSubview(addressOverlay)
@@ -307,15 +588,24 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         addSubview(cropOverlay)
 
         NSLayoutConstraint.activate([
-            webContainer.topAnchor.constraint(equalTo: topAnchor),
-            webContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-            webContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
-            webContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stageBackingView.topAnchor.constraint(equalTo: topAnchor),
+            stageBackingView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stageBackingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stageBackingView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            progressBar.topAnchor.constraint(equalTo: topAnchor),
-            progressBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            progressBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            webContainer.topAnchor.constraint(equalTo: stageBackingView.topAnchor, constant: 6),
+            webContainer.bottomAnchor.constraint(equalTo: stageBackingView.bottomAnchor, constant: -6),
+            webContainer.leadingAnchor.constraint(equalTo: stageBackingView.leadingAnchor, constant: 6),
+            webContainer.trailingAnchor.constraint(equalTo: stageBackingView.trailingAnchor, constant: -6),
+
+            progressBar.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            progressBar.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            progressBar.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
             progressBar.heightAnchor.constraint(equalToConstant: 2),
+
+            drawingPillView.centerXAnchor.constraint(equalTo: stageBackingView.centerXAnchor),
+            drawingPillView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            drawingPillView.widthAnchor.constraint(lessThanOrEqualTo: stageBackingView.widthAnchor, constant: -24),
 
             addressOverlay.topAnchor.constraint(equalTo: topAnchor),
             addressOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -327,10 +617,39 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             cropOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
             cropOverlay.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+                (self: Self, _) in
+                self.applyThemeColors()
+            }
+        }
+        applyThemeColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            applyThemeColors()
+        }
+    }
+
+    public func applyThemeColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let hairline = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        stageBackingView.backgroundColor = isDark
+            ? UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0)
+            : UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0)
+        webContainer.layer.borderColor = hairline.cgColor
+        addressOverlay.backgroundColor = SFDesignTokens.surfaceElevated.resolvedColor(with: traitCollection)
+        progressBar.progressTintColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        styleOverlayButtons()
+        drawingPillView.applyThemeColors()
+    }
 
     public func reparentWebView(_ webView: WKWebView?) {
         guard webView !== mountedWebView else { return }
@@ -354,6 +673,12 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         progressBar.setProgress(Float(max(0, min(1, progress))), animated: true)
     }
 
+    public func updateDrawingState(_ drawing: SFSlidevDrauuState) {
+        drauuEnabled = drawing.isEnabled
+        drawingPillView.update(drawing: drawing)
+        syncDrawingPillVisibility()
+    }
+
     public func setCropMode(_ enabled: Bool) {
         if enabled {
             cropOverlay.resetSelection()
@@ -361,20 +686,29 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             urlField.resignFirstResponder()
         }
         cropOverlay.isHidden = !enabled
+        syncDrawingPillVisibility()
     }
 
     public var isAddressPickerVisible: Bool { !addressOverlay.isHidden }
 
-    public func showAddressPicker(historyStore: SFSlidevURLHistoryStore, bookmarkStore: SFSlidevBookmarkStore,
-                                  currentURL: URL?, focusInput: Bool) {
+    public func showAddressPicker(
+        historyStore: SFSlidevURLHistoryStore,
+        bookmarkStore: SFSlidevBookmarkStore,
+        currentURL: URL?,
+        focusInput: Bool
+    ) {
         self.historyStore = historyStore
         self.bookmarkStore = bookmarkStore
+        self.currentURLForOverlay = currentURL
         backButton.isHidden = currentURL == nil
+        bookmarkOverlayButton.isHidden = currentURL == nil
         urlField.text = currentURL?.absoluteString
         hintLabel.text = nil
         refreshLists()
+        styleOverlayButtons()
         addressOverlay.isHidden = false
         bringSubviewToFront(addressOverlay)
+        syncDrawingPillVisibility()
         if focusInput {
             urlField.becomeFirstResponder()
         }
@@ -383,6 +717,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     public func hideAddressPicker() {
         urlField.resignFirstResponder()
         addressOverlay.isHidden = true
+        syncDrawingPillVisibility()
     }
 
     public func resignAnyInput() {
@@ -390,25 +725,58 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         endEditing(true)
     }
 
+    private func syncDrawingPillVisibility() {
+        let shouldShow = drauuEnabled && !isAddressPickerVisible && cropOverlay.isHidden
+        let targetAlpha: CGFloat = shouldShow ? 1 : 0
+        let targetTransform: CGAffineTransform = shouldShow ? .identity : CGAffineTransform(translationX: 0, y: 10)
+        if shouldShow {
+            drawingPillView.isHidden = false
+            stageBackingView.bringSubviewToFront(drawingPillView)
+        }
+        let apply = {
+            self.drawingPillView.alpha = targetAlpha
+            self.drawingPillView.transform = targetTransform
+        }
+        let finish: (Bool) -> Void = { _ in
+            if !shouldShow {
+                self.drawingPillView.isHidden = true
+            }
+        }
+        if UIAccessibility.isReduceMotionEnabled || window == nil {
+            apply()
+            finish(true)
+        } else {
+            UIView.animate(
+                withDuration: 0.2,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+                animations: apply,
+                completion: finish
+            )
+        }
+    }
+
     private func buildAddressOverlay() {
         addressOverlay.translatesAutoresizingMaskIntoConstraints = false
-        addressOverlay.backgroundColor = SFDesignTokens.surfaceElevated
-        var back = UIButton.Configuration.tinted()
-        back.title = "‹ 返回课件"
-        back.cornerStyle = .capsule
-        back.buttonSize = .small
-        backButton.configuration = back
+
         backButton.addAction(UIAction { [weak self] _ in self?.hideAddressPicker() }, for: .touchUpInside)
-        let info = UILabel()
-        info.text = "HTTPS 或局域网 HTTP"
-        info.textAlignment = .right
-        info.numberOfLines = 0
-        info.font = .systemFont(ofSize: 12)
-        info.textColor = .secondaryLabel
-        info.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let top = UIStackView(arrangedSubviews: [backButton, info])
+        SFDesignTokens.applyNoPlatterHover(to: backButton)
+
+        bookmarkOverlayButton.addAction(UIAction { [weak self] _ in
+            guard let self, let url = self.currentURLForOverlay else { return }
+            self.onToggleBookmark?(url)
+            self.styleOverlayButtons()
+        }, for: .touchUpInside)
+        SFDesignTokens.applyNoPlatterHover(to: bookmarkOverlayButton)
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let top = UIStackView(arrangedSubviews: [backButton, spacer, bookmarkOverlayButton])
         top.alignment = .center
-        top.spacing = 6
+        top.spacing = 8
+
         urlField.heightAnchor.constraint(equalToConstant: 42).isActive = true
         SFDesignTokens.styleInput(urlField)
         urlField.placeholder = "http://192.168.x.x:3030 或 https://..."
@@ -419,36 +787,22 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         urlField.clearButtonMode = .whileEditing
         urlField.delegate = self
 
-        let pasteBtn = UIButton(type: .system)
-        pasteBtn.setTitle("粘贴并打开", for: .normal)
-        pasteBtn.titleLabel?.adjustsFontSizeToFitWidth = true
-        pasteBtn.titleLabel?.minimumScaleFactor = 0.75
-        pasteBtn.tintColor = .label
-        pasteBtn.backgroundColor = SFDesignTokens.surfaceSecondary
-        pasteBtn.layer.cornerRadius = 11
-        pasteBtn.layer.cornerCurve = .continuous
-        pasteBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        pasteBtn.addAction(UIAction { [weak self] _ in
+        pasteButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        SFDesignTokens.applyNoPlatterHover(to: pasteButton)
+        pasteButton.addAction(UIAction { [weak self] _ in
             if let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 self?.urlField.text = text
                 self?.submitCurrentField()
             }
         }, for: .touchUpInside)
 
-        let openBtn = UIButton(type: .system)
-        var openCfg = UIButton.Configuration.filled()
-        openCfg.title = "打开课件"
-        openCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
-        openCfg.baseBackgroundColor = SFDesignTokens.primaryFill
-        openCfg.baseForegroundColor = .white
-        openCfg.background.cornerRadius = 11
-        openBtn.configuration = openCfg
-        openBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        openBtn.addAction(UIAction { [weak self] _ in
+        openButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        SFDesignTokens.applyNoPlatterHover(to: openButton)
+        openButton.addAction(UIAction { [weak self] _ in
             self?.submitCurrentField()
         }, for: .touchUpInside)
 
-        let btnRow = UIStackView(arrangedSubviews: [pasteBtn, openBtn])
+        let btnRow = UIStackView(arrangedSubviews: [pasteButton, openButton])
         btnRow.axis = .horizontal
         btnRow.spacing = 8
         btnRow.distribution = .fillEqually
@@ -462,6 +816,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
         bookmarksStack.axis = .vertical
         bookmarksStack.spacing = 6
+
         let stack = UIStackView(arrangedSubviews: [top, urlField, btnRow, hintLabel, bookmarksStack, historyStack])
         stack.axis = .vertical
         stack.spacing = 10
@@ -485,6 +840,78 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
+
+        styleOverlayButtons()
+    }
+
+    private func styleOverlayButtons() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let secondaryBg = SFDesignTokens.surfaceSecondary.resolvedColor(with: traitCollection)
+        let primaryBg = isDark
+            ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+            : UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+
+        var backCfg = UIButton.Configuration.filled()
+        backCfg.title = "‹ 返回课件"
+        backCfg.cornerStyle = .capsule
+        backCfg.buttonSize = .small
+        backCfg.baseBackgroundColor = secondaryBg
+        backCfg.baseForegroundColor = .label
+        backCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        backCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+        backButton.configuration = backCfg
+
+        let starred = currentURLForOverlay.flatMap { bookmarkStore?.contains($0) } ?? false
+        var bookmarkCfg = UIButton.Configuration.filled()
+        bookmarkCfg.title = starred ? "取消收藏" : "收藏当前课件"
+        bookmarkCfg.image = UIImage(
+            systemName: starred ? "star.fill" : "star",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        )
+        bookmarkCfg.imagePadding = 5
+        bookmarkCfg.cornerStyle = .capsule
+        bookmarkCfg.buttonSize = .small
+        bookmarkCfg.baseBackgroundColor = starred
+            ? UIColor.systemOrange.withAlphaComponent(isDark ? 0.24 : 0.14)
+            : secondaryBg
+        bookmarkCfg.baseForegroundColor = starred ? .systemOrange : .label
+        bookmarkCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        bookmarkCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+        bookmarkOverlayButton.configuration = bookmarkCfg
+
+        var pasteCfg = UIButton.Configuration.filled()
+        pasteCfg.title = "粘贴并打开"
+        pasteCfg.cornerStyle = .capsule
+        pasteCfg.baseBackgroundColor = secondaryBg
+        pasteCfg.baseForegroundColor = .label
+        pasteCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        pasteCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 13, weight: .semibold)
+            return out
+        }
+        pasteButton.configuration = pasteCfg
+
+        var openCfg = UIButton.Configuration.filled()
+        openCfg.title = "打开课件"
+        openCfg.cornerStyle = .capsule
+        openCfg.baseBackgroundColor = primaryBg
+        openCfg.baseForegroundColor = .white
+        openCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        openCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 13, weight: .semibold)
+            return out
+        }
+        openButton.configuration = openCfg
     }
 
     public func refreshLists() {
@@ -507,6 +934,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         for url in urls {
             historyStack.addArrangedSubview(makeRow(url, item: nil, starred: bookmarkStore.contains(url)))
         }
+        styleOverlayButtons()
     }
 
     private func makeRow(_ url: URL, item: SFSlidevBookmarkStore.Item?, starred: Bool) -> UIView {
@@ -525,10 +953,12 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         open.configuration = cfg
         open.contentHorizontalAlignment = .leading
         open.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: open)
         open.addAction(UIAction { [weak self] _ in
             self?.hideAddressPicker()
             self?.onSubmitURL?(url)
         }, for: .touchUpInside)
+
         let action = UIButton(type: .system)
         action.widthAnchor.constraint(equalToConstant: 36).isActive = true
         action.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -550,6 +980,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             action.setImage(UIImage(systemName: starred ? "star.fill" : "star"), for: .normal)
             action.addAction(UIAction { [weak self] _ in self?.onToggleBookmark?(url) }, for: .touchUpInside)
         }
+        SFDesignTokens.applyNoPlatterHover(to: action)
         let row = UIStackView(arrangedSubviews: [open, action])
         row.alignment = .center
         return row
@@ -572,569 +1003,232 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     }
 }
 
-// MARK: - Slidev Top Bar (Pure UIKit, adaptive compact width)
+// MARK: - Slidev Top Bar (Fixed 3-Segment Layout, Zero Horizontal Scroll)
 
 @MainActor
 public final class SFSlidevHeaderBar: UIView {
     private let urlPillBtn = UIButton(type: .system)
-    private let toolsScroll = UIScrollView()
-    private let toolsStack = UIStackView()
-    private let modeSwitchBtn = UIButton(type: .system)
-    private let aspectLockBtn = UIButton(type: .system)
-    private let minimizeBtn = UIButton(type: .system)
-    private let captureFullBtn = UIButton(type: .system)
     private let cropBtn = UIButton(type: .system)
     private let annotateBtn = UIButton(type: .system)
-    private let bookmarkBtn = UIButton(type: .system)
-    private let drauuGroup = UIStackView()
-    private let toolPickerBtn = UIButton(type: .system)
-    private let colorPickerBtn = UIButton(type: .system)
-    private let undoBtn = UIButton(type: .system)
-    private let redoBtn = UIButton(type: .system)
-    private let clearDrawBtn = UIButton(type: .system)
-    private var lastDrawing: SFSlidevDrauuState?
+    private let aspectLockBtn = UIButton(type: .system)
+    private let headerDivider = UIView()
+    private let minimizeBtn = UIButton(type: .system)
     private let closeBtn = UIButton(type: .system)
     private let hairline = UIView()
+    private var lastState = SFSlidevSessionState()
 
     public var onTapURLPill: (() -> Void)?
-    public var onToggleDisplayMode: (() -> Void)?
     public var onToggleAspectLock: (() -> Void)?
     public var onMinimizeToTab: (() -> Void)?
     public var onCaptureFull: (() -> Void)?
     public var onStartCrop: (() -> Void)?
     public var onToggleAnnotation: (() -> Void)?
-    public var onToggleBookmark: (() -> Void)?
-    public var onDrauuCommand: ((SFSlidevDrauuCommand) -> Void)?
     public var onClose: (() -> Void)?
+
+    public var urlPillButtonForTesting: UIButton { urlPillBtn }
+    public var cropButtonForTesting: UIButton { cropBtn }
+    public var annotateButtonForTesting: UIButton { annotateBtn }
+    public var aspectLockButtonForTesting: UIButton { aspectLockBtn }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
 
-        // 1. URL Pill
-        var pillCfg = UIButton.Configuration.filled()
-        pillCfg.title = "输入 Slidev 课件…"
-        pillCfg.image = UIImage(systemName: "globe", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
-        pillCfg.imagePadding = 5
-        pillCfg.baseBackgroundColor = SFDesignTokens.surfaceSecondary
-        pillCfg.baseForegroundColor = .label
-        pillCfg.cornerStyle = .capsule
-        pillCfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
-        pillCfg.titleLineBreakMode = .byTruncatingMiddle
-        pillCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-            return out
-        }
-        urlPillBtn.configuration = pillCfg
+        // 1. Left URL / Bookmark Pill
         urlPillBtn.accessibilityLabel = "Slidev 课件地址"
         urlPillBtn.translatesAutoresizingMaskIntoConstraints = false
         urlPillBtn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         urlPillBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: urlPillBtn)
         urlPillBtn.addAction(UIAction { [weak self] _ in self?.onTapURLPill?() }, for: .touchUpInside)
 
-        // 2. Scrollable middle control strip (prevents clipping at 0.25 split width)
-        toolsScroll.translatesAutoresizingMaskIntoConstraints = false
-        toolsScroll.showsHorizontalScrollIndicator = false
-        toolsScroll.alwaysBounceHorizontal = false
-
-        toolsStack.axis = .horizontal
-        toolsStack.alignment = .center
-        toolsStack.spacing = 2
-        toolsStack.translatesAutoresizingMaskIntoConstraints = false
-        toolsScroll.addSubview(toolsStack)
-
-        configureBtn(modeSwitchBtn, symbol: "rectangle.on.rectangle.angled", label: "切换浮窗") { [weak self] in
-            self?.onToggleDisplayMode?()
-        }
-        configureBtn(aspectLockBtn, symbol: "aspectratio", label: "锁定 16:9 比例") { [weak self] in
-            self?.onToggleAspectLock?()
-        }
-        configureBtn(minimizeBtn, symbol: "minus", label: "收纳至侧边") { [weak self] in
-            self?.onMinimizeToTab?()
-        }
-        configureBtn(captureFullBtn, symbol: "camera", label: "全页抓图") { [weak self] in
-            self?.onCaptureFull?()
-        }
-        configureBtn(cropBtn, symbol: "crop", label: "框选裁剪") { [weak self] in
+        // 2. Center-Right Core Actions (3 × 32pt circle buttons)
+        configureCircleBtn(cropBtn, symbol: "crop", label: "框选裁剪入画布") { [weak self] in
             self?.onStartCrop?()
         }
-        configureBtn(annotateBtn, symbol: "pencil.tip.crop.circle", label: "Pencil 批注开关") { [weak self] in
+        cropBtn.menu = UIMenu(children: [
+            UIAction(
+                title: "全页抓图入画布",
+                image: UIImage(systemName: "photo.on.rectangle")
+            ) { [weak self] _ in
+                self?.onCaptureFull?()
+            }
+        ])
+        cropBtn.showsMenuAsPrimaryAction = false
+
+        configureCircleBtn(annotateBtn, symbol: "pencil.tip.crop.circle", label: "Pencil 批注开关") { [weak self] in
             self?.onToggleAnnotation?()
         }
-        configureBtn(bookmarkBtn, symbol: "star", label: "收藏课件") { [weak self] in self?.onToggleBookmark?() }
-        configureDrawingGroup()
-        [bookmarkBtn, modeSwitchBtn, aspectLockBtn, minimizeBtn, makeSep(),
-         captureFullBtn, cropBtn, makeSep(), annotateBtn, drauuGroup].forEach {
-            toolsStack.addArrangedSubview($0)
+        configureCircleBtn(aspectLockBtn, symbol: "aspectratio", label: "锁定 16:9 比例") { [weak self] in
+            self?.onToggleAspectLock?()
         }
 
-        // 3. Close button pinned on right
-        configureBtn(closeBtn, symbol: "xmark", label: "关闭 Slidev", width: 38) { [weak self] in
+        let actionsStack = UIStackView(arrangedSubviews: [cropBtn, annotateBtn, aspectLockBtn])
+        actionsStack.axis = .horizontal
+        actionsStack.alignment = .center
+        actionsStack.spacing = 6
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+        actionsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        actionsStack.setContentHuggingPriority(.required, for: .horizontal)
+
+        // 3. Right Window Controls (1×16 divider + 2 × 32pt circle buttons)
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        headerDivider.isUserInteractionEnabled = false
+        headerDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        headerDivider.heightAnchor.constraint(equalToConstant: 16).isActive = true
+
+        configureCircleBtn(minimizeBtn, symbol: "minus", label: "收纳至侧边") { [weak self] in
+            self?.onMinimizeToTab?()
+        }
+        configureCircleBtn(closeBtn, symbol: "xmark", label: "关闭 Slidev") { [weak self] in
             self?.onClose?()
         }
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        hairline.backgroundColor = SFDesignTokens.hairlineBorder
+        let controlsStack = UIStackView(arrangedSubviews: [headerDivider, minimizeBtn, closeBtn])
+        controlsStack.axis = .horizontal
+        controlsStack.alignment = .center
+        controlsStack.spacing = 6
+        controlsStack.setCustomSpacing(8, after: headerDivider)
+        controlsStack.translatesAutoresizingMaskIntoConstraints = false
+        controlsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        controlsStack.setContentHuggingPriority(.required, for: .horizontal)
+
         hairline.isUserInteractionEnabled = false
         hairline.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(urlPillBtn)
-        addSubview(toolsScroll)
-        addSubview(closeBtn)
+        addSubview(actionsStack)
+        addSubview(controlsStack)
         addSubview(hairline)
 
-        let pillMax = urlPillBtn.widthAnchor.constraint(lessThanOrEqualToConstant: 210)
-        pillMax.priority = .defaultHigh
-        let pillMin = urlPillBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 78)
+        let headerH = heightAnchor.constraint(equalToConstant: 50)
+        headerH.priority = .defaultHigh
+
+        let pillMin = urlPillBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 96)
         pillMin.priority = .defaultHigh
 
-        let toolMinimum = toolsScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 84)
-        toolMinimum.priority = UILayoutPriority(998)
-        toolMinimum.isActive = true
-        let headerH = heightAnchor.constraint(equalToConstant: 52)
-        headerH.priority = .defaultHigh
         NSLayoutConstraint.activate([
             headerH,
 
             urlPillBtn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            urlPillBtn.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 2),
+            urlPillBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
             urlPillBtn.heightAnchor.constraint(equalToConstant: 32),
-            pillMax,
             pillMin,
+            urlPillBtn.trailingAnchor.constraint(lessThanOrEqualTo: actionsStack.leadingAnchor, constant: -8),
 
-            toolsScroll.leadingAnchor.constraint(equalTo: urlPillBtn.trailingAnchor, constant: 6),
-            toolsScroll.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -2),
-            toolsScroll.topAnchor.constraint(equalTo: topAnchor),
-            toolsScroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            actionsStack.trailingAnchor.constraint(equalTo: controlsStack.leadingAnchor, constant: -8),
+            actionsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            toolsStack.topAnchor.constraint(equalTo: toolsScroll.contentLayoutGuide.topAnchor),
-            toolsStack.bottomAnchor.constraint(equalTo: toolsScroll.contentLayoutGuide.bottomAnchor),
-            toolsStack.leadingAnchor.constraint(equalTo: toolsScroll.contentLayoutGuide.leadingAnchor),
-            toolsStack.trailingAnchor.constraint(equalTo: toolsScroll.contentLayoutGuide.trailingAnchor),
-            toolsStack.heightAnchor.constraint(equalTo: toolsScroll.frameLayoutGuide.heightAnchor),
-
-            closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 2),
+            controlsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            controlsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
             hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
             hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
             hairline.heightAnchor.constraint(equalToConstant: 0.5)
         ])
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+                (self: Self, _) in
+                self.applyThemeColors()
+            }
+        }
+        applyThemeColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            applyThemeColors()
+        }
+    }
 
     public func update(state: SFSlidevSessionState) {
-        var cfg = urlPillBtn.configuration ?? .filled()
-        if let url = state.currentURL {
-            let host = url.host ?? url.absoluteString
-            let portText = url.port.map { ":\($0)" } ?? ""
-            let badge = state.badgeText ?? "P\(state.currentSlideIndex)"
-            cfg.title = "\(host)\(portText) · \(badge)"
-        } else {
-            cfg.title = "输入 Slidev 课件…"
-        }
-        urlPillBtn.configuration = cfg
+        lastState = state
+        applyThemeColors()
+    }
 
-        let isFloat = (state.displayMode == .float)
-        let modeSym = isFloat ? "rectangle.split.2x1" : "rectangle.on.rectangle.angled"
-        let modeLabel = isFloat ? "切换为分屏" : "切换为浮窗"
-        modeSwitchBtn.setImage(
-            UIImage(systemName: modeSym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
-            for: .normal
-        )
-        SFDesignTokens.applyIconInteraction(to: modeSwitchBtn, tooltip: modeLabel)
+    public func applyThemeColors() {
+        let state = lastState
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let brand = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        let neutralFill = UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+        let brandSoftFill = brand.withAlphaComponent(isDark ? 0.22 : 0.14)
+        let hairlineColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
 
-        // A hidden arranged subview can retain its zero-width layout when the
-        // header is reparented. Only arrange the lock in floating mode.
-        if isFloat {
-            if aspectLockBtn.superview == nil, let index = toolsStack.arrangedSubviews.firstIndex(of: minimizeBtn) {
-                aspectLockBtn.isHidden = false
-                toolsStack.insertArrangedSubview(aspectLockBtn, at: index)
-            }
-        } else if aspectLockBtn.superview != nil {
-            toolsStack.removeArrangedSubview(aspectLockBtn)
-            aspectLockBtn.removeFromSuperview()
-            aspectLockBtn.isHidden = true
+        var pillCfg = UIButton.Configuration.filled()
+        pillCfg.title = Self.pillTitle(for: state)
+        pillCfg.image = UIImage(
+            systemName: "globe",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        )?.withTintColor(brand, renderingMode: .alwaysOriginal)
+        pillCfg.imagePadding = 6
+        pillCfg.cornerStyle = .capsule
+        pillCfg.baseBackgroundColor = neutralFill
+        pillCfg.baseForegroundColor = .label
+        pillCfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 12)
+        pillCfg.titleLineBreakMode = .byTruncatingMiddle
+        pillCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+            return out
         }
-        aspectLockBtn.tintColor = state.aspectRatioLocked ? SFDesignTokens.brandAccent : .secondaryLabel
+        urlPillBtn.configuration = pillCfg
+
+        let hasURL = state.currentURL != nil
+        cropBtn.isEnabled = hasURL
+        cropBtn.backgroundColor = neutralFill
+        cropBtn.tintColor = hasURL ? .label : .tertiaryLabel
+
+        annotateBtn.backgroundColor = state.drauu.isEnabled ? brandSoftFill : neutralFill
+        annotateBtn.tintColor = state.drauu.isEnabled ? brand : .label
+        annotateBtn.accessibilityValue = state.drauu.isEnabled ? "已开启" : "已关闭"
+
+        aspectLockBtn.backgroundColor = state.aspectRatioLocked ? brandSoftFill : neutralFill
+        aspectLockBtn.tintColor = state.aspectRatioLocked ? brand : .secondaryLabel
         aspectLockBtn.accessibilityValue = state.aspectRatioLocked ? "已锁定" : "自由比例"
 
-        annotateBtn.tintColor = state.drauu.isEnabled ? SFDesignTokens.brandAccent : .label
-        annotateBtn.backgroundColor = state.drauu.isEnabled ? SFDesignTokens.brandAccent.withAlphaComponent(0.14) : .clear
-        annotateBtn.layer.cornerRadius = 10
-        annotateBtn.accessibilityValue = state.drauu.isEnabled ? "已开启" : "已关闭"
-        bookmarkBtn.isHidden = state.currentURL == nil
-        bookmarkBtn.tintColor = state.isCurrentURLBookmarked ? .systemOrange : .secondaryLabel
-        bookmarkBtn.setImage(UIImage(systemName: state.isCurrentURLBookmarked ? "star.fill" : "star"), for: .normal)
-        bookmarkBtn.accessibilityValue = state.isCurrentURLBookmarked ? "已收藏" : "未收藏"
-        captureFullBtn.isEnabled = state.currentURL != nil
-        cropBtn.isEnabled = state.currentURL != nil
-        updateDrawing(state.drauu)
-        toolsStack.setNeedsLayout()
-        toolsScroll.setNeedsLayout()
-        setNeedsLayout()
+        headerDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+        minimizeBtn.backgroundColor = neutralFill
+        minimizeBtn.tintColor = .label
+        closeBtn.backgroundColor = neutralFill
+        closeBtn.tintColor = .label
+        hairline.backgroundColor = hairlineColor
     }
 
-    private func configureBtn(
-        _ b: UIButton,
+    private static func pillTitle(for state: SFSlidevSessionState) -> String {
+        guard let url = state.currentURL else { return "输入 Slidev 课件…" }
+        let badge = state.badgeText ?? "P\(state.currentSlideIndex)"
+        if let custom = state.currentBookmarkTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return "\(custom) · \(badge)"
+        }
+        let host = url.host ?? url.absoluteString
+        return "\(host) · \(badge)"
+    }
+
+    private func configureCircleBtn(
+        _ button: UIButton,
         symbol: String,
         label: String,
-        tint: UIColor = .label,
-        width: CGFloat = 34,
         action: @escaping () -> Void
     ) {
-        b.translatesAutoresizingMaskIntoConstraints = false
-        b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)), for: .normal)
-        b.tintColor = tint
-        let buttonWidth = b.widthAnchor.constraint(equalToConstant: width)
-        buttonWidth.priority = UILayoutPriority(999)
-        buttonWidth.isActive = true
-        b.heightAnchor.constraint(equalToConstant: (b === toolPickerBtn ? 32 : 44)).isActive = true
-        SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
-        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
-    }
-
-    private func configureDrawingGroup() {
-        drauuGroup.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.12)
-        drauuGroup.layer.cornerRadius = 18
-        drauuGroup.alignment = .center
-        drauuGroup.isHidden = true
-        drauuGroup.clipsToBounds = true
-        configureBtn(toolPickerBtn, symbol: "pencil", label: "绘图工具") {}
-        configureBtn(colorPickerBtn, symbol: "circle.fill", label: "颜色与线宽") {}
-        toolPickerBtn.backgroundColor = .white
-        toolPickerBtn.tintColor = .black
-        toolPickerBtn.layer.cornerRadius = 14
-        toolPickerBtn.showsMenuAsPrimaryAction = true
-        colorPickerBtn.showsMenuAsPrimaryAction = true
-        configureBtn(undoBtn, symbol: "arrow.uturn.backward", label: "撤销") { [weak self] in self?.onDrauuCommand?(.undo) }
-        configureBtn(redoBtn, symbol: "arrow.uturn.forward", label: "重做") { [weak self] in self?.onDrauuCommand?(.redo) }
-        configureBtn(clearDrawBtn, symbol: "trash", label: "清空本页批注", tint: .systemRed) { [weak self] in
-            self?.onDrauuCommand?(.clear)
-        }
-        [toolPickerBtn, colorPickerBtn, undoBtn, redoBtn, clearDrawBtn].forEach { drauuGroup.addArrangedSubview($0) }
-    }
-
-    private func updateDrawing(_ drawing: SFSlidevDrauuState) {
-        guard lastDrawing != drawing else { return }
-        let opening = drawing.isEnabled && lastDrawing?.isEnabled != true
-        lastDrawing = drawing
-        if drauuGroup.isHidden == drawing.isEnabled { drauuGroup.isHidden = !drawing.isEnabled }
-        undoBtn.isEnabled = drawing.canUndo
-        redoBtn.isEnabled = drawing.canRedo
-        clearDrawBtn.isEnabled = drawing.canClear
-        guard drawing.isEnabled else { return }
-        let tools: [(SFSlidevDrawingMode, String, String)] = [
-            (.stylus, "自由画笔", "pencil"), (.line, "直线", "line.diagonal"),
-            (.arrow, "箭头", "arrow.up.right"), (.rectangle, "矩形", "rectangle"),
-            (.ellipse, "椭圆", "oval"), (.eraseLine, "橡皮擦", "eraser")
-        ]
-        toolPickerBtn.menu = UIMenu(children: tools.map { mode, name, symbol in
-            let image = UIImage(systemName: symbol)
-            if mode == drawing.mode { toolPickerBtn.setImage(image, for: .normal) }
-            return UIAction(title: name, image: image, state: drawing.mode == mode ? .on : .off) { [weak self] _ in
-                self?.onDrauuCommand?(.setMode(mode))
-            }
-        })
-        // Slidev 51.8 brushColors includes purple and white at indices 4 and 5.
-        let rgbValues: [Int] = [0xff595e, 0xffca3a, 0x8ac926, 0x1982c4, 0x6a4c93, 0xffffff, 0x000000]
-        let palette = rgbValues.map { rgb -> UIColor in
-            UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                    blue: CGFloat(rgb & 255) / 255, alpha: 1)
-        }
-        colorPickerBtn.tintColor = palette[drawing.colorIndex]
-        let choices = [(0, "批注红"), (3, "教学蓝"), (1, "琥珀橙"), (2, "翡翠绿"), (6, "曜石黑")]
-        var menu: [UIMenuElement] = choices.map { index, name in
-            let dot = UIImage(systemName: "circle.fill")?.withTintColor(palette[index], renderingMode: .alwaysOriginal)
-            return UIAction(title: name, image: dot, state: drawing.colorIndex == index ? .on : .off) { [weak self] _ in
-                self?.onDrauuCommand?(.setColor(index))
-            }
-        }
-        menu.append(UIMenu(title: "线宽", children: [(2, "细"), (4, "中"), (8, "粗")].map { width, name in
-            UIAction(title: name) { [weak self] _ in self?.onDrauuCommand?(.setWidth(width)) }
-        }))
-        colorPickerBtn.menu = UIMenu(children: menu)
-        if opening {
-            layoutIfNeeded()
-            toolsScroll.scrollRectToVisible(drauuGroup.convert(drauuGroup.bounds, to: toolsScroll), animated: true)
-        }
-    }
-
-    private func makeSep() -> UIView {
-        let v = UIView()
-        v.backgroundColor = SFDesignTokens.hairlineBorder
-        v.translatesAutoresizingMaskIntoConstraints = false
-        v.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        v.heightAnchor.constraint(equalToConstant: 18).isActive = true
-        return v
-    }
-}
-
-// MARK: - Split-Dock Container & Divider
-
-@MainActor
-public final class SFSlidevSplitDockContainerView: UIView {
-    public let headerHost = UIView()
-    public let contentHost = UIView()
-    public let dividerView = UIView()
-
-    private let panelGlass = SFGlassMaterialView(shape: .rounded(0), fallbackColor: SFDesignTokens.surfaceElevated, showsFallbackBorder: false)
-    private let dividerHairline = UIView()
-    private let topHairline = UIView()
-    private var availableHeight: CGFloat = 1
-    private let dividerGrip = UIView()
-    private var dockPosition: SFSlidevDockPosition = .left
-    private var gripWidthConstraint: NSLayoutConstraint!
-    private var gripHeightConstraint: NSLayoutConstraint!
-    private var dragStartPoint: CGPoint = .zero
-    private var dragStartRatio: CGFloat = 0.35
-
-    public var onResizeRatioDelta: ((_ deltaRatio: CGFloat, _ ended: Bool) -> Void)?
-    public var onHeaderDetachToFloat: (() -> Void)?
-    public var onHeaderHideToTab: ((_ side: SFDockSide) -> Void)?
-
-    public override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        clipsToBounds = false
-
-        panelGlass.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(panelGlass)
-
-        headerHost.translatesAutoresizingMaskIntoConstraints = false
-        headerHost.backgroundColor = .clear
-        panelGlass.contentView.addSubview(headerHost)
-
-        contentHost.translatesAutoresizingMaskIntoConstraints = false
-        contentHost.backgroundColor = .clear
-        contentHost.clipsToBounds = true
-        panelGlass.contentView.addSubview(contentHost)
-
-        topHairline.backgroundColor = SFDesignTokens.hairlineBorder
-        topHairline.isUserInteractionEnabled = false
-        addSubview(topHairline)
-        dividerView.backgroundColor = .clear
-        dividerView.isUserInteractionEnabled = true
-        addSubview(dividerView)
-
-        dividerHairline.backgroundColor = SFDesignTokens.hairlineBorder
-        dividerHairline.isUserInteractionEnabled = false
-        dividerView.addSubview(dividerHairline)
-
-        dividerGrip.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.38)
-        dividerGrip.layer.cornerRadius = 3
-        dividerGrip.layer.cornerCurve = .continuous
-        dividerGrip.isUserInteractionEnabled = false
-        dividerGrip.translatesAutoresizingMaskIntoConstraints = false
-        dividerView.addSubview(dividerGrip)
-
-        gripWidthConstraint = dividerGrip.widthAnchor.constraint(equalToConstant: 6)
-        gripHeightConstraint = dividerGrip.heightAnchor.constraint(equalToConstant: 40)
-
-        NSLayoutConstraint.activate([
-            panelGlass.topAnchor.constraint(equalTo: topAnchor),
-            panelGlass.bottomAnchor.constraint(equalTo: bottomAnchor),
-            panelGlass.leadingAnchor.constraint(equalTo: leadingAnchor),
-            panelGlass.trailingAnchor.constraint(equalTo: trailingAnchor),
-
-            headerHost.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
-            headerHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            headerHost.trailingAnchor.constraint(equalTo: trailingAnchor),
-            headerHost.heightAnchor.constraint(equalToConstant: 52),
-
-            contentHost.topAnchor.constraint(equalTo: headerHost.bottomAnchor),
-            contentHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            contentHost.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentHost.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            dividerGrip.centerXAnchor.constraint(equalTo: dividerView.centerXAnchor),
-            dividerGrip.centerYAnchor.constraint(equalTo: dividerView.centerYAnchor),
-            gripWidthConstraint,
-            gripHeightConstraint
-        ])
-
-        let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleDividerPan(_:)))
-        dividerView.addGestureRecognizer(resizePan)
-
-        let headerPan = UIPanGestureRecognizer(target: self, action: #selector(handleHeaderDrag(_:)))
-        headerPan.delegate = self
-        headerHost.addGestureRecognizer(headerPan)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    public func configure(position: SFSlidevDockPosition, hostBounds: CGRect, ratio: CGFloat, topInset: CGFloat = 0) {
-        let top = max(0, min(hostBounds.height - 160, topInset))
-        availableHeight = max(160, hostBounds.height - top)
-        let rounded = position == .left && top > 0
-        layer.cornerRadius = rounded ? 12 : 0
-        layer.cornerCurve = .continuous
-        layer.maskedCorners = [.layerMaxXMinYCorner]
-        panelGlass.updateShape(.rounded(layer.cornerRadius))
-        panelGlass.layer.maskedCorners = layer.maskedCorners
-        panelGlass.layer.cornerCurve = .continuous
-        panelGlass.clipsToBounds = rounded
-        topHairline.isHidden = !rounded
-        dockPosition = position
-        let clamped = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, ratio))
-        if position == .left {
-            let w = (hostBounds.width * clamped).rounded()
-            frame = CGRect(x: 0, y: top, width: w, height: availableHeight)
-            topHairline.frame = CGRect(x: 0, y: 0, width: max(0, w - 12), height: 1)
-            dividerView.frame = CGRect(x: w - 12, y: 0, width: 24, height: availableHeight)
-            dividerHairline.frame = CGRect(x: 11.5, y: 0, width: 1, height: availableHeight)
-            gripWidthConstraint.constant = 6
-            gripHeightConstraint.constant = 40
-        } else {
-            let h = (availableHeight * clamped).rounded()
-            frame = CGRect(x: 0, y: top, width: hostBounds.width, height: h)
-            dividerView.frame = CGRect(x: 0, y: h - 12, width: hostBounds.width, height: 24)
-            dividerHairline.frame = CGRect(x: 0, y: 11.5, width: hostBounds.width, height: 1)
-            gripWidthConstraint.constant = 40
-            gripHeightConstraint.constant = 6
-        }
-    }
-
-    public func mount(headerBar: SFSlidevHeaderBar, stageView: SFSlidevStageView) {
-        if headerBar.superview !== headerHost {
-            headerBar.removeFromSuperview()
-            headerBar.translatesAutoresizingMaskIntoConstraints = false
-            headerHost.addSubview(headerBar)
-            NSLayoutConstraint.activate([
-                headerBar.topAnchor.constraint(equalTo: headerHost.topAnchor),
-                headerBar.bottomAnchor.constraint(equalTo: headerHost.bottomAnchor),
-                headerBar.leadingAnchor.constraint(equalTo: headerHost.leadingAnchor),
-                headerBar.trailingAnchor.constraint(equalTo: headerHost.trailingAnchor)
-            ])
-        }
-        if stageView.superview !== contentHost {
-            stageView.removeFromSuperview()
-            stageView.translatesAutoresizingMaskIntoConstraints = false
-            contentHost.addSubview(stageView)
-            NSLayoutConstraint.activate([
-                stageView.topAnchor.constraint(equalTo: contentHost.topAnchor),
-                stageView.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
-                stageView.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
-                stageView.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor)
-            ])
-        }
-    }
-
-    private func setDividerActive(_ active: Bool) {
-        if dockPosition == .left {
-            gripWidthConstraint.constant = active ? 8 : 6
-        } else {
-            gripHeightConstraint.constant = active ? 8 : 6
-        }
-        dividerGrip.backgroundColor = active
-            ? SFDesignTokens.brandAccent
-            : UIColor.secondaryLabel.withAlphaComponent(0.38)
-    }
-
-    @objc private func handleDividerPan(_ gr: UIPanGestureRecognizer) {
-        guard let host = superview else { return }
-        switch gr.state {
-        case .began:
-            setDividerActive(true)
-            dragStartPoint = gr.location(in: host)
-            dragStartRatio = dockPosition == .left
-                ? (bounds.width / max(1, host.bounds.width))
-                : (bounds.height / availableHeight)
-        case .changed:
-            let cur = gr.location(in: host)
-            let rawRatio: CGFloat = dockPosition == .left
-                ? (cur.x / max(1, host.bounds.width))
-                : ((cur.y - frame.minY) / availableHeight)
-            onResizeRatioDelta?(rawRatio - dragStartRatio, false)
-            dragStartRatio = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, rawRatio))
-        case .ended, .cancelled, .failed:
-            setDividerActive(false)
-            onResizeRatioDelta?(0, true)
-        default:
-            break
-        }
-    }
-
-    @objc private func handleHeaderDrag(_ gr: UIPanGestureRecognizer) {
-        guard let host = superview else { return }
-        let t = gr.translation(in: host)
-        switch gr.state {
-        case .changed:
-            let pullingOut = (dockPosition == .left && t.x > 48) || (dockPosition == .top && t.y > 48)
-            let hidingLeft = (dockPosition == .left && t.x < -SFFloatingThresholds.expandedHideOverhangDistance - 8)
-            alpha = (pullingOut || hidingLeft) ? 0.85 : 1.0
-        case .ended:
-            alpha = 1.0
-            if (dockPosition == .left && t.x < -SFFloatingThresholds.expandedHideOverhangDistance) {
-                onHeaderHideToTab?(.left)
-            } else if (dockPosition == .left && t.x > 36) || (dockPosition == .top && t.y > 36) {
-                onHeaderDetachToFloat?()
-            }
-        default:
-            alpha = 1.0
-        }
-    }
-}
-
-extension SFSlidevSplitDockContainerView: UIGestureRecognizerDelegate {
-    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        var current: UIView? = touch.view
-        while let v = current, v !== headerHost && v !== self {
-            if v is UIControl { return false }
-            current = v.superview
-        }
-        return true
-    }
-}
-
-// MARK: - Magnetic Snap Preview
-
-@MainActor
-public final class SFSlidevSnapPreviewView: UIView {
-    private let borderLayer = CAShapeLayer()
-
-    public override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        isHidden = true
-        backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.12)
-        layer.cornerRadius = 18
-        layer.cornerCurve = .continuous
-
-        borderLayer.fillColor = UIColor.clear.cgColor
-        borderLayer.strokeColor = SFDesignTokens.brandAccent.cgColor
-        borderLayer.lineWidth = 2.0
-        borderLayer.lineDashPattern = [6, 5]
-        layer.addSublayer(borderLayer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        borderLayer.frame = bounds
-        borderLayer.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: 18).cgPath
-    }
-
-    public func show(position: SFSlidevDockPosition, in hostBounds: CGRect, ratio: CGFloat, topInset: CGFloat = 0) {
-        let top = max(0, min(hostBounds.height - 160, topInset))
-        let height = max(160, hostBounds.height - top)
-        let clamped = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, ratio))
-        if position == .left {
-            frame = CGRect(x: 8, y: top + 8, width: max(120, hostBounds.width * clamped - 12), height: max(120, height - 16))
-        } else {
-            frame = CGRect(x: 8, y: top + 8, width: max(120, hostBounds.width - 16), height: max(1, height * clamped - 12))
-        }
-        isHidden = false
-    }
-
-    public func hide() {
-        isHidden = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setImage(
+            UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
+            for: .normal
+        )
+        button.layer.cornerRadius = 16
+        button.layer.cornerCurve = .continuous
+        button.clipsToBounds = true
+        button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        SFDesignTokens.applyIconInteraction(to: button, tooltip: label)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 }

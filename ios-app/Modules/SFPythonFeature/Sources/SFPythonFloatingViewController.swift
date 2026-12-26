@@ -13,7 +13,10 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     public var usesDarkPaper: (() -> Bool)?
     public var onInsert: ((SFPythonInsertion, String) -> Void)?
     public var onUpdate: ((SFPythonInsertion, String) -> Void)? {
-        didSet { update.isHidden = onUpdate == nil }
+        didSet {
+            update.isHidden = onUpdate == nil
+            refreshFooterActions()
+        }
     }
 
     private let config: SFModalPythonConfig
@@ -26,19 +29,46 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private var isExecuting = false
     private var configObserver: NSObjectProtocol?
 
-    private let editor = UITextView()
-    private let terminal = UITextView()
-    private let preview = WKWebView()
+    private let headerIcon = UIImageView()
+    private let headerTitle = UILabel()
     private let engineButton = UIButton(type: .system)
+    private let engineChevron = UIImageView()
     private let runButton = UIButton(type: .system)
     private let resetButton = UIButton(type: .system)
+    private let headerDivider = UIView()
+
     private let snippetsRow = UIStackView()
+    private var selectedSnippetTitle: String? = "解方程"
+
+    private let editorCard = UIView()
+    private let editorTopBar = UIView()
+    private let editorTopLabel = UILabel()
+    private let editorCopyButton = UIButton(type: .system)
+    private let editorClearButton = UIButton(type: .system)
+    private let editorTopDivider = UIView()
+    private let editor = UITextView()
+
+    private let resultCard = UIView()
+    private let previewHost = UIView()
+    private let preview = WKWebView()
+    private let emptyPreviewView = UIStackView()
+    private let emptyPreviewIcon = UIImageView()
+    private let emptyPreviewLabel = UILabel()
+    private let terminalDivider = UIView()
+    private let terminal = UITextView()
+
     private let update = UIButton(type: .system)
     private let insert = UIButton(type: .system)
     private let console = UIButton(type: .system)
     private let textButton = UIButton(type: .system)
+
     private var revision = 0
     private var output: SFPythonInsertion?
+    private var currentInsertTitle = "插入图像"
+    private var isTerminalExpanded = false
+    private var terminalStdout = ""
+    private var terminalStderr = ""
+    private var terminalStatusNote = ""
     private var ready = false
     private var pending: (() -> Void)?
     private var lastRenderableResult: SFPythonResult?
@@ -59,8 +89,10 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         ("sklearn 拟合", "import numpy as np\nimport matplotlib.pyplot as plt\nfrom sklearn.linear_model import LinearRegression\nxs = np.array([1, 2, 3, 4, 5, 6], dtype=float).reshape(-1, 1)\nys = np.array([2.1, 3.9, 6.2, 7.8, 10.3, 12.1])\nmodel = LinearRegression().fit(xs, ys)\nprint(f'斜率 k={model.coef_[0]:.3f}, 截距 b={model.intercept_:.3f}, R^2={model.score(xs, ys):.4f}')\nplt.scatter(xs, ys, label='观测数据')\nplt.plot(xs, model.predict(xs), label='线性拟合')\nplt.title('线性回归拟合')\nplt.legend()\nplt.grid(True)")
     ]
 
-    private var visibleExamples: [(String, String)] {
-        mode == .modalCloud ? (offlineExamples + cloudExamples) : offlineExamples
+    private var visibleExamples: [(title: String, code: String, isCloudExclusive: Bool)] {
+        let offline = offlineExamples.map { ($0.0, $0.1, false) }
+        guard mode == .modalCloud else { return offline }
+        return offline + cloudExamples.map { ($0.0, $0.1, true) }
     }
 
     public var executionModeForTesting: SFPythonExecutionMode { mode }
@@ -68,6 +100,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     public var snippetTitlesForTesting: [String] {
         snippetsRow.arrangedSubviews.compactMap { ($0 as? UIButton)?.configuration?.title }
     }
+    public var emptyPreviewHiddenForTesting: Bool { emptyPreviewView.isHidden }
+    public var terminalAttributedTextForTesting: NSAttributedString { terminal.attributedText }
 
     public convenience init() {
         self.init(
@@ -105,114 +139,48 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        headerView.isLayoutMarginsRelativeArrangement = true
-        headerView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 4)
-        let title = UILabel()
-        title.text = "Python 演算"
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
-        title.adjustsFontSizeToFitWidth = true
-        title.minimumScaleFactor = 0.72
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.backgroundColor = .clear
 
-        engineButton.showsMenuAsPrimaryAction = true
-        engineButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        engineButton.setContentHuggingPriority(.required, for: .horizontal)
-        SFDesignTokens.applyNoPlatterHover(to: engineButton)
-        refreshEngineButton()
+        configureHeader()
+        configureSnippetsStrip()
+        configureEditorCard()
+        configureResultCard()
+        configureFooter()
 
-        resetButton.setTitle("重置", for: .normal)
-        resetButton.accessibilityLabel = "重置环境"
-        resetButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        resetButton.setContentHuggingPriority(.required, for: .horizontal)
-        SFDesignTokens.applyNoPlatterHover(to: resetButton)
-        resetButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.activeExecutor.reset()
-            self.finishExecutingState()
-            self.clearOutput()
-        }, for: .touchUpInside)
+        let bodyStack = UIStackView(arrangedSubviews: [editorCard, resultCard])
+        bodyStack.axis = .vertical
+        bodyStack.spacing = 8
 
-        runButton.setTitle("▶ 运行", for: .normal)
-        runButton.accessibilityLabel = "运行代码"
-        runButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        runButton.setContentHuggingPriority(.required, for: .horizontal)
-        SFDesignTokens.applyNoPlatterHover(to: runButton)
-        runButton.addTarget(self, action: #selector(handleRunOrStop), for: .touchUpInside)
+        let rootStack = UIStackView(arrangedSubviews: [
+            strip(snippetsRow, 32),
+            bodyStack,
+            makeFooterBar()
+        ])
+        rootStack.axis = .vertical
+        rootStack.spacing = 8
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rootStack)
 
-        headerView.alignment = .center
-        headerView.spacing = 6
-        [title, engineButton, runButton, resetButton].forEach(headerView.addArrangedSubview)
-        [engineButton, runButton, resetButton].forEach {
-            $0.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        }
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
+            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10)
+        ])
 
-        snippetsRow.spacing = 6
-        rebuildSnippets()
-
-        editor.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
-        editor.smartQuotesType = .no
-        editor.smartDashesType = .no
-        editor.autocorrectionType = .no
-        editor.autocapitalizationType = .none
-        editor.spellCheckingType = .no
-        editor.smartInsertDeleteType = .no
-        editor.accessibilityLabel = "Python 源码"
-        editor.text = offlineExamples[1].1
-        editor.delegate = self
-        terminal.isEditable = false
-        terminal.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        terminal.heightAnchor.constraint(lessThanOrEqualToConstant: 82).isActive = true
-        terminal.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-        for textView in [editor, terminal] {
-            textView.backgroundColor = .secondarySystemBackground
-            textView.layer.cornerRadius = 10
-        }
-        preview.isOpaque = false
-        preview.scrollView.backgroundColor = .clear
-        preview.backgroundColor = .clear
-        preview.navigationDelegate = self
-        preview.isUserInteractionEnabled = false
-        loadPreviewHTML()
-        update.setTitle("更新原卡片", for: .normal)
-        update.isHidden = true
-        SFDesignTokens.applyNoPlatterHover(to: update)
-        update.addAction(UIAction { [weak self] _ in self?.execute(updating: true) }, for: .touchUpInside)
-        SFDesignTokens.applyNoPlatterHover(to: insert)
-        insert.addAction(UIAction { [weak self] _ in
-            guard let self, let output = self.output else { return }
-            self.onInsert?(output, self.editor.text)
-        }, for: .touchUpInside)
-        console.setTitle("终端", for: .normal)
-        SFDesignTokens.applyNoPlatterHover(to: console)
-        console.addAction(UIAction { [weak self] _ in self?.terminal.isHidden.toggle() }, for: .touchUpInside)
-        textButton.setTitle("插入文本框", for: .normal)
-        SFDesignTokens.applyNoPlatterHover(to: textButton)
-        textButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.onInsert?(.text(self.terminal.text), self.editor.text)
-        }, for: .touchUpInside)
-        let actions = UIStackView(arrangedSubviews: [update, insert, console, textButton])
-        actions.spacing = 14
-        let stack = UIStackView(arrangedSubviews: [strip(snippetsRow, 36), editor, preview, terminal, strip(actions, 40)])
-        stack.axis = .vertical
-        stack.spacing = 6
-        let glass = SFGlassMaterialView()
-        view.addSubview(glass)
-        glass.contentView.addSubview(stack)
-        for (child, parent, inset) in [(glass as UIView, view!, CGFloat.zero), (stack as UIView, glass.contentView, CGFloat(8))] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                child.leadingAnchor.constraint(equalTo: parent.leadingAnchor, constant: inset),
-                child.trailingAnchor.constraint(equalTo: parent.trailingAnchor, constant: -inset),
-                child.topAnchor.constraint(equalTo: parent.topAnchor, constant: inset),
-                child.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -inset)
-            ])
-        }
-        let split = preview.heightAnchor.constraint(equalTo: stack.heightAnchor, multiplier: 0.38)
+        let split = resultCard.heightAnchor.constraint(equalTo: bodyStack.heightAnchor, multiplier: 0.42)
         split.priority = .defaultHigh
         split.isActive = true
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+                (self: Self, _) in
+                self.applyThemeColors()
+            }
+        }
+
         clearOutput()
+        applyThemeColors()
 
         configObserver = NotificationCenter.default.addObserver(
             forName: .sfModalPythonConfigDidChange,
@@ -228,14 +196,394 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         }
     }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard #unavailable(iOS 17.0) else { return }
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            applyThemeColors()
+        }
+    }
+
     public func switchModeForTesting(_ target: SFPythonExecutionMode) {
         loadViewIfNeeded()
         applyMode(target, cancelInFlight: true)
     }
 
+    // MARK: - Appearance & Tokens
+
+    private var isDarkInterface: Bool {
+        traitCollection.userInterfaceStyle == .dark
+    }
+
+    private func primaryCTAColor() -> UIColor {
+        if isDarkInterface {
+            return SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        }
+        return UIColor(red: 0x1D / 255.0, green: 0x27 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+    }
+
+    private func brandSoftFill() -> UIColor {
+        SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+            .withAlphaComponent(isDarkInterface ? 0.22 : 0.14)
+    }
+
+    private func neutralCircleFill() -> UIColor {
+        UIColor.label.resolvedColor(with: traitCollection).withAlphaComponent(0.06)
+    }
+
+    private func applyThemeColors() {
+        let hairline = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
+        let elevated = SFDesignTokens.surfaceElevated.resolvedColor(with: traitCollection)
+        let brand = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+
+        headerIcon.tintColor = brand
+        headerTitle.textColor = .label
+        headerDivider.backgroundColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.55)
+
+        resetButton.backgroundColor = neutralCircleFill()
+        resetButton.tintColor = .label
+
+        editorCard.backgroundColor = isDarkInterface ? elevated : .white
+        editorCard.layer.borderColor = hairline.cgColor
+        editorTopDivider.backgroundColor = hairline
+        editorTopLabel.textColor = .secondaryLabel
+        editorCopyButton.tintColor = .secondaryLabel
+        editorClearButton.tintColor = .secondaryLabel
+        editor.textColor = .label
+
+        resultCard.backgroundColor = isDarkInterface
+            ? elevated
+            : UIColor(red: 0.969, green: 0.973, blue: 0.965, alpha: 1.0)
+        resultCard.layer.borderColor = hairline.cgColor
+        emptyPreviewIcon.tintColor = .tertiaryLabel
+        emptyPreviewLabel.textColor = .secondaryLabel
+        terminalDivider.backgroundColor = hairline
+
+        refreshEngineButton()
+        refreshRunButton()
+        refreshSnippetStyles()
+        refreshFooterActions()
+        renderTerminalText()
+    }
+
+    // MARK: - View Construction
+
+    private func configureHeader() {
+        headerView.axis = .horizontal
+        headerView.alignment = .center
+        headerView.spacing = 6
+        headerView.isLayoutMarginsRelativeArrangement = true
+        headerView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 6)
+
+        headerIcon.image = UIImage(
+            systemName: "chevron.left.forwardslash.chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        )
+        headerIcon.contentMode = .scaleAspectFit
+        headerIcon.setContentHuggingPriority(.required, for: .horizontal)
+        headerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        headerTitle.text = "Python 演算"
+        headerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        headerTitle.textColor = .label
+        headerTitle.adjustsFontSizeToFitWidth = true
+        headerTitle.minimumScaleFactor = 0.72
+        headerTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        headerTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        engineButton.showsMenuAsPrimaryAction = true
+        engineButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        engineButton.setContentHuggingPriority(.required, for: .horizontal)
+        engineButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        SFDesignTokens.applyNoPlatterHover(to: engineButton)
+
+        engineChevron.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
+        )
+        engineChevron.contentMode = .scaleAspectFit
+        engineChevron.isUserInteractionEnabled = false
+        engineChevron.translatesAutoresizingMaskIntoConstraints = false
+        engineButton.addSubview(engineChevron)
+        NSLayoutConstraint.activate([
+            engineChevron.trailingAnchor.constraint(equalTo: engineButton.trailingAnchor, constant: -9),
+            engineChevron.centerYAnchor.constraint(equalTo: engineButton.centerYAnchor)
+        ])
+
+        resetButton.setImage(
+            UIImage(
+                systemName: "arrow.counterclockwise",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+            ),
+            for: .normal
+        )
+        resetButton.accessibilityLabel = "重置环境"
+        resetButton.layer.cornerRadius = 16
+        resetButton.layer.cornerCurve = .continuous
+        resetButton.clipsToBounds = true
+        resetButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        resetButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        resetButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        resetButton.setContentHuggingPriority(.required, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: resetButton)
+        resetButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.activeExecutor.reset()
+            self.finishExecutingState()
+            self.clearOutput()
+        }, for: .touchUpInside)
+
+        runButton.accessibilityLabel = "运行代码"
+        runButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        runButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        runButton.setContentHuggingPriority(.required, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: runButton)
+        runButton.addTarget(self, action: #selector(handleRunOrStop), for: .touchUpInside)
+
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        headerDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        headerDivider.heightAnchor.constraint(equalToConstant: 16).isActive = true
+
+        [headerIcon, headerTitle, engineButton, resetButton, runButton, headerDivider].forEach {
+            headerView.addArrangedSubview($0)
+        }
+        headerView.setCustomSpacing(8, after: runButton)
+
+        refreshEngineButton()
+        refreshRunButton()
+    }
+
+    private func configureSnippetsStrip() {
+        snippetsRow.axis = .horizontal
+        snippetsRow.alignment = .center
+        snippetsRow.spacing = 6
+        rebuildSnippets()
+    }
+
+    private func configureEditorCard() {
+        editorCard.layer.cornerRadius = 14
+        editorCard.layer.cornerCurve = .continuous
+        editorCard.layer.borderWidth = 0.5
+        editorCard.clipsToBounds = true
+
+        editorTopBar.translatesAutoresizingMaskIntoConstraints = false
+        editorTopLabel.text = "源码 · ⌘↵ 运行"
+        editorTopLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        editorTopLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        configureMicroEditorButton(editorCopyButton, symbol: "doc.on.doc", label: "复制源码") { [weak self] in
+            guard let self else { return }
+            UIPasteboard.general.string = self.editor.text
+        }
+        configureMicroEditorButton(editorClearButton, symbol: "trash", label: "清空源码") { [weak self] in
+            guard let self else { return }
+            self.editor.text = ""
+            self.selectedSnippetTitle = nil
+            self.refreshSnippetStyles()
+            self.clearOutput()
+        }
+
+        editorTopBar.addSubview(editorTopLabel)
+        editorTopBar.addSubview(editorCopyButton)
+        editorTopBar.addSubview(editorClearButton)
+
+        editorTopDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        editor.backgroundColor = .clear
+        editor.textContainerInset = UIEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
+        editor.font = .monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        editor.smartQuotesType = .no
+        editor.smartDashesType = .no
+        editor.autocorrectionType = .no
+        editor.autocapitalizationType = .none
+        editor.spellCheckingType = .no
+        editor.smartInsertDeleteType = .no
+        editor.accessibilityLabel = "Python 源码"
+        editor.text = offlineExamples[1].1
+        editor.delegate = self
+        editor.translatesAutoresizingMaskIntoConstraints = false
+
+        editorCard.addSubview(editorTopBar)
+        editorCard.addSubview(editorTopDivider)
+        editorCard.addSubview(editor)
+
+        NSLayoutConstraint.activate([
+            editorTopBar.topAnchor.constraint(equalTo: editorCard.topAnchor),
+            editorTopBar.leadingAnchor.constraint(equalTo: editorCard.leadingAnchor),
+            editorTopBar.trailingAnchor.constraint(equalTo: editorCard.trailingAnchor),
+            editorTopBar.heightAnchor.constraint(equalToConstant: 28),
+
+            editorTopLabel.leadingAnchor.constraint(equalTo: editorTopBar.leadingAnchor, constant: 12),
+            editorTopLabel.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
+
+            editorClearButton.trailingAnchor.constraint(equalTo: editorTopBar.trailingAnchor, constant: -6),
+            editorClearButton.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
+
+            editorCopyButton.trailingAnchor.constraint(equalTo: editorClearButton.leadingAnchor, constant: -4),
+            editorCopyButton.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
+
+            editorTopDivider.topAnchor.constraint(equalTo: editorTopBar.bottomAnchor),
+            editorTopDivider.leadingAnchor.constraint(equalTo: editorCard.leadingAnchor),
+            editorTopDivider.trailingAnchor.constraint(equalTo: editorCard.trailingAnchor),
+            editorTopDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            editor.topAnchor.constraint(equalTo: editorTopDivider.bottomAnchor),
+            editor.leadingAnchor.constraint(equalTo: editorCard.leadingAnchor),
+            editor.trailingAnchor.constraint(equalTo: editorCard.trailingAnchor),
+            editor.bottomAnchor.constraint(equalTo: editorCard.bottomAnchor)
+        ])
+    }
+
+    private func configureMicroEditorButton(_ button: UIButton, symbol: String, label: String, action: @escaping () -> Void) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setImage(
+            UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)),
+            for: .normal
+        )
+        button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        SFDesignTokens.applyIconInteraction(to: button, tooltip: label)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    }
+
+    private func configureResultCard() {
+        resultCard.layer.cornerRadius = 14
+        resultCard.layer.cornerCurve = .continuous
+        resultCard.layer.borderWidth = 0.5
+        resultCard.clipsToBounds = true
+
+        previewHost.backgroundColor = .clear
+        previewHost.translatesAutoresizingMaskIntoConstraints = false
+
+        preview.isOpaque = false
+        preview.scrollView.backgroundColor = .clear
+        preview.backgroundColor = .clear
+        preview.navigationDelegate = self
+        preview.isUserInteractionEnabled = false
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        loadPreviewHTML()
+
+        emptyPreviewIcon.image = UIImage(
+            systemName: "function",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)
+        )
+        emptyPreviewIcon.contentMode = .scaleAspectFit
+
+        emptyPreviewLabel.text = "点击「运行」或选择上方模板开始演算"
+        emptyPreviewLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        emptyPreviewLabel.textAlignment = .center
+        emptyPreviewLabel.numberOfLines = 0
+
+        emptyPreviewView.axis = .vertical
+        emptyPreviewView.alignment = .center
+        emptyPreviewView.spacing = 6
+        emptyPreviewView.isUserInteractionEnabled = false
+        emptyPreviewView.translatesAutoresizingMaskIntoConstraints = false
+        emptyPreviewView.addArrangedSubview(emptyPreviewIcon)
+        emptyPreviewView.addArrangedSubview(emptyPreviewLabel)
+
+        previewHost.addSubview(preview)
+        previewHost.addSubview(emptyPreviewView)
+        NSLayoutConstraint.activate([
+            preview.topAnchor.constraint(equalTo: previewHost.topAnchor),
+            preview.leadingAnchor.constraint(equalTo: previewHost.leadingAnchor),
+            preview.trailingAnchor.constraint(equalTo: previewHost.trailingAnchor),
+            preview.bottomAnchor.constraint(equalTo: previewHost.bottomAnchor),
+
+            emptyPreviewView.centerXAnchor.constraint(equalTo: previewHost.centerXAnchor),
+            emptyPreviewView.centerYAnchor.constraint(equalTo: previewHost.centerYAnchor),
+            emptyPreviewView.leadingAnchor.constraint(greaterThanOrEqualTo: previewHost.leadingAnchor, constant: 16),
+            emptyPreviewView.trailingAnchor.constraint(lessThanOrEqualTo: previewHost.trailingAnchor, constant: -16)
+        ])
+
+        terminalDivider.translatesAutoresizingMaskIntoConstraints = false
+        terminalDivider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+
+        terminal.isEditable = false
+        terminal.backgroundColor = .clear
+        terminal.textContainerInset = UIEdgeInsets(top: 6, left: 10, bottom: 8, right: 10)
+        terminal.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        let termMax = terminal.heightAnchor.constraint(lessThanOrEqualToConstant: 88)
+        termMax.isActive = true
+        let termMin = terminal.heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
+        termMin.priority = .defaultHigh
+        termMin.isActive = true
+
+        let resultStack = UIStackView(arrangedSubviews: [previewHost, terminalDivider, terminal])
+        resultStack.axis = .vertical
+        resultStack.spacing = 0
+        resultStack.translatesAutoresizingMaskIntoConstraints = false
+        resultCard.addSubview(resultStack)
+        NSLayoutConstraint.activate([
+            resultStack.topAnchor.constraint(equalTo: resultCard.topAnchor),
+            resultStack.leadingAnchor.constraint(equalTo: resultCard.leadingAnchor),
+            resultStack.trailingAnchor.constraint(equalTo: resultCard.trailingAnchor),
+            resultStack.bottomAnchor.constraint(equalTo: resultCard.bottomAnchor)
+        ])
+    }
+
+    private func configureFooter() {
+        console.accessibilityLabel = "切换终端显示"
+        SFDesignTokens.applyNoPlatterHover(to: console)
+        console.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.isTerminalExpanded.toggle()
+            self.updateTerminalVisibility()
+            self.refreshFooterActions()
+        }, for: .touchUpInside)
+
+        textButton.accessibilityLabel = "插入终端文本"
+        SFDesignTokens.applyNoPlatterHover(to: textButton)
+        textButton.addAction(UIAction { [weak self] _ in
+            guard let self, !self.terminal.text.isEmpty else { return }
+            self.onInsert?(.text(self.terminal.text), self.editor.text)
+        }, for: .touchUpInside)
+
+        update.isHidden = onUpdate == nil
+        update.accessibilityLabel = "更新原卡片"
+        SFDesignTokens.applyNoPlatterHover(to: update)
+        update.addAction(UIAction { [weak self] _ in self?.execute(updating: true) }, for: .touchUpInside)
+
+        insert.accessibilityLabel = "插入画布"
+        SFDesignTokens.applyNoPlatterHover(to: insert)
+        insert.addAction(UIAction { [weak self] _ in
+            guard let self, let output = self.output else { return }
+            self.onInsert?(output, self.editor.text)
+        }, for: .touchUpInside)
+    }
+
+    private func makeFooterBar() -> UIView {
+        let leftGroup = UIStackView(arrangedSubviews: [console, textButton])
+        leftGroup.axis = .horizontal
+        leftGroup.alignment = .center
+        leftGroup.spacing = 6
+
+        let rightGroup = UIStackView(arrangedSubviews: [update, insert])
+        rightGroup.axis = .horizontal
+        rightGroup.alignment = .center
+        rightGroup.spacing = 8
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let row = UIStackView(arrangedSubviews: [leftGroup, spacer, rightGroup])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        return row
+    }
+
+    // MARK: - Control Styling Helpers
+
     private func refreshEngineButton() {
         let isCloud = (mode == .modalCloud)
-        var cfg = UIButton.Configuration.tinted()
+        let fg = isCloud ? SFDesignTokens.brandAccent.resolvedColor(with: traitCollection) : UIColor.label
+        let bg = isCloud ? brandSoftFill() : neutralCircleFill()
+
+        var cfg = UIButton.Configuration.filled()
         cfg.title = isCloud ? "云端" : "离线"
         cfg.image = UIImage(
             systemName: isCloud ? "cloud.fill" : "cpu",
@@ -244,10 +592,16 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         cfg.imagePadding = 4
         cfg.cornerStyle = .capsule
         cfg.buttonSize = .small
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
-        cfg.baseForegroundColor = isCloud ? SFDesignTokens.brandText : .label
-        cfg.baseBackgroundColor = isCloud ? SFDesignTokens.selectionFill : SFDesignTokens.subtleFill
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 22)
+        cfg.baseForegroundColor = fg
+        cfg.baseBackgroundColor = bg
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
         engineButton.configuration = cfg
+        engineChevron.tintColor = fg.withAlphaComponent(0.75)
         engineButton.accessibilityLabel = isCloud ? "当前引擎：云端 Modal" : "当前引擎：离线 CPython"
         engineButton.menu = UIMenu(title: "Python 执行引擎", children: [
             UIAction(
@@ -278,6 +632,190 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         ])
     }
 
+    private func refreshRunButton() {
+        var cfg = UIButton.Configuration.filled()
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        cfg.imagePadding = 5
+        cfg.baseForegroundColor = .white
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+
+        if isExecuting {
+            if mode == .modalCloud {
+                cfg.title = "停止"
+                cfg.image = UIImage(
+                    systemName: "stop.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
+                )
+                cfg.baseBackgroundColor = UIColor.systemRed.withAlphaComponent(isDarkInterface ? 0.85 : 0.88)
+                runButton.isEnabled = true
+                runButton.accessibilityLabel = "停止云端运行"
+            } else {
+                cfg.title = "运行中"
+                cfg.showsActivityIndicator = true
+                cfg.baseBackgroundColor = primaryCTAColor().withAlphaComponent(0.75)
+                runButton.isEnabled = false
+                runButton.accessibilityLabel = "运行中"
+            }
+        } else {
+            cfg.title = "运行"
+            cfg.image = UIImage(
+                systemName: "play.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+            )
+            cfg.baseBackgroundColor = primaryCTAColor()
+            runButton.isEnabled = true
+            runButton.accessibilityLabel = "运行代码"
+        }
+        runButton.configuration = cfg
+    }
+
+    private func refreshSnippetStyles() {
+        let secondaryBg = SFDesignTokens.surfaceSecondary.resolvedColor(with: traitCollection)
+        let activeBg = brandSoftFill()
+        let activeFg = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+        let examplesByTitle = Dictionary(uniqueKeysWithValues: visibleExamples.map { ($0.title, $0.isCloudExclusive) })
+
+        for case let button as UIButton in snippetsRow.arrangedSubviews {
+            guard let title = button.configuration?.title else { continue }
+            let selected = (title == selectedSnippetTitle)
+            let isCloud = examplesByTitle[title] ?? false
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = title
+            cfg.cornerStyle = .capsule
+            cfg.buttonSize = .small
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+            cfg.baseBackgroundColor = selected ? activeBg : secondaryBg
+            cfg.baseForegroundColor = selected ? activeFg : .label
+            cfg.imagePadding = 4
+            if isCloud {
+                cfg.image = UIImage(
+                    systemName: "cloud",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+                )
+            }
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 12, weight: .medium)
+                return out
+            }
+            button.configuration = cfg
+        }
+    }
+
+    private func refreshFooterActions() {
+        let secondaryBg = SFDesignTokens.surfaceSecondary.resolvedColor(with: traitCollection)
+        let activeBg = brandSoftFill()
+        let activeFg = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
+
+        var consoleCfg = UIButton.Configuration.filled()
+        consoleCfg.title = "终端"
+        consoleCfg.image = UIImage(
+            systemName: "terminal",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        )
+        consoleCfg.imagePadding = 4
+        consoleCfg.cornerStyle = .capsule
+        consoleCfg.buttonSize = .small
+        consoleCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        consoleCfg.baseBackgroundColor = isTerminalExpanded ? activeBg : secondaryBg
+        consoleCfg.baseForegroundColor = isTerminalExpanded ? activeFg : .label
+        consoleCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        console.configuration = consoleCfg
+
+        let hasTerminalText = !terminal.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var textCfg = UIButton.Configuration.filled()
+        textCfg.title = "存文本"
+        textCfg.image = UIImage(
+            systemName: "doc.text",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        )
+        textCfg.imagePadding = 4
+        textCfg.cornerStyle = .capsule
+        textCfg.buttonSize = .small
+        textCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        textCfg.baseBackgroundColor = secondaryBg
+        textCfg.baseForegroundColor = .label
+        textCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        textButton.configuration = textCfg
+        textButton.isEnabled = hasTerminalText
+
+        var updateCfg = UIButton.Configuration.filled()
+        updateCfg.title = "更新原卡片"
+        updateCfg.image = UIImage(
+            systemName: "arrow.triangle.2.circlepath",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        )
+        updateCfg.imagePadding = 4
+        updateCfg.cornerStyle = .capsule
+        updateCfg.buttonSize = .small
+        updateCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
+        updateCfg.baseBackgroundColor = activeBg
+        updateCfg.baseForegroundColor = activeFg
+        updateCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        update.configuration = updateCfg
+        update.isEnabled = !isExecuting
+
+        var insertCfg = UIButton.Configuration.filled()
+        insertCfg.title = currentInsertTitle
+        insertCfg.image = UIImage(
+            systemName: "plus.circle.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        )
+        insertCfg.imagePadding = 4
+        insertCfg.cornerStyle = .capsule
+        insertCfg.buttonSize = .small
+        insertCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        insertCfg.baseBackgroundColor = primaryCTAColor()
+        insertCfg.baseForegroundColor = .white
+        insertCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        insert.configuration = insertCfg
+        insert.isEnabled = (output != nil && !isExecuting)
+    }
+
+    private func updateTerminalVisibility() {
+        terminal.isHidden = !isTerminalExpanded
+        terminalDivider.isHidden = !isTerminalExpanded
+    }
+
+    private func renderTerminalText() {
+        let font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let combined = NSMutableAttributedString()
+        func append(_ text: String, color: UIColor) {
+            guard !text.isEmpty else { return }
+            if combined.length > 0 {
+                combined.append(NSAttributedString(string: "\n", attributes: [.font: font, .foregroundColor: color]))
+            }
+            combined.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
+        }
+        append(terminalStatusNote, color: .secondaryLabel)
+        append(terminalStdout, color: .secondaryLabel)
+        append(terminalStderr, color: .systemRed)
+        terminal.attributedText = combined
+    }
+
+    // MARK: - Mode & Settings
+
     private func applyMode(_ target: SFPythonExecutionMode, cancelInFlight: Bool) {
         if target == .modalCloud && !config.isConfigured {
             presentModalSettings(switchToCloudOnSave: true)
@@ -291,6 +829,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         mode = target
         _ = config.selectMode(target)
         refreshEngineButton()
+        refreshRunButton()
         if changed {
             rebuildSnippets()
         }
@@ -322,19 +861,22 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             snippetsRow.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        for (label, code) in visibleExamples {
-            var config = UIButton.Configuration.tinted()
-            config.title = label
-            config.cornerStyle = .capsule
-            config.buttonSize = .small
-            let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+        for item in visibleExamples {
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = item.title
+            cfg.cornerStyle = .capsule
+            cfg.buttonSize = .small
+            let button = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in
                 guard let self else { return }
-                self.applySnippet(label, code: code)
+                self.selectedSnippetTitle = item.title
+                self.applySnippet(item.title, code: item.code)
+                self.refreshSnippetStyles()
                 self.clearOutput()
             })
             SFDesignTokens.applyNoPlatterHover(to: button)
             snippetsRow.addArrangedSubview(button)
         }
+        refreshSnippetStyles()
     }
 
     private func strip(_ row: UIStackView, _ height: CGFloat) -> UIScrollView {
@@ -364,7 +906,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
            lines[1].hasPrefix("expr = parse_latex("), operations.values.contains(lines[2]),
            let operation = operations[label] {
             editor.text = (Array(lines.prefix(2)) + [operation]).joined(separator: "\n")
-        } else if allTemplates.contains(where: { $0.1 == editor.text }) {
+        } else if allTemplates.contains(where: { $0.1 == editor.text }) || editor.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             editor.text = code
         } else {
             editor.insertText((editor.text.isEmpty ? "" : "\n") + code + "\n")
@@ -378,34 +920,54 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             finishExecutingState()
         }
         editor.text = code
+        selectedSnippetTitle = visibleExamples.first(where: { $0.code == code })?.title
+        refreshSnippetStyles()
         activeExecutor.reset()
         clearOutput()
     }
 
-    public func textViewDidChange(_ textView: UITextView) { clearOutput() }
+    public func textViewDidChange(_ textView: UITextView) {
+        let match = visibleExamples.first(where: { $0.code == textView.text })?.title
+        if match != selectedSnippetTitle {
+            selectedSnippetTitle = match
+            refreshSnippetStyles()
+        }
+        clearOutput()
+    }
+
+    // MARK: - Output & Execution
 
     private func clearOutput() {
         revision += 1
         pending = nil
         output = nil
+        currentInsertTitle = "插入图像"
         lastRenderableResult = nil
-        terminal.text = ""
-        [insert, terminal, console, textButton, preview].forEach { $0.isHidden = true }
+        terminalStdout = ""
+        terminalStderr = ""
+        terminalStatusNote = ""
+        isTerminalExpanded = false
+        preview.isHidden = true
+        emptyPreviewView.isHidden = false
+        renderTerminalText()
+        updateTerminalVisibility()
+        refreshFooterActions()
     }
 
-    private func log(_ message: String) {
-        terminal.text = message
-        terminal.isHidden = false
-        console.isHidden = false
-        textButton.isHidden = false
+    private func log(stdout: String = "", stderr: String = "", statusNote: String = "") {
+        terminalStdout = stdout
+        terminalStderr = stderr
+        terminalStatusNote = statusNote
+        isTerminalExpanded = true
+        renderTerminalText()
+        updateTerminalVisibility()
+        refreshFooterActions()
     }
 
     private func finishExecutingState() {
         isExecuting = false
-        runButton.isEnabled = true
-        update.isEnabled = true
-        runButton.setTitle("▶ 运行", for: .normal)
-        runButton.accessibilityLabel = "运行代码"
+        refreshRunButton()
+        refreshFooterActions()
     }
 
     @objc private func handleRunOrStop() {
@@ -424,30 +986,36 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         let token = revision
         let currentMode = mode
         isExecuting = true
-        update.isEnabled = false
+        refreshRunButton()
+        refreshFooterActions()
         if currentMode == .modalCloud {
-            runButton.isEnabled = true
-            runButton.setTitle("■ 停止", for: .normal)
-            runButton.accessibilityLabel = "停止云端运行"
-            log("云端运行中…")
-        } else {
-            runButton.isEnabled = false
-            runButton.setTitle("运行中", for: .normal)
-            runButton.accessibilityLabel = "运行中"
+            log(statusNote: "云端运行中…")
         }
         activeExecutor.execute(editor.text) { [weak self] result in
             guard let self else { return }
             guard token == self.revision else { return }
             self.finishExecutingState()
-            let text = [result.stdout, result.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
-            if !text.isEmpty { self.log(text) }
-            else { self.terminal.text = ""; self.terminal.isHidden = true; self.console.isHidden = true; self.textButton.isHidden = true }
+            let hasText = !result.stdout.isEmpty || !result.stderr.isEmpty
+            if hasText {
+                self.log(stdout: result.stdout, stderr: result.stderr)
+            } else {
+                self.terminalStdout = ""
+                self.terminalStderr = ""
+                self.terminalStatusNote = ""
+                self.isTerminalExpanded = false
+                self.renderTerminalText()
+                self.updateTerminalVisibility()
+                self.refreshFooterActions()
+            }
             guard !result.latex.isEmpty || !result.svgs.isEmpty else {
-                if text.isEmpty { self.log("执行完成，末行输入表达式可预览结果。") }
+                if !hasText {
+                    self.log(statusNote: "执行完成，末行输入表达式可预览结果。")
+                }
                 return
             }
             self.lastRenderableResult = result
             self.preview.isHidden = false
+            self.emptyPreviewView.isHidden = true
             self.view.layoutIfNeeded()
             let render = { [weak self] in
                 self?.render(result, updating: updating, token: token)
@@ -464,7 +1032,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         pending = nil
-        log("无法加载离线预览资源")
+        log(stderr: "无法加载离线预览资源")
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -478,7 +1046,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         pending = nil
         let now = CACurrentMediaTime()
         guard now - lastWebCrashTime > 15 else {
-            log("预览渲染进程重复停止，请重新点击运行")
+            log(stderr: "预览渲染进程重复停止，请重新点击运行")
             return
         }
         lastWebCrashTime = now
@@ -525,24 +1093,24 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
                     let png = Data(base64Encoded: encoded)
                     DispatchQueue.main.async { [weak self] in
                         guard let self, token == self.revision else { return }
-                        guard let png else { self.log("图像转换失败"); return }
-                        self.publish(.image(svg, png), title: "插入图像卡", updating: updating)
+                        guard let png else { self.log(stderr: "图像转换失败"); return }
+                        self.publish(.image(svg, png), title: "插入图像", updating: updating)
                     }
                 }
             } else if info?["ok"] as? Bool == true, let w = info?["width"] as? NSNumber,
                       let h = info?["height"] as? NSNumber {
                 self.publish(.formula(result.latex, CGSize(width: w.doubleValue, height: h.doubleValue)),
-                             title: "插入公式卡", updating: updating)
+                             title: "插入公式", updating: updating)
             } else {
-                self.log(info?["error"] as? String ?? "预览渲染失败")
+                self.log(stderr: info?["error"] as? String ?? "预览渲染失败")
             }
         }
     }
 
     private func publish(_ value: SFPythonInsertion, title: String, updating: Bool) {
         output = value
-        insert.setTitle(title, for: .normal)
-        insert.isHidden = false
+        currentInsertTitle = title
+        refreshFooterActions()
         if updating { onUpdate?(value, editor.text) }
     }
 }

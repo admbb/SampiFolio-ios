@@ -2,6 +2,7 @@ import XCTest
 import UIKit
 import SFUIKitDesign
 import SFCalculatorFeature
+import SFMediaWindowFeature
 @testable import SampiFolioApp
 
 /// Unit tests for the Wave 2 hover-tint base (`applyHoverTintInteraction`).
@@ -110,6 +111,23 @@ final class SFHoverInteractionTests: XCTestCase {
             XCTAssertNotNil(button.pointerStyleProvider, button.currentTitle ?? button.accessibilityLabel ?? "")
             if #available(iOS 17.0, *) {
                 XCTAssertNil(button.hoverStyle, button.currentTitle ?? button.accessibilityLabel ?? "")
+            }
+        }
+    }
+
+    @MainActor
+    func testSlidevHeaderAndDrawingPillDisableHoverPlatter() {
+        func buttons(_ root: UIView) -> [UIButton] {
+            if let button = root as? UIButton { return [button] }
+            return root.subviews.flatMap { buttons($0) }
+        }
+        let header = SFSlidevHeaderBar(frame: CGRect(x: 0, y: 0, width: 380, height: 50))
+        let pill = SFSlidevDrawingPillView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        for button in buttons(header) + buttons(pill) {
+            XCTAssertTrue(button.isPointerInteractionEnabled, button.accessibilityLabel ?? "")
+            XCTAssertNotNil(button.pointerStyleProvider, button.accessibilityLabel ?? "")
+            if #available(iOS 17.0, *) {
+                XCTAssertNil(button.hoverStyle, button.accessibilityLabel ?? "")
             }
         }
     }

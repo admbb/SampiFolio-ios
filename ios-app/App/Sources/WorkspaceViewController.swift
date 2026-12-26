@@ -58,9 +58,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private(set) var presentationContentSource: PresentationContentSource = .canvasOnly
     private(set) var countdownUsesFrozenFrame = false
     var projectedSeconds: Int { timerPill.countdownRemaining ?? 0 }
-    var projectionSplitRatio: CGFloat { slidevSession.state.dockRatio }
+    var projectionSplitRatio: CGFloat { 0.45 }
     var projectedSlides: WKWebView? {
-        guard slidevSession.state.currentURL != nil, let web = slidevSession.webView,
+        guard didConfigureSlidev, slidevSession.state.displayMode != .closed,
+              slidevSession.state.currentURL != nil, let web = slidevSession.webView,
               web.url != nil, !web.isLoading else { return nil }
         return web
     }
@@ -320,14 +321,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .slidev)
     }
     private var slidevExpanded: Bool {
-        slidevSession.state.displayMode == .splitDock || slidevSession.state.displayMode == .float
+        slidevSession.state.displayMode == .float
     }
     private lazy var slidevSession = SFSlidevSession()
     private var lastSlidevState: SFSlidevSessionState?
     private let slidevHeaderBar = SFSlidevHeaderBar()
     private let slidevStageView = SFSlidevStageView()
-    private let slidevSplitDockView = SFSlidevSplitDockContainerView()
-    private let slidevSnapPreview = SFSlidevSnapPreviewView()
     private var slidevHostVC: UIViewController?
     private var didConfigureSlidev = false
     private weak var geoWindowView: GeoGebraWindowView?
@@ -479,11 +478,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             rightClearance: effectiveRightClearance,
             rightPanelOpen: false
         )
-        layoutSlidevSplitDock()
         if !perfHUD.isHidden {
-            let top = slidevSession.state.displayMode == .splitDock ? max(topInsetOffset, slidevSplitDockTopInset()) : 0
             let anchor = CGPoint(x: view.bounds.minX + sidebarWidth + 10,
-                                 y: max(top, focusMode ? 0 : topLeftPill.frame.maxY) + 6)
+                                 y: max(0, focusMode ? 0 : topLeftPill.frame.maxY) + 6)
             perfHUD.position(from: anchor, within: view.bounds, avoiding: dock.isHidden ? .null : dock.frame)
         }
 
@@ -968,7 +965,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             kind: .python, title: "Python 演算", minSize: CGSize(width: 360, height: 420),
             onShellCreated: { shell, controller in
                 guard let python = controller as? SFPythonFloatingViewController else { return }
-                shell.installCustomHeader(python.headerView, showsMaximizeButton: false, cornerMaskDisabled: false)
+                shell.installCustomHeader(python.headerView, showsMaximizeButton: false, cornerMaskDisabled: true)
             }
         ) { SFPythonFloatingViewController() }
         guard let python = floatingWindows.entries[id]?.controller as? SFPythonFloatingViewController else { return }
@@ -3672,9 +3669,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             syncBrushControls()
         }
         view.setNeedsLayout()
-        if slidevSession.state.displayMode == .splitDock && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.22) { self.view.layoutIfNeeded() }
-        }
     }
 
     private func syncUndoRedoState() {
@@ -3819,9 +3813,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             splitCompare.close()
             return
         }
-        if slidevSession.state.displayMode == .splitDock {
-            slidevSession.setDisplayMode(.float)
-        }
         let candidates = library.loadNotebooks().filter { $0.id != activeNotebookId && !Self.isOpen($0.id) }
         let sheet = SFGlassDialog(
             title: "左右双引擎分屏对照",
@@ -3873,9 +3864,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             view.bringSubviewToFront(debugPanel)
         }
         #endif
-        if didConfigureSlidev && !slidevSplitDockView.isHidden {
-            view.bringSubviewToFront(slidevSplitDockView)
-        }
         view.bringSubviewToFront(pagePill)
         view.bringSubviewToFront(dock)
         view.bringSubviewToFront(brushWheel)
@@ -5357,31 +5345,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    // MARK: - Slidev Three-State Presentation Container & Ingestion
-
-    private func preferredSlidevDockPosition() -> SFSlidevDockPosition {
-        let size = view.bounds.size
-        return size.height > size.width ? .top : .left
-    }
+    // MARK: - Slidev Pure Floating Presentation Container & Ingestion
 
     private func configureSlidevIfNeeded() {
         guard !didConfigureSlidev else { return }
         didConfigureSlidev = true
-
-        slidevSplitDockView.isHidden = true
-        view.addSubview(slidevSplitDockView)
-        view.addSubview(slidevSnapPreview)
-
-        slidevSplitDockView.onResizeRatioDelta = { [weak self] delta, _ in
-            guard let self, self.slidevSession.state.displayMode == .splitDock else { return }
-            self.slidevSession.setDockRatio(self.slidevSession.state.dockRatio + delta)
-        }
-        slidevSplitDockView.onHeaderDetachToFloat = { [weak self] in
-            self?.slidevSession.setDisplayMode(.float)
-        }
-        slidevSplitDockView.onHeaderHideToTab = { [weak self] side in
-            self?.collapseSlidevToEdgeTab(side: side)
-        }
 
         slidevHeaderBar.onTapURLPill = { [weak self] in
             guard let self else { return }
@@ -5396,14 +5364,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     focusInput: true
                 )
             }
-        }
-        slidevHeaderBar.onToggleDisplayMode = { [weak self] in
-            guard let self else { return }
-            let next: SFSlidevDisplayMode = (self.slidevSession.state.displayMode == .float) ? .splitDock : .float
-            if next == .splitDock {
-                self.slidevSession.setDockPosition(self.preferredSlidevDockPosition())
-            }
-            self.slidevSession.setDisplayMode(next)
         }
         slidevHeaderBar.onToggleAspectLock = { [weak self] in
             guard let self else { return }
@@ -5440,10 +5400,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             self.slidevSession.send(.toggleDrawing(!drawing.isEnabled))
         }
-        slidevHeaderBar.onDrauuCommand = { [weak self] in self?.slidevSession.send($0) }
-        slidevHeaderBar.onToggleBookmark = { [weak self] in
-            guard let self else { return }
-            self.showBookmarkResult(self.slidevSession.toggleCurrentURLBookmark())
+        slidevStageView.onDrauuCommand = { [weak self] in
+            self?.slidevSession.send($0)
         }
         slidevStageView.onToggleBookmark = { [weak self] url in
             guard let self else { return }
@@ -5457,6 +5415,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
                 guard let self, let name = alert?.textFields?.first?.text else { return }
                 self.slidevSession.bookmarkStore.rename(item.url, title: name)
+                self.slidevSession.refreshBookmarkMetadata()
                 self.slidevStageView.refreshLists()
             })
             self.present(alert, animated: true)
@@ -5483,9 +5442,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         slidevSession.onStateChanged = { [weak self] state in
             guard let self else { return }
             if let old = self.lastSlidevState, old.displayMode == state.displayMode,
-               old.dockPosition == state.dockPosition, old.dockRatio == state.dockRatio,
                old.aspectRatioLocked == state.aspectRatioLocked {
                 self.slidevHeaderBar.update(state: state)
+                self.slidevStageView.updateDrawingState(state.drauu)
                 self.floatingWindows.updateTabBadge(state.badgeText, for: self.slidevWindowID)
                 self.lastSlidevState = state
                 return
@@ -5498,11 +5457,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let id = slidevWindowID
         if floatingWindows.entries[id] != nil { return }
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        let w = max(SFFloatingThresholds.minWindowWidth, (safe.width * 0.48).rounded())
-        let h = max(SFFloatingThresholds.minWindowHeight, 52 + (w * 9.0 / 16.0).rounded())
+        let w = min(max(360, (safe.width * 0.46).rounded()), 560)
+        let h = 52 + (w * 9.0 / 16.0).rounded()
         let defaultFrame = CGRect(
-            x: max(safe.minX + 16, safe.midX - w * 0.5),
-            y: max(safe.minY + 64, safe.midY - h * 0.5),
+            x: max(safe.minX + 16, min(safe.maxX - w - 16, safe.minX + 20)),
+            y: max(safe.minY + 64, min(safe.maxY - h - 24, safe.minY + 68)),
             width: w,
             height: h
         )
@@ -5527,27 +5486,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             onShellCreated: { [weak self] shell, _ in
                 guard let self else { return }
                 shell.lockedContentAspectRatio = self.slidevSession.state.aspectRatioLocked ? (16.0 / 9.0) : nil
-                shell.onDragMoved = { [weak self] _, touch in
-                    guard let self else { return }
-                    if touch == .zero && self.slidevSnapPreview.isHidden == false {
-                        self.slidevSnapPreview.hide()
-                        return
-                    }
-                    if let pos = self.detectSlidevSnapZone(for: touch) {
-                        self.slidevSnapPreview.show(position: pos, in: self.view.bounds, ratio: self.slidevSession.state.dockRatio, topInset: self.slidevSplitDockTopInset())
-                        self.view.bringSubviewToFront(self.slidevSnapPreview)
-                    } else {
-                        self.slidevSnapPreview.hide()
-                    }
-                }
-                shell.onDragEndedOverride = { [weak self] _, touch in
-                    guard let self else { return false }
-                    self.slidevSnapPreview.hide()
-                    guard let pos = self.detectSlidevSnapZone(for: touch) else { return false }
-                    self.slidevSession.setDockPosition(pos)
-                    self.slidevSession.setDisplayMode(.splitDock)
-                    return true
-                }
             }
         ) { [weak self] in
             let vc = UIViewController()
@@ -5563,7 +5501,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             },
             onCustomMinimize: { [weak self] _ in
                 guard let self else { return false }
-                if self.slidevSession.state.displayMode == .splitDock || self.slidevSession.state.displayMode == .float {
+                if self.slidevSession.state.displayMode == .float {
                     self.collapseSlidevToEdgeTab(side: nil)
                     return true
                 }
@@ -5573,35 +5511,19 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         floatingWindows.updateTabBadge(slidevSession.state.badgeText, for: id)
     }
 
-    private func detectSlidevSnapZone(for touchInHost: CGPoint) -> SFSlidevDockPosition? {
-        guard touchInHost.x.isFinite, touchInHost.y.isFinite else { return nil }
-        let safe = view.safeAreaLayoutGuide.layoutFrame
-        guard safe.width > 0, safe.height > 0 else { return nil }
-        if touchInHost.x >= safe.minX - 12 && touchInHost.x <= safe.minX + 36 {
-            return .left
-        }
-        if touchInHost.y >= safe.minY - 8 && touchInHost.y <= safe.minY + 44 {
-            return .top
-        }
-        return nil
-    }
-
     private func toggleSlidevFromToolbox() {
         configureSlidevIfNeeded()
         if slidevSession.state.displayMode == .closed {
             openSlidev(initialURL: nil)
         } else {
-            slidevSession.toggleFromToolbox(defaultDockPosition: preferredSlidevDockPosition())
+            slidevSession.toggleFromToolbox()
         }
     }
 
     private func openSlidev(initialURL: URL?) {
         configureSlidevIfNeeded()
-        if splitCompare.isOpen && slidevSession.state.lastExpandedMode == .splitDock {
-            splitCompare.close()
-        }
         ensureSlidevCoordinatorEntry()
-        slidevSession.open(initialURL: initialURL, defaultDockPosition: preferredSlidevDockPosition())
+        slidevSession.open(initialURL: initialURL)
         slidevStageView.reparentWebView(slidevSession.webView)
         if slidevSession.state.currentURL == nil {
             slidevStageView.showAddressPicker(
@@ -5617,7 +5539,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func collapseSlidevToEdgeTab(side: SFDockSide?) {
-        slidevSnapPreview.hide()
         slidevStageView.setCropMode(false)
         slidevStageView.resignAnyInput()
         slidevSession.setDisplayMode(.edgeTab)
@@ -5626,20 +5547,18 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func closeSlidevCompletely() {
-        slidevSnapPreview.hide()
         slidevStageView.setCropMode(false)
         slidevStageView.hideAddressPicker()
         slidevStageView.removeFromSuperview()
         slidevHeaderBar.removeFromSuperview()
-        slidevSplitDockView.isHidden = true
         slidevSession.close()
         floatingWindows.forceClose(slidevWindowID)
-        applySlidevViewportAvoidance()
         syncTopChrome()
     }
 
     private func applySlidevState(_ state: SFSlidevSessionState) {
         slidevHeaderBar.update(state: state)
+        slidevStageView.updateDrawingState(state.drauu)
         lastSlidevState = state
         if state.currentURL == nil && presentationContentSource == .splitClean {
             selectProjection(.source(.splitClean))
@@ -5649,28 +5568,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         switch state.displayMode {
         case .closed:
-            slidevSplitDockView.isHidden = true
-            slidevSnapPreview.hide()
-        case .splitDock:
-            if splitCompare.isOpen {
-                splitCompare.close()
-            }
-            ensureSlidevCoordinatorEntry()
-            floatingWindows.setExternallyDocked(true, for: slidevWindowID)
-            slidevSplitDockView.mount(headerBar: slidevHeaderBar, stageView: slidevStageView)
-            slidevSplitDockView.isHidden = false
-            bringChromeToFront()
+            break
         case .float:
-            slidevSplitDockView.isHidden = true
             ensureSlidevCoordinatorEntry()
-            floatingWindows.setExternallyDocked(false, for: slidevWindowID)
             if let entry = floatingWindows.entries[slidevWindowID] {
                 entry.windowView.lockedContentAspectRatio = state.aspectRatioLocked ? (16.0 / 9.0) : nil
                 entry.windowView.installCustomHeader(
                     slidevHeaderBar,
                     showsMaximizeButton: false,
                     allowsDoubleTapMaximize: false,
-                    cornerMaskDisabled: false,
+                    cornerMaskDisabled: true,
                     hidesBuiltInWindowControls: true
                 )
                 if slidevStageView.superview !== entry.windowView.contentContainer {
@@ -5690,58 +5597,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
             }
         case .edgeTab:
-            slidevSplitDockView.isHidden = true
-            slidevSnapPreview.hide()
             if floatingWindows.entries[slidevWindowID]?.record.mode != .tab {
                 floatingWindows.collapseToTab(slidevWindowID, side: nil)
             }
         }
-        applySlidevViewportAvoidance()
         syncTopChrome()
-    }
-
-    private func slidevSplitDockTopInset() -> CGFloat {
-        let safeTop = view.safeAreaLayoutGuide.layoutFrame.minY
-        if !dock.isHidden && dock.activePlacement == .top {
-            return max(safeTop + 58, dock.frame.maxY + 8)
-        }
-        return focusMode ? 0 : max(safeTop + 46, topLeftPill.frame.maxY + 8)
-    }
-
-    private func layoutSlidevSplitDock() {
-        guard didConfigureSlidev,
-              slidevSession.state.displayMode == .splitDock,
-              !slidevSplitDockView.isHidden,
-              view.bounds.width > 0, view.bounds.height > 0 else { return }
-        slidevSplitDockView.configure(
-            position: slidevSession.state.dockPosition,
-            hostBounds: view.bounds,
-            ratio: slidevSession.state.dockRatio,
-            topInset: slidevSplitDockTopInset()
-        )
-        let left = slidevSession.state.dockPosition == .left
-        updateSlidevInsets(left: left ? slidevSplitDockView.frame.maxX : 0,
-                           top: left ? 0 : slidevSplitDockView.frame.maxY)
-    }
-
-    /// Updates `CanvasMetalView.visibleContentInsets` and chrome offsets WITHOUT changing
-    /// `CanvasMetalView.frame` or recreating `CAMetalLayer.drawableSize`.
-    private func applySlidevViewportAvoidance() {
-        guard didConfigureSlidev else { return }
-        if slidevSession.state.displayMode == .splitDock {
-            layoutSlidevSplitDock()
-        } else {
-            updateSlidevInsets(left: 0, top: 0)
-        }
-    }
-
-    private func updateSlidevInsets(left: CGFloat, top: CGFloat) {
-        sidebarWidth = left
-        topInsetOffset = top
-        chromeLeadingConstraint?.constant = 12
-        hudLeadingConstraint?.constant = left + 12
-        brushLeadingConstraint?.constant = left
-        canvasView?.setVisibleContentInsets(UIEdgeInsets(top: top, left: left, bottom: 0, right: 0))
     }
 
     private func showBookmarkResult(_ added: Bool?) {

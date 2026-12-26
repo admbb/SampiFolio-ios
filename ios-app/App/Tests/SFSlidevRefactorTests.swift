@@ -46,18 +46,19 @@ final class SFSlidevRefactorTests: XCTestCase {
 
     // MARK: - 2. SFSlidevSession Lifecycle, WebView Identity Preservation & Slide Parsing
 
-    func testSlidevSessionPreservesWebViewIdentityAcrossThreeStates() throws {
+    func testSlidevSessionPreservesWebViewIdentityAcrossFloatAndEdgeTab() throws {
         let suiteName = "test.slidev.session.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let session = SFSlidevSession(historyStore: SFSlidevURLHistoryStore(defaults: defaults))
         XCTAssertEqual(session.state.displayMode, .closed)
+        XCTAssertTrue(session.state.aspectRatioLocked)
         XCTAssertNil(session.webView)
 
-        session.open(initialURL: URL(string: "http://192.168.1.20:3030/5"), defaultDockPosition: .left)
-        XCTAssertEqual(session.state.displayMode, .splitDock)
-        XCTAssertEqual(session.state.lastExpandedMode, .splitDock)
+        session.open(initialURL: URL(string: "http://192.168.1.20:3030/5"))
+        XCTAssertEqual(session.state.displayMode, .float)
+        XCTAssertTrue(session.state.aspectRatioLocked)
         XCTAssertEqual(session.state.currentSlideIndex, 5)
         XCTAssertNil(session.state.totalSlides)
         XCTAssertEqual(session.state.badgeText, "P5")
@@ -65,42 +66,34 @@ final class SFSlidevRefactorTests: XCTestCase {
         let initialWebView = try XCTUnwrap(session.webView)
         let initialID = ObjectIdentifier(initialWebView)
 
-        // Transition: .splitDock -> .float -> .edgeTab -> .float -> .splitDock -> .edgeTab -> .splitDock
-        session.setDisplayMode(.float)
-        XCTAssertEqual(session.state.displayMode, .float)
-        XCTAssertEqual(session.state.lastExpandedMode, .float)
-        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(session.webView)), initialID)
-
+        // Transition: .float -> .edgeTab -> .float -> .edgeTab -> .float
         session.setDisplayMode(.edgeTab)
         XCTAssertEqual(session.state.displayMode, .edgeTab)
-        XCTAssertEqual(session.state.lastExpandedMode, .float)
         XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(session.webView)), initialID)
 
         session.restoreFromEdgeTab()
         XCTAssertEqual(session.state.displayMode, .float)
         XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(session.webView)), initialID)
 
-        session.setDisplayMode(.splitDock)
-        XCTAssertEqual(session.state.displayMode, .splitDock)
-        XCTAssertEqual(session.state.lastExpandedMode, .splitDock)
+        session.toggleFromToolbox()
+        XCTAssertEqual(session.state.displayMode, .edgeTab)
         XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(session.webView)), initialID)
 
-        session.setDisplayMode(.edgeTab)
-        session.restoreFromEdgeTab()
-        XCTAssertEqual(session.state.displayMode, .splitDock)
+        session.toggleFromToolbox()
+        XCTAssertEqual(session.state.displayMode, .float)
         XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(session.webView)), initialID)
-
-        // Dock ratio clamping [0.25, 0.50]
-        session.setDockRatio(0.10)
-        XCTAssertEqual(session.state.dockRatio, 0.25, accuracy: 0.0001)
-        session.setDockRatio(0.85)
-        XCTAssertEqual(session.state.dockRatio, 0.50, accuracy: 0.0001)
 
         XCTAssertEqual(session.toggleCurrentURLBookmark(), true)
         XCTAssertTrue(session.state.isCurrentURLBookmarked)
+        XCTAssertNotNil(session.state.currentBookmarkTitle)
         XCTAssertEqual(SFSlidevBookmarkStore(defaults: defaults).items.count, 1)
+        let url = try XCTUnwrap(session.state.currentURL)
+        session.bookmarkStore.rename(url, title: "导数专题")
+        session.refreshBookmarkMetadata()
+        XCTAssertEqual(session.state.currentBookmarkTitle, "导数专题")
         XCTAssertEqual(session.toggleCurrentURLBookmark(), false)
         XCTAssertFalse(session.state.isCurrentURLBookmarked)
+        XCTAssertNil(session.state.currentBookmarkTitle)
         XCTAssertTrue(session.pencilOnly)
         XCTAssertTrue(initialWebView.configuration.userContentController.userScripts.contains {
             $0.isForMainFrameOnly && $0.source.contains("__sfDrauuBridge")
@@ -209,7 +202,7 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertFalse(stage.isAddressPickerVisible)
     }
 
-    func testDrawingStateAndRepeatedHeaderTransitions() throws {
+    func testHeaderHasNoScrollOrSplitSwitchAndDrawingPillDispatchesCommands() throws {
         let drawing = SFSlidevDrauuState(message: [
             "type": "drauuState", "available": true, "enabled": true, "mode": "arrow",
             "colorIndex": 3, "canUndo": true, "canRedo": false, "canClear": true
@@ -223,41 +216,73 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertEqual(invalid.mode, .stylus)
         XCTAssertEqual(invalid.colorIndex, 0)
 
-        let host = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
-        let controller = UIViewController()
-        host.rootViewController = controller
-        host.isHidden = false
-        defer { host.isHidden = true }
-        let header = SFSlidevHeaderBar(frame: CGRect(x: 0, y: 0, width: 320, height: 52))
-        controller.view.addSubview(header)
-        host.layoutIfNeeded()
-        func find(_ view: UIView, _ label: String) -> UIView? {
-            if view.accessibilityLabel == label { return view }
-            for child in view.subviews {
-                if let found = find(child, label) { return found }
-            }
-            return nil
+        func descendants(_ root: UIView) -> [UIView] {
+            [root] + root.subviews.flatMap { descendants($0) }
         }
-        let lock = try XCTUnwrap(find(header, "锁定 16:9 比例"))
-        let minimize = try XCTUnwrap(find(header, "收纳至侧边"))
-        var state = SFSlidevSessionState(currentURL: URL(string: "https://example.com/math"))
-        for step in 0..<12 {
-            state.displayMode = step.isMultiple(of: 2) ? .splitDock : .float
-            state.drauu = step.isMultiple(of: 3) ? drawing : SFSlidevDrauuState()
-            header.frame.size.width = step.isMultiple(of: 4) ? 256 : 320
-            header.update(state: state)
-            host.layoutIfNeeded()
-            header.layoutIfNeeded()
-            minimize.superview?.layoutIfNeeded()
-            XCTAssertEqual(minimize.bounds.width, 34, accuracy: 0.5)
-            XCTAssertEqual(lock.isHidden, state.displayMode == .splitDock)
-            if !lock.isHidden {
-                XCTAssertTrue(lock.superview === minimize.superview)
-                XCTAssertEqual(lock.bounds.width, 34, accuracy: 0.5)
-                XCTAssertGreaterThan(lock.bounds.width, 0)
-                XCTAssertLessThanOrEqual(lock.frame.maxX, minimize.frame.minX)
+
+        let header = SFSlidevHeaderBar(frame: CGRect(x: 0, y: 0, width: 380, height: 50))
+        let state = SFSlidevSessionState(
+            currentURL: URL(string: "https://example.com/4"),
+            currentSlideIndex: 4,
+            totalSlides: 12,
+            displayMode: .float,
+            aspectRatioLocked: true,
+            isCurrentURLBookmarked: true,
+            currentBookmarkTitle: "导数专题"
+        )
+        header.update(state: state)
+        header.layoutIfNeeded()
+
+        // No horizontal UIScrollView or split mode switch button in unified header bar.
+        XCTAssertFalse(descendants(header).contains { $0 is UIScrollView })
+        XCTAssertFalse(descendants(header).contains { $0.accessibilityLabel == "切换为分屏" || $0.accessibilityLabel == "切换浮窗" })
+        XCTAssertEqual(header.urlPillButtonForTesting.configuration?.title, "导数专题 · 4/12")
+        XCTAssertTrue(header.cropButtonForTesting.isEnabled)
+        XCTAssertNotNil(header.cropButtonForTesting.menu)
+        for case let button as UIButton in descendants(header) {
+            XCTAssertTrue(button.isPointerInteractionEnabled)
+            XCTAssertNotNil(button.pointerStyleProvider)
+            if #available(iOS 17.0, *) { XCTAssertNil(button.hoverStyle) }
+        }
+
+        // Stage backing uses soft neutral color (never pure black) and drawing pill tracks state.
+        let stage = SFSlidevStageView(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        XCTAssertEqual(stage.backgroundColor, .clear)
+        stage.overrideUserInterfaceStyle = .light
+        stage.applyThemeColors()
+        XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0))
+        stage.overrideUserInterfaceStyle = .dark
+        stage.applyThemeColors()
+        XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0))
+
+        XCTAssertTrue(stage.drawingPillView.isHidden)
+        stage.updateDrawingState(drawing)
+        XCTAssertFalse(stage.drawingPillView.isHidden)
+
+        // Opening crop mode temporarily hides the floating pill.
+        stage.setCropMode(true)
+        XCTAssertTrue(stage.drawingPillView.isHidden)
+        stage.setCropMode(false)
+        XCTAssertFalse(stage.drawingPillView.isHidden)
+
+        // Verify 5 color dots map to Slidev 51.8 indices [0, 3, 1, 2, 6] and action buttons fire.
+        var dispatched: [String] = []
+        stage.onDrauuCommand = { cmd in
+            switch cmd {
+            case .setColor(let idx): dispatched.append("color:\(idx)")
+            case .undo: dispatched.append("undo")
+            case .redo: dispatched.append("redo")
+            case .clear: dispatched.append("clear")
+            default: break
             }
         }
+        let colorButtons = stage.drawingPillView.colorButtonsForTesting
+        XCTAssertEqual(colorButtons.map(\.index), [0, 3, 1, 2, 6])
+        for item in colorButtons { item.button.sendActions(for: .touchUpInside) }
+        stage.drawingPillView.undoButtonForTesting.sendActions(for: .touchUpInside)
+        stage.drawingPillView.redoButtonForTesting.sendActions(for: .touchUpInside)
+        stage.drawingPillView.clearButtonForTesting.sendActions(for: .touchUpInside)
+        XCTAssertEqual(dispatched, ["color:0", "color:3", "color:1", "color:2", "color:6", "undo", "clear"])
     }
 
     // MARK: - 3. Viewport Anchor Locking & Normalized Crop Mapping
@@ -398,8 +423,8 @@ final class SFSlidevRefactorTests: XCTestCase {
         }
 
         // Open into .float and collapse into .tab
-        session.open(initialURL: URL(string: "http://localhost:3030/1"), defaultDockPosition: .left)
-        session.setDisplayMode(.float)
+        session.open(initialURL: URL(string: "http://localhost:3030/1"))
+        XCTAssertEqual(session.state.displayMode, .float)
         XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .expanded)
 
         // Float -> edgeTab -> expand restores float without deadlock
@@ -428,51 +453,6 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertEqual(session.state.displayMode, .float)
         XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .expanded)
         XCTAssertEqual(coordinator.entries[slidevID]?.windowView.isHidden, false)
-    }
-
-    func testSlidevSplitDockEdgeTabRestoresSplitDock() throws {
-        let host = UIViewController()
-        let container = UIView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
-        host.view = container
-        container.layoutIfNeeded()
-
-        let session = SFSlidevSession()
-        let coordinator = FloatingWindowCoordinator(
-            workspaceId: "test-slidev-split-\(UUID().uuidString)",
-            host: host,
-            containerView: container
-        )
-        let slidevID = coordinator.openOrRecall(kind: .slidev) { UIViewController() }
-        defer {
-            session.close()
-            UserDefaults.standard.removeObject(forKey: "sf.floating.v2.\(slidevID.storageKey)")
-        }
-
-        coordinator.setCustomLifecycleHandlers(
-            for: slidevID,
-            onCustomExpand: { _ in
-                session.restoreFromEdgeTab()
-                return true
-            },
-            onCustomMinimize: nil
-        )
-        session.onStateChanged = { state in
-            if state.displayMode == .splitDock {
-                coordinator.setExternallyDocked(true, for: slidevID)
-            } else if state.displayMode == .edgeTab {
-                coordinator.collapseToTab(slidevID, side: nil)
-            }
-        }
-
-        session.open(initialURL: URL(string: "http://localhost:3030/3"), defaultDockPosition: .left)
-        XCTAssertEqual(session.state.displayMode, .splitDock)
-
-        session.setDisplayMode(.edgeTab)
-        XCTAssertEqual(coordinator.entries[slidevID]?.record.mode, .tab)
-
-        coordinator.expand(slidevID)
-        XCTAssertEqual(session.state.displayMode, .splitDock)
-        XCTAssertEqual(coordinator.entries[slidevID]?.isExternallyDocked, true)
     }
 
     func testCardCornersKeepOppositeAnchorAndCommitOnce() throws {
@@ -539,26 +519,6 @@ final class SFSlidevRefactorTests: XCTestCase {
 
 @MainActor
 final class SFProjectionAndSplitTests: XCTestCase {
-    func testDockInsetAndDividerFollowAvailableHeight() {
-        let panel = SFSlidevSplitDockContainerView(frame: .zero)
-        let host = CGRect(x: 0, y: 0, width: 1200, height: 800)
-        panel.configure(position: .left, hostBounds: host, ratio: 0.4, topInset: 88)
-        XCTAssertEqual(panel.frame, CGRect(x: 0, y: 88, width: 480, height: 712))
-        XCTAssertEqual(panel.dividerView.frame, CGRect(x: 468, y: 0, width: 24, height: 712))
-        XCTAssertEqual(panel.layer.cornerRadius, 12)
-        XCTAssertEqual(panel.layer.maskedCorners, [.layerMaxXMinYCorner])
-        panel.configure(position: .top, hostBounds: host, ratio: 0.5, topInset: 88)
-        XCTAssertEqual(panel.frame, CGRect(x: 0, y: 88, width: 1200, height: 356))
-        XCTAssertEqual(panel.dividerView.frame.midY, panel.bounds.maxY)
-        XCTAssertEqual(panel.layer.cornerRadius, 0)
-        panel.configure(position: .left, hostBounds: host, ratio: 0.4, topInset: 999)
-        XCTAssertEqual(panel.bounds.height, 160)
-        panel.configure(position: .left, hostBounds: host, ratio: 0.4, topInset: 0)
-        XCTAssertEqual(panel.frame.minY, 0)
-        XCTAssertEqual(panel.bounds.height, host.height)
-        XCTAssertEqual(panel.layer.cornerRadius, 0)
-    }
-
     func testProjectionSourcesAndPrivacyPriority() {
         XCTAssertEqual(PresentationContentSource.allCases.count, 6)
         for source in PresentationContentSource.allCases {
@@ -574,10 +534,13 @@ final class SFProjectionAndSplitTests: XCTestCase {
         }
         XCTAssertEqual(ProjectionPlan.resolve(mode: .live, source: .splitClean, backdrop: false,
                                                slidesAvailable: false), .live(.canvasOnly))
-        let areas = ProjectionPlan.split(CGRect(x: 0, y: 0, width: 1920, height: 1080), ratio: 0.35)
-        XCTAssertEqual(areas.slides.width, 672)
+        // Pure floating Slidev retains external projector splitClean at fixed 0.45 ratio.
+        let areas = ProjectionPlan.split(CGRect(x: 0, y: 0, width: 1920, height: 1080), ratio: 0.45)
+        XCTAssertEqual(areas.slides.width, 864)
         XCTAssertEqual(areas.slides.maxX, areas.canvas.minX)
         XCTAssertEqual(areas.canvas.maxX, 1920)
+        XCTAssertEqual(ProjectionPlan.resolve(mode: .live, source: .slidevFullscreen, backdrop: false,
+                                              slidesAvailable: true), .live(.slidevFullscreen))
     }
 
     func testProjectionPillAndSharedMenu() throws {

@@ -2,6 +2,7 @@ import XCTest
 import UIKit
 import SFPythonFeature
 import SFModel
+import SFUIKitDesign
 
 final class SFPythonFeatureTests: XCTestCase {
     private lazy var executor = SFOfflinePythonExecutor()
@@ -422,6 +423,22 @@ final class SFModalPythonTests: XCTestCase {
         XCTAssertNotNil(engineBtn.pointerStyleProvider)
         if #available(iOS 17.0, *) {
             XCTAssertNil(engineBtn.hoverStyle)
+        }
+
+        // Single-layer glass: controller view hierarchy must NOT embed SFGlassMaterialView.
+        func descendants(_ root: UIView) -> [UIView] {
+            [root] + root.subviews.flatMap { descendants($0) }
+        }
+        XCTAssertEqual(vc.view.backgroundColor, .clear)
+        XCTAssertFalse(descendants(vc.view).contains { $0 is SFGlassMaterialView })
+        XCTAssertFalse(vc.emptyPreviewHiddenForTesting)
+
+        for case let button as UIButton in descendants(vc.view) + descendants(vc.headerView) {
+            XCTAssertTrue(button.isPointerInteractionEnabled, button.accessibilityLabel ?? "")
+            XCTAssertNotNil(button.pointerStyleProvider, button.accessibilityLabel ?? "")
+            if #available(iOS 17.0, *) {
+                XCTAssertNil(button.hoverStyle, button.accessibilityLabel ?? "")
+            }
         }
     }
 }

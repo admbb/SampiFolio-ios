@@ -92,11 +92,11 @@
       "sf_symbols_version": "SF Symbols 1.0"
     },
     {
-      "name": "circle.fill",
+      "name": "circle",
       "sf_symbols_version": "SF Symbols 1.0"
     },
     {
-      "name": "circle",
+      "name": "cloud",
       "sf_symbols_version": "SF Symbols 1.0"
     },
     {
@@ -364,6 +364,10 @@
       "sf_symbols_version": "SF Symbols 1.0"
     },
     {
+      "name": "terminal",
+      "sf_symbols_version": "SF Symbols 2.0"
+    },
+    {
       "name": "text.viewfinder",
       "sf_symbols_version": "SF Symbols 3.0"
     },
@@ -449,6 +453,10 @@
     },
     {
       "name": "plus.circle",
+      "sf_symbols_version": "SF Symbols 1.0"
+    },
+    {
+      "name": "plus.circle.fill",
       "sf_symbols_version": "SF Symbols 1.0"
     },
     {

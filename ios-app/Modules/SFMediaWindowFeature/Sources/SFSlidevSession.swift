@@ -4,14 +4,8 @@ import SFUIKitDesign
 
 public enum SFSlidevDisplayMode: String, Codable, Equatable, Sendable {
     case closed
-    case splitDock
     case float
     case edgeTab
-}
-
-public enum SFSlidevDockPosition: String, Codable, Equatable, Sendable {
-    case top   // 竖屏默认
-    case left  // 横屏默认
 }
 
 public enum SFSlidevDrawingMode: String, CaseIterable, Sendable {
@@ -56,22 +50,19 @@ public struct SFSlidevSessionState: Equatable, Sendable {
     public var currentSlideIndex: Int = 1          // 1-based，优先从 URL 路径/Hash 解析
     public var totalSlides: Int? = nil             // 无法读取时为 nil，胶囊降级显示 "P\(currentSlideIndex)"
     public var displayMode: SFSlidevDisplayMode = .closed
-    public var lastExpandedMode: SFSlidevDisplayMode = .splitDock // 仅允许 .splitDock / .float
-    public var dockPosition: SFSlidevDockPosition = .left
-    public var dockRatio: CGFloat = 0.35           // 限制在 0.25...0.50
     public var aspectRatioLocked: Bool = true      // float 态是否锁 16:9
     public var drauu = SFSlidevDrauuState()
     public var isCurrentURLBookmarked = false
+    public var currentBookmarkTitle: String? = nil
 
     public init(
         currentURL: URL? = nil,
         currentSlideIndex: Int = 1,
         totalSlides: Int? = nil,
         displayMode: SFSlidevDisplayMode = .closed,
-        lastExpandedMode: SFSlidevDisplayMode = .splitDock,
-        dockPosition: SFSlidevDockPosition = .left,
-        dockRatio: CGFloat = 0.35,
-        aspectRatioLocked: Bool = true
+        aspectRatioLocked: Bool = true,
+        isCurrentURLBookmarked: Bool = false,
+        currentBookmarkTitle: String? = nil
     ) {
         self.currentURL = currentURL
         self.currentSlideIndex = max(1, currentSlideIndex)
@@ -81,10 +72,9 @@ public struct SFSlidevSessionState: Equatable, Sendable {
             self.totalSlides = nil
         }
         self.displayMode = displayMode
-        self.lastExpandedMode = (lastExpandedMode == .float) ? .float : .splitDock
-        self.dockPosition = dockPosition
-        self.dockRatio = dockRatio.isFinite ? max(0.25, min(0.50, dockRatio)) : 0.35
         self.aspectRatioLocked = aspectRatioLocked
+        self.isCurrentURLBookmarked = isCurrentURLBookmarked
+        self.currentBookmarkTitle = currentBookmarkTitle
     }
 
     /// Compact slide indicator badge for edge PiP tabs and URL pills.
@@ -196,6 +186,11 @@ public final class SFSlidevBookmarkStore {
 
     public func contains(_ url: URL) -> Bool { index(url) != nil }
 
+    public func title(for url: URL) -> String? {
+        guard let i = index(url) else { return nil }
+        return items[i].title
+    }
+
     private func persist() {
         defaults.set(items.map { ["url": $0.url.absoluteString, "title": $0.title] }, forKey: storageKey)
     }
@@ -280,16 +275,13 @@ private final class WeakSlidevScriptHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Keeps a single `WKWebView` alive across `splitDock`, `float`, and `edgeTab` transitions
+/// Keeps a single `WKWebView` alive across `float` and `edgeTab` transitions
 /// without reloading or losing slide progress and SVG drawings.
 @MainActor
 public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     private static let scriptChannelName = "sfSlidevNav"
     private static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-
-    public static let minDockRatio: CGFloat = 0.25
-    public static let maxDockRatio: CGFloat = 0.50
 
     public private(set) var contentRevision: UInt64 = 0
     public private(set) var state: SFSlidevSessionState = SFSlidevSessionState() {
@@ -327,38 +319,33 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         progressObserver?.invalidate()
     }
 
-    // MARK: - Lifecycle & Three-State Transitions
+    // MARK: - Lifecycle & Pure Float Transitions
 
-    public func open(initialURL: URL? = nil, defaultDockPosition: SFSlidevDockPosition = .left) {
+    public func open(initialURL: URL? = nil) {
         let wasClosed = (state.displayMode == .closed)
         ensureWebView()
-        if wasClosed {
-            state.dockPosition = defaultDockPosition
-            let target = (state.lastExpandedMode == .float) ? SFSlidevDisplayMode.float : .splitDock
-            setDisplayMode(target)
-        } else if state.displayMode == .edgeTab {
-            restoreFromEdgeTab()
+        if wasClosed || state.displayMode == .edgeTab {
+            setDisplayMode(.float)
         }
         if let initialURL {
             loadURL(initialURL)
         }
     }
 
-    public func toggleFromToolbox(defaultDockPosition: SFSlidevDockPosition = .left) {
+    public func toggleFromToolbox() {
         switch state.displayMode {
         case .closed:
-            open(initialURL: nil, defaultDockPosition: defaultDockPosition)
+            open(initialURL: nil)
         case .edgeTab:
             restoreFromEdgeTab()
-        case .splitDock, .float:
+        case .float:
             setDisplayMode(.edgeTab)
         }
     }
 
     public func restoreFromEdgeTab() {
-        let target: SFSlidevDisplayMode = (state.lastExpandedMode == .float) ? .float : .splitDock
         ensureWebView()
-        setDisplayMode(target)
+        setDisplayMode(.float)
     }
 
     public func setDisplayMode(_ mode: SFSlidevDisplayMode) {
@@ -372,9 +359,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         ensureWebView()
         var next = state
         next.displayMode = mode
-        if mode == .splitDock || mode == .float {
-            next.lastExpandedMode = mode
-        }
         state = next
 
         if mode == .edgeTab {
@@ -384,20 +368,21 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         }
     }
 
-    public func setDockPosition(_ position: SFSlidevDockPosition) {
-        guard state.dockPosition != position else { return }
-        state.dockPosition = position
-    }
-
-    public func setDockRatio(_ ratio: CGFloat) {
-        let clamped = ratio.isFinite ? max(Self.minDockRatio, min(Self.maxDockRatio, ratio)) : 0.35
-        guard abs(state.dockRatio - clamped) > 0.0001 else { return }
-        state.dockRatio = clamped
-    }
-
     public func setAspectRatioLocked(_ locked: Bool) {
         guard state.aspectRatioLocked != locked else { return }
         state.aspectRatioLocked = locked
+    }
+
+    public func refreshBookmarkMetadata() {
+        var next = state
+        if let url = next.currentURL {
+            next.isCurrentURLBookmarked = bookmarkStore.contains(url)
+            next.currentBookmarkTitle = bookmarkStore.title(for: url)
+        } else {
+            next.isCurrentURLBookmarked = false
+            next.currentBookmarkTitle = nil
+        }
+        state = next
     }
 
     public func toggleCurrentURLBookmark() -> Bool? {
@@ -407,8 +392,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
 
     public func toggleBookmark(_ url: URL) -> Bool? {
         let result = bookmarkStore.toggle(url, title: webView?.url == url ? webView?.title : nil)
-        let current = state.currentURL.map { bookmarkStore.contains($0) } ?? false
-        state.isCurrentURLBookmarked = current
+        refreshBookmarkMetadata()
         return result
     }
 
@@ -430,6 +414,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         var next = state
         next.currentURL = url
         next.isCurrentURLBookmarked = bookmarkStore.contains(url)
+        next.currentBookmarkTitle = bookmarkStore.title(for: url)
         next.drauu = SFSlidevDrauuState()
         next.currentSlideIndex = parsedIndex
         if shouldResetTotal { next.totalSlides = nil }
@@ -439,9 +424,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     public func close() {
-        let preservedMode: SFSlidevDisplayMode = (state.lastExpandedMode == .float) ? .float : .splitDock
-        let preservedDock = state.dockPosition
-        let preservedRatio = state.dockRatio
         let preservedAspect = state.aspectRatioLocked
 
         onResignFocusRequested?()
@@ -467,9 +449,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
             currentSlideIndex: 1,
             totalSlides: nil,
             displayMode: .closed,
-            lastExpandedMode: preservedMode,
-            dockPosition: preservedDock,
-            dockRatio: preservedRatio,
             aspectRatioLocked: preservedAspect
         )
     }
@@ -636,6 +615,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
                 var next = self.state
                 next.currentURL = newURL
                 next.isCurrentURLBookmarked = self.bookmarkStore.contains(newURL)
+                next.currentBookmarkTitle = self.bookmarkStore.title(for: newURL)
                 next.currentSlideIndex = Self.parseSlideIndex(from: newURL)
                 self.state = next
                 self.probeSlidevTotalSlides()
