@@ -42,6 +42,32 @@ final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window = nil
         Self.updateConnection(scene.session.persistentIdentifier, connected: false)
     }
+
+    static func shouldAcceptWebSnapshot(
+        capturedID: UInt64,
+        currentID: UInt64,
+        capturedContentRevision: UInt64,
+        currentContentRevision: UInt64,
+        capturedSource: PresentationContentSource,
+        currentSource: PresentationContentSource,
+        isTimerActive: Bool,
+        isSameWebView: Bool,
+        isSameWorkspace: Bool,
+        mode: PresentationOutputMode,
+        isWebLoading: Bool
+    ) -> Bool {
+        guard capturedID == currentID,
+              capturedContentRevision == currentContentRevision,
+              capturedSource == currentSource,
+              isTimerActive,
+              isSameWebView,
+              isSameWorkspace,
+              mode == .live,
+              !isWebLoading else {
+            return false
+        }
+        return true
+    }
 }
 
 enum ProjectionPlan: Equatable {
@@ -281,32 +307,6 @@ private final class ProjectionController: UIViewController {
         lastSafeFrame = image
     }
 
-    static func shouldAcceptWebSnapshot(
-        capturedID: UInt64,
-        currentID: UInt64,
-        capturedContentRevision: UInt64,
-        currentContentRevision: UInt64,
-        capturedSource: PresentationContentSource,
-        currentSource: PresentationContentSource,
-        isTimerActive: Bool,
-        isSameWebView: Bool,
-        isSameWorkspace: Bool,
-        mode: PresentationOutputMode,
-        isWebLoading: Bool
-    ) -> Bool {
-        guard capturedID == currentID,
-              capturedContentRevision == currentContentRevision,
-              capturedSource == currentSource,
-              isTimerActive,
-              isSameWebView,
-              isSameWorkspace,
-              mode == .live,
-              !isWebLoading else {
-            return false
-        }
-        return true
-    }
-
     private func renderWeb(_ web: WKWebView?, in area: CGRect, fit: UIView.ContentMode, placeholder: String) {
         if currentWeb !== web || (web == nil && mirrorImageView.image != nil) {
             captureID &+= 1
@@ -334,7 +334,7 @@ private final class ProjectionController: UIViewController {
             guard let self else { return }
             self.snapshotPending = false
             guard let web, let workspace = self.source,
-                  Self.shouldAcceptWebSnapshot(
+                  PresentationSceneDelegate.shouldAcceptWebSnapshot(
                       capturedID: id,
                       currentID: self.captureID,
                       capturedContentRevision: contentRev,

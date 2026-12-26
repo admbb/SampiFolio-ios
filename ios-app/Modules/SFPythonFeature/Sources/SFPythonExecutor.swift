@@ -6,6 +6,13 @@ public struct SFPythonResult: Decodable {
     public let stderr: String
     public let latex: String
     public let svgs: [String]
+
+    public init(stdout: String, stderr: String, latex: String, svgs: [String]) {
+        self.stdout = stdout
+        self.stderr = stderr
+        self.latex = latex
+        self.svgs = svgs
+    }
 }
 
 public protocol SFPythonExecutor: AnyObject {
