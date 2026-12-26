@@ -748,7 +748,18 @@ public final class SFSlidevHeaderBar: UIView {
         )
         SFDesignTokens.applyIconInteraction(to: modeSwitchBtn, tooltip: modeLabel)
 
-        if aspectLockBtn.isHidden == isFloat { aspectLockBtn.isHidden = !isFloat }
+        // A hidden arranged subview can retain its zero-width layout when the
+        // header is reparented. Only arrange the lock in floating mode.
+        if isFloat {
+            if aspectLockBtn.superview == nil, let index = toolsStack.arrangedSubviews.firstIndex(of: minimizeBtn) {
+                aspectLockBtn.isHidden = false
+                toolsStack.insertArrangedSubview(aspectLockBtn, at: index)
+            }
+        } else if aspectLockBtn.superview != nil {
+            toolsStack.removeArrangedSubview(aspectLockBtn)
+            aspectLockBtn.removeFromSuperview()
+            aspectLockBtn.isHidden = true
+        }
         aspectLockBtn.tintColor = state.aspectRatioLocked ? SFDesignTokens.brandAccent : .secondaryLabel
         aspectLockBtn.accessibilityValue = state.aspectRatioLocked ? "已锁定" : "自由比例"
 
@@ -763,6 +774,9 @@ public final class SFSlidevHeaderBar: UIView {
         captureFullBtn.isEnabled = state.currentURL != nil
         cropBtn.isEnabled = state.currentURL != nil
         updateDrawing(state.drauu)
+        toolsStack.setNeedsLayout()
+        toolsScroll.setNeedsLayout()
+        setNeedsLayout()
     }
 
     private func configureBtn(
@@ -773,6 +787,7 @@ public final class SFSlidevHeaderBar: UIView {
         width: CGFloat = 34,
         action: @escaping () -> Void
     ) {
+        b.translatesAutoresizingMaskIntoConstraints = false
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)), for: .normal)
         b.tintColor = tint
         let buttonWidth = b.widthAnchor.constraint(equalToConstant: width)

@@ -223,7 +223,14 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertEqual(invalid.mode, .stylus)
         XCTAssertEqual(invalid.colorIndex, 0)
 
+        let host = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        let controller = UIViewController()
+        host.rootViewController = controller
+        host.isHidden = false
+        defer { host.isHidden = true }
         let header = SFSlidevHeaderBar(frame: CGRect(x: 0, y: 0, width: 320, height: 52))
+        controller.view.addSubview(header)
+        host.layoutIfNeeded()
         func find(_ view: UIView, _ label: String) -> UIView? {
             if view.accessibilityLabel == label { return view }
             for child in view.subviews {
@@ -237,10 +244,16 @@ final class SFSlidevRefactorTests: XCTestCase {
         for step in 0..<12 {
             state.displayMode = step.isMultiple(of: 2) ? .splitDock : .float
             state.drauu = step.isMultiple(of: 3) ? drawing : SFSlidevDrauuState()
+            header.frame.size.width = step.isMultiple(of: 4) ? 256 : 320
             header.update(state: state)
+            host.layoutIfNeeded()
             header.layoutIfNeeded()
+            minimize.superview?.layoutIfNeeded()
+            XCTAssertEqual(minimize.bounds.width, 34, accuracy: 0.5)
             XCTAssertEqual(lock.isHidden, state.displayMode == .splitDock)
             if !lock.isHidden {
+                XCTAssertTrue(lock.superview === minimize.superview)
+                XCTAssertEqual(lock.bounds.width, 34, accuracy: 0.5)
                 XCTAssertGreaterThan(lock.bounds.width, 0)
                 XCTAssertLessThanOrEqual(lock.frame.maxX, minimize.frame.minX)
             }
