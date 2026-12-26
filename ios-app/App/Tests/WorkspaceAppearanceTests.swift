@@ -109,7 +109,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                         XCTAssertEqual(cv?.numberOfItems(inSection: 0), 4)
                     } else if let more = controller as? MoreHubViewController {
                         XCTAssertEqual(more.exportMenuForTesting?.children.count, 3)
-                        XCTAssertEqual(more.projectionMenuForTesting?.children.count, 2)
+                        XCTAssertEqual(more.projectionMenuForTesting?.children.count, 3)
                     }
                     if width == 360 || width == 810 {
                         let name = controller is InsertHubViewController ? "Insert" : "More"
@@ -1031,10 +1031,10 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let exportActions = try XCTUnwrap(moreNoTape.exportMenuForTesting).children.compactMap { ($0 as? UIAction)?.title }
         XCTAssertEqual(exportActions, ["导出当前页 PDF", "导出整本 PDF", "导出当前页 PNG"])
         let projSections = try XCTUnwrap(moreNoTape.projectionMenuForTesting).children.compactMap { $0 as? UIMenu }
-        XCTAssertEqual(projSections.count, 2)
-        XCTAssertEqual(projSections[0].title, "画面状态")
-        XCTAssertEqual(projSections[0].children.compactMap { ($0 as? UIAction)?.title }, ["实时同步", "冻结画面", "黑屏"])
-        XCTAssertEqual(projSections[1].children.count, 1)
+        XCTAssertEqual(projSections.map(\.title), ["投影内容", "画面状态", "投影比例"])
+        XCTAssertEqual(projSections[0].children.map(\.title), PresentationContentSource.allCases.map(\.rawValue))
+        XCTAssertEqual(projSections[1].children.map(\.title), ["实时同步", "冻结画面", "黑屏"])
+        XCTAssertEqual(projSections[2].children.map(\.title), ["完整适配", "铺满裁切"])
         // Verify migrated duplicate entries are gone
         let buttonTitles = descendants(moreNoTape.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
         XCTAssertFalse(buttonTitles.contains("WebDAV 同步"))

@@ -96,7 +96,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private var page1Views: [UIView] = []
 
     // Layout & gesture state
-    private var activePlacement: SFDockEdge = .top
+    private(set) var activePlacement: SFDockEdge = .top
     private var currentIsVertical = false
     private var lastFitArea: CGRect = .zero
     private var isDragging = false

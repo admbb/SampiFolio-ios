@@ -536,3 +536,86 @@ final class SFSlidevRefactorTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class SFProjectionAndSplitTests: XCTestCase {
+    func testDockInsetAndDividerFollowAvailableHeight() {
+        let panel = SFSlidevSplitDockContainerView(frame: .zero)
+        let host = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        panel.configure(position: .left, hostBounds: host, ratio: 0.4, topInset: 88)
+        XCTAssertEqual(panel.frame, CGRect(x: 0, y: 88, width: 480, height: 712))
+        XCTAssertEqual(panel.dividerView.frame, CGRect(x: 468, y: 0, width: 24, height: 712))
+        XCTAssertEqual(panel.layer.cornerRadius, 12)
+        XCTAssertEqual(panel.layer.maskedCorners, [.layerMaxXMinYCorner])
+        panel.configure(position: .top, hostBounds: host, ratio: 0.5, topInset: 88)
+        XCTAssertEqual(panel.frame, CGRect(x: 0, y: 88, width: 1200, height: 356))
+        XCTAssertEqual(panel.dividerView.frame.midY, panel.bounds.maxY)
+        XCTAssertEqual(panel.layer.cornerRadius, 0)
+        panel.configure(position: .left, hostBounds: host, ratio: 0.4, topInset: 999)
+        XCTAssertEqual(panel.bounds.height, 160)
+        panel.configure(position: .left, hostBounds: host, ratio: 0.4, topInset: 0)
+        XCTAssertEqual(panel.frame.minY, 0)
+        XCTAssertEqual(panel.bounds.height, host.height)
+        XCTAssertEqual(panel.layer.cornerRadius, 0)
+    }
+
+    func testProjectionSourcesAndPrivacyPriority() {
+        XCTAssertEqual(PresentationContentSource.allCases.count, 6)
+        for source in PresentationContentSource.allCases {
+            let countdown = source == .countdown
+            for backdrop in [false, true] {
+                XCTAssertEqual(ProjectionPlan.resolve(mode: .black, source: source, backdrop: backdrop,
+                                                       slidesAvailable: true), .black)
+                XCTAssertEqual(ProjectionPlan.resolve(mode: .frozen, source: source, backdrop: backdrop,
+                                                       slidesAvailable: true), countdown ? .countdown(backdrop: backdrop) : .frozen)
+                XCTAssertEqual(ProjectionPlan.resolve(mode: .live, source: source, backdrop: backdrop,
+                                                       slidesAvailable: true), countdown ? .countdown(backdrop: backdrop) : .live(source))
+            }
+        }
+        XCTAssertEqual(ProjectionPlan.resolve(mode: .live, source: .splitClean, backdrop: false,
+                                               slidesAvailable: false), .live(.canvasOnly))
+        let areas = ProjectionPlan.split(CGRect(x: 0, y: 0, width: 1920, height: 1080), ratio: 0.35)
+        XCTAssertEqual(areas.slides.width, 672)
+        XCTAssertEqual(areas.slides.maxX, areas.canvas.minX)
+        XCTAssertEqual(areas.canvas.maxX, 1920)
+    }
+
+    func testProjectionPillAndSharedMenu() throws {
+        let control = WorkspaceTopLeftPill(frame: .zero)
+        control.updateCollabActive(true)
+        control.updateProjectionActive(true)
+        for collapsed in [false, true] {
+            control.setAutoCollapseEnabled(collapsed, animated: false)
+            XCTAssertEqual(control.isCollapsedToCircle, collapsed)
+            XCTAssertEqual(control.pill.layer.borderWidth, 2)
+            XCTAssertEqual(control.pill.layer.borderColor, UIColor.systemOrange.resolvedColor(with: control.traitCollection).cgColor)
+            XCTAssertEqual(control.bookshelfTintColorForTesting, UIColor.systemGreen)
+        }
+        let interaction = try XCTUnwrap(control.pill.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        control.projectionMenuProvider = {
+            ProjectionMenu.make(source: .slidevFullscreen, mode: .black, fit: 1) { _ in }
+        }
+        XCTAssertNotNil(control.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero))
+        let menu = try XCTUnwrap(control.projectionMenuProvider?())
+        let sections = menu.children.compactMap { $0 as? UIMenu }
+        XCTAssertEqual(sections.count, 3)
+        let checked = sections.flatMap { $0.children }.compactMap { $0 as? UIAction }.filter { $0.state == .on }
+        XCTAssertEqual(checked.map(\.title), ["仅投 Slidev 全屏", "黑屏", "铺满裁切"])
+        let presets = try XCTUnwrap(sections.first?.children.last as? UIMenu)
+        XCTAssertEqual(presets.children.prefix(4).map(\.title), ["1 分钟", "3 分钟", "5 分钟", "10 分钟"])
+        control.updateProjectionActive(false)
+        XCTAssertEqual(control.pill.layer.borderWidth, 0)
+        XCTAssertEqual(control.bookshelfTintColorForTesting, UIColor.systemGreen)
+    }
+
+    func testCountdownPresetsAndPause() {
+        let timer = ClassroomTimerPillView(frame: .zero)
+        XCTAssertNil(timer.countdownRemaining)
+        for minutes in [1, 3, 5, 10] {
+            timer.startCountdown(minutes: minutes)
+            XCTAssertEqual(timer.countdownRemaining, minutes * 60)
+            timer.pause()
+            XCTAssertEqual(timer.countdownRemaining, minutes * 60)
+        }
+    }
+}

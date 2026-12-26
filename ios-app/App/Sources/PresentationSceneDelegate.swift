@@ -1,33 +1,31 @@
 import UIKit
+import WebKit
 import Metal
 import SFModel
 
-/// External HDMI / AirPlay classroom projection scene delegate.
+extension Notification.Name {
+    static let sfExternalDisplayConnectionChanged = Notification.Name("sf.externalDisplayConnectionChanged")
+    static let sfProjectionChanged = Notification.Name("sf.projectionChanged")
+}
+
 final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private static var connected = Set<String>()
+    static var hasConnectedExternalDisplay: Bool { !connected.isEmpty }
 
-    /// True when at least one external HDMI/AirPlay display scene is currently connected (V15 §25).
-    static var hasConnectedExternalDisplay: Bool {
-        UIApplication.shared.connectedScenes.contains { scene in
-            guard let ws = scene as? UIWindowScene else { return false }
-            if #available(iOS 16.0, *) {
-                return ws.session.role == .windowExternalDisplayNonInteractive
-                    || ws.session.role == .windowExternalDisplay
-            }
-            return ws.session.role == .windowExternalDisplay
-        }
+    static func updateConnection(_ id: String, connected active: Bool) {
+        if active { connected.insert(id) } else { connected.remove(id) }
+        NotificationCenter.default.post(name: .sfExternalDisplayConnectionChanged, object: nil)
     }
 
-    func scene(
-        _ scene: UIScene,
-        willConnectTo session: UISceneSession,
-        options connectionOptions: UIScene.ConnectionOptions
-    ) {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let win = UIWindow(windowScene: windowScene)
         win.rootViewController = ProjectionController()
         win.isHidden = false
-        self.window = win
+        window = win
+        Self.updateConnection(session.persistentIdentifier, connected: true)
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
@@ -42,6 +40,67 @@ final class PresentationSceneDelegate: UIResponder, UIWindowSceneDelegate {
         (window?.rootViewController as? ProjectionController)?.stop()
         window?.isHidden = true
         window = nil
+        Self.updateConnection(scene.session.persistentIdentifier, connected: false)
+    }
+}
+
+enum ProjectionPlan: Equatable {
+    case black, frozen, countdown(backdrop: Bool), live(PresentationContentSource)
+
+    static func resolve(mode: PresentationOutputMode, source: PresentationContentSource,
+                        backdrop: Bool, slidesAvailable: Bool) -> Self {
+        if mode == .black { return .black }
+        if source == .countdown { return .countdown(backdrop: backdrop) }
+        if mode == .frozen { return .frozen }
+        if source == .splitClean && !slidesAvailable { return .live(.canvasOnly) }
+        return .live(source)
+    }
+
+    static func split(_ bounds: CGRect, ratio: CGFloat) -> (slides: CGRect, canvas: CGRect) {
+        let width = (bounds.width * min(0.50, max(0.25, ratio))).rounded()
+        let parts = bounds.divided(atDistance: width, from: .minXEdge)
+        return (parts.slice, parts.remainder)
+    }
+}
+
+private final class ProjectionCountdownOverlayView: UIVisualEffectView {
+    private let digits = UILabel()
+    private var previous: Int?
+
+    init(style: UIBlurEffect.Style) {
+        super.init(effect: UIBlurEffect(style: style))
+        layer.cornerRadius = 36
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        digits.textAlignment = .center
+        digits.adjustsFontSizeToFitWidth = true
+        digits.minimumScaleFactor = 0.2
+        contentView.addSubview(digits)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        digits.frame = bounds.insetBy(dx: 20, dy: 8)
+        digits.font = .monospacedDigitSystemFont(ofSize: max(24, bounds.height * 0.65), weight: .semibold)
+    }
+
+    func update(_ value: Int) {
+        guard previous != value else { return }
+        previous = value
+        digits.text = String(format: "%02d:%02d", value / 60, value % 60)
+        digits.textColor = value == 0 ? .systemOrange : .white
+        digits.layer.removeAnimation(forKey: "pulse")
+        if value == 0 && !UIAccessibility.isReduceMotionEnabled {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1
+            pulse.toValue = 0.46
+            pulse.autoreverses = true
+            pulse.repeatCount = 4
+            pulse.duration = 0.7
+            digits.layer.add(pulse, forKey: "pulse")
+        }
     }
 }
 
@@ -49,37 +108,51 @@ private final class ProjectionView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 }
 
-/// Reuse the workspace compositor and texture pool. Keep the teacher's controls private.
 private final class ProjectionController: UIViewController {
+    private let canvasHost = UIView()
     private let projection = ProjectionView()
     private let cards = CanvasOverlayLayerView()
+    private let mirrorImageView = UIImageView()
     private let frozenSnapshotView = UIImageView()
+    private let countdown = ProjectionCountdownOverlayView(style: .systemUltraThinMaterialDark)
+    private let waiting = UILabel()
     private var lastSafeFrame: UIImage?
-    private var lastSafeCanvasSize: CGSize = .zero
     private var lastSafeCaptureTime: CFTimeInterval = 0
-    private var snapshotRevision: UInt64 = 0
     private var captureID: UInt64 = 0
     private var timer: Timer?
     private weak var source: WorkspaceViewController?
+    private weak var currentWeb: WKWebView?
     private var revision: UUID?
-    private var cachedFitMode: Int = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
-    private var defaultsObserver: NSObjectProtocol?
+    private var plan: ProjectionPlan?
+    private var cachedFitMode = 0
+    private var lastImageTime: CFTimeInterval = 0
+    private var snapshotPending = false
+    private var rendering = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        frozenSnapshotView.contentMode = .scaleToFill
-        frozenSnapshotView.isHidden = true
-        view.addSubview(projection)
-        view.addSubview(cards)
-        view.addSubview(frozenSnapshotView)
-        defaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: UserDefaults.standard,
-            queue: .main
-        ) { [weak self] _ in
-            self?.cachedFitMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        view.clipsToBounds = true
+        canvasHost.clipsToBounds = true
+        canvasHost.addSubview(projection)
+        canvasHost.addSubview(cards)
+        waiting.textColor = .secondaryLabel
+        waiting.overrideUserInterfaceStyle = .dark
+        waiting.textAlignment = .center
+        waiting.font = .systemFont(ofSize: 32, weight: .medium)
+        waiting.adjustsFontSizeToFitWidth = true
+        for child in [canvasHost, mirrorImageView, waiting, frozenSnapshotView, countdown] {
+            child.isHidden = true
+            child.clipsToBounds = true
+            view.addSubview(child)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged),
+                                               name: .sfProjectionChanged, object: nil)
+    }
+
+    @objc private func settingsChanged() {
+        cachedFitMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
+        if timer != nil { render() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -95,103 +168,176 @@ private final class ProjectionController: UIViewController {
 
     func resume() {
         guard viewIfLoaded?.window != nil else { return }
-        cachedFitMode = UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            self?.render()
-        }
+        pause()
+        let clock = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.render() }
+        timer = clock
+        RunLoop.main.add(clock, forMode: .common)
+        settingsChanged()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        timer?.invalidate()
-        timer = nil
+        pause()
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
-        if let observer = defaultsObserver {
-            NotificationCenter.default.removeObserver(observer)
-            defaultsObserver = nil
-        }
+        pause()
         source = nil
-        revision = nil
+        lastSafeFrame = nil
+        NotificationCenter.default.removeObserver(self)
     }
 
-    deinit { stop() }
+    deinit { timer?.invalidate() }
+
+    private func hideAll() {
+        canvasHost.isHidden = true
+        mirrorImageView.isHidden = true
+        frozenSnapshotView.isHidden = true
+        countdown.isHidden = true
+        waiting.isHidden = true
+    }
 
     private func render() {
+        guard !rendering, !view.bounds.isEmpty else { return }
+        rendering = true
+        defer { rendering = false }
         guard let workspace = WorkspaceViewController.presentationSource else {
-            projection.isHidden = true
-            cards.isHidden = true
-            frozenSnapshotView.isHidden = true
-            return
-        }
-        let currentRevision = workspace.presentationCanvas?.displayRevision ?? 0
-        if source !== workspace || snapshotRevision != currentRevision {
-            snapshotRevision = currentRevision
-            captureID &+= 1
+            hideAll()
+            source = nil
             lastSafeFrame = nil
-            frozenSnapshotView.image = nil
+            return
+        }
+        let bounds = view.bounds
+        let next = ProjectionPlan.resolve(mode: workspace.presentationMode, source: workspace.presentationContentSource,
+                                          backdrop: workspace.countdownUsesFrozenFrame, slidesAvailable: workspace.projectedSlides != nil)
+        if source !== workspace || next != plan {
+            hideAll()
+            captureID &+= 1
+            lastImageTime = 0
             lastSafeCaptureTime = 0
+            currentWeb = nil
+            mirrorImageView.image = nil
+            frozenSnapshotView.image = nil
+            if source !== workspace {
+                source = workspace
+                revision = nil
+                lastSafeFrame = nil
+            }
+            if case .live = next { lastSafeFrame = nil }
+            plan = next
         }
-        switch workspace.presentationMode {
+        let fit: UIView.ContentMode = cachedFitMode == 1 ? .scaleAspectFill : .scaleAspectFit
+        switch next {
         case .black:
-            projection.isHidden = true
-            cards.isHidden = true
-            frozenSnapshotView.isHidden = true
-            return
-        case .frozen:
-            // Show ONLY the last safe cached frame (never leak strokes written during `.black`)
-            // and re-layout strictly by `cachedFitMode` without pulling live canvas content (V15 §25).
-            projection.isHidden = true
-            cards.isHidden = true
-            if let safeImg = lastSafeFrame, lastSafeCanvasSize.width > 0, lastSafeCanvasSize.height > 0,
-               view.bounds.width > 0, view.bounds.height > 0 {
-                let frame = fittedFrame(canvasSize: lastSafeCanvasSize, in: view.bounds, fitMode: cachedFitMode)
-                frozenSnapshotView.image = safeImg
-                frozenSnapshotView.frame = frame
-                frozenSnapshotView.isHidden = false
-            } else {
-                frozenSnapshotView.isHidden = true
+            hideAll()
+        case .frozen, .countdown:
+            frozenSnapshotView.frame = bounds
+            frozenSnapshotView.contentMode = fit
+            frozenSnapshotView.image = lastSafeFrame
+            frozenSnapshotView.isHidden = next == .countdown(backdrop: false)
+            if case .countdown = next {
+                countdown.frame = bounds.insetBy(dx: bounds.width * 0.14, dy: bounds.height * 0.29)
+                countdown.update(workspace.projectedSeconds)
+                countdown.isHidden = false
             }
-            return
-        case .live:
-            break
-        }
-        guard let canvas = workspace.presentationCanvas,
-              !canvas.isSuspendedForExport,
-              let layer = projection.layer as? CAMetalLayer,
-              canvas.bounds.width > 0, canvas.bounds.height > 0,
-              view.bounds.width > 0, view.bounds.height > 0 else {
-            if workspace.presentationCanvas?.isSuspendedForExport != true {
-                projection.isHidden = true
-                cards.isHidden = true
-                frozenSnapshotView.isHidden = true
+        case .live(let content):
+            guard workspace.presentationCanvas?.isSuspendedForExport != true else { return }
+            switch content {
+            case .canvasOnly:
+                renderCanvas(workspace, in: bounds)
+            case .mirrorWorkspace:
+                mirrorImageView.frame = bounds
+                mirrorImageView.contentMode = fit
+                renderMirror(workspace)
+            case .splitClean:
+                let areas = ProjectionPlan.split(bounds, ratio: workspace.projectionSplitRatio)
+                renderWeb(workspace.projectedSlides, in: areas.slides, fit: .scaleAspectFit, placeholder: "等待 Slidev 课件…")
+                renderCanvas(workspace, in: areas.canvas)
+            case .slidevFullscreen:
+                let target = fittedFrame(canvasSize: CGSize(width: 16, height: 9), in: bounds, fitMode: 0)
+                renderWeb(workspace.projectedSlides, in: target, fit: .scaleAspectFit, placeholder: "等待 Slidev 课件…")
+            case .geogebraFullscreen:
+                renderWeb(workspace.projectedGeometry, in: bounds, fit: fit, placeholder: "等待 GeoGebra 视图…")
+            case .countdown: break
             }
+        }
+    }
+
+    private func renderMirror(_ workspace: WorkspaceViewController) {
+        let now = CACurrentMediaTime()
+        guard now - lastImageTime >= 1.0 / 18, !snapshotPending,
+              let screen = workspace.viewIfLoaded, !screen.bounds.isEmpty else { return }
+        lastImageTime = now
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(1, 1920 / max(screen.bounds.width, screen.bounds.height))
+        format.opaque = true
+        var success = false
+        let image = UIGraphicsImageRenderer(size: screen.bounds.size, format: format).image { _ in
+            success = screen.drawHierarchy(in: screen.bounds, afterScreenUpdates: false)
+        }
+        guard success, workspace.presentationMode == .live, workspace.presentationContentSource == .mirrorWorkspace else { return }
+        mirrorImageView.image = image
+        mirrorImageView.isHidden = false
+        lastSafeFrame = image
+    }
+
+    private func renderWeb(_ web: WKWebView?, in area: CGRect, fit: UIView.ContentMode, placeholder: String) {
+        if currentWeb !== web || (web == nil && mirrorImageView.image != nil) {
+            captureID &+= 1
+            currentWeb = web
+            mirrorImageView.image = nil
+            lastSafeFrame = nil
+        }
+        waiting.frame = area
+        waiting.text = placeholder
+        waiting.isHidden = mirrorImageView.image != nil
+        mirrorImageView.frame = area
+        mirrorImageView.contentMode = fit
+        mirrorImageView.isHidden = mirrorImageView.image == nil
+        let now = CACurrentMediaTime()
+        guard let web, !web.bounds.isEmpty, !snapshotPending, now - lastImageTime >= 1.0 / 15 else { return }
+        snapshotPending = true
+        lastImageTime = now
+        let id = captureID
+        let config = WKSnapshotConfiguration()
+        config.afterScreenUpdates = false
+        config.snapshotWidth = NSNumber(value: Double(min(area.width, 1920 / max(web.contentScaleFactor, 1))))
+        web.takeSnapshot(with: config) { [weak self, weak web] image, _ in
+            guard let self else { return }
+            self.snapshotPending = false
+            guard self.captureID == id, self.timer != nil, let web, self.currentWeb === web,
+                  let workspace = self.source, workspace === WorkspaceViewController.presentationSource,
+                  workspace.presentationMode == .live, !web.isLoading, let image else { return }
+            self.mirrorImageView.image = image
+            self.mirrorImageView.isHidden = false
+            self.waiting.isHidden = true
+            if workspace.presentationContentSource != .splitClean { self.lastSafeFrame = image }
+        }
+    }
+
+    private func renderCanvas(_ workspace: WorkspaceViewController, in area: CGRect) {
+        guard let canvas = workspace.presentationCanvas, !canvas.bounds.isEmpty,
+              let layer = projection.layer as? CAMetalLayer else {
+            canvasHost.isHidden = true
             return
         }
-        frozenSnapshotView.isHidden = true
-        projection.isHidden = false
-        cards.isHidden = false
-        let frame = fittedFrame(canvasSize: canvas.bounds.size, in: view.bounds, fitMode: cachedFitMode)
-        let ratio = frame.width / canvas.bounds.width
+        canvasHost.frame = area
+        canvasHost.isHidden = false
+        let insets = canvas.visibleContentInsets
+        let visible = canvas.bounds.inset(by: insets)
+        guard !visible.isEmpty else { return }
+        let frame = fittedFrame(canvasSize: visible.size, in: canvasHost.bounds, fitMode: cachedFitMode)
+        let ratio = frame.width / visible.width
         let size = frame.size
-        projection.bounds = CGRect(origin: .zero, size: size)
-        projection.center = CGPoint(x: frame.midX, y: frame.midY)
-        cards.frame = projection.frame
+        projection.frame = frame
+        cards.frame = frame
         cards.clipsToBounds = true
-        if source !== workspace {
-            source = workspace
+        if revision == nil {
             layer.framebufferOnly = false
             layer.allowsNextDrawableTimeout = true
             layer.device = canvas.metalLayer.device
             layer.pixelFormat = canvas.metalLayer.pixelFormat
             layer.colorspace = SFColorSpace.sRGB
-            revision = nil
-            lastSafeFrame = nil
-            lastSafeCanvasSize = .zero
         }
         if revision != workspace.presentationRevision {
             revision = workspace.presentationRevision
@@ -201,26 +347,31 @@ private final class ProjectionController: UIViewController {
         layer.contentsScale = scale
         let pixels = CGSize(width: size.width * scale, height: size.height * scale)
         if layer.drawableSize != pixels { layer.drawableSize = pixels }
-        let offset = CGPoint(x: canvas.physics.offset.x * ratio, y: canvas.physics.offset.y * ratio)
+        let offset = CGPoint(x: (canvas.physics.offset.x - visible.minX) * ratio,
+                             y: (canvas.physics.offset.y - visible.minY) * ratio)
         let zoom = canvas.physics.scale * ratio
         cards.position(worldToScreen: { CGPoint(x: $0.x * zoom + offset.x, y: $0.y * zoom + offset.y) }, scale: zoom)
         let now = CACurrentMediaTime()
         var capture: ((MTLBuffer?, Int, Int, Int) -> Void)?
         if now - lastSafeCaptureTime >= 0.5 {
             lastSafeCaptureTime = now
-            captureID &+= 1
             let id = captureID
-            let canvasSize = canvas.bounds.size
+            let currentRevision = canvas.displayRevision
+            let page = canvas.currentPageIndex
+            let model = revision
             capture = { [weak self, weak workspace] buffer, width, height, row in
                 guard let buffer else { return }
                 let data = Data(bytes: buffer.contents(), count: row * height)
                 guard let image = SFColorSpace.makeBGRA8Image(data: data, width: width, height: height, bytesPerRow: row) else { return }
                 DispatchQueue.main.async {
                     guard let self, let workspace, self.source === workspace, self.captureID == id,
+                          self.revision == model, self.lastSafeCaptureTime == now,
                           workspace.presentationCanvas?.displayRevision == currentRevision,
-                          case .live = workspace.presentationMode else { return }
-                    self.lastSafeFrame = UIImage(cgImage: image, scale: scale, orientation: .up)
-                    self.lastSafeCanvasSize = canvasSize
+                          workspace.presentationCanvas?.currentPageIndex == page,
+                          workspace.presentationMode == .live else { return }
+                    self.cacheCanvas(UIImage(cgImage: image, scale: scale, orientation: .up),
+                                     split: workspace.presentationContentSource == .splitClean,
+                                     hasCards: !workspace.presentationCards.isEmpty)
                 }
             }
         }
@@ -228,6 +379,30 @@ private final class ProjectionController: UIViewController {
             contentScale: scale, cameraOffset: offset, cameraScale: zoom, pageIndex: canvas.currentPageIndex,
             theme: canvas.currentTheme, timestampNs: UInt64(now * 1e9), projection: true, asyncSnapshot: capture,
             onAsyncTileReady: { [weak canvas] in DispatchQueue.main.async { canvas?.wakeDisplayLink() } })
+    }
+
+    // Freeze only the student-facing layers, never the teacher's toolbars or private notes.
+    private func cacheCanvas(_ image: UIImage, split: Bool, hasCards: Bool) {
+        guard split || hasCards else { lastSafeFrame = image; return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let bounds = split ? view.bounds : projection.bounds
+        guard !bounds.isEmpty else { return }
+        lastSafeFrame = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(bounds)
+            if split {
+                if let slide = mirrorImageView.image {
+                    slide.draw(in: fittedFrame(canvasSize: slide.size, in: mirrorImageView.frame, fitMode: 0))
+                }
+                context.cgContext.clip(to: canvasHost.frame)
+                let origin = projection.convert(.zero as CGPoint, to: view)
+                context.cgContext.translateBy(x: origin.x, y: origin.y)
+            }
+            image.draw(in: projection.bounds)
+            if hasCards { cards.layer.render(in: context.cgContext) }
+        }
     }
 
     private func fittedFrame(canvasSize: CGSize, in bounds: CGRect, fitMode: Int) -> CGRect {

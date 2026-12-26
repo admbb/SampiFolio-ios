@@ -1448,8 +1448,6 @@ final class MoreHubViewController: UIViewController {
         case openAppSettings
         case openTimer
         case openSpotlight
-        case selectPresentationMode(Int)
-        case toggleProjectionFitMode
         case tapeHideAll
         case tapeRevealAll
         case tapeClearAll
@@ -1461,8 +1459,7 @@ final class MoreHubViewController: UIViewController {
     var focusActive = false
     var timerActive = false
     var spotlightActive = false
-    var presentationModeProvider: (() -> Int)?
-    var projectionFitModeProvider: (() -> Int)?
+    var projectionMenuProvider: (() -> UIMenu)?
     var onAction: ((Action) -> Void)?
 
     private var exportBtn = UIButton(type: .system)
@@ -1639,32 +1636,16 @@ final class MoreHubViewController: UIViewController {
     }
 
     func refreshProjectionMenu() {
-        let mode = presentationModeProvider?() ?? 0
-        let fit = projectionFitModeProvider?() ?? UserDefaults.standard.integer(forKey: "sf.projection.fitMode")
-        let statusSection = UIMenu(title: "画面状态", options: .displayInline, children: [
-            UIAction(title: "实时同步", state: mode == 0 ? .on : .off) { [weak self] _ in
-                self?.onAction?(.selectPresentationMode(0))
-                self?.refreshProjectionMenu()
-            },
-            UIAction(title: "冻结画面", state: mode == 1 ? .on : .off) { [weak self] _ in
-                self?.onAction?(.selectPresentationMode(1))
-                self?.refreshProjectionMenu()
-            },
-            UIAction(title: "黑屏", state: mode == 2 ? .on : .off) { [weak self] _ in
-                self?.onAction?(.selectPresentationMode(2))
-                self?.refreshProjectionMenu()
+        guard projectionMenuProvider != nil else {
+            projectionBtn.menu = ProjectionMenu.make { _ in }
+            return
+        }
+        // Resolve on every opening so the corner shortcut and More always agree.
+        projectionBtn.menu = UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.projectionMenuProvider?().children ?? [])
             }
         ])
-        let fitSection = UIMenu(title: "", options: .displayInline, children: [
-            UIAction(
-                title: fit == 0 ? "切换投影比例（当前：完整适配）" : "切换投影比例（当前：铺满裁切）",
-                image: UIImage(systemName: "airplayvideo")
-            ) { [weak self] _ in
-                self?.onAction?(.toggleProjectionFitMode)
-                self?.refreshProjectionMenu()
-            }
-        ])
-        projectionBtn.menu = UIMenu(children: [statusSection, fitSection])
     }
 
     private func makeExportMenu() -> UIMenu {
@@ -2262,5 +2243,45 @@ final class SideDockedPanelHostView: UIView {
             vc.removeFromParent()
             embeddedVC = nil
         }
+    }
+}
+
+@MainActor
+enum ProjectionMenu {
+    static func make(source: PresentationContentSource = .canvasOnly,
+                     mode: PresentationOutputMode = .live, fit: Int = 0,
+                     frozenBackdrop: Bool = false, hasCountdown: Bool = false,
+                     perform: @escaping (ProjectionCommand) -> Void) -> UIMenu {
+        func choice(_ name: String, selected: Bool, _ command: ProjectionCommand) -> UIAction {
+            UIAction(title: name, state: selected ? .on : .off) { _ in perform(command) }
+        }
+        var sources: [UIMenuElement] = PresentationContentSource.allCases.filter { $0 != .countdown }.map {
+            choice($0.rawValue, selected: $0 == source, .source($0))
+        }
+        var timers: [UIMenuElement] = [1, 3, 5, 10].map { minutes in
+            UIAction(title: "\(minutes) 分钟") { _ in perform(.countdown(minutes)) }
+        }
+        if hasCountdown {
+            timers.insert(choice("同步课堂倒计时", selected: source == .countdown, .source(.countdown)), at: 0)
+        }
+        timers.append(UIMenu(title: "背景", options: .displayInline, children: [
+            choice("叠加在当前冻结题目上", selected: frozenBackdrop, .countdownBackdrop(true)),
+            choice("深色护眼纯屏", selected: !frozenBackdrop, .countdownBackdrop(false))
+        ]))
+        sources.append(UIMenu(title: PresentationContentSource.countdown.rawValue,
+                              image: source == .countdown ? UIImage(systemName: "checkmark.circle.fill") : nil,
+                              children: timers))
+        return UIMenu(children: [
+            UIMenu(title: "投影内容", options: .displayInline, children: sources),
+            UIMenu(title: "画面状态", options: .displayInline, children: [
+                choice("实时同步", selected: mode == .live, .output(.live)),
+                choice("冻结画面", selected: mode == .frozen, .output(.frozen)),
+                choice("黑屏", selected: mode == .black, .output(.black))
+            ]),
+            UIMenu(title: "投影比例", options: .displayInline, children: [
+                choice("完整适配", selected: fit == 0, .fit(0)),
+                choice("铺满裁切", selected: fit == 1, .fit(1))
+            ])
+        ])
     }
 }

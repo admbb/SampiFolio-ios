@@ -699,6 +699,7 @@ public final class GeoGebraCropGuideView: UIView {
 /// Designed to mount a single 52pt glass header into `SFFloatingToolWindow.installCustomHeader(...)` (V9 §8).
 public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
     private let webView: WKWebView
+    public var projectionWebView: WKWebView? { isGeoReady ? webView : nil }
 
     // Single-row custom header view mounted into SFFloatingToolWindow.titleBar
     private let customHeaderView = HeaderLayoutView()

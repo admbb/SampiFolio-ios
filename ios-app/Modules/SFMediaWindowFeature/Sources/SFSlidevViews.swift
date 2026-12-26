@@ -884,6 +884,8 @@ public final class SFSlidevSplitDockContainerView: UIView {
 
     private let panelGlass = SFGlassMaterialView(shape: .rounded(0), fallbackColor: SFDesignTokens.surfaceElevated, showsFallbackBorder: false)
     private let dividerHairline = UIView()
+    private let topHairline = UIView()
+    private var availableHeight: CGFloat = 1
     private let dividerGrip = UIView()
     private var dockPosition: SFSlidevDockPosition = .left
     private var gripWidthConstraint: NSLayoutConstraint!
@@ -912,6 +914,9 @@ public final class SFSlidevSplitDockContainerView: UIView {
         contentHost.clipsToBounds = true
         panelGlass.contentView.addSubview(contentHost)
 
+        topHairline.backgroundColor = SFDesignTokens.hairlineBorder
+        topHairline.isUserInteractionEnabled = false
+        addSubview(topHairline)
         dividerView.backgroundColor = .clear
         dividerView.isUserInteractionEnabled = true
         addSubview(dividerView)
@@ -963,19 +968,31 @@ public final class SFSlidevSplitDockContainerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    public func configure(position: SFSlidevDockPosition, hostBounds: CGRect, ratio: CGFloat) {
+    public func configure(position: SFSlidevDockPosition, hostBounds: CGRect, ratio: CGFloat, topInset: CGFloat = 0) {
+        let top = max(0, min(hostBounds.height - 160, topInset))
+        availableHeight = max(160, hostBounds.height - top)
+        let rounded = position == .left && top > 0
+        layer.cornerRadius = rounded ? 12 : 0
+        layer.cornerCurve = .continuous
+        layer.maskedCorners = [.layerMaxXMinYCorner]
+        panelGlass.updateShape(.rounded(layer.cornerRadius))
+        panelGlass.layer.maskedCorners = layer.maskedCorners
+        panelGlass.layer.cornerCurve = .continuous
+        panelGlass.clipsToBounds = rounded
+        topHairline.isHidden = !rounded
         dockPosition = position
         let clamped = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, ratio))
         if position == .left {
             let w = (hostBounds.width * clamped).rounded()
-            frame = CGRect(x: 0, y: 0, width: w, height: hostBounds.height)
-            dividerView.frame = CGRect(x: w - 12, y: 0, width: 24, height: hostBounds.height)
-            dividerHairline.frame = CGRect(x: 11.5, y: 0, width: 1, height: hostBounds.height)
+            frame = CGRect(x: 0, y: top, width: w, height: availableHeight)
+            topHairline.frame = CGRect(x: 0, y: 0, width: max(0, w - 12), height: 1)
+            dividerView.frame = CGRect(x: w - 12, y: 0, width: 24, height: availableHeight)
+            dividerHairline.frame = CGRect(x: 11.5, y: 0, width: 1, height: availableHeight)
             gripWidthConstraint.constant = 6
             gripHeightConstraint.constant = 40
         } else {
-            let h = (hostBounds.height * clamped).rounded()
-            frame = CGRect(x: 0, y: 0, width: hostBounds.width, height: h)
+            let h = (availableHeight * clamped).rounded()
+            frame = CGRect(x: 0, y: top, width: hostBounds.width, height: h)
             dividerView.frame = CGRect(x: 0, y: h - 12, width: hostBounds.width, height: 24)
             dividerHairline.frame = CGRect(x: 0, y: 11.5, width: hostBounds.width, height: 1)
             gripWidthConstraint.constant = 40
@@ -1027,12 +1044,12 @@ public final class SFSlidevSplitDockContainerView: UIView {
             dragStartPoint = gr.location(in: host)
             dragStartRatio = dockPosition == .left
                 ? (bounds.width / max(1, host.bounds.width))
-                : (bounds.height / max(1, host.bounds.height))
+                : (bounds.height / availableHeight)
         case .changed:
             let cur = gr.location(in: host)
             let rawRatio: CGFloat = dockPosition == .left
                 ? (cur.x / max(1, host.bounds.width))
-                : (cur.y / max(1, host.bounds.height))
+                : ((cur.y - frame.minY) / availableHeight)
             onResizeRatioDelta?(rawRatio - dragStartRatio, false)
             dragStartRatio = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, rawRatio))
         case .ended, .cancelled, .failed:
@@ -1105,12 +1122,14 @@ public final class SFSlidevSnapPreviewView: UIView {
         borderLayer.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: 18).cgPath
     }
 
-    public func show(position: SFSlidevDockPosition, in hostBounds: CGRect, ratio: CGFloat) {
+    public func show(position: SFSlidevDockPosition, in hostBounds: CGRect, ratio: CGFloat, topInset: CGFloat = 0) {
+        let top = max(0, min(hostBounds.height - 160, topInset))
+        let height = max(160, hostBounds.height - top)
         let clamped = max(SFSlidevSession.minDockRatio, min(SFSlidevSession.maxDockRatio, ratio))
         if position == .left {
-            frame = CGRect(x: 8, y: 8, width: max(120, hostBounds.width * clamped - 12), height: max(120, hostBounds.height - 16))
+            frame = CGRect(x: 8, y: top + 8, width: max(120, hostBounds.width * clamped - 12), height: max(120, height - 16))
         } else {
-            frame = CGRect(x: 8, y: 8, width: max(120, hostBounds.width - 16), height: max(120, hostBounds.height * clamped - 12))
+            frame = CGRect(x: 8, y: top + 8, width: max(120, hostBounds.width - 16), height: max(1, height * clamped - 12))
         }
         isHidden = false
     }

@@ -86,7 +86,37 @@ private final class MenuLifecycleButton: UIButton {
 /// - Expanded (50pt tall): [books.vertical | Notebook Title │ A4 ⌄] (quiet transparent mode button, 1×16 separator).
 /// - Collapsed (50×50pt circle, r=25): single centered `books.vertical`; tapping expands & starts 4s idle timer.
 /// - Separates `isCompact` (narrow window layout) from `isCollapsedToCircle` (writing auto-collapse).
-final class WorkspaceTopLeftPill: UIView {
+final class WorkspaceTopLeftPill: UIView, UIContextMenuInteractionDelegate {
+    var projectionMenuProvider: (() -> UIMenu)?
+    private var isProjectionActive = false
+
+    func updateProjectionActive(_ active: Bool) {
+        isProjectionActive = active
+        pill.layer.borderWidth = active ? 2 : 0
+        pill.layer.borderColor = active ? UIColor.systemOrange.resolvedColor(with: traitCollection).cgColor : nil
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateProjectionActive(isProjectionActive)
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let provider = projectionMenuProvider else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in provider() }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                animator: UIContextMenuInteractionAnimating?) {
+        beginHoldOpen()
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                                animator: UIContextMenuInteractionAnimating?) {
+        endHoldOpen()
+    }
+
     let pill = SFFloatingPillView(axis: .horizontal)
     private let bookshelfBtn = UIButton(type: .system)
     private var isCollabActive = false
@@ -125,6 +155,7 @@ final class WorkspaceTopLeftPill: UIView {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(pill)
+        pill.addInteraction(UIContextMenuInteraction(delegate: self))
         pill.contentStack.spacing = 4
 
         bookshelfBtn.setImage(

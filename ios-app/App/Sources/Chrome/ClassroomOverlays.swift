@@ -1340,6 +1340,21 @@ final class ClassroomTimerPillView: UIView {
         }
     }
 
+    var countdownRemaining: Int? {
+        guard duration > 0 else { return nil }
+        let seconds = anchor.map { Int(accumulated + ProcessInfo.processInfo.systemUptime - $0) } ?? elapsed
+        return max(0, duration - seconds)
+    }
+
+    func startCountdown(minutes: Int) {
+        guard [1, 3, 5, 10].contains(minutes) else { return }
+        pause()
+        duration = minutes * 60
+        accumulated = 0
+        refresh()
+        toggleTimer()
+    }
+
     private func toggleTimer() {
         if anchor != nil { pause(); return }
         anchor = ProcessInfo.processInfo.systemUptime
