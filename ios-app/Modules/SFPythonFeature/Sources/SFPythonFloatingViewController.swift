@@ -16,11 +16,23 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         didSet { update.isHidden = onUpdate == nil }
     }
 
-    private let executor: SFPythonExecutor = SFOfflinePythonExecutor()
+    private let config: SFModalPythonConfig
+    private let offlineExecutor: SFPythonExecutor
+    private let modalExecutor: SFModalPythonExecutor
+    private var mode: SFPythonExecutionMode
+    private var activeExecutor: SFPythonExecutor {
+        mode == .modalCloud ? modalExecutor : offlineExecutor
+    }
+    private var isExecuting = false
+    private var configObserver: NSObjectProtocol?
+
     private let editor = UITextView()
     private let terminal = UITextView()
     private let preview = WKWebView()
+    private let engineButton = UIButton(type: .system)
     private let runButton = UIButton(type: .system)
+    private let resetButton = UIButton(type: .system)
+    private let snippetsRow = UIStackView()
     private let update = UIButton(type: .system)
     private let insert = UIButton(type: .system)
     private let console = UIButton(type: .system)
@@ -31,7 +43,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private var pending: (() -> Void)?
     private var lastRenderableResult: SFPythonResult?
     private var lastWebCrashTime: CFTimeInterval = 0
-    private let examples = [
+
+    private let offlineExamples: [(String, String)] = [
         ("化简", "sp.simplify((x**2 - 1) / (x - 1))"),
         ("解方程", "import sympy as sp\nsp.solve(x**2 - 5*x + 6, x)"),
         ("求导", "sp.diff(sp.sin(x) * x**2, x)"),
@@ -40,46 +53,102 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         ("统计柱状图", "import matplotlib.pyplot as plt\nplt.bar(['甲', '乙', '丙'], [3, 7, 5])\nplt.title('分组统计')")
     ]
 
+    private let cloudExamples: [(String, String)] = [
+        ("SciPy 积分", "import numpy as np\nfrom scipy import integrate\nval, err = integrate.quad(lambda u: np.sin(u) / u if u != 0 else 1.0, 0, np.pi)\nprint(f'数值积分 = {val:.6f} (误差约 {err:.1e})')\nround(float(val), 6)"),
+        ("pandas 统计", "import pandas as pd\ndf = pd.DataFrame({'语文': [82, 91, 78, 88, 95], '数学': [76, 94, 85, 89, 98]})\nprint(df.describe().round(2).to_string())"),
+        ("sklearn 拟合", "import numpy as np\nimport matplotlib.pyplot as plt\nfrom sklearn.linear_model import LinearRegression\nxs = np.array([1, 2, 3, 4, 5, 6], dtype=float).reshape(-1, 1)\nys = np.array([2.1, 3.9, 6.2, 7.8, 10.3, 12.1])\nmodel = LinearRegression().fit(xs, ys)\nprint(f'斜率 k={model.coef_[0]:.3f}, 截距 b={model.intercept_:.3f}, R^2={model.score(xs, ys):.4f}')\nplt.scatter(xs, ys, label='观测数据')\nplt.plot(xs, model.predict(xs), label='线性拟合')\nplt.title('线性回归拟合')\nplt.legend()\nplt.grid(True)")
+    ]
+
+    private var visibleExamples: [(String, String)] {
+        mode == .modalCloud ? (offlineExamples + cloudExamples) : offlineExamples
+    }
+
+    public var executionModeForTesting: SFPythonExecutionMode { mode }
+    public var engineButtonForTesting: UIButton { engineButton }
+    public var snippetTitlesForTesting: [String] {
+        snippetsRow.arrangedSubviews.compactMap { ($0 as? UIButton)?.configuration?.title }
+    }
+
+    public convenience init() {
+        self.init(
+            config: .shared,
+            offlineExecutor: SFOfflinePythonExecutor(),
+            modalExecutor: SFModalPythonExecutor(config: .shared)
+        )
+    }
+
+    public init(
+        config: SFModalPythonConfig,
+        offlineExecutor: SFPythonExecutor = SFOfflinePythonExecutor(),
+        modalExecutor: SFModalPythonExecutor? = nil
+    ) {
+        self.config = config
+        self.offlineExecutor = offlineExecutor
+        self.modalExecutor = modalExecutor ?? SFModalPythonExecutor(config: config)
+        self.mode = (config.executionMode == .modalCloud && config.isConfigured) ? .modalCloud : .offline
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+        }
+        modalExecutor.cancelCurrentRequest()
+    }
+
     public override var keyCommands: [UIKeyCommand]? {
-        [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(runCode))]
+        [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleRunOrStop))]
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         headerView.isLayoutMarginsRelativeArrangement = true
-        headerView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 4)
+        headerView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 4)
         let title = UILabel()
         title.text = "Python 演算"
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.adjustsFontSizeToFitWidth = true
-        let reset = UIButton(type: .system)
-        reset.setTitle("重置", for: .normal)
-        reset.accessibilityLabel = "重置环境"
-        reset.addAction(UIAction { [weak self] _ in
-            self?.executor.reset()
-            self?.clearOutput()
-        }, for: .touchUpInside)
-        runButton.setTitle("▶ 运行", for: .normal)
-        runButton.addTarget(self, action: #selector(runCode), for: .touchUpInside)
-        headerView.alignment = .center
-        headerView.spacing = 8
-        [title, runButton, reset].forEach(headerView.addArrangedSubview)
-        [runButton, reset].forEach { $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
+        title.minimumScaleFactor = 0.72
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let snippets = UIStackView()
-        snippets.spacing = 6
-        for (label, code) in examples {
-            var config = UIButton.Configuration.tinted()
-            config.title = label
-            config.cornerStyle = .capsule
-            config.buttonSize = .small
-            let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
-                guard let self else { return }
-                self.applySnippet(label, code: code)
-                self.clearOutput()
-            })
-            snippets.addArrangedSubview(button)
+        engineButton.showsMenuAsPrimaryAction = true
+        engineButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        engineButton.setContentHuggingPriority(.required, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: engineButton)
+        refreshEngineButton()
+
+        resetButton.setTitle("重置", for: .normal)
+        resetButton.accessibilityLabel = "重置环境"
+        resetButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        resetButton.setContentHuggingPriority(.required, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: resetButton)
+        resetButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.activeExecutor.reset()
+            self.finishExecutingState()
+            self.clearOutput()
+        }, for: .touchUpInside)
+
+        runButton.setTitle("▶ 运行", for: .normal)
+        runButton.accessibilityLabel = "运行代码"
+        runButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        runButton.setContentHuggingPriority(.required, for: .horizontal)
+        SFDesignTokens.applyNoPlatterHover(to: runButton)
+        runButton.addTarget(self, action: #selector(handleRunOrStop), for: .touchUpInside)
+
+        headerView.alignment = .center
+        headerView.spacing = 6
+        [title, engineButton, runButton, resetButton].forEach(headerView.addArrangedSubview)
+        [engineButton, runButton, resetButton].forEach {
+            $0.heightAnchor.constraint(equalToConstant: 44).isActive = true
         }
+
+        snippetsRow.spacing = 6
+        rebuildSnippets()
 
         editor.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         editor.smartQuotesType = .no
@@ -89,7 +158,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         editor.spellCheckingType = .no
         editor.smartInsertDeleteType = .no
         editor.accessibilityLabel = "Python 源码"
-        editor.text = examples[1].1
+        editor.text = offlineExamples[1].1
         editor.delegate = self
         terminal.isEditable = false
         terminal.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -107,21 +176,25 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         loadPreviewHTML()
         update.setTitle("更新原卡片", for: .normal)
         update.isHidden = true
+        SFDesignTokens.applyNoPlatterHover(to: update)
         update.addAction(UIAction { [weak self] _ in self?.execute(updating: true) }, for: .touchUpInside)
+        SFDesignTokens.applyNoPlatterHover(to: insert)
         insert.addAction(UIAction { [weak self] _ in
             guard let self, let output = self.output else { return }
             self.onInsert?(output, self.editor.text)
         }, for: .touchUpInside)
         console.setTitle("终端", for: .normal)
+        SFDesignTokens.applyNoPlatterHover(to: console)
         console.addAction(UIAction { [weak self] _ in self?.terminal.isHidden.toggle() }, for: .touchUpInside)
         textButton.setTitle("插入文本框", for: .normal)
+        SFDesignTokens.applyNoPlatterHover(to: textButton)
         textButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.onInsert?(.text(self.terminal.text), self.editor.text)
         }, for: .touchUpInside)
         let actions = UIStackView(arrangedSubviews: [update, insert, console, textButton])
         actions.spacing = 14
-        let stack = UIStackView(arrangedSubviews: [strip(snippets, 36), editor, preview, terminal, strip(actions, 40)])
+        let stack = UIStackView(arrangedSubviews: [strip(snippetsRow, 36), editor, preview, terminal, strip(actions, 40)])
         stack.axis = .vertical
         stack.spacing = 6
         let glass = SFGlassMaterialView()
@@ -140,6 +213,128 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         split.priority = .defaultHigh
         split.isActive = true
         clearOutput()
+
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .sfModalPythonConfigDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if self.mode == .modalCloud && !self.config.isConfigured {
+                self.applyMode(.offline, cancelInFlight: true)
+            } else {
+                self.refreshEngineButton()
+            }
+        }
+    }
+
+    public func switchModeForTesting(_ target: SFPythonExecutionMode) {
+        loadViewIfNeeded()
+        applyMode(target, cancelInFlight: true)
+    }
+
+    private func refreshEngineButton() {
+        let isCloud = (mode == .modalCloud)
+        var cfg = UIButton.Configuration.tinted()
+        cfg.title = isCloud ? "云端" : "离线"
+        cfg.image = UIImage(
+            systemName: isCloud ? "cloud.fill" : "cpu",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        )
+        cfg.imagePadding = 4
+        cfg.cornerStyle = .capsule
+        cfg.buttonSize = .small
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+        cfg.baseForegroundColor = isCloud ? SFDesignTokens.brandText : .label
+        cfg.baseBackgroundColor = isCloud ? SFDesignTokens.selectionFill : SFDesignTokens.subtleFill
+        engineButton.configuration = cfg
+        engineButton.accessibilityLabel = isCloud ? "当前引擎：云端 Modal" : "当前引擎：离线 CPython"
+        engineButton.menu = UIMenu(title: "Python 执行引擎", children: [
+            UIAction(
+                title: "离线 CPython（零延迟）",
+                image: UIImage(systemName: "cpu"),
+                state: mode == .offline ? .on : .off
+            ) { [weak self] _ in
+                self?.applyMode(.offline, cancelInFlight: true)
+            },
+            UIAction(
+                title: "云端 Modal（SciPy / pandas / sklearn）",
+                image: UIImage(systemName: "cloud.fill"),
+                state: mode == .modalCloud ? .on : .off
+            ) { [weak self] _ in
+                guard let self else { return }
+                if self.config.isConfigured {
+                    self.applyMode(.modalCloud, cancelInFlight: true)
+                } else {
+                    self.presentModalSettings(switchToCloudOnSave: true)
+                }
+            },
+            UIAction(
+                title: "配置 Modal 服务…",
+                image: UIImage(systemName: "gearshape.fill")
+            ) { [weak self] _ in
+                self?.presentModalSettings(switchToCloudOnSave: false)
+            }
+        ])
+    }
+
+    private func applyMode(_ target: SFPythonExecutionMode, cancelInFlight: Bool) {
+        if target == .modalCloud && !config.isConfigured {
+            presentModalSettings(switchToCloudOnSave: true)
+            return
+        }
+        let changed = (mode != target)
+        if cancelInFlight && isExecuting {
+            modalExecutor.cancelCurrentRequest()
+            finishExecutingState()
+        }
+        mode = target
+        _ = config.selectMode(target)
+        refreshEngineButton()
+        if changed {
+            rebuildSnippets()
+        }
+    }
+
+    private func presentModalSettings(switchToCloudOnSave: Bool) {
+        let vc = SFModalPythonSettingsViewController(config: config, executor: modalExecutor)
+        vc.onSaved = { [weak self] in
+            guard let self else { return }
+            if switchToCloudOnSave && self.config.isConfigured {
+                self.applyMode(.modalCloud, cancelInFlight: true)
+            } else {
+                self.refreshEngineButton()
+            }
+        }
+        vc.onConfigChanged = { [weak self] in
+            guard let self else { return }
+            if self.mode == .modalCloud && !self.config.isConfigured {
+                self.applyMode(.offline, cancelInFlight: true)
+            } else {
+                self.refreshEngineButton()
+            }
+        }
+        present(vc.makeFormSheetNavigationController(), animated: true)
+    }
+
+    private func rebuildSnippets() {
+        snippetsRow.arrangedSubviews.forEach {
+            snippetsRow.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        for (label, code) in visibleExamples {
+            var config = UIButton.Configuration.tinted()
+            config.title = label
+            config.cornerStyle = .capsule
+            config.buttonSize = .small
+            let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                self.applySnippet(label, code: code)
+                self.clearOutput()
+            })
+            SFDesignTokens.applyNoPlatterHover(to: button)
+            snippetsRow.addArrangedSubview(button)
+        }
     }
 
     private func strip(_ row: UIStackView, _ height: CGFloat) -> UIScrollView {
@@ -163,12 +358,13 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         let operations = ["化简": "sp.simplify(expr)", "解方程": "sp.solve(expr, x)",
                           "求导": "sp.diff(expr, x)", "积分": "sp.integrate(expr, x)",
                           "函数绘图": "plot_expr(expr, x)"]
+        let allTemplates = offlineExamples + cloudExamples
         let lines = editor.text.components(separatedBy: "\n")
         if lines.count == 3, lines[0] == "from sympy.parsing.latex import parse_latex",
            lines[1].hasPrefix("expr = parse_latex("), operations.values.contains(lines[2]),
            let operation = operations[label] {
             editor.text = (Array(lines.prefix(2)) + [operation]).joined(separator: "\n")
-        } else if examples.contains(where: { $0.1 == editor.text }) {
+        } else if allTemplates.contains(where: { $0.1 == editor.text }) {
             editor.text = code
         } else {
             editor.insertText((editor.text.isEmpty ? "" : "\n") + code + "\n")
@@ -177,8 +373,12 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     public func loadSource(_ code: String) {
         loadViewIfNeeded()
+        if isExecuting {
+            modalExecutor.cancelCurrentRequest()
+            finishExecutingState()
+        }
         editor.text = code
-        executor.reset()
+        activeExecutor.reset()
         clearOutput()
     }
 
@@ -200,23 +400,48 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         textButton.isHidden = false
     }
 
-    @objc private func runCode() { execute(updating: false) }
+    private func finishExecutingState() {
+        isExecuting = false
+        runButton.isEnabled = true
+        update.isEnabled = true
+        runButton.setTitle("▶ 运行", for: .normal)
+        runButton.accessibilityLabel = "运行代码"
+    }
+
+    @objc private func handleRunOrStop() {
+        if isExecuting {
+            if mode == .modalCloud {
+                modalExecutor.cancelCurrentRequest()
+            }
+            return
+        }
+        execute(updating: false)
+    }
 
     private func execute(updating: Bool) {
-        guard runButton.isEnabled else { return }
+        guard !isExecuting else { return }
         clearOutput()
         let token = revision
-        runButton.isEnabled = false
+        let currentMode = mode
+        isExecuting = true
         update.isEnabled = false
-        runButton.setTitle("运行中", for: .normal)
-        executor.execute(editor.text) { [weak self] result in
+        if currentMode == .modalCloud {
+            runButton.isEnabled = true
+            runButton.setTitle("■ 停止", for: .normal)
+            runButton.accessibilityLabel = "停止云端运行"
+            log("云端运行中…")
+        } else {
+            runButton.isEnabled = false
+            runButton.setTitle("运行中", for: .normal)
+            runButton.accessibilityLabel = "运行中"
+        }
+        activeExecutor.execute(editor.text) { [weak self] result in
             guard let self else { return }
-            self.runButton.isEnabled = true
-            self.update.isEnabled = true
-            self.runButton.setTitle("▶ 运行", for: .normal)
             guard token == self.revision else { return }
+            self.finishExecutingState()
             let text = [result.stdout, result.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
             if !text.isEmpty { self.log(text) }
+            else { self.terminal.text = ""; self.terminal.isHidden = true; self.console.isHidden = true; self.textButton.isHidden = true }
             guard !result.latex.isEmpty || !result.svgs.isEmpty else {
                 if text.isEmpty { self.log("执行完成，末行输入表达式可预览结果。") }
                 return

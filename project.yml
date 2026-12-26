@@ -186,6 +186,7 @@ targets:
       - path: ios-app/Modules/SFPythonFeature/Sources
     dependencies:
       - target: SFModel
+      - target: SFNetwork
       - target: SFUIKitDesign
       - sdk: UIKit.framework
       - sdk: WebKit.framework
@@ -386,6 +387,8 @@ targets:
       - target: SFAIFeature
         embed: false
       - target: SFCollabFeature
+        embed: false
+      - target: SFPythonFeature
         embed: false
       - target: SFCalculatorFeature
         embed: false

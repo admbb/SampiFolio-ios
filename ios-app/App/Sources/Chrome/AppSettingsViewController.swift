@@ -3,6 +3,7 @@ import SFModel
 import SFUIKitDesign
 import SFOCRFeature
 import SFMediaWindowFeature
+import SFPythonFeature
 
 extension Notification.Name {
     static let sfStatusBarPreferenceDidChange = Notification.Name("sf.ui.statusBarPreferenceDidChange")
@@ -68,9 +69,11 @@ final class AppSettingsViewController: UIViewController {
     private let barOptionsStack = UIStackView()
     private let barPreviewView = BrushBarSettingsThumbnailView()
     private let quickToolsValueLabel = UILabel()
+    private let modalPythonValueLabel = UILabel()
     private let paletteDotsStack = UIStackView()
     private var paletteObserver: NSObjectProtocol?
     private var quickToolsObserver: NSObjectProtocol?
+    private var modalPythonObserver: NSObjectProtocol?
 
     init(state: State) {
         self.state = state
@@ -398,6 +401,22 @@ final class AppSettingsViewController: UIViewController {
         geoQualityHead.spacing = 12
         let geoQualityBlock = padded(vertical([geoQualityHead, geoQualitySeg], gap: 10), inset: 10)
 
+        let modalPythonRow = makeValueNavigationRow(
+            title: "Python 云端引擎（Modal）",
+            icon: "cpu",
+            trailingView: modalPythonValueLabel,
+            hint: "配置私有 Modal 地址与 Keychain Proxy Token"
+        ) { [weak self] in
+            guard let self else { return }
+            let editor = SFModalPythonSettingsViewController()
+            editor.onConfigChanged = { [weak self] in self?.refreshModalPythonSummary() }
+            self.present(editor.makeFormSheetNavigationController(), animated: true)
+        }
+        refreshModalPythonSummary()
+        modalPythonObserver = NotificationCenter.default.addObserver(forName: .sfModalPythonConfigDidChange, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshModalPythonSummary()
+        }
+
         right.addArrangedSubview(card([
             geoQualityBlock,
             toggle("关闭玻璃折射", icon: "rectangle.fill",
@@ -414,6 +433,7 @@ final class AppSettingsViewController: UIViewController {
             },
             navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
             navigation("AI 教学助教配置", icon: "sparkles", onOpenAITutor),
+            modalPythonRow,
             navigation("局域网课堂协作", icon: "person.2", onOpenCollab)
         ]))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -493,6 +513,7 @@ final class AppSettingsViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshMemory()
+        refreshModalPythonSummary()
         modelName.text = FormulaRecognitionService.shared.selectedModel.displayName
         modelStatus.text = "正在检查模型…"
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -533,6 +554,7 @@ final class AppSettingsViewController: UIViewController {
     deinit {
         if let paletteObserver { NotificationCenter.default.removeObserver(paletteObserver) }
         if let quickToolsObserver { NotificationCenter.default.removeObserver(quickToolsObserver) }
+        if let modalPythonObserver { NotificationCenter.default.removeObserver(modalPythonObserver) }
     }
 
     private func makeWheelScaleCard() -> UIView {
@@ -668,6 +690,14 @@ final class AppSettingsViewController: UIViewController {
         quickToolsValueLabel.adjustsFontForContentSizeCategory = true
         quickToolsValueLabel.textColor = .secondaryLabel
         quickToolsValueLabel.text = layout.displayName
+    }
+
+    private func refreshModalPythonSummary() {
+        let configured = SFModalPythonConfig.shared.isConfigured
+        modalPythonValueLabel.font = .preferredFont(forTextStyle: .subheadline)
+        modalPythonValueLabel.adjustsFontForContentSizeCategory = true
+        modalPythonValueLabel.text = configured ? "已配置" : "未配置"
+        modalPythonValueLabel.textColor = configured ? .systemGreen : .secondaryLabel
     }
 
     private func refreshPaletteDots() {
