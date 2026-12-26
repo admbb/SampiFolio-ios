@@ -1,7 +1,6 @@
 import XCTest
 import UIKit
 import WebKit
-import PencilKit
 import SFModel
 import SFInkCanvas
 import SFUIKitDesign
@@ -97,13 +96,19 @@ final class SFSlidevRefactorTests: XCTestCase {
         session.setDockRatio(0.85)
         XCTAssertEqual(session.state.dockRatio, 0.50, accuracy: 0.0001)
 
-        // Close clears WebView and temporary drawings
-        session.setDrawing(makeSampleDrawing(), for: 5)
-        XCTAssertTrue(session.hasCurrentSlideInk)
+        XCTAssertEqual(session.toggleCurrentURLBookmark(), true)
+        XCTAssertTrue(session.state.isCurrentURLBookmarked)
+        XCTAssertEqual(SFSlidevBookmarkStore(defaults: defaults).items.count, 1)
+        XCTAssertEqual(session.toggleCurrentURLBookmark(), false)
+        XCTAssertFalse(session.state.isCurrentURLBookmarked)
+        XCTAssertTrue(session.pencilOnly)
+        XCTAssertTrue(initialWebView.configuration.userContentController.userScripts.contains {
+            $0.isForMainFrameOnly && $0.source.contains("__sfDrauuBridge")
+        })
         session.close()
         XCTAssertEqual(session.state.displayMode, .closed)
         XCTAssertNil(session.webView)
-        XCTAssertFalse(session.hasCurrentSlideInk)
+        XCTAssertFalse(session.state.drauu.isAvailable)
     }
 
     func testSlidevSlideIndexParsingBadgeDegradationAndURLHistory() throws {
@@ -133,6 +138,9 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertEqual(SFSlidevURLResolver.resolve("slides.example.com/1")?.absoluteString, "https://slides.example.com/1")
         XCTAssertNil(SFSlidevURLResolver.resolve("http://evil.example.com/deck"))
         XCTAssertNil(SFSlidevURLResolver.resolve("javascript:alert(1)"))
+        XCTAssertNil(SFSlidevURLResolver.resolve("/"))
+        XCTAssertNil(SFSlidevURLResolver.resolve("?"))
+        XCTAssertEqual(SFSlidevURLResolver.resolve("example.com/p:1")?.path, "/p:1")
 
         // History store caps at 5 deduplicated items
         let suiteName = "test.slidev.history.\(UUID().uuidString)"
@@ -147,26 +155,96 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertEqual(saved.first?.absoluteString, "http://192.168.1.7:3030")
     }
 
-    func testSlidevPerSlideDrawingCacheSurvivesMemoryWarning() {
-        let session = SFSlidevSession()
-        session.open(initialURL: URL(string: "http://localhost:3030/2"), defaultDockPosition: .left)
-        let d2 = makeSampleDrawing(offset: 10)
-        let d5 = makeSampleDrawing(offset: 50)
-        session.setDrawing(d2, for: 2)
-        session.setDrawing(d5, for: 5)
-
-        let dummyImg = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { ctx in
-            UIColor.red.setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    func testSlidevBookmarkPersistenceAndPolicy() throws {
+        let suite = "sf.bookmarks.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SFSlidevBookmarkStore(defaults: defaults)
+        let url = try XCTUnwrap(URL(string: "https://EXAMPLE.com:443/math/"))
+        let alias = try XCTUnwrap(URL(string: "https://example.com/math"))
+        XCTAssertEqual(store.toggle(url, title: "几何 - Slidev"), true)
+        XCTAssertTrue(store.contains(alias))
+        XCTAssertEqual(store.items.first?.title, "几何")
+        store.rename(alias, title: " 圆 ")
+        let restored = SFSlidevBookmarkStore(defaults: defaults)
+        XCTAssertEqual(restored.items.map(\.title), ["圆"])
+        XCTAssertEqual(restored.toggle(alias), false)
+        XCTAssertTrue(SFSlidevBookmarkStore(defaults: defaults).items.isEmpty)
+        for raw in ["https://example.com/?access_token=x", "http://example.com", "https://a:b@example.com"] {
+            XCTAssertNil(restored.toggle(try XCTUnwrap(URL(string: raw))))
         }
-        session.setCachedInkImage(dummyImg, for: 2)
-        session.setCachedInkImage(dummyImg, for: 5)
+        XCTAssertTrue(restored.items.isEmpty)
+        XCTAssertEqual(restored.toggle(alias), true)
+        XCTAssertEqual(restored.items.first?.title, "example.com/math")
+    }
 
-        session.handleMemoryWarning()
+    func testSlidevAddressPanelOnlyOffersReturnForLoadedDeck() throws {
+        let suite = "sf.address.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = SFSlidevURLHistoryStore(defaults: defaults)
+        let bookmarks = SFSlidevBookmarkStore(defaults: defaults)
+        let stage = SFSlidevStageView(frame: CGRect(x: 0, y: 0, width: 280, height: 300))
+        func buttons(in view: UIView) -> [UIButton] {
+            if let button = view as? UIButton { return [button] }
+            return view.subviews.flatMap { buttons(in: $0) }
+        }
+        stage.showAddressPicker(historyStore: history, bookmarkStore: bookmarks, currentURL: nil, focusInput: false)
+        let back = try XCTUnwrap(buttons(in: stage).first { $0.configuration?.title == "‹ 返回课件" })
+        XCTAssertTrue(back.isHidden)
+        XCTAssertTrue(stage.isAddressPickerVisible)
+        let url = try XCTUnwrap(URL(string: "https://example.com/deck"))
+        history.record(url)
+        stage.showAddressPicker(historyStore: history, bookmarkStore: bookmarks, currentURL: url, focusInput: false)
+        XCTAssertFalse(back.isHidden)
+        stage.onToggleBookmark = { [weak stage] item in
+            bookmarks.toggle(item)
+            stage?.refreshLists()
+        }
+        let star = try XCTUnwrap(buttons(in: stage).first { $0.accessibilityLabel == "收藏课件" })
+        star.sendActions(for: .touchUpInside)
+        XCTAssertTrue(bookmarks.contains(url))
+        XCTAssertTrue(buttons(in: stage).contains { $0.accessibilityLabel == "管理收藏" })
+        back.sendActions(for: .touchUpInside)
+        XCTAssertFalse(stage.isAddressPickerVisible)
+    }
 
-        XCTAssertEqual(session.offscreenCacheSlideIndicesForTesting, [2])
-        XCTAssertEqual(session.drawing(for: 2).strokes.count, 1)
-        XCTAssertEqual(session.drawing(for: 5).strokes.count, 1)
+    func testDrawingStateAndRepeatedHeaderTransitions() throws {
+        let drawing = SFSlidevDrauuState(message: [
+            "type": "drauuState", "available": true, "enabled": true, "mode": "arrow",
+            "colorIndex": 3, "canUndo": true, "canRedo": false, "canClear": true
+        ])
+        XCTAssertTrue(drawing.isEnabled && drawing.canUndo && drawing.canClear)
+        XCTAssertFalse(drawing.canRedo)
+        XCTAssertEqual(drawing.mode, .arrow)
+        XCTAssertEqual(drawing.colorIndex, 3)
+        let invalid = SFSlidevDrauuState(message: ["enabled": true, "colorIndex": -1, "mode": "invalid"])
+        XCTAssertFalse(invalid.isEnabled)
+        XCTAssertEqual(invalid.mode, .stylus)
+        XCTAssertEqual(invalid.colorIndex, 0)
+
+        let header = SFSlidevHeaderBar(frame: CGRect(x: 0, y: 0, width: 320, height: 52))
+        func find(_ view: UIView, _ label: String) -> UIView? {
+            if view.accessibilityLabel == label { return view }
+            for child in view.subviews {
+                if let found = find(child, label) { return found }
+            }
+            return nil
+        }
+        let lock = try XCTUnwrap(find(header, "锁定 16:9 比例"))
+        let minimize = try XCTUnwrap(find(header, "收纳至侧边"))
+        var state = SFSlidevSessionState(currentURL: URL(string: "https://example.com/math"))
+        for step in 0..<12 {
+            state.displayMode = step.isMultiple(of: 2) ? .splitDock : .float
+            state.drauu = step.isMultiple(of: 3) ? drawing : SFSlidevDrauuState()
+            header.update(state: state)
+            header.layoutIfNeeded()
+            XCTAssertEqual(lock.isHidden, state.displayMode == .splitDock)
+            if !lock.isHidden {
+                XCTAssertGreaterThan(lock.bounds.width, 0)
+                XCTAssertLessThanOrEqual(lock.frame.maxX, minimize.frame.minX)
+            }
+        }
     }
 
     // MARK: - 3. Viewport Anchor Locking & Normalized Crop Mapping
@@ -224,17 +302,8 @@ final class SFSlidevRefactorTests: XCTestCase {
             XCTAssertEqual(cg.height, Int(300 * scale))
             XCTAssertEqual(cropped.scale, scale, accuracy: 0.001)
 
-            // Sample top-left pixel (must be red) and bottom-right pixel (must be yellow)
-            let composed = try XCTUnwrap(
-                SFSlidevCanvasIngestion.composeSnapshot(
-                    baseImage: full,
-                    drawing: makeSampleDrawing(),
-                    canvasBounds: CGRect(origin: .zero, size: ptSize),
-                    includeInk: true,
-                    scale: scale
-                )
-            )
-            XCTAssertEqual(composed.cgImage?.colorSpace?.name, CGColorSpace.sRGB)
+            let payload = SFSlidevCanvasIngestion.prepareCanvasImagePayload(image: cropped, slideIndex: 3)
+            XCTAssertFalse(try XCTUnwrap(payload).jpegData.isEmpty)
         }
     }
 
@@ -393,29 +462,64 @@ final class SFSlidevRefactorTests: XCTestCase {
         XCTAssertEqual(coordinator.entries[slidevID]?.isExternallyDocked, true)
     }
 
-    // MARK: - Helpers
-
-    private func makeSampleDrawing(offset: CGFloat = 0) -> PKDrawing {
-        let p0 = PKStrokePoint(
-            location: CGPoint(x: 20 + offset, y: 20 + offset),
-            timeOffset: 0,
-            size: CGSize(width: 4, height: 4),
-            opacity: 1,
-            force: 0.5,
-            azimuth: 0,
-            altitude: .pi / 4
-        )
-        let p1 = PKStrokePoint(
-            location: CGPoint(x: 80 + offset, y: 60 + offset),
-            timeOffset: 0.05,
-            size: CGSize(width: 4, height: 4),
-            opacity: 1,
-            force: 0.6,
-            azimuth: 0,
-            altitude: .pi / 4
-        )
-        let path = PKStrokePath(controlPoints: [p0, p1], creationDate: Date())
-        let stroke = PKStroke(ink: PKInk(.pen, color: .systemRed), path: path)
-        return PKDrawing(strokes: [stroke])
+    func testCardCornersKeepOppositeAnchorAndCommitOnce() throws {
+        let rect = CGRect(x: 110, y: 120, width: 120, height: 60)
+        let cards: [OverlayCard] = [
+            .text(SFTextCard(worldRect: rect, text: "几何", fontSize: 20)),
+            .formula(SFFormulaItem(worldRect: rect, latex: "x", fontSize: 20))
+        ]
+        for card in cards {
+            for tag in 0..<4 {
+                let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 900, height: 800))
+                overlay.fingerObjectEditingEnabled = true
+                overlay.display([card])
+                overlay.position(worldToScreen: { CGPoint(x: $0.x * 2 + 5, y: $0.y * 2 + 7) }, scale: 2)
+                overlay.toggleCardSelection(at: 0)
+                let body = try XCTUnwrap(overlay.cardViewsForTesting.first)
+                let handles = overlay.subviews.filter { $0.accessibilityLabel == "拖动等比缩放卡片" }
+                XCTAssertEqual(handles.count, 4)
+                XCTAssertTrue(handles.allSatisfy { !$0.isHidden && $0.bounds.width == 40 })
+                var commits: [OverlayCard] = []
+                var live: OverlayCard?
+                overlay.onChange = { _, value in commits.append(value) }
+                overlay.onLiveChange = { _, value in live = value }
+                let delta = CGPoint(x: tag % 2 == 0 ? -120 : 120, y: tag < 2 ? -60 : 60)
+                let initial = body.frame
+                func preview() {
+                    overlay.resizeCard(cornerTag: tag, phase: .began, translation: .zero)
+                    for _ in 0..<3 { overlay.resizeCard(cornerTag: tag, phase: .changed, translation: delta) }
+                    XCTAssertEqual(body.bounds.size, rect.size)
+                    XCTAssertEqual(body.frame.width, 360, accuracy: 0.001)
+                    XCTAssertTrue(commits.isEmpty)
+                }
+                preview()
+                if case .formula = card { XCTAssertEqual(live?.rect.width, 180) }
+                overlay.resizeCard(cornerTag: tag, phase: .cancelled, translation: delta)
+                XCTAssertEqual(body.frame, initial)
+                if case .formula = card { XCTAssertEqual(live, card) }
+                let bg = body.backgroundColor
+                overlay.lassoScreenRect = initial
+                overlay.withChromeHidden {
+                    XCTAssertTrue(handles.allSatisfy { $0.isHidden })
+                    XCTAssertTrue(overlay.subviews.filter { $0.accessibilityLabel == "拖动等比缩放选区" }.allSatisfy { $0.isHidden })
+                    XCTAssertEqual(body.layer.borderWidth, 0)
+                    if case .formula = card { XCTAssertEqual(body.backgroundColor, UIColor.clear) }
+                }
+                XCTAssertEqual(body.backgroundColor, bg)
+                XCTAssertEqual(body.layer.borderWidth, 0.5)
+                XCTAssertTrue(handles.allSatisfy { !$0.isHidden })
+                overlay.lassoScreenRect = nil
+                preview()
+                overlay.resizeCard(cornerTag: tag, phase: .ended, translation: delta)
+                XCTAssertEqual(commits.count, 1)
+                let result = try XCTUnwrap(commits.first)
+                XCTAssertEqual(result.rect, CGRect(x: tag % 2 == 0 ? 50 : 110, y: tag < 2 ? 90 : 120, width: 180, height: 90))
+                switch result {
+                case .text(let text): XCTAssertEqual(text.fontSize, 30)
+                case .formula(let formula): XCTAssertEqual(formula.fontSize, 30)
+                default: XCTFail("Unexpected card")
+                }
+            }
+        }
     }
 }

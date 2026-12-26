@@ -225,6 +225,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         slidevSession.state.displayMode == .splitDock || slidevSession.state.displayMode == .float
     }
     private lazy var slidevSession = SFSlidevSession()
+    private var lastSlidevState: SFSlidevSessionState?
     private let slidevHeaderBar = SFSlidevHeaderBar()
     private let slidevStageView = SFSlidevStageView()
     private let slidevSplitDockView = SFSlidevSplitDockContainerView()
@@ -392,7 +393,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         super.didReceiveMemoryWarning()
         canvasView?.handleMemoryWarning()
         splitCompare.handleMemoryWarning()
-        slidevSession.handleMemoryWarning()
         NotebookCoverThumbnailView.clearCache()
         blobStore.purgeMemoryCache()
         FormulaRecognitionService.shared.releaseMemory()
@@ -4962,10 +4962,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         slidevHeaderBar.onTapURLPill = { [weak self] in
             guard let self else { return }
             if self.slidevStageView.isAddressPickerVisible {
+                guard self.slidevSession.state.currentURL != nil else { return }
                 self.slidevStageView.hideAddressPicker()
             } else {
                 self.slidevStageView.showAddressPicker(
                     historyStore: self.slidevSession.historyStore,
+                    bookmarkStore: self.slidevSession.bookmarkStore,
                     currentURL: self.slidevSession.state.currentURL,
                     focusInput: true
                 )
@@ -4995,7 +4997,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.collapseSlidevToEdgeTab(side: nil)
         }
         slidevHeaderBar.onCaptureFull = { [weak self] in
-            self?.captureSlidevToCanvas(normalizedRect: nil, includeInk: false)
+            self?.captureSlidevToCanvas(normalizedRect: nil)
         }
         slidevHeaderBar.onStartCrop = { [weak self] in
             guard let self else { return }
@@ -5007,34 +5009,44 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         slidevHeaderBar.onToggleAnnotation = { [weak self] in
             guard let self else { return }
-            let enabled = !self.slidevSession.state.isAnnotationEnabled
-            self.slidevSession.setAnnotationEnabled(enabled)
-            self.slidevStageView.isAnnotationEnabled = enabled
+            let drawing = self.slidevSession.state.drauu
+            guard drawing.isAvailable else {
+                self.showToast("当前课件未启用 Slidev 批注功能")
+                return
+            }
+            self.slidevSession.send(.toggleDrawing(!drawing.isEnabled))
         }
-        slidevHeaderBar.onSelectInkColor = { [weak self] color in
-            self?.slidevStageView.inkOverlay.strokeColor = color
+        slidevHeaderBar.onDrauuCommand = { [weak self] in self?.slidevSession.send($0) }
+        slidevHeaderBar.onToggleBookmark = { [weak self] in
+            guard let self else { return }
+            self.showBookmarkResult(self.slidevSession.toggleCurrentURLBookmark())
         }
-        slidevHeaderBar.onBakeWithInk = { [weak self] in
-            self?.captureSlidevToCanvas(normalizedRect: nil, includeInk: true)
+        slidevStageView.onToggleBookmark = { [weak self] url in
+            guard let self else { return }
+            self.showBookmarkResult(self.slidevSession.toggleBookmark(url))
         }
-        slidevHeaderBar.onClearInk = { [weak self] in
-            self?.slidevSession.clearCurrentSlideInk()
-            self?.showToast("已清空当前页临时批注")
+        slidevStageView.onRenameBookmark = { [weak self] item in
+            guard let self else { return }
+            let alert = SFGlassDialog(title: "重命名收藏", message: nil, preferredStyle: .alert)
+            alert.addTextField { $0.text = item.title }
+            alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+            alert.addAction(SFDialogAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+                guard let self, let name = alert?.textFields?.first?.text else { return }
+                self.slidevSession.bookmarkStore.rename(item.url, title: name)
+                self.slidevStageView.refreshLists()
+            })
+            self.present(alert, animated: true)
         }
         slidevHeaderBar.onClose = { [weak self] in
             self?.closeSlidevCompletely()
         }
 
-        slidevStageView.inkOverlay.onDrawingChanged = { [weak self] drawing in
-            self?.slidevSession.setDrawing(drawing)
-        }
         slidevStageView.onSubmitURL = { [weak self] url in
             self?.slidevSession.loadURL(url)
         }
         slidevStageView.onCropConfirmed = { [weak self] normRect in
             guard let self else { return }
-            let includeInk = self.slidevSession.hasCurrentSlideInk
-            self.captureSlidevToCanvas(normalizedRect: normRect, includeInk: includeInk)
+            self.captureSlidevToCanvas(normalizedRect: normRect)
         }
 
         slidevSession.onResignFocusRequested = { [weak self] in
@@ -5044,14 +5056,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         slidevSession.onProgressChanged = { [weak self] progress, loading in
             self?.slidevStageView.updateProgress(progress, isLoading: loading)
         }
-        slidevSession.onSlideChanged = { [weak self] _, drawing in
-            guard let self else { return }
-            self.slidevStageView.inkOverlay.drawing = drawing
-            self.floatingWindows.updateTabBadge(self.slidevSession.state.badgeText, for: self.slidevWindowID)
-            self.slidevHeaderBar.update(state: self.slidevSession.state)
-        }
         slidevSession.onStateChanged = { [weak self] state in
-            self?.applySlidevState(state)
+            guard let self else { return }
+            if let old = self.lastSlidevState, old.displayMode == state.displayMode,
+               old.dockPosition == state.dockPosition, old.dockRatio == state.dockRatio,
+               old.aspectRatioLocked == state.aspectRatioLocked {
+                self.slidevHeaderBar.update(state: state)
+                self.floatingWindows.updateTabBadge(state.badgeText, for: self.slidevWindowID)
+                self.lastSlidevState = state
+                return
+            }
+            self.applySlidevState(state)
         }
     }
 
@@ -5164,10 +5179,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         ensureSlidevCoordinatorEntry()
         slidevSession.open(initialURL: initialURL, defaultDockPosition: preferredSlidevDockPosition())
         slidevStageView.reparentWebView(slidevSession.webView)
-        slidevStageView.inkOverlay.drawing = slidevSession.currentDrawing
         if slidevSession.state.currentURL == nil {
             slidevStageView.showAddressPicker(
                 historyStore: slidevSession.historyStore,
+                bookmarkStore: slidevSession.bookmarkStore,
                 currentURL: nil,
                 focusInput: true
             )
@@ -5201,7 +5216,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func applySlidevState(_ state: SFSlidevSessionState) {
         slidevHeaderBar.update(state: state)
-        slidevStageView.isAnnotationEnabled = state.isAnnotationEnabled
+        lastSlidevState = state
         slidevStageView.reparentWebView(slidevSession.webView)
         floatingWindows.updateTabBadge(state.badgeText, for: slidevWindowID)
 
@@ -5307,25 +5322,27 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         applyStatusBarPreference()
     }
 
-    private func captureSlidevToCanvas(normalizedRect: CGRect?, includeInk: Bool) {
+    private func showBookmarkResult(_ added: Bool?) {
+        slidevStageView.refreshLists()
+        guard let added else {
+            showToast("此地址无效或包含敏感信息，无法收藏")
+            return
+        }
+        showToast(added ? "已收藏课件" : "已取消收藏")
+    }
+
+    private func captureSlidevToCanvas(normalizedRect: CGRect?) {
         let slideIdx = slidevSession.state.currentSlideIndex
-        let scale = view.window?.screen.scale ?? UIScreen.main.scale
         Task { @MainActor [weak self] in
             guard let self else { return }
             let captured: UIImage?
             if let norm = normalizedRect {
                 captured = await SFSlidevCanvasIngestion.captureCroppedRegion(
                     session: self.slidevSession,
-                    normalizedRect: norm,
-                    includeInk: includeInk,
-                    scale: scale
+                    normalizedRect: norm
                 )
             } else {
-                captured = await SFSlidevCanvasIngestion.captureFullSlide(
-                    session: self.slidevSession,
-                    includeInk: includeInk,
-                    scale: scale
-                )
+                captured = await SFSlidevCanvasIngestion.captureFullSlide(session: self.slidevSession)
             }
             guard let captured,
                   let payload = SFSlidevCanvasIngestion.prepareCanvasImagePayload(image: captured, slideIndex: slideIdx),

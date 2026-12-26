@@ -1,9 +1,8 @@
 import UIKit
 import WebKit
-import PencilKit
 import SFUIKitDesign
 
-/// High-DPI static snapshot, optional PencilKit ink baking, normalized-rect cropping,
+/// High-DPI WebKit snapshot including the slide SVG, normalized-rect cropping,
 /// and sRGB JPEG payload encoding for inserting Slidev slides onto the Metal 3 canvas.
 @MainActor
 public enum SFSlidevCanvasIngestion {
@@ -22,29 +21,6 @@ public enum SFSlidevCanvasIngestion {
         config.rect = webViewBounds
         config.snapshotWidth = NSNumber(value: Double(max(1, webViewBounds.width)))
         return config
-    }
-
-    /// Composites a WebView snapshot with an optional `PKDrawing` in an explicit sRGB bitmap.
-    public static func composeSnapshot(
-        baseImage: UIImage,
-        drawing: PKDrawing?,
-        canvasBounds: CGRect,
-        includeInk: Bool,
-        scale: CGFloat = UIScreen.main.scale
-    ) -> UIImage? {
-        let safeScale = (scale.isFinite && scale > 0) ? scale : 2.0
-        let targetSize = (canvasBounds.width >= 1 && canvasBounds.height >= 1) ? canvasBounds.size : baseImage.size
-        guard targetSize.width >= 1, targetSize.height >= 1 else { return nil }
-
-        let drawRect = CGRect(origin: .zero, size: targetSize)
-        return SFDesignTokens.renderSRGBImage(size: targetSize, scale: safeScale, opaque: true) { _ in
-            baseImage.draw(in: drawRect)
-            if includeInk, let drawing, !drawing.strokes.isEmpty {
-                let inkBounds = (canvasBounds.width >= 1 && canvasBounds.height >= 1) ? canvasBounds : drawRect
-                let inkImage = drawing.image(from: inkBounds, scale: safeScale)
-                inkImage.draw(in: drawRect)
-            }
-        }
     }
 
     /// Crops `image` using a normalized `[0, 1] × [0, 1]` rectangle mapped directly to `CGImage` pixels
@@ -71,9 +47,7 @@ public enum SFSlidevCanvasIngestion {
     }
 
     public static func captureFullSlide(
-        session: SFSlidevSession,
-        includeInk: Bool,
-        scale: CGFloat = UIScreen.main.scale
+        session: SFSlidevSession
     ) async -> UIImage? {
         guard let webView = session.webView,
               webView.bounds.width >= 1,
@@ -87,24 +61,14 @@ public enum SFSlidevCanvasIngestion {
                 continuation.resume(returning: image)
             }
         }
-        guard let snapshot else { return nil }
-        let drawing = includeInk ? session.currentDrawing : nil
-        return composeSnapshot(
-            baseImage: snapshot,
-            drawing: drawing,
-            canvasBounds: bounds,
-            includeInk: includeInk,
-            scale: scale
-        )
+        return snapshot
     }
 
     public static func captureCroppedRegion(
         session: SFSlidevSession,
-        normalizedRect: CGRect,
-        includeInk: Bool,
-        scale: CGFloat = UIScreen.main.scale
+        normalizedRect: CGRect
     ) async -> UIImage? {
-        guard let full = await captureFullSlide(session: session, includeInk: includeInk, scale: scale) else {
+        guard let full = await captureFullSlide(session: session) else {
             return nil
         }
         return cropNormalizedRegion(normalizedRect, from: full)

@@ -201,12 +201,88 @@ final class CanvasOverlayLayerView: UIView {
         case topRight = 1
         case bottomLeft = 2
         case bottomRight = 3
+
+        var left: Bool { self == .topLeft || self == .bottomLeft }
+        var top: Bool { self == .topLeft || self == .topRight }
+
+        func point(in rect: CGRect) -> CGPoint {
+            CGPoint(x: left ? rect.minX : rect.maxX, y: top ? rect.minY : rect.maxY)
+        }
+
+        func scaled(_ rect: CGRect, by factor: CGFloat) -> CGRect {
+            let width = rect.width * factor
+            let height = rect.height * factor
+            return CGRect(x: left ? rect.maxX - width : rect.minX,
+                          y: top ? rect.maxY - height : rect.minY, width: width, height: height)
+        }
     }
+
+    private final class CornerArcHandleView: UIView {
+        private let arcLayer = CAShapeLayer()
+
+        init(corner: LassoCorner) {
+            super.init(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+            tag = corner.rawValue
+            backgroundColor = .clear
+            isHidden = true
+            // Mirror a single concentric arc about the vertex (20,20).
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 18.5, y: 32.5))
+            path.addLine(to: CGPoint(x: 18.5, y: 30))
+            path.addArc(withCenter: CGPoint(x: 30, y: 30), radius: 11.5,
+                        startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
+            path.addLine(to: CGPoint(x: 32.5, y: 18.5))
+            path.apply(CGAffineTransform(a: corner.left ? 1 : -1, b: 0, c: 0, d: corner.top ? 1 : -1,
+                                         tx: corner.left ? 0 : 40, ty: corner.top ? 0 : 40))
+            arcLayer.frame = bounds
+            arcLayer.path = path.cgPath
+            arcLayer.fillColor = UIColor.clear.cgColor
+            arcLayer.lineCap = .round
+            arcLayer.lineJoin = .round
+            arcLayer.lineWidth = 2.8
+            arcLayer.shadowOpacity = 0.16
+            arcLayer.shadowRadius = 2
+            arcLayer.shadowOffset = CGSize(width: 0, height: 1)
+            layer.addSublayer(arcLayer)
+            refreshColor()
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+        private func refreshColor() {
+            arcLayer.strokeColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
+        }
+
+        override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+            super.traitCollectionDidChange(previousTraitCollection)
+            refreshColor()
+        }
+
+        func setActive(_ active: Bool) {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.14)
+            arcLayer.lineWidth = active ? 3.6 : 2.8
+            CATransaction.commit()
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.transform = active ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
+            }
+        }
+    }
+
+    private struct CardResize {
+        let index: Int
+        let corner: LassoCorner
+        let frame: CGRect
+        let card: OverlayCard
+        let scale: CGFloat
+    }
+    private var cardResize: CardResize?
+    private var cardCornerHandles: [LassoCorner: CornerArcHandleView] = [:]
 
     private let lassoBox = UIView()
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
     private let lassoRow = UIStackView()
-    private var lassoCornerHandles: [LassoCorner: UIView] = [:]
+    private var lassoCornerHandles: [LassoCorner: CornerArcHandleView] = [:]
     private var lassoResizeStartFrame = CGRect.zero
     private var lassoMoveStartFrame = CGRect.zero
     private var lassoTransformAnchorWorld = CGPoint.zero
@@ -215,7 +291,10 @@ final class CanvasOverlayLayerView: UIView {
     private let cEdit = UIButton(type: .system)
     private let cTapeToggle = UIButton(type: .system)
     private var selectedCardIndex: Int? {
-        didSet { updateCardBar() }
+        didSet {
+            if selectedCardIndex != oldValue { cancelCardResize() }
+            updateCardBar()
+        }
     }
     private var original = CGRect.zero
     private var lastScale: CGFloat = 1.0
@@ -227,10 +306,9 @@ final class CanvasOverlayLayerView: UIView {
         isUserInteractionEnabled = true
         isMultipleTouchEnabled = true
 
-        lassoBox.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.8).cgColor
-        lassoBox.layer.borderWidth = 1.4
-        lassoBox.layer.cornerRadius = 8
-        lassoBox.layer.cornerCurve = .continuous
+        lassoBox.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.55).cgColor
+        lassoBox.layer.borderWidth = 1
+        lassoBox.layer.cornerRadius = 10
         lassoBox.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.055)
         lassoBox.isHidden = true
         lassoBox.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(moveLasso(_:))))
@@ -238,33 +316,17 @@ final class CanvasOverlayLayerView: UIView {
         addSubview(lassoBox)
 
         for corner in LassoCorner.allCases {
-            let handle = UIView()
-            handle.backgroundColor = .clear
-            handle.isHidden = true
-            handle.tag = corner.rawValue
+            let handle = CornerArcHandleView(corner: corner)
             handle.accessibilityLabel = "拖动等比缩放选区"
             handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(resizeLasso(_:))))
-
-            let dot = UIView()
-            dot.backgroundColor = SFDesignTokens.surfaceElevated
-            dot.layer.cornerRadius = 5
-            dot.layer.borderWidth = 1.5
-            dot.layer.borderColor = SFDesignTokens.accent.resolvedColor(with: traitCollection).cgColor
-            dot.layer.shadowColor = UIColor.black.cgColor
-            dot.layer.shadowOpacity = 0.2
-            dot.layer.shadowRadius = 2.5
-            dot.layer.shadowOffset = CGSize(width: 0, height: 1)
-            dot.isUserInteractionEnabled = false
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            handle.addSubview(dot)
-            NSLayoutConstraint.activate([
-                dot.centerXAnchor.constraint(equalTo: handle.centerXAnchor),
-                dot.centerYAnchor.constraint(equalTo: handle.centerYAnchor),
-                dot.widthAnchor.constraint(equalToConstant: 10),
-                dot.heightAnchor.constraint(equalToConstant: 10)
-            ])
             addSubview(handle)
             lassoCornerHandles[corner] = handle
+
+            let cardHandle = CornerArcHandleView(corner: corner)
+            cardHandle.accessibilityLabel = "拖动等比缩放卡片"
+            cardHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(resizeSelectedCard(_:))))
+            insertSubview(cardHandle, belowSubview: lassoBox)
+            cardCornerHandles[corner] = cardHandle
         }
 
         // Minimal 3-group, 8-icon-only lassoBar (V16 §V): ZERO text titles, ZERO scroll, single pill.
@@ -505,7 +567,10 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
-        if newWindow == nil { pencilRoute.cancel() }
+        if newWindow == nil {
+            pencilRoute.cancel()
+            cancelCardResize()
+        }
         super.willMove(toWindow: newWindow)
     }
 
@@ -563,6 +628,7 @@ final class CanvasOverlayLayerView: UIView {
                 v is GeoGebraBadgeButton
                     || v.isDescendant(of: cardBar)
                     || v.isDescendant(of: lassoBar)
+                    || cardCornerHandles.values.contains(where: { v.isDescendant(of: $0) })
                     || lassoCornerHandles.values.contains(where: { v.isDescendant(of: $0) })
             } ?? false
             if !isActionChrome { return nil }
@@ -582,20 +648,93 @@ final class CanvasOverlayLayerView: UIView {
         return CGPoint(x: (p.x - lastWorldOrigin.x) / s, y: (p.y - lastWorldOrigin.y) / s)
     }
 
-    private func layoutCornerHandles(around rect: CGRect, hidden: Bool) {
-        let pts: [LassoCorner: CGPoint] = [
-            .topLeft: CGPoint(x: rect.minX, y: rect.minY),
-            .topRight: CGPoint(x: rect.maxX, y: rect.minY),
-            .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY),
-            .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
-        ]
-        for (corner, handle) in lassoCornerHandles {
+    private func layoutHandles(_ handles: [LassoCorner: CornerArcHandleView], around rect: CGRect, hidden: Bool) {
+        for (corner, handle) in handles {
             handle.isHidden = hidden
-            handle.bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
-            if let pt = pts[corner] {
-                handle.center = pt
-            }
+            if !hidden { handle.center = corner.point(in: rect) }
         }
+    }
+
+    private func supportsCornerResize(_ card: OverlayCard) -> Bool {
+        switch card {
+        case .text, .formula: return true
+        default: return false
+        }
+    }
+
+    @objc private func resizeSelectedCard(_ gesture: UIPanGestureRecognizer) {
+        guard let tag = gesture.view?.tag else { return }
+        resizeCard(cornerTag: tag, phase: gesture.state, translation: gesture.translation(in: self))
+    }
+
+    func resizeCard(cornerTag: Int, phase: UIGestureRecognizer.State, translation: CGPoint) {
+        guard let corner = LassoCorner(rawValue: cornerTag) else { return }
+        if phase == .began {
+            guard cardResize == nil, canEditCards, let i = selectedCardIndex, cards.indices.contains(i),
+                  supportsCornerResize(cards[i]), cards[i].rect.width > 0, cards[i].rect.height > 0 else { return }
+            let frame = cardViews[i].frame
+            guard frame.width > 0, frame.height > 0 else { return }
+            cardResize = CardResize(index: i, corner: corner, frame: frame, card: cards[i], scale: max(0.001, lastScale))
+            cardCornerHandles[corner]?.setActive(true)
+            cardBar.isHidden = true
+            return
+        }
+        guard let start = cardResize, start.corner == corner else { return }
+        guard phase == .changed || phase == .ended else {
+            cancelCardResize()
+            return
+        }
+        let frame = start.frame
+        let minimum = max(24, 20 * start.scale)
+        let minFactor = max(0.2, minimum / min(frame.width, frame.height))
+        let sx = max(minimum, frame.width + (corner.left ? -translation.x : translation.x)) / frame.width
+        let sy = max(minimum, frame.height + (corner.top ? -translation.y : translation.y)) / frame.height
+        let factor = min(6, max(minFactor, (sx + sy) / 2))
+        let preview = corner.scaled(frame, by: factor)
+        var updated = start.card
+        updated.rect = corner.scaled(start.card.rect, by: factor)
+        let view = cardViews[start.index]
+        view.center = CGPoint(x: preview.midX, y: preview.midY)
+        let zoom = start.scale * factor
+        view.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+        styleResizableCard(view)
+        layoutHandles(cardCornerHandles, around: preview, hidden: false)
+        if phase == .ended {
+            cardResize = nil
+            cardCornerHandles[corner]?.setActive(false)
+            onChange?(start.index, updated)
+            updateCardBar()
+        } else if case .formula = updated {
+            onLiveChange?(start.index, updated)
+        }
+    }
+
+    private func cancelCardResize(restoreFormula: Bool = true) {
+        guard let start = cardResize else { return }
+        cardResize = nil
+        cardCornerHandles[start.corner]?.setActive(false)
+        let view = cardViews[start.index]
+        view.bounds.size = start.card.rect.size
+        view.center = CGPoint(x: start.frame.midX, y: start.frame.midY)
+        view.transform = CGAffineTransform(scaleX: start.scale, y: start.scale)
+        if restoreFormula, case .formula = start.card { onLiveChange?(start.index, start.card) }
+        updateCardBar()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        lassoBox.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.55).resolvedColor(with: traitCollection).cgColor
+        if let i = selectedCardIndex, cardViews.indices.contains(i), supportsCornerResize(cards[i]) {
+            styleResizableCard(cardViews[i])
+        }
+    }
+
+    private func styleResizableCard(_ view: UIView) {
+        let zoom = max(0.001, abs(view.transform.a))
+        view.layer.cornerCurve = .circular
+        view.layer.cornerRadius = 10 / zoom
+        view.layer.borderWidth = 1 / zoom
+        view.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.45).resolvedColor(with: traitCollection).cgColor
     }
 
     @objc private func moveLasso(_ gesture: UIPanGestureRecognizer) {
@@ -611,7 +750,7 @@ final class CanvasOverlayLayerView: UIView {
         case .changed:
             let moved = lassoMoveStartFrame.offsetBy(dx: t.x, dy: t.y)
             lassoBox.frame = moved
-            layoutCornerHandles(around: moved, hidden: false)
+            layoutHandles(lassoCornerHandles, around: moved, hidden: false)
             onPreviewTransformSelection?(t.x / s, t.y / s, 1.0, screenToWorld(CGPoint(x: lassoMoveStartFrame.midX, y: lassoMoveStartFrame.midY)))
         case .ended:
             isDraggingLasso = false
@@ -630,11 +769,15 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func resizeLasso(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            (gesture.view as? CornerArcHandleView)?.setActive(false)
+        }
         guard let rect = lassoScreenRect,
               let cornerRaw = gesture.view?.tag,
               let corner = LassoCorner(rawValue: cornerRaw) else { return }
         switch gesture.state {
         case .began:
+            lassoCornerHandles[corner]?.setActive(true)
             isDraggingLasso = true
             lassoResizeStartFrame = rect
             lassoBar.isHidden = true
@@ -686,7 +829,7 @@ final class CanvasOverlayLayerView: UIView {
             case .bottomRight: newFrame = CGRect(x: anchor.x, y: anchor.y, width: nw, height: nh)
             }
             lassoBox.frame = newFrame
-            layoutCornerHandles(around: newFrame, hidden: false)
+            layoutHandles(lassoCornerHandles, around: newFrame, hidden: false)
             onPreviewTransformSelection?(0, 0, factor, lassoTransformAnchorWorld)
         case .ended:
             isDraggingLasso = false
@@ -736,6 +879,8 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     func display(_ items: [OverlayCard]) {
+        // The compositor already contains the replacement page. Do not replay the old formula.
+        cancelCardResize(restoreFormula: false)
         cards = items
         for v in cardViews { v.removeFromSuperview() }
         cardViews.removeAll(keepingCapacity: true)
@@ -835,6 +980,7 @@ final class CanvasOverlayLayerView: UIView {
             cardViews.append(v)
         }
         updateInteractions()
+        for handle in cardCornerHandles.values { bringSubviewToFront(handle) }
         bringSubviewToFront(lassoBox)
         for handle in lassoCornerHandles.values {
             bringSubviewToFront(handle)
@@ -849,9 +995,12 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     func position(worldToScreen: (CGPoint) -> CGPoint, scale: CGFloat) {
+        let origin = worldToScreen(.zero)
+        if lastScale != scale || lastWorldOrigin != origin { cancelCardResize() }
         lastScale = scale
-        lastWorldOrigin = worldToScreen(.zero)
+        lastWorldOrigin = origin
         for (index, v) in cardViews.enumerated() {
+            if cardResize?.index == index { continue }
             let r = cards[index].rect
             let center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
             if let graph = v as? GraphViewportView {
@@ -878,7 +1027,7 @@ final class CanvasOverlayLayerView: UIView {
         guard let i = gesture.view?.tag, cards.indices.contains(i) else { return }
         if canEditCards {
             // In Pencil-only / pointer mode, tapping a tape selects it (reveal via explicit cardBar action).
-            selectedCardIndex = (selectedCardIndex == i) ? nil : i
+            toggleCardSelection(at: i)
         } else if case .tape(var tape) = cards[i] {
             tape.revealed.toggle()
             onChange?(i, .tape(tape))
@@ -896,15 +1045,36 @@ final class CanvasOverlayLayerView: UIView {
         onEditGeoGebraCard?(i, item)
     }
 
+    func toggleCardSelection(at index: Int) {
+        guard canEditCards, cards.indices.contains(index) else { return }
+        selectedCardIndex = selectedCardIndex == index ? nil : index
+    }
+
     private func updateCardBar() {
+        if cardResize != nil { return }
+        let selected = canEditCards ? selectedCardIndex : nil
+        if let i = selected, cards.indices.contains(i), supportsCornerResize(cards[i]) {
+            layoutHandles(cardCornerHandles, around: cardViews[i].frame, hidden: false)
+        } else {
+            layoutHandles(cardCornerHandles, around: .zero, hidden: true)
+        }
         for (i, v) in cardViews.enumerated() {
-            if canEditCards && selectedCardIndex == i {
+            if case .formula(let item) = cards[i], item.bgColorARGB >> 24 == 0 {
+                v.backgroundColor = selected == i ? SFDesignTokens.accent.withAlphaComponent(0.045) : .clear
+            }
+            if selected == i && supportsCornerResize(cards[i]) {
+                styleResizableCard(v)
+            } else if selected == i {
                 v.layer.borderWidth = 2
                 v.layer.borderColor = SFDesignTokens.accent.cgColor
             } else if v is GeoGebraCardView {
                 v.layer.borderWidth = 1
                 v.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
             } else {
+                if supportsCornerResize(cards[i]) {
+                    v.layer.cornerRadius = 10
+                    v.layer.cornerCurve = .continuous
+                }
                 v.layer.borderWidth = 0
             }
         }
@@ -944,7 +1114,7 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func transformCard(_ gesture: UIGestureRecognizer) {
-        guard canEditCards, let v = gesture.view, cards.indices.contains(v.tag) else { return }
+        guard cardResize == nil, canEditCards, let v = gesture.view, cards.indices.contains(v.tag) else { return }
         var card = cards[v.tag]
         if gesture.state == .began {
             original = v.frame
@@ -982,6 +1152,10 @@ final class CanvasOverlayLayerView: UIView {
             } else {
                 v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
             }
+            if selectedCardIndex == v.tag && supportsCornerResize(card) {
+                styleResizableCard(v)
+                layoutHandles(cardCornerHandles, around: v.frame, hidden: false)
+            }
             if gesture.state == .changed {
                 card.rect = liveWorldRect
                 onLiveChange?(v.tag, card)
@@ -1014,6 +1188,15 @@ final class CanvasOverlayLayerView: UIView {
     /// Temporarily hides selection chrome (`lassoBox`, corner handles, `lassoBar`, `cardBar`)
     /// while executing a snapshot closure so exported or OCR/AI images never capture UI borders.
     func withChromeHidden<T>(_ body: () -> T) -> T {
+        let savedHandles = cardCornerHandles.mapValues(\.isHidden)
+        for handle in cardCornerHandles.values { handle.isHidden = true }
+        let selected = selectedCardIndex.flatMap { cardViews.indices.contains($0) ? cardViews[$0] : nil }
+        let border = selected?.layer.borderWidth
+        let background = selected?.backgroundColor
+        selected?.layer.borderWidth = 0
+        if let i = selectedCardIndex, cards.indices.contains(i), case .formula = cards[i] {
+            selected?.backgroundColor = .clear
+        }
         let wasLassoBoxHidden = lassoBox.isHidden
         let wasHandleHidden = lassoCornerHandles.mapValues(\.isHidden)
         let wasLassoBarHidden = lassoBar.isHidden
@@ -1023,6 +1206,9 @@ final class CanvasOverlayLayerView: UIView {
         lassoBar.isHidden = true
         cardBar.isHidden = true
         defer {
+            for (corner, hidden) in savedHandles { cardCornerHandles[corner]?.isHidden = hidden }
+            if let border { selected?.layer.borderWidth = border }
+            selected?.backgroundColor = background
             lassoBox.isHidden = wasLassoBoxHidden
             for (corner, hidden) in wasHandleHidden { lassoCornerHandles[corner]?.isHidden = hidden }
             lassoBar.isHidden = wasLassoBarHidden
@@ -1034,13 +1220,13 @@ final class CanvasOverlayLayerView: UIView {
     private func updateLassoBar() {
         guard let rect = lassoScreenRect else {
             lassoBox.isHidden = true
-            layoutCornerHandles(around: .zero, hidden: true)
+            layoutHandles(lassoCornerHandles, around: .zero, hidden: true)
             lassoBar.isHidden = true
             return
         }
         lassoBox.isHidden = false
         lassoBox.frame = rect
-        layoutCornerHandles(around: rect, hidden: false)
+        layoutHandles(lassoCornerHandles, around: rect, hidden: false)
         lassoBar.isHidden = isDraggingLasso
         guard !isDraggingLasso else { return }
         let fitted = lassoBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)

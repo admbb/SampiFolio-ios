@@ -1,6 +1,5 @@
 import UIKit
 import WebKit
-import PencilKit
 import SFUIKitDesign
 
 @MainActor
@@ -17,6 +16,43 @@ public enum SFSlidevDockPosition: String, Codable, Equatable {
     case left  // 横屏默认
 }
 
+public enum SFSlidevDrawingMode: String, CaseIterable {
+    case stylus, line, arrow, rectangle, ellipse, eraseLine
+}
+
+public enum SFSlidevDrauuCommand {
+    case toggleDrawing(Bool), setMode(SFSlidevDrawingMode), setColor(Int), setWidth(Int), undo, redo, clear
+
+    fileprivate var script: String {
+        switch self {
+        case .toggleDrawing(let value): return "toggleDrawing(\(value))"
+        case .setMode(let mode): return "setMode('\(mode.rawValue)')"
+        case .setColor(let index): return "setColor(\(index))"
+        case .setWidth(let size): return "setWidth(\(size))"
+        case .undo: return "undo()"
+        case .redo: return "redo()"
+        case .clear: return "clear()"
+        }
+    }
+}
+
+public struct SFSlidevDrauuState: Equatable {
+    public let isAvailable, isEnabled, canUndo, canRedo, canClear: Bool
+    public let mode: SFSlidevDrawingMode
+    public let colorIndex: Int
+
+    public init(message: [String: Any] = [:]) {
+        isAvailable = message["available"] as? Bool == true
+        isEnabled = isAvailable && message["enabled"] as? Bool == true
+        mode = SFSlidevDrawingMode(rawValue: message["mode"] as? String ?? "") ?? .stylus
+        let index = message["colorIndex"] as? Int ?? 0
+        colorIndex = (0...6).contains(index) ? index : 0
+        canUndo = isEnabled && message["canUndo"] as? Bool == true
+        canRedo = isEnabled && message["canRedo"] as? Bool == true
+        canClear = isEnabled && message["canClear"] as? Bool == true
+    }
+}
+
 @MainActor
 public struct SFSlidevSessionState: Equatable {
     public var currentURL: URL?
@@ -27,7 +63,8 @@ public struct SFSlidevSessionState: Equatable {
     public var dockPosition: SFSlidevDockPosition = .left
     public var dockRatio: CGFloat = 0.35           // 限制在 0.25...0.50
     public var aspectRatioLocked: Bool = true      // float 态是否锁 16:9
-    public var isAnnotationEnabled: Bool = false   // 是否开启 Pencil 临时批注
+    public var drauu = SFSlidevDrauuState()
+    public var isCurrentURLBookmarked = false
 
     public init(
         currentURL: URL? = nil,
@@ -37,8 +74,7 @@ public struct SFSlidevSessionState: Equatable {
         lastExpandedMode: SFSlidevDisplayMode = .splitDock,
         dockPosition: SFSlidevDockPosition = .left,
         dockRatio: CGFloat = 0.35,
-        aspectRatioLocked: Bool = true,
-        isAnnotationEnabled: Bool = false
+        aspectRatioLocked: Bool = true
     ) {
         self.currentURL = currentURL
         self.currentSlideIndex = max(1, currentSlideIndex)
@@ -52,7 +88,6 @@ public struct SFSlidevSessionState: Equatable {
         self.dockPosition = dockPosition
         self.dockRatio = dockRatio.isFinite ? max(0.25, min(0.50, dockRatio)) : 0.35
         self.aspectRatioLocked = aspectRatioLocked
-        self.isAnnotationEnabled = isAnnotationEnabled
     }
 
     /// Compact slide indicator badge for edge PiP tabs and URL pills.
@@ -112,28 +147,82 @@ public enum SFSlidevURLResolver {
             return url
         }
 
-        // Reject explicit non-HTTP(S) schemes like javascript:, file:, data:, mailto:
-        if let colon = trimmed.firstIndex(of: ":") {
-            let prefix = String(trimmed[..<colon])
-            let slash = trimmed.firstIndex(of: "/") ?? trimmed.endIndex
-            let hasPortDigitsOnly = {
-                let afterColon = trimmed[trimmed.index(after: colon)..<slash]
-                return !afterColon.isEmpty && afterColon.utf8.allSatisfy { (48...57).contains($0) }
-            }()
-            if !hasPortDigitsOnly && !prefix.contains(".") && prefix != "localhost" {
-                return nil
-            }
+        // Only the authority can contain a host:port pair. Paths and queries may contain colons.
+        let authority = trimmed.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        guard !authority.isEmpty else { return nil }
+        let host = authority.prefix { $0 != ":" }
+        guard !host.isEmpty else { return nil }
+        if host.count < authority.count {
+            let port = authority.dropFirst(host.count + 1)
+            guard !port.isEmpty, port.utf8.allSatisfy({ (48...57).contains($0) }),
+                  UInt16(port) != nil else { return nil }
         }
-
-        let hostCandidate = trimmed.split(separator: "/", maxSplits: 1)[0]
-            .split(separator: "?", maxSplits: 1)[0]
-            .split(separator: "#", maxSplits: 1)[0]
-            .split(separator: ":", maxSplits: 1)[0]
-        let scheme = isTrustedLocalHost(String(hostCandidate)) ? "http" : "https"
+        let scheme = isTrustedLocalHost(String(host)) ? "http" : "https"
         guard let url = URL(string: "\(scheme)://\(trimmed)"), isAllowedURL(url) else {
             return nil
         }
         return url
+    }
+}
+
+@MainActor
+public final class SFSlidevBookmarkStore {
+    public struct Item {
+        public let url: URL
+        public let title: String
+    }
+
+    private let defaults: UserDefaults
+    private let storageKey = "sf.slidev.bookmarks.v1"
+    public private(set) var items: [Item] = []
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        var seen = Set<String>()
+        for row in defaults.array(forKey: storageKey) as? [[String: String]] ?? [] {
+            guard let url = URL(string: row["url"] ?? ""), let key = key(url),
+                  seen.insert(key).inserted else { continue }
+            items.append(Item(url: url, title: row["title"] ?? url.absoluteString))
+        }
+    }
+
+    private func key(_ url: URL) -> String? {
+        guard SFSlidevURLResolver.isAllowedURL(url),
+              !SFBrowserURLPolicy.isSensitiveURL(url.absoluteString) else { return nil }
+        return SFBrowserURLPolicy.canonicalKey(for: url.absoluteString)
+    }
+
+    private func index(_ url: URL) -> Int? {
+        guard let target = key(url) else { return nil }
+        return items.firstIndex { key($0.url) == target }
+    }
+
+    public func contains(_ url: URL) -> Bool { index(url) != nil }
+
+    private func persist() {
+        defaults.set(items.map { ["url": $0.url.absoluteString, "title": $0.title] }, forKey: storageKey)
+    }
+
+    @discardableResult
+    public func toggle(_ url: URL, title: String? = nil) -> Bool? {
+        guard key(url) != nil else { return nil }
+        if let i = index(url) {
+            items.remove(at: i)
+            persist()
+            return false
+        }
+        var name = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if name.hasSuffix(" - Slidev") { name.removeLast(" - Slidev".count) }
+        items.insert(Item(url: url, title: name.isEmpty ? (url.host ?? "") + url.path : name), at: 0)
+        persist()
+        return true
+    }
+
+    public func rename(_ url: URL, title: String) {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let i = index(url) else { return }
+        items[i] = Item(url: items[i].url, title: name)
+        persist()
     }
 }
 
@@ -142,7 +231,7 @@ public final class SFSlidevURLHistoryStore {
     public static let defaultsKey = "sf.slidev.recentURLs.v1"
     public static let maxItems = 5
 
-    private let defaults: UserDefaults
+    fileprivate let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -186,14 +275,16 @@ private final class WeakSlidevScriptHandler: NSObject, WKScriptMessageHandler {
         self.owner = owner
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
         Task { @MainActor [weak owner] in
-            owner?.handleNavigationMessage(message.body)
+            guard let owner, let source = message.webView, source === owner.webView else { return }
+            owner.handleNavigationMessage(message.body)
         }
     }
 }
 
 /// Keeps a single `WKWebView` alive across `splitDock`, `float`, and `edgeTab` transitions
-/// without reloading or destroying slide state / `v-click` progress, and caches per-slide `PKDrawing`.
+/// without reloading or losing slide progress and SVG drawings.
 @MainActor
 public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     private static let scriptChannelName = "sfSlidevNav"
@@ -213,38 +304,24 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     public private(set) var webView: WKWebView?
     public let historyStore: SFSlidevURLHistoryStore
 
-    private var drawingsBySlide: [Int: PKDrawing] = [:]
-    private var offscreenInkCache: [Int: UIImage] = [:]
+    public let bookmarkStore: SFSlidevBookmarkStore
     nonisolated(unsafe) private var urlObserver: NSKeyValueObservation?
     nonisolated(unsafe) private var progressObserver: NSKeyValueObservation?
-    nonisolated(unsafe) private var memoryObserver: NSObjectProtocol?
     private var scriptHandler: WeakSlidevScriptHandler?
 
     public var onStateChanged: ((SFSlidevSessionState) -> Void)?
-    public var onSlideChanged: ((_ slideIndex: Int, _ drawing: PKDrawing) -> Void)?
     public var onProgressChanged: ((_ progress: Double, _ isLoading: Bool) -> Void)?
     public var onResignFocusRequested: (() -> Void)?
 
     public init(historyStore: SFSlidevURLHistoryStore = SFSlidevURLHistoryStore()) {
         self.historyStore = historyStore
+        self.bookmarkStore = SFSlidevBookmarkStore(defaults: historyStore.defaults)
         super.init()
-        memoryObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handleMemoryWarning()
-            }
-        }
     }
 
     deinit {
         urlObserver?.invalidate()
         progressObserver?.invalidate()
-        if let memoryObserver {
-            NotificationCenter.default.removeObserver(memoryObserver)
-        }
     }
 
     // MARK: - Lifecycle & Three-State Transitions
@@ -320,9 +397,26 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         state.aspectRatioLocked = locked
     }
 
-    public func setAnnotationEnabled(_ enabled: Bool) {
-        guard state.isAnnotationEnabled != enabled else { return }
-        state.isAnnotationEnabled = enabled
+    public func toggleCurrentURLBookmark() -> Bool? {
+        guard let url = state.currentURL else { return nil }
+        return toggleBookmark(url)
+    }
+
+    public func toggleBookmark(_ url: URL) -> Bool? {
+        let result = bookmarkStore.toggle(url, title: webView?.url == url ? webView?.title : nil)
+        let current = state.currentURL.map { bookmarkStore.contains($0) } ?? false
+        state.isCurrentURLBookmarked = current
+        return result
+    }
+
+    public func send(_ command: SFSlidevDrauuCommand) {
+        webView?.evaluateJavaScript("window.__sfDrauuBridge?.\(command.script)", completionHandler: nil)
+    }
+
+    public var pencilOnly = true {
+        didSet {
+            webView?.evaluateJavaScript("window.__sfDrauuPencilOnly = \(pencilOnly)", completionHandler: nil)
+        }
     }
 
     public func loadURL(_ url: URL) {
@@ -332,11 +426,12 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         let shouldResetTotal = state.currentURL?.host != url.host || state.currentURL?.port != url.port
         var next = state
         next.currentURL = url
+        next.isCurrentURLBookmarked = bookmarkStore.contains(url)
+        next.drauu = SFSlidevDrauuState()
         next.currentSlideIndex = parsedIndex
         if shouldResetTotal { next.totalSlides = nil }
         state = next
         historyStore.record(url)
-        onSlideChanged?(parsedIndex, drawing(for: parsedIndex))
         wv.load(URLRequest(url: url))
     }
 
@@ -363,8 +458,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         progressObserver = nil
         scriptHandler = nil
         webView = nil
-        drawingsBySlide.removeAll()
-        offscreenInkCache.removeAll()
 
         state = SFSlidevSessionState(
             currentURL: nil,
@@ -374,8 +467,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
             lastExpandedMode: preservedMode,
             dockPosition: preservedDock,
             dockRatio: preservedRatio,
-            aspectRatioLocked: preservedAspect,
-            isAnnotationEnabled: false
+            aspectRatioLocked: preservedAspect
         )
     }
 
@@ -409,60 +501,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
-    // MARK: - Per-Slide Temporary PencilKit Ink Cache
-
-    public func drawing(for slideIndex: Int) -> PKDrawing {
-        drawingsBySlide[max(1, slideIndex)] ?? PKDrawing()
-    }
-
-    public var currentDrawing: PKDrawing {
-        drawing(for: state.currentSlideIndex)
-    }
-
-    public var hasCurrentSlideInk: Bool {
-        !(drawingsBySlide[state.currentSlideIndex]?.strokes.isEmpty ?? true)
-    }
-
-    public func setDrawing(_ drawing: PKDrawing, for slideIndex: Int? = nil) {
-        let key = max(1, slideIndex ?? state.currentSlideIndex)
-        if drawing.strokes.isEmpty {
-            drawingsBySlide.removeValue(forKey: key)
-        } else {
-            drawingsBySlide[key] = drawing
-        }
-        offscreenInkCache.removeValue(forKey: key)
-    }
-
-    public func clearCurrentSlideInk() {
-        let key = state.currentSlideIndex
-        drawingsBySlide.removeValue(forKey: key)
-        offscreenInkCache.removeValue(forKey: key)
-        onSlideChanged?(key, PKDrawing())
-    }
-
-    public func cachedInkImage(for slideIndex: Int) -> UIImage? {
-        offscreenInkCache[max(1, slideIndex)]
-    }
-
-    public func setCachedInkImage(_ image: UIImage?, for slideIndex: Int) {
-        let key = max(1, slideIndex)
-        if let image {
-            offscreenInkCache[key] = image
-        } else {
-            offscreenInkCache.removeValue(forKey: key)
-        }
-    }
-
-    public var offscreenCacheSlideIndicesForTesting: Set<Int> {
-        Set(offscreenInkCache.keys)
-    }
-
-    /// Drops offscreen raster caches for non-current slides while keeping vector `PKDrawing` data intact.
-    public func handleMemoryWarning() {
-        let current = state.currentSlideIndex
-        offscreenInkCache = offscreenInkCache.filter { $0.key == current }
-    }
-
     // MARK: - Slide Index Parsing & JS Bridge
 
     public static func parseSlideIndex(from url: URL) -> Int {
@@ -491,15 +529,14 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
 
     fileprivate func handleNavigationMessage(_ body: Any) {
         guard let dict = body as? [String: Any] else { return }
+        if dict["type"] as? String == "drauuState" {
+            let next = SFSlidevDrauuState(message: dict)
+            if next != state.drauu { state.drauu = next }
+            return
+        }
         var updated = state
-        var slideChanged = false
-
         if let href = dict["url"] as? String, let parsedURL = URL(string: href) {
-            let idx = Self.parseSlideIndex(from: parsedURL)
-            if idx != updated.currentSlideIndex {
-                updated.currentSlideIndex = idx
-                slideChanged = true
-            }
+            updated.currentSlideIndex = Self.parseSlideIndex(from: parsedURL)
         }
         if let totalNum = dict["total"] as? NSNumber {
             let total = totalNum.intValue
@@ -508,9 +545,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
             updated.totalSlides = nil
         }
         state = updated
-        if slideChanged {
-            onSlideChanged?(updated.currentSlideIndex, drawing(for: updated.currentSlideIndex))
-        }
     }
 
     private func probeSlidevTotalSlides() {
@@ -580,6 +614,9 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         config.userContentController.addUserScript(
             WKUserScript(source: navObserverJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
+        config.userContentController.addUserScript(
+            WKUserScript(source: Self.drauuBridge, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.desktopUserAgent
@@ -593,11 +630,12 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
             guard let self, let newURL = change.newValue ?? nil else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let idx = Self.parseSlideIndex(from: newURL)
-                if idx != self.state.currentSlideIndex {
-                    self.state.currentSlideIndex = idx
-                    self.onSlideChanged?(idx, self.drawing(for: idx))
-                }
+                guard let self, self.webView?.url == newURL, SFSlidevURLResolver.isAllowedURL(newURL) else { return }
+                var next = self.state
+                next.currentURL = newURL
+                next.isCurrentURLBookmarked = self.bookmarkStore.contains(newURL)
+                next.currentSlideIndex = Self.parseSlideIndex(from: newURL)
+                self.state = next
                 self.probeSlidevTotalSlides()
             }
         }
@@ -611,13 +649,17 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
 
     // MARK: - WKNavigationDelegate
 
+    public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        state.drauu = SFSlidevDrauuState()
+    }
+
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         onProgressChanged?(1.0, false)
+        webView.evaluateJavaScript("window.__sfDrauuPencilOnly = \(pencilOnly)", completionHandler: nil)
         if let url = webView.url {
             let idx = Self.parseSlideIndex(from: url)
             if idx != state.currentSlideIndex {
                 state.currentSlideIndex = idx
-                onSlideChanged?(idx, drawing(for: idx))
             }
         }
         probeSlidevTotalSlides()
@@ -669,4 +711,119 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         }
         return nil
     }
+}
+
+private extension SFSlidevSession {
+    static let drauuBridge = #"""
+    (() => {
+      if (window.__sfDrauuBridge) return
+      window.__sfDrauuPencilOnly = true
+      const modes = {
+        stylus: 'Draw with stylus', line: 'Draw a line', arrow: 'Draw an arrow',
+        rectangle: 'Draw a rectangle', ellipse: 'Draw an ellipse', eraseLine: 'Erase'
+      }
+      const button = (title, root = document) => root?.querySelector('button[title="' + title + '"]')
+      const toolbar = () => button(modes.stylus)?.closest('.fixed') ?? null
+      const colors = bar => [...bar.querySelectorAll('button[title="Set brush color"]')]
+      const close = bar => button('Drawing unpinned', bar) || button('Drawing pinned', bar)
+      const usable = b => b && !b.disabled && !b.classList.contains('disabled')
+      const hide = el => {
+        if (!el) return
+        for (const [key, value] of Object.entries({opacity:'0', 'pointer-events':'none', left:'-9999px', top:'-9999px'}))
+          if (el.style.getPropertyValue(key) !== value || el.style.getPropertyPriority(key) !== 'important')
+            el.style.setProperty(key, value, 'important')
+      }
+      let previous = '', colorIndex = 0
+      function sync() {
+        const bar = toolbar()
+        hide(bar)
+        const available = !!(bar || button('Show drawing toolbar') || button('Hide drawing toolbar'))
+        const enabled = !!(bar && (close(bar) || button('Hide drawing toolbar')))
+        const mode = Object.keys(modes).find(k => {
+          const b = button(modes[k], bar)
+          return b && !b.classList.contains('shallow')
+        }) || 'stylus'
+        if (bar) {
+          const selected = colors(bar).findIndex(b => b.classList.contains('active'))
+          if (selected >= 0) colorIndex = selected
+        }
+        const can = title => !!(enabled && usable(button(title, bar)))
+        const state = {type:'drauuState', available, enabled, mode, colorIndex,
+          canUndo:can('Undo'), canRedo:can('Redo'), canClear:can('Delete')}
+        const json = JSON.stringify(state)
+        if (previous !== json) {
+          previous = json
+          window.webkit.messageHandlers.sfSlidevNav.postMessage(state)
+        }
+      }
+      // Ignore stroke path mutations. Vue can also replace the entire toolbar.
+      new MutationObserver(records => {
+        if (records.some(r => r.target.closest?.('.fixed') || r.target.matches?.('button[title]') ||
+          (r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].some(n =>
+            n.matches?.('button,.fixed') || n.querySelector?.('button[title]'))))) sync()
+      }).observe(document.documentElement, {subtree:true, childList:true, attributes:true,
+        attributeFilter:['class','disabled','title','style']})
+
+      // 51.8.2 DrawingLayer is an unlabelled SVG mounted on the slide container.
+      const layer = 'svg#drauu,svg.drauu,svg[data-drauu],.slidev-slide-content > svg.absolute.w-full.h-full.top-0'
+      function filterPointer(e) {
+        if (window.__sfDrauuPencilOnly && e.pointerType === 'touch' && e.target.closest?.(layer))
+          e.stopImmediatePropagation()
+      }
+      for (const name of ['pointerdown','pointermove','pointerup'])
+        document.addEventListener(name, filterPointer, true)
+
+      // Floating Vue teleports the width slider outside the draggable toolbar.
+      let widthRequest = 0
+      function setWidth(size) {
+        const trigger = button('Adjust stroke width', toolbar()) ||
+            toolbar()?.querySelector('button[data-original-title="Adjust stroke width"]')
+        if (!trigger) return
+        const id = ++widthRequest
+        const selector = 'input[type="range"][min="1"][max="15"]'
+        const existing = new Set(document.querySelectorAll(selector))
+        trigger.dispatchEvent(new MouseEvent('mouseenter'))
+        trigger.click()
+        function apply(retries) {
+          if (id !== widthRequest) return
+          const popper = document.getElementById(trigger.getAttribute('aria-describedby') || '')
+          const slider = popper?.querySelector(selector) || toolbar()?.querySelector(selector) ||
+            [...document.querySelectorAll(selector)].find(s => !existing.has(s) && s.closest('.v-popper__popper'))
+          if (!slider && retries) return requestAnimationFrame(() => apply(retries - 1))
+          if (slider) {
+            hide(slider.closest('.v-popper__popper'))
+            slider.value = Math.min(15, Math.max(1, size))
+            for (const kind of ['input','change']) slider.dispatchEvent(new Event(kind, {bubbles:true}))
+          }
+          trigger.dispatchEvent(new MouseEvent('mouseleave'))
+        }
+        apply(45)
+      }
+      const action = name => {
+        const b = button(name, toolbar())
+        if (usable(b)) b.click()
+      }
+      window.__sfDrauuBridge = {
+        toggleDrawing(enable) {
+          const off = close(toolbar()) || button('Hide drawing toolbar')
+          if (!!off === enable) return
+          const target = enable ? button('Show drawing toolbar') : off
+          if (target) target.click()
+          else document.dispatchEvent(new KeyboardEvent('keydown', {key:'d',code:'KeyD',bubbles:true}))
+        },
+        setMode: mode => { if (Object.hasOwn(modes, mode)) action(modes[mode]) },
+        setColor(value) {
+          const bar = toolbar()
+          if (!bar) return
+          const list = colors(bar)
+          if (Number.isInteger(value)) return list[value]?.click()
+          if (!/^#[0-9a-f]{6}$/i.test(value)) return
+          const rgb = 'rgb(' + value.slice(1).match(/../g).map(x => parseInt(x,16)).join(', ') + ')'
+          list.find(b => getComputedStyle(b.lastElementChild).backgroundColor === rgb)?.click()
+        },
+        setWidth, undo:() => action('Undo'), redo:() => action('Redo'), clear:() => action('Delete')
+      }
+      sync()
+    })()
+    """#
 }

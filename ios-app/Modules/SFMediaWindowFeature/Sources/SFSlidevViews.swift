@@ -1,217 +1,6 @@
 import UIKit
 import WebKit
-import PencilKit
 import SFUIKitDesign
-
-// MARK: - PencilKit Temporary Annotation Layer
-
-/// Transparent `PKCanvasView` rendering layer kept non-interactive (`isUserInteractionEnabled = false`)
-/// so finger/pointer `hitTest` passes 100% natively to the underlying `WKWebView`.
-/// Apple Pencil strokes are captured by `SFSlidevPencilCaptureGestureRecognizer` on the shared stage
-/// view and appended as native `PKStroke` objects so `PKDrawing` persistence and high-DPI export stay native.
-@MainActor
-public final class SFSlidevInkOverlayView: UIView {
-    public let canvasView = PKCanvasView()
-    private let previewLayer = CAShapeLayer()
-    private var previewPath = UIBezierPath()
-    private var activeStrokeColor: UIColor = UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)
-    private var activeStrokeWidth: CGFloat = 3.5
-    private var activePoints: [PKStrokePoint] = []
-    private var strokeStartDate: Date = Date()
-
-    public var strokeColor: UIColor {
-        get { activeStrokeColor }
-        set {
-            activeStrokeColor = newValue
-            previewLayer.strokeColor = newValue.cgColor
-        }
-    }
-
-    public var strokeWidth: CGFloat {
-        get { activeStrokeWidth }
-        set {
-            activeStrokeWidth = max(1.0, newValue)
-            previewLayer.lineWidth = activeStrokeWidth
-        }
-    }
-
-    public var drawing: PKDrawing {
-        get { canvasView.drawing }
-        set { canvasView.drawing = newValue }
-    }
-
-    public var onDrawingChanged: ((PKDrawing) -> Void)?
-
-    public override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
-        isUserInteractionEnabled = false
-
-        canvasView.translatesAutoresizingMaskIntoConstraints = false
-        canvasView.backgroundColor = .clear
-        canvasView.isOpaque = false
-        canvasView.drawingPolicy = .pencilOnly
-        canvasView.isScrollEnabled = false
-        canvasView.isUserInteractionEnabled = false
-        addSubview(canvasView)
-        NSLayoutConstraint.activate([
-            canvasView.topAnchor.constraint(equalTo: topAnchor),
-            canvasView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            canvasView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            canvasView.trailingAnchor.constraint(equalTo: trailingAnchor)
-        ])
-
-        previewLayer.fillColor = UIColor.clear.cgColor
-        previewLayer.strokeColor = activeStrokeColor.cgColor
-        previewLayer.lineWidth = activeStrokeWidth
-        previewLayer.lineCap = .round
-        previewLayer.lineJoin = .round
-        layer.addSublayer(previewLayer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        previewLayer.frame = bounds
-    }
-
-    fileprivate func beginPencilStroke(from touch: UITouch, in container: UIView) {
-        activePoints.removeAll(keepingCapacity: true)
-        previewPath = UIBezierPath()
-        strokeStartDate = Date()
-        appendPencilPoint(from: touch, in: container, isFirst: true)
-    }
-
-    fileprivate func appendPencilPoint(from touch: UITouch, in container: UIView, isFirst: Bool = false) {
-        let loc = touch.location(in: self)
-        let force = touch.maximumPossibleForce > 0 ? max(0.05, touch.force / touch.maximumPossibleForce) : 0.5
-        let sizeVal = max(1.5, activeStrokeWidth * (0.6 + force * 0.9))
-        let offset = max(0, Date().timeIntervalSince(strokeStartDate))
-        let pt = PKStrokePoint(
-            location: loc,
-            timeOffset: offset,
-            size: CGSize(width: sizeVal, height: sizeVal),
-            opacity: 1.0,
-            force: force,
-            azimuth: touch.azimuthAngle(in: container),
-            altitude: touch.altitudeAngle
-        )
-        activePoints.append(pt)
-        if isFirst || activePoints.count == 1 {
-            previewPath.move(to: loc)
-        } else {
-            previewPath.addLine(to: loc)
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        previewLayer.path = previewPath.cgPath
-        CATransaction.commit()
-    }
-
-    fileprivate func endPencilStroke() {
-        if activePoints.count == 1, let only = activePoints.first {
-            activePoints.append(only)
-        }
-        if activePoints.count >= 2 {
-            let ink = PKInk(.pen, color: activeStrokeColor)
-            let path = PKStrokePath(controlPoints: activePoints, creationDate: strokeStartDate)
-            let stroke = PKStroke(ink: ink, path: path)
-            var updated = canvasView.drawing
-            updated.strokes.append(stroke)
-            canvasView.drawing = updated
-            onDrawingChanged?(updated)
-        }
-        cancelPencilStroke()
-    }
-
-    fileprivate func cancelPencilStroke() {
-        activePoints.removeAll(keepingCapacity: true)
-        previewPath = UIBezierPath()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        previewLayer.path = nil
-        CATransaction.commit()
-    }
-}
-
-/// Captures ONLY `.pencil` touches on `SFSlidevStageView` so fingers & trackpad pointers always
-/// route straight through to the underlying `WKWebView` with zero hitTest occlusion.
-@MainActor
-private final class SFSlidevPencilCaptureGestureRecognizer: UIGestureRecognizer {
-    private weak var inkOverlay: SFSlidevInkOverlayView?
-    private weak var hostView: UIView?
-    private weak var activeTouch: UITouch?
-    var shouldIgnoreTouch: ((UITouch) -> Bool)?
-
-    init(inkOverlay: SFSlidevInkOverlayView, hostView: UIView) {
-        self.inkOverlay = inkOverlay
-        self.hostView = hostView
-        super.init(target: nil, action: nil)
-        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        cancelsTouchesInView = true
-        delaysTouchesBegan = false
-        delaysTouchesEnded = false
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard activeTouch == nil,
-              let touch = touches.first(where: { $0.type == .pencil }),
-              let inkOverlay,
-              let hostView else {
-            state = .failed
-            return
-        }
-        if shouldIgnoreTouch?(touch) == true {
-            state = .failed
-            return
-        }
-        activeTouch = touch
-        let samples = event.coalescedTouches(for: touch) ?? [touch]
-        if let first = samples.first {
-            inkOverlay.beginPencilStroke(from: first, in: hostView)
-            for s in samples.dropFirst() {
-                inkOverlay.appendPencilPoint(from: s, in: hostView)
-            }
-        }
-        state = .began
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let activeTouch, touches.contains(activeTouch), let inkOverlay, let hostView else { return }
-        let samples = event.coalescedTouches(for: activeTouch) ?? [activeTouch]
-        for s in samples {
-            inkOverlay.appendPencilPoint(from: s, in: hostView)
-        }
-        state = .changed
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let activeTouch, touches.contains(activeTouch), let inkOverlay, let hostView else { return }
-        let samples = event.coalescedTouches(for: activeTouch) ?? [activeTouch]
-        for s in samples {
-            inkOverlay.appendPencilPoint(from: s, in: hostView)
-        }
-        inkOverlay.endPencilStroke()
-        self.activeTouch = nil
-        state = .ended
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        if let activeTouch, touches.contains(activeTouch) {
-            inkOverlay?.cancelPencilStroke()
-            self.activeTouch = nil
-            state = .cancelled
-        }
-    }
-
-    override func reset() {
-        super.reset()
-        activeTouch = nil
-    }
-}
 
 // MARK: - Crop Overlay (Normalized [0, 1] × [0, 1])
 
@@ -465,12 +254,11 @@ public final class SFSlidevCropOverlayView: UIView {
     }
 }
 
-// MARK: - Slidev Stage View (Kept-Alive WebView + Ink + URL Entry + Crop)
+// MARK: - Slidev Stage View (Kept-Alive WebView + URL Entry + Crop)
 
 @MainActor
 public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     private let webContainer = UIView()
-    public let inkOverlay = SFSlidevInkOverlayView()
     public let cropOverlay = SFSlidevCropOverlayView()
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let addressOverlay = UIView()
@@ -478,15 +266,12 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     private let hintLabel = UILabel()
     private let historyStack = UIStackView()
     private weak var mountedWebView: WKWebView?
-    private var pencilGR: SFSlidevPencilCaptureGestureRecognizer?
     private weak var historyStore: SFSlidevURLHistoryStore?
-
-    public var isAnnotationEnabled: Bool = false {
-        didSet {
-            pencilGR?.isEnabled = isAnnotationEnabled && cropOverlay.isHidden
-        }
-    }
-
+    private weak var bookmarkStore: SFSlidevBookmarkStore?
+    private let bookmarksStack = UIStackView()
+    private let backButton = UIButton(type: .system)
+    public var onToggleBookmark: ((URL) -> Void)?
+    public var onRenameBookmark: ((SFSlidevBookmarkStore.Item) -> Void)?
     public var onSubmitURL: ((URL) -> Void)?
     public var onCropConfirmed: ((CGRect) -> Void)?
     public var onCropCancelled: (() -> Void)?
@@ -499,9 +284,6 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         webContainer.translatesAutoresizingMaskIntoConstraints = false
         webContainer.backgroundColor = .black
         addSubview(webContainer)
-
-        inkOverlay.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(inkOverlay)
 
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         progressBar.trackTintColor = .clear
@@ -530,11 +312,6 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             webContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             webContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            inkOverlay.topAnchor.constraint(equalTo: topAnchor),
-            inkOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
-            inkOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
-            inkOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
-
             progressBar.topAnchor.constraint(equalTo: topAnchor),
             progressBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             progressBar.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -550,17 +327,6 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             cropOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
             cropOverlay.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
-
-        let pgr = SFSlidevPencilCaptureGestureRecognizer(inkOverlay: inkOverlay, hostView: self)
-        pgr.isEnabled = false
-        pgr.shouldIgnoreTouch = { [weak self] touch in
-            guard let self else { return true }
-            if !self.addressOverlay.isHidden || !self.cropOverlay.isHidden { return true }
-            _ = touch
-            return false
-        }
-        addGestureRecognizer(pgr)
-        pencilGR = pgr
     }
 
     @available(*, unavailable)
@@ -595,19 +361,18 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             urlField.resignFirstResponder()
         }
         cropOverlay.isHidden = !enabled
-        pencilGR?.isEnabled = isAnnotationEnabled && !enabled
     }
 
     public var isAddressPickerVisible: Bool { !addressOverlay.isHidden }
 
-    public func showAddressPicker(historyStore: SFSlidevURLHistoryStore, currentURL: URL?, focusInput: Bool) {
+    public func showAddressPicker(historyStore: SFSlidevURLHistoryStore, bookmarkStore: SFSlidevBookmarkStore,
+                                  currentURL: URL?, focusInput: Bool) {
         self.historyStore = historyStore
-        if let currentURL {
-            urlField.text = currentURL.absoluteString
-        }
-        hintLabel.text = "支持 HTTPS 公网链接或局域网 HTTP 地址（如 192.168.1.10:3030）"
-        hintLabel.textColor = .secondaryLabel
-        reloadHistory(from: historyStore)
+        self.bookmarkStore = bookmarkStore
+        backButton.isHidden = currentURL == nil
+        urlField.text = currentURL?.absoluteString
+        hintLabel.text = nil
+        refreshLists()
         addressOverlay.isHidden = false
         bringSubviewToFront(addressOverlay)
         if focusInput {
@@ -627,39 +392,24 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
     private func buildAddressOverlay() {
         addressOverlay.translatesAutoresizingMaskIntoConstraints = false
-        addressOverlay.backgroundColor = SFDesignTokens.formBackground
-
-        let card = UIView()
-        card.translatesAutoresizingMaskIntoConstraints = false
-        SFDesignTokens.styleContentSurface(card)
-
-        let titleRow = UIStackView()
-        titleRow.axis = .horizontal
-        titleRow.alignment = .center
-        let icon = UIImageView(image: UIImage(
-            systemName: "rectangle.on.rectangle.angled",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-        ))
-        icon.tintColor = SFDesignTokens.brandAccent
-        let titleLbl = UILabel()
-        titleLbl.text = "打开 Slidev 课件"
-        titleLbl.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLbl.textColor = .label
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setImage(UIImage(systemName: "xmark"), for: .normal)
-        closeBtn.tintColor = .secondaryLabel
-        closeBtn.accessibilityLabel = "收起地址输入"
-        closeBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        closeBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        closeBtn.addAction(UIAction { [weak self] _ in
-            self?.hideAddressPicker()
-        }, for: .touchUpInside)
-        titleRow.spacing = 8
-        titleRow.addArrangedSubview(icon)
-        titleRow.addArrangedSubview(titleLbl)
-        titleRow.addArrangedSubview(UIView())
-        titleRow.addArrangedSubview(closeBtn)
-
+        addressOverlay.backgroundColor = SFDesignTokens.surfaceElevated
+        var back = UIButton.Configuration.tinted()
+        back.title = "‹ 返回课件"
+        back.cornerStyle = .capsule
+        back.buttonSize = .small
+        backButton.configuration = back
+        backButton.addAction(UIAction { [weak self] _ in self?.hideAddressPicker() }, for: .touchUpInside)
+        let info = UILabel()
+        info.text = "HTTPS 或局域网 HTTP"
+        info.textAlignment = .right
+        info.numberOfLines = 0
+        info.font = .systemFont(ofSize: 12)
+        info.textColor = .secondaryLabel
+        info.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let top = UIStackView(arrangedSubviews: [backButton, info])
+        top.alignment = .center
+        top.spacing = 6
+        urlField.heightAnchor.constraint(equalToConstant: 42).isActive = true
         SFDesignTokens.styleInput(urlField)
         urlField.placeholder = "http://192.168.x.x:3030 或 https://..."
         urlField.keyboardType = .URL
@@ -670,8 +420,9 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         urlField.delegate = self
 
         let pasteBtn = UIButton(type: .system)
-        pasteBtn.setTitle("粘贴", for: .normal)
-        pasteBtn.setImage(UIImage(systemName: "doc.on.clipboard"), for: .normal)
+        pasteBtn.setTitle("粘贴并打开", for: .normal)
+        pasteBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        pasteBtn.titleLabel?.minimumScaleFactor = 0.75
         pasteBtn.tintColor = .label
         pasteBtn.backgroundColor = SFDesignTokens.surfaceSecondary
         pasteBtn.layer.cornerRadius = 11
@@ -686,7 +437,8 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
         let openBtn = UIButton(type: .system)
         var openCfg = UIButton.Configuration.filled()
-        openCfg.title = "打开"
+        openCfg.title = "打开课件"
+        openCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
         openCfg.baseBackgroundColor = SFDesignTokens.primaryFill
         openCfg.baseForegroundColor = .white
         openCfg.background.cornerRadius = 11
@@ -701,7 +453,6 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         btnRow.spacing = 8
         btnRow.distribution = .fillEqually
 
-        hintLabel.text = "支持 HTTPS 公网链接或局域网 HTTP 地址（如 192.168.1.10:3030）"
         hintLabel.font = .systemFont(ofSize: 12, weight: .regular)
         hintLabel.textColor = .secondaryLabel
         hintLabel.numberOfLines = 0
@@ -709,16 +460,17 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         historyStack.axis = .vertical
         historyStack.spacing = 6
 
-        let stack = UIStackView(arrangedSubviews: [titleRow, urlField, btnRow, hintLabel, historyStack])
+        bookmarksStack.axis = .vertical
+        bookmarksStack.spacing = 6
+        let stack = UIStackView(arrangedSubviews: [top, urlField, btnRow, hintLabel, bookmarksStack, historyStack])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
-        scroll.addSubview(card)
+        scroll.addSubview(stack)
         addressOverlay.addSubview(scroll)
 
         NSLayoutConstraint.activate([
@@ -727,54 +479,80 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             scroll.leadingAnchor.constraint(equalTo: addressOverlay.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: addressOverlay.trailingAnchor),
 
-            card.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
-            card.bottomAnchor.constraint(lessThanOrEqualTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
-            card.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-            card.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-            card.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
-
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14)
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
     }
 
-    private func reloadHistory(from store: SFSlidevURLHistoryStore) {
-        historyStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let urls = store.loadURLs()
-        guard !urls.isEmpty else { return }
-
-        let hdr = UILabel()
-        hdr.text = "最近打开（最多 5 条）"
-        hdr.font = .systemFont(ofSize: 12, weight: .semibold)
-        hdr.textColor = .secondaryLabel
-        historyStack.addArrangedSubview(hdr)
-
-        for url in urls.prefix(SFSlidevURLHistoryStore.maxItems) {
-            let row = UIButton(type: .system)
-            var cfg = UIButton.Configuration.plain()
-            cfg.title = url.absoluteString
-            cfg.image = UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-            cfg.imagePadding = 6
-            cfg.baseForegroundColor = .label
-            cfg.background.backgroundColor = SFDesignTokens.surfaceSecondary
-            cfg.background.cornerRadius = 10
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
-            cfg.titleLineBreakMode = .byTruncatingMiddle
-            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = .systemFont(ofSize: 12.5, weight: .medium)
-                return out
-            }
-            row.configuration = cfg
-            row.contentHorizontalAlignment = .leading
-            row.addAction(UIAction { [weak self] _ in
-                self?.hideAddressPicker()
-                self?.onSubmitURL?(url)
-            }, for: .touchUpInside)
-            historyStack.addArrangedSubview(row)
+    public func refreshLists() {
+        guard let historyStore, let bookmarkStore else { return }
+        func reset(_ stack: UIStackView, title: String, empty: Bool) {
+            stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            stack.isHidden = empty
+            guard !empty else { return }
+            let label = UILabel()
+            label.text = title
+            label.font = .preferredFont(forTextStyle: .headline)
+            stack.addArrangedSubview(label)
         }
+        reset(bookmarksStack, title: "收藏课件", empty: bookmarkStore.items.isEmpty)
+        for item in bookmarkStore.items {
+            bookmarksStack.addArrangedSubview(makeRow(item.url, item: item, starred: true))
+        }
+        let urls = historyStore.loadURLs().prefix(SFSlidevURLHistoryStore.maxItems)
+        reset(historyStack, title: "最近打开", empty: urls.isEmpty)
+        for url in urls {
+            historyStack.addArrangedSubview(makeRow(url, item: nil, starred: bookmarkStore.contains(url)))
+        }
+    }
+
+    private func makeRow(_ url: URL, item: SFSlidevBookmarkStore.Item?, starred: Bool) -> UIView {
+        let open = UIButton(type: .system)
+        var cfg = UIButton.Configuration.plain()
+        cfg.title = item?.title ?? url.absoluteString
+        cfg.titleLineBreakMode = .byTruncatingMiddle
+        cfg.contentInsets = .zero
+        cfg.baseForegroundColor = .label
+        if item != nil {
+            cfg.image = UIImage(systemName: "star.fill")?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal)
+            cfg.imagePadding = 6
+            cfg.subtitle = url.absoluteString
+            cfg.subtitleLineBreakMode = .byTruncatingMiddle
+        }
+        open.configuration = cfg
+        open.contentHorizontalAlignment = .leading
+        open.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        open.addAction(UIAction { [weak self] _ in
+            self?.hideAddressPicker()
+            self?.onSubmitURL?(url)
+        }, for: .touchUpInside)
+        let action = UIButton(type: .system)
+        action.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        action.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        if let item {
+            action.accessibilityLabel = "管理收藏"
+            action.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+            action.showsMenuAsPrimaryAction = true
+            action.menu = UIMenu(children: [
+                UIAction(title: "重命名", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                    self?.onRenameBookmark?(item)
+                },
+                UIAction(title: "删除收藏", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                    self?.onToggleBookmark?(url)
+                }
+            ])
+        } else {
+            action.accessibilityLabel = starred ? "取消收藏" : "收藏课件"
+            action.tintColor = starred ? .systemOrange : .secondaryLabel
+            action.setImage(UIImage(systemName: starred ? "star.fill" : "star"), for: .normal)
+            action.addAction(UIAction { [weak self] _ in self?.onToggleBookmark?(url) }, for: .touchUpInside)
+        }
+        let row = UIStackView(arrangedSubviews: [open, action])
+        row.alignment = .center
+        return row
     }
 
     private func submitCurrentField() {
@@ -807,9 +585,14 @@ public final class SFSlidevHeaderBar: UIView {
     private let captureFullBtn = UIButton(type: .system)
     private let cropBtn = UIButton(type: .system)
     private let annotateBtn = UIButton(type: .system)
-    private let inkColorBtn = UIButton(type: .system)
-    private let bakeInkBtn = UIButton(type: .system)
-    private let clearInkBtn = UIButton(type: .system)
+    private let bookmarkBtn = UIButton(type: .system)
+    private let drauuGroup = UIStackView()
+    private let toolPickerBtn = UIButton(type: .system)
+    private let colorPickerBtn = UIButton(type: .system)
+    private let undoBtn = UIButton(type: .system)
+    private let redoBtn = UIButton(type: .system)
+    private let clearDrawBtn = UIButton(type: .system)
+    private var lastDrawing: SFSlidevDrauuState?
     private let closeBtn = UIButton(type: .system)
     private let hairline = UIView()
 
@@ -820,9 +603,8 @@ public final class SFSlidevHeaderBar: UIView {
     public var onCaptureFull: (() -> Void)?
     public var onStartCrop: (() -> Void)?
     public var onToggleAnnotation: (() -> Void)?
-    public var onSelectInkColor: ((UIColor) -> Void)?
-    public var onBakeWithInk: (() -> Void)?
-    public var onClearInk: (() -> Void)?
+    public var onToggleBookmark: (() -> Void)?
+    public var onDrauuCommand: ((SFSlidevDrauuCommand) -> Void)?
     public var onClose: (() -> Void)?
 
     public override init(frame: CGRect) {
@@ -880,18 +662,10 @@ public final class SFSlidevHeaderBar: UIView {
         configureBtn(annotateBtn, symbol: "pencil.tip.crop.circle", label: "Pencil 批注开关") { [weak self] in
             self?.onToggleAnnotation?()
         }
-        configureInkColorButton()
-        configureBtn(bakeInkBtn, symbol: "plus.square.on.square", label: "含批注入画布", tint: SFDesignTokens.brandAccent) { [weak self] in
-            self?.onBakeWithInk?()
-        }
-        configureBtn(clearInkBtn, symbol: "trash", label: "清空本页批注", tint: .systemRed) { [weak self] in
-            self?.onClearInk?()
-        }
-        inkColorBtn.isHidden = true
-        bakeInkBtn.isHidden = true
-        clearInkBtn.isHidden = true
-
-        [modeSwitchBtn, aspectLockBtn, minimizeBtn, makeSep(), captureFullBtn, cropBtn, annotateBtn, inkColorBtn, bakeInkBtn, clearInkBtn].forEach {
+        configureBtn(bookmarkBtn, symbol: "star", label: "收藏课件") { [weak self] in self?.onToggleBookmark?() }
+        configureDrawingGroup()
+        [bookmarkBtn, modeSwitchBtn, aspectLockBtn, minimizeBtn, makeSep(),
+         captureFullBtn, cropBtn, makeSep(), annotateBtn, drauuGroup].forEach {
             toolsStack.addArrangedSubview($0)
         }
 
@@ -915,6 +689,9 @@ public final class SFSlidevHeaderBar: UIView {
         let pillMin = urlPillBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 78)
         pillMin.priority = .defaultHigh
 
+        let toolMinimum = toolsScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 84)
+        toolMinimum.priority = UILayoutPriority(998)
+        toolMinimum.isActive = true
         let headerH = heightAnchor.constraint(equalToConstant: 52)
         headerH.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -939,8 +716,6 @@ public final class SFSlidevHeaderBar: UIView {
 
             closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 2),
-            closeBtn.widthAnchor.constraint(equalToConstant: 38),
-            closeBtn.heightAnchor.constraint(equalToConstant: 44),
 
             hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
             hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -973,19 +748,21 @@ public final class SFSlidevHeaderBar: UIView {
         )
         SFDesignTokens.applyIconInteraction(to: modeSwitchBtn, tooltip: modeLabel)
 
-        aspectLockBtn.isHidden = !isFloat
+        if aspectLockBtn.isHidden == isFloat { aspectLockBtn.isHidden = !isFloat }
         aspectLockBtn.tintColor = state.aspectRatioLocked ? SFDesignTokens.brandAccent : .secondaryLabel
         aspectLockBtn.accessibilityValue = state.aspectRatioLocked ? "已锁定" : "自由比例"
 
-        annotateBtn.tintColor = state.isAnnotationEnabled ? SFDesignTokens.brandAccent : .label
-        annotateBtn.backgroundColor = state.isAnnotationEnabled ? SFDesignTokens.brandAccent.withAlphaComponent(0.14) : .clear
+        annotateBtn.tintColor = state.drauu.isEnabled ? SFDesignTokens.brandAccent : .label
+        annotateBtn.backgroundColor = state.drauu.isEnabled ? SFDesignTokens.brandAccent.withAlphaComponent(0.14) : .clear
         annotateBtn.layer.cornerRadius = 10
-        annotateBtn.accessibilityValue = state.isAnnotationEnabled ? "已开启" : "已关闭"
-
-        let showInkTools = state.isAnnotationEnabled
-        inkColorBtn.isHidden = !showInkTools
-        bakeInkBtn.isHidden = !showInkTools
-        clearInkBtn.isHidden = !showInkTools
+        annotateBtn.accessibilityValue = state.drauu.isEnabled ? "已开启" : "已关闭"
+        bookmarkBtn.isHidden = state.currentURL == nil
+        bookmarkBtn.tintColor = state.isCurrentURLBookmarked ? .systemOrange : .secondaryLabel
+        bookmarkBtn.setImage(UIImage(systemName: state.isCurrentURLBookmarked ? "star.fill" : "star"), for: .normal)
+        bookmarkBtn.accessibilityValue = state.isCurrentURLBookmarked ? "已收藏" : "未收藏"
+        captureFullBtn.isEnabled = state.currentURL != nil
+        cropBtn.isEnabled = state.currentURL != nil
+        updateDrawing(state.drauu)
     }
 
     private func configureBtn(
@@ -998,31 +775,78 @@ public final class SFSlidevHeaderBar: UIView {
     ) {
         b.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)), for: .normal)
         b.tintColor = tint
-        b.widthAnchor.constraint(equalToConstant: width).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let buttonWidth = b.widthAnchor.constraint(equalToConstant: width)
+        buttonWidth.priority = UILayoutPriority(999)
+        buttonWidth.isActive = true
+        b.heightAnchor.constraint(equalToConstant: (b === toolPickerBtn ? 32 : 44)).isActive = true
         SFDesignTokens.applyIconInteraction(to: b, tooltip: label)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
-    private func configureInkColorButton() {
-        let colors: [(String, UIColor)] = [
-            ("批注红", UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)),
-            ("教学蓝", UIColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 1.0)),
-            ("琥珀橙", UIColor(red: 0.85, green: 0.47, blue: 0.02, alpha: 1.0)),
-            ("曜石黑", UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0))
+    private func configureDrawingGroup() {
+        drauuGroup.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.12)
+        drauuGroup.layer.cornerRadius = 18
+        drauuGroup.alignment = .center
+        drauuGroup.isHidden = true
+        drauuGroup.clipsToBounds = true
+        configureBtn(toolPickerBtn, symbol: "pencil", label: "绘图工具") {}
+        configureBtn(colorPickerBtn, symbol: "circle.fill", label: "颜色与线宽") {}
+        toolPickerBtn.backgroundColor = .white
+        toolPickerBtn.tintColor = .black
+        toolPickerBtn.layer.cornerRadius = 14
+        toolPickerBtn.showsMenuAsPrimaryAction = true
+        colorPickerBtn.showsMenuAsPrimaryAction = true
+        configureBtn(undoBtn, symbol: "arrow.uturn.backward", label: "撤销") { [weak self] in self?.onDrauuCommand?(.undo) }
+        configureBtn(redoBtn, symbol: "arrow.uturn.forward", label: "重做") { [weak self] in self?.onDrauuCommand?(.redo) }
+        configureBtn(clearDrawBtn, symbol: "trash", label: "清空本页批注", tint: .systemRed) { [weak self] in
+            self?.onDrauuCommand?(.clear)
+        }
+        [toolPickerBtn, colorPickerBtn, undoBtn, redoBtn, clearDrawBtn].forEach { drauuGroup.addArrangedSubview($0) }
+    }
+
+    private func updateDrawing(_ drawing: SFSlidevDrauuState) {
+        guard lastDrawing != drawing else { return }
+        let opening = drawing.isEnabled && lastDrawing?.isEnabled != true
+        lastDrawing = drawing
+        if drauuGroup.isHidden == drawing.isEnabled { drauuGroup.isHidden = !drawing.isEnabled }
+        undoBtn.isEnabled = drawing.canUndo
+        redoBtn.isEnabled = drawing.canRedo
+        clearDrawBtn.isEnabled = drawing.canClear
+        guard drawing.isEnabled else { return }
+        let tools: [(SFSlidevDrawingMode, String, String)] = [
+            (.stylus, "自由画笔", "pencil"), (.line, "直线", "line.diagonal"),
+            (.arrow, "箭头", "arrow.up.right"), (.rectangle, "矩形", "rectangle"),
+            (.ellipse, "椭圆", "oval"), (.eraseLine, "橡皮擦", "eraser")
         ]
-        inkColorBtn.setImage(UIImage(systemName: "circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
-        inkColorBtn.tintColor = colors[0].1
-        inkColorBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        inkColorBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        inkColorBtn.showsMenuAsPrimaryAction = true
-        SFDesignTokens.applyIconInteraction(to: inkColorBtn, tooltip: "批注笔色")
-        inkColorBtn.menu = UIMenu(children: colors.map { name, color in
-            UIAction(title: name) { [weak self] _ in
-                self?.inkColorBtn.tintColor = color
-                self?.onSelectInkColor?(color)
+        toolPickerBtn.menu = UIMenu(children: tools.map { mode, name, symbol in
+            let image = UIImage(systemName: symbol)
+            if mode == drawing.mode { toolPickerBtn.setImage(image, for: .normal) }
+            return UIAction(title: name, image: image, state: drawing.mode == mode ? .on : .off) { [weak self] _ in
+                self?.onDrauuCommand?(.setMode(mode))
             }
         })
+        // Slidev 51.8 brushColors includes purple and white at indices 4 and 5.
+        let rgbValues: [Int] = [0xff595e, 0xffca3a, 0x8ac926, 0x1982c4, 0x6a4c93, 0xffffff, 0x000000]
+        let palette = rgbValues.map { rgb -> UIColor in
+            UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                    blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        colorPickerBtn.tintColor = palette[drawing.colorIndex]
+        let choices = [(0, "批注红"), (3, "教学蓝"), (1, "琥珀橙"), (2, "翡翠绿"), (6, "曜石黑")]
+        var menu: [UIMenuElement] = choices.map { index, name in
+            let dot = UIImage(systemName: "circle.fill")?.withTintColor(palette[index], renderingMode: .alwaysOriginal)
+            return UIAction(title: name, image: dot, state: drawing.colorIndex == index ? .on : .off) { [weak self] _ in
+                self?.onDrauuCommand?(.setColor(index))
+            }
+        }
+        menu.append(UIMenu(title: "线宽", children: [(2, "细"), (4, "中"), (8, "粗")].map { width, name in
+            UIAction(title: name) { [weak self] _ in self?.onDrauuCommand?(.setWidth(width)) }
+        }))
+        colorPickerBtn.menu = UIMenu(children: menu)
+        if opening {
+            layoutIfNeeded()
+            toolsScroll.scrollRectToVisible(drauuGroup.convert(drauuGroup.bounds, to: toolsScroll), animated: true)
+        }
     }
 
     private func makeSep() -> UIView {
