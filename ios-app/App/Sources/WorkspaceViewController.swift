@@ -741,6 +741,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             canvas.wakeDisplayLink()
         }
+        overlayView.onCropImage = { [weak self] in self?.cropImageCard($0) }
         overlayView.onEdit = { [weak self] in self?.editCard($0) }
         overlayView.onEditGeoGebraCard = { [weak self] _, item in
             self?.openGeoGebraCardForEditing(item)
@@ -954,6 +955,39 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                       self.pageOverlay.cards.indices.contains(index) else { return }
                 expected = self.pageOverlay.cards[index]
                 self.showToast("原卡片已更新")
+            }
+        }
+    }
+
+    private func cropImageCard(_ index: Int) {
+        guard pageOverlay.cards.indices.contains(index),
+              case .image(let card, let inline) = pageOverlay.cards[index] else { return }
+        let revision = presentationRevision
+        let blobs = blobStore
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let data = inline.isEmpty ? card.assetHash.flatMap { blobs.load(hash: $0, verifyChecksum: true) } : inline
+            let image = data.flatMap(SFImageCrop.upright)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.presentationRevision == revision, self.presentedViewController == nil,
+                      self.pageOverlay.cards.indices.contains(index),
+                      self.pageOverlay.cards[index].cardID == card.id else { return }
+                guard let image else { self.showToast("图片缺失、损坏或过大，无法裁剪"); return }
+                let editor = SFImageCropViewController(image: image)
+                editor.onCrop = { [weak self] result in
+                    guard let self else { return }
+                    var page = self.pageOverlay
+                    guard self.presentationRevision == revision, page.cards.indices.contains(index),
+                          page.cards[index].cardID == card.id,
+                          let replacement = page.cards[index].croppedImage(result) else {
+                        self.showToast("原卡片已变化或选区过小，未保存裁剪")
+                        return
+                    }
+                    page.cards[index] = replacement
+                    self.store(page) { [weak self] success in
+                        if success { self?.showToast("已裁剪图片，可撤销") }
+                    }
+                }
+                self.present(editor, animated: true)
             }
         }
     }
@@ -3526,7 +3560,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     @objc private func handleWorkspaceBlankTap(_ gr: UITapGestureRecognizer) {
         guard gr.state == .ended else { return }
-        var consumedSelection = overlayView.deselectAll()
+        if overlayView.handleCanvasTapIfNeeded(at: gr.location(in: overlayView)) { return }
+        var consumedSelection = false
         if let eng = engine, overlayView.lassoScreenRect != nil {
             sf_engine_clear_selection(eng)
             overlayView.lassoScreenRect = nil

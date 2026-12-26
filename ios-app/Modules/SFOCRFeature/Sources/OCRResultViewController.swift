@@ -762,7 +762,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
     private func textSize(_ text: String) -> CGSize {
         let bounds = (text as NSString).boundingRect(
-            with: CGSize(width: 504, height: .greatestFiniteMagnitude),
+            with: CGSize(width: 504, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: UIFont.systemFont(ofSize: 20, weight: .regular)], context: nil)
         return CGSize(width: min(520, max(72, ceil(bounds.width) + 16)),

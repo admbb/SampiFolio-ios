@@ -150,6 +150,7 @@ final class CanvasOverlayLayerView: UIView {
     private var cards: [OverlayCard] = []
     private var cardViews: [UIView] = []
     var onEdit: ((Int) -> Void)?
+    var onCropImage: ((Int) -> Void)?
     var onEditGeoGebraCard: ((Int, SFGeoGebraCard) -> Void)?
     var onDuplicate: ((Int) -> Void)?
     var onScale: ((Int, CGFloat) -> Void)?
@@ -288,11 +289,15 @@ final class CanvasOverlayLayerView: UIView {
     private var lassoTransformAnchorWorld = CGPoint.zero
     private var isDraggingLasso = false
     private let cardBar = SFFloatingPillView(axis: .horizontal)
+    private var cCrop: UIButton!
     private let cEdit = UIButton(type: .system)
     private let cTapeToggle = UIButton(type: .system)
     private var selectedCardIndex: Int? {
         didSet {
-            if selectedCardIndex != oldValue { cancelCardResize() }
+            if selectedCardIndex != oldValue {
+                cancelCardResize()
+                updateInteractions()
+            }
             updateCardBar()
         }
     }
@@ -350,7 +355,9 @@ final class CanvasOverlayLayerView: UIView {
                 c.background.backgroundColor = btn.isHighlighted ? SFDesignTokens.surfaceSecondary : .clear
                 btn.configuration = c
             }
-            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            let width = b.widthAnchor.constraint(equalToConstant: 36)
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
             b.heightAnchor.constraint(equalToConstant: 36).isActive = true
             if let action {
                 b.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -516,6 +523,12 @@ final class CanvasOverlayLayerView: UIView {
             self?.onEdit?(i)
         }, for: .touchUpInside)
 
+        cCrop = makeCardIconButton(symbol: "crop", tint: .label, label: "裁剪图片") { [weak self] in
+            guard let self, let i = self.selectedCardIndex, self.cards.indices.contains(i),
+                  case .image = self.cards[i] else { return }
+            self.onCropImage?(i)
+        }
+        cCrop.isHidden = true
         let cDup = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "复制卡片") { [weak self] in
             guard let i = self?.selectedCardIndex else { return }
             self?.onDuplicate?(i)
@@ -538,7 +551,7 @@ final class CanvasOverlayLayerView: UIView {
             self?.selectedCardIndex = nil
         }
 
-        [cTapeToggle, cEdit, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
+        [cTapeToggle, cEdit, cCrop!, cDup, cUp, cDown, cDel, cClose].forEach { cardBar.contentStack.addArrangedSubview($0) }
         cardBar.isHidden = true
         addSubview(cardBar)
     }
@@ -623,6 +636,9 @@ final class CanvasOverlayLayerView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard hit !== self else { return nil }
+        if let target = hit, !(target is GeoGebraBadgeButton),
+           let index = cardViews.firstIndex(where: { target === $0 || target.isDescendant(of: $0) }),
+           index != selectedCardIndex || !canEditCards { return nil }
         if !editingCards, let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
             let isActionChrome = hit.map { v in
                 v is GeoGebraBadgeButton
@@ -634,6 +650,25 @@ final class CanvasOverlayLayerView: UIView {
             if !isActionChrome { return nil }
         }
         return hit
+    }
+
+    /// The canvas owns unselected touches until its tap recognizer succeeds.
+    @discardableResult
+    func handleCanvasTapIfNeeded(at point: CGPoint) -> Bool {
+        for i in cardViews.indices.reversed() {
+            let body = cardViews[i]
+            guard !body.isHidden, body.alpha > 0.01, body.frame.contains(point) else { continue }
+            if canEditCards {
+                selectedCardIndex = i
+                return true
+            }
+            if case .tape(var tape) = cards[i] {
+                tape.revealed.toggle()
+                onChange?(i, .tape(tape))
+                return true
+            }
+        }
+        return deselectAll()
     }
 
     @discardableResult
@@ -657,7 +692,7 @@ final class CanvasOverlayLayerView: UIView {
 
     private func supportsCornerResize(_ card: OverlayCard) -> Bool {
         switch card {
-        case .text, .formula: return true
+        case .text, .formula, .image: return true
         default: return false
         }
     }
@@ -704,12 +739,12 @@ final class CanvasOverlayLayerView: UIView {
             cardCornerHandles[corner]?.setActive(false)
             onChange?(start.index, updated)
             updateCardBar()
-        } else if case .formula = updated {
+        } else {
             onLiveChange?(start.index, updated)
         }
     }
 
-    private func cancelCardResize(restoreFormula: Bool = true) {
+    private func cancelCardResize(restoreLiveCard: Bool = true) {
         guard let start = cardResize else { return }
         cardResize = nil
         cardCornerHandles[start.corner]?.setActive(false)
@@ -717,7 +752,7 @@ final class CanvasOverlayLayerView: UIView {
         view.bounds.size = start.card.rect.size
         view.center = CGPoint(x: start.frame.midX, y: start.frame.midY)
         view.transform = CGAffineTransform(scaleX: start.scale, y: start.scale)
-        if restoreFormula, case .formula = start.card { onLiveChange?(start.index, start.card) }
+        if restoreLiveCard { onLiveChange?(start.index, start.card) }
         updateCardBar()
     }
 
@@ -864,15 +899,17 @@ final class CanvasOverlayLayerView: UIView {
                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
             ]
         for (i, v) in cardViews.enumerated() {
-            if case .tape = cards[i] {
+            let selected = canEditCards && selectedCardIndex == i
+            if case .geogebra = cards[i] {
                 v.isUserInteractionEnabled = true
-            } else if case .geogebra = cards[i] {
-                v.isUserInteractionEnabled = true
-                (v as? GeoGebraCardView)?.allowBodyHit = canEditCards
+                (v as? GeoGebraCardView)?.allowBodyHit = selected
             } else {
-                v.isUserInteractionEnabled = canEditCards
+                v.isUserInteractionEnabled = selected
             }
             for gr in v.gestureRecognizers ?? [] {
+                if gr is UIPanGestureRecognizer || gr is UIPinchGestureRecognizer {
+                    gr.isEnabled = selected
+                }
                 gr.allowedTouchTypes = allowedTypes
             }
         }
@@ -880,7 +917,10 @@ final class CanvasOverlayLayerView: UIView {
 
     func display(_ items: [OverlayCard]) {
         // The compositor already contains the replacement page. Do not replay the old formula.
-        cancelCardResize(restoreFormula: false)
+        cancelCardResize(restoreLiveCard: false)
+        if let i = selectedCardIndex, !items.indices.contains(i) || cards[i].cardID != items[i].cardID {
+            selectedCardIndex = nil
+        }
         cards = items
         for v in cardViews { v.removeFromSuperview() }
         cardViews.removeAll(keepingCapacity: true)
@@ -1082,6 +1122,8 @@ final class CanvasOverlayLayerView: UIView {
             cardBar.isHidden = true
             return
         }
+        if case .image = cards[idx] { cCrop.isHidden = false }
+        else { cCrop.isHidden = true }
         if case .geogebra = cards[idx] {
             cEdit.accessibilityLabel = "编辑图形"
         } else {
@@ -1114,7 +1156,7 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func transformCard(_ gesture: UIGestureRecognizer) {
-        guard cardResize == nil, canEditCards, let v = gesture.view, cards.indices.contains(v.tag) else { return }
+        guard cardResize == nil, canEditCards, let v = gesture.view, selectedCardIndex == v.tag, cards.indices.contains(v.tag) else { return }
         var card = cards[v.tag]
         if gesture.state == .began {
             original = v.frame

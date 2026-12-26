@@ -64,6 +64,30 @@ enum OverlayCard: Codable, Equatable {
     case tape(SFTapeMask)
     case formula(SFFormulaItem)
 
+    func croppedImage(_ result: SFImageCrop.Result) -> OverlayCard? {
+        guard case .image(var card, _) = self else { return nil }
+        let rect = SFImageCrop.map(result.rect, into: card.worldRect)
+        guard rect.width >= 1, rect.height >= 1 else { return nil }
+        card.worldRect = rect
+        card.assetHash = nil
+        card.assetByteCount = nil
+        card.fileName = (card.fileName as NSString).deletingPathExtension + "." + result.suffix
+        // A crop changes the bitmap, so the original SVG no longer describes it.
+        card.pythonSVG = nil
+        return .image(card, result.data)
+    }
+
+    var cardID: String {
+        switch self {
+        case .text(let v): return v.id
+        case .image(let v, _): return v.id
+        case .geogebra(let v, _): return v.id
+        case .graph(let v): return v.id
+        case .tape(let v): return v.id
+        case .formula(let v): return v.id
+        }
+    }
+
     var pythonSource: String? {
         switch self {
         case .formula(let item): return item.pythonSource
@@ -74,6 +98,7 @@ enum OverlayCard: Codable, Equatable {
 
     var supportsDoubleTapEdit: Bool {
         if case .formula = self { return true }
+        if case .text = self { return true }
         return pythonSource != nil
     }
 
