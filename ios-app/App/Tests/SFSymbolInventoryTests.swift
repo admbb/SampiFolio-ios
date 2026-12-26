@@ -28,6 +28,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "chevron.left.forwardslash.chevron.right",
         "chevron.right",
         "circle",
+        "circle.fill",
         "cpu",
         "cube",
         "cursorarrow",
