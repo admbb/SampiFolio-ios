@@ -745,6 +745,13 @@ public final class FrameCompositor {
                     waiting = true
                 }
             }
+            let pageViewport = CGRect(origin: .zero, size: pageSize)
+            for card in pageUnderInkCards where card.worldRect.intersects(pageViewport) {
+                if self.underInkCardCache.requestEntry(for: card, onReady: {}) == nil
+                    && !self.underInkCardCache.hasFailed(for: card) {
+                    waiting = true
+                }
+            }
             if waiting {
                 scheduleTracked(after: 0.05) {
                     waitForAssets(targetLod: targetLod)
@@ -1145,12 +1152,6 @@ public final class FrameCompositor {
                 }
                 for item in pageFormulas where item.worldRect.intersects(safeRect) {
                     if self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: {}) == nil {
-                        waiting = true
-                    }
-                }
-                for card in pageUnderInkCards where card.worldRect.intersects(safeRect) {
-                    if self.underInkCardCache.requestEntry(for: card, onReady: {}) == nil
-                        && !self.underInkCardCache.hasFailed(for: card) {
                         waiting = true
                     }
                 }
