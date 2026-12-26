@@ -629,7 +629,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         urlObserver = wv.observe(\.url, options: [.new]) { [weak self] _, change in
             guard let self, let newURL = change.newValue ?? nil else { return }
             Task { @MainActor [weak self] in
-                guard let self else { return }
                 guard let self, self.webView?.url == newURL, SFSlidevURLResolver.isAllowedURL(newURL) else { return }
                 var next = self.state
                 next.currentURL = newURL
