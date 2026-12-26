@@ -39,6 +39,7 @@ jobs:
       - name: Install XcodeGen & generate Xcode project
         run: |
           brew install xcodegen
+          python3 scripts/prepare-python-ios.py iphoneos
           xcodegen generate
       - name: Archive unsigned Release app
         run: |
@@ -60,6 +61,14 @@ jobs:
           test -d "$APP"
           file "$APP/SampiFolioApp" | grep -q "arm64"
           test -f "$APP/default.metallib"
+          test -f "$APP/Frameworks/Python.framework/Python"
+          test -f "$APP/python_app/sf_runner.py"
+          test -f "$APP/app_packages/sympy/__init__.py"
+          test -f "$APP/app_packages/matplotlib/__init__.py"
+          test -z "$(find "$APP" -name '*.a' -o -name '*.so')"
+          while IFS= read -r pointer; do
+            test -f "$APP/$(cat "$pointer")"
+          done < <(find "$APP" -name '*.fwork')
           FONT_COUNT=$(find "$APP" -name "KaTeX_*.ttf" | wc -l | tr -d ' ')
           echo "Bundled KaTeX fonts: $FONT_COUNT"
           test "$FONT_COUNT" -ge 20

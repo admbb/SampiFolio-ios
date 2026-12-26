@@ -12,6 +12,21 @@ import SFCalculatorFeature
 
 @MainActor
 final class WorkspaceAppearanceTests: XCTestCase {
+    @MainActor
+    func testPythonToolboxEntryAndActiveState() throws {
+        let hub = MathToolboxHubViewController()
+        hub.isEmbedded = true
+        hub.pythonActive = true
+        var tapped = false
+        hub.onAction = { if case .togglePython = $0 { tapped = true } }
+        hub.loadViewIfNeeded()
+        let button = try XCTUnwrap(descendants(hub.view).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityLabel == "Python 演算" })
+        XCTAssertTrue(button.accessibilityTraits.contains(.selected))
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(tapped)
+    }
+
     func testGlassHeaderButtonAndDynamicSymbol() {
         let button = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭", accessibilityIdentifier: "test.close")
         let glass = button.subviews.compactMap { $0 as? SFGlassMaterialView }.first
@@ -931,6 +946,8 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(tbButtons.contains("科学计算器"))
         XCTAssertTrue(tbButtons.contains("图形元件库"))
         XCTAssertTrue(tbButtons.contains("Slidev 演示"))
+        XCTAssertTrue(tbButtons.contains("Python 演算"))
+        XCTAssertEqual(toolbox.preferredContentSize.width, 360)
         XCTAssertFalse(tbButtons.contains("资料预览"))
         let tbCompact = MathToolboxHubViewController()
         tbCompact.isEmbedded = true
@@ -941,6 +958,8 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(tbCompactButtons.contains("资料预览"))
         XCTAssertTrue(tbCompactButtons.contains("添加书签"))
         XCTAssertTrue(tbCompactButtons.contains("Slidev 演示"))
+        XCTAssertTrue(tbCompactButtons.contains("Python 演算"))
+        XCTAssertEqual(tbCompact.preferredContentSize.width, 360)
 
         // V16 dark mode token & paper auto-adaptation checks
         let lightResolved = SFPaperTheme.warmIvory.resolvedColors(darkMode: true, followSystemDark: true)

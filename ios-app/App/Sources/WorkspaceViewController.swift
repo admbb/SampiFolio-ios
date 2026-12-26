@@ -15,6 +15,7 @@ import SFCollabFeature
 import SFOCRFeature
 import SFAIFeature
 import SFMediaWindowFeature
+import SFPythonFeature
 import CSampiFolioCore
 
 /// Pure UIKit main workspace stage (ZERO SwiftUI).
@@ -236,6 +237,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         wakeCanvas: { [weak self] in self?.canvasView?.wakeDisplayLink() },
         onStateChanged: { [weak self] in self?.syncUndoRedoState() }
     ))
+    private var pythonWindowID: SFFloatingWindowID {
+        SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .python)
+    }
+    private var pythonExpanded: Bool { floatingWindows.entries[pythonWindowID]?.record.mode == .expanded }
     private var browserWindowID: SFFloatingWindowID {
         SFFloatingWindowID(workspaceId: floatingWindows.workspaceId, kind: .browser)
     }
@@ -891,10 +896,83 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func openPython(source: String? = nil, replacing index: Int? = nil) {
+        let id = floatingWindows.openOrRecall(
+            kind: .python, title: "Python 演算", minSize: CGSize(width: 360, height: 420),
+            onShellCreated: { shell, controller in
+                guard let python = controller as? SFPythonFloatingViewController else { return }
+                shell.installCustomHeader(python.headerView, showsMaximizeButton: false, cornerMaskDisabled: false)
+            }
+        ) { SFPythonFloatingViewController() }
+        guard let python = floatingWindows.entries[id]?.controller as? SFPythonFloatingViewController else { return }
+        python.usesDarkPaper = { [weak self] in self?.paperTheme.isDark ?? false }
+        python.onInsert = { [weak self] result, code in
+            guard let self else { return }
+            switch result {
+            case .formula(let latex, let size):
+                let rect = CGRect(x: 0, y: 0, width: max(80, size.width), height: max(40, size.height))
+                self.insert(.formula(SFFormulaItem(worldRect: rect, latex: latex, fontSize: 22, pythonSource: code)))
+            case .image(let svg, let png):
+                let rect = CGRect(x: 0, y: 0, width: 432, height: 288)
+                self.insert(.image(SFImageCard(worldRect: rect, fileName: "Python.png",
+                                              pythonSource: code, pythonSVG: svg), png))
+            case .text(let text):
+                self.insert(.text(SFTextCard(worldRect: CGRect(x: 0, y: 0, width: 340, height: 120), text: text)))
+            }
+        }
+        guard let source else { return }
+        python.loadSource(source)
+        python.onUpdate = nil
+        guard let index, pageOverlay.cards.indices.contains(index) else { return }
+        let revision = presentationRevision
+        var expected = pageOverlay.cards[index]
+        python.onUpdate = { [weak self] value, code in
+            guard let self else { return }
+            guard self.presentationRevision == revision, self.pageOverlay.cards.indices.contains(index),
+                  self.pageOverlay.cards[index] == expected else {
+                self.showToast("原卡片已变化，请重新双击打开")
+                return
+            }
+            var next = self.pageOverlay
+            switch (expected, value) {
+            case (.formula(var item), .formula(let latex, _)):
+                item.latex = latex
+                item.pythonSource = code
+                next.cards[index] = .formula(item)
+            case (.image(var item, _), .image(let svg, let png)):
+                item.pythonSource = code
+                item.pythonSVG = svg
+                item.assetHash = nil
+                item.assetByteCount = nil
+                next.cards[index] = .image(item, png)
+            default:
+                self.showToast("结果类型与原卡片不同，请插入新卡片")
+                return
+            }
+            self.store(next) { [weak self] success in
+                guard success, let self, self.presentationRevision == revision,
+                      self.pageOverlay.cards.indices.contains(index) else { return }
+                expected = self.pageOverlay.cards[index]
+                self.showToast("原卡片已更新")
+            }
+        }
+    }
+
     private func editCard(_ index: Int) {
         guard pageOverlay.cards.indices.contains(index) else { return }
         let revision = presentationRevision
         let card = pageOverlay.cards[index]
+        if let code = card.pythonSource {
+            let alert = SFGlassDialog(title: "Python 活卡片", message: "请检查源码后再运行。", preferredStyle: .alert)
+            alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+            alert.addAction(SFDialogAction(title: "重新编辑 Python 源码", style: .default) { [weak self] _ in
+                guard let self, self.presentationRevision == revision, self.pageOverlay.cards.indices.contains(index),
+                      self.pageOverlay.cards[index] == card else { return }
+                self.openPython(source: code, replacing: index)
+            })
+            present(alert, animated: true)
+            return
+        }
         if case .formula(let item) = card {
             let editor = FormulaEditorViewController()
             editor.initialFormula = item
@@ -1987,6 +2065,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.scratchpadActive = scratchpadExpanded
         vc.browserActive = browserExpanded
         vc.slidevActive = slidevExpanded
+        vc.pythonActive = pythonExpanded
         vc.onAction = { [weak self] action in
             guard let self else { return }
             if useSideDock { self.sidePanel.hide() }
@@ -2024,6 +2103,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 } else {
                     self.openFloatingBrowser(initialURL: nil)
                 }
+            case .togglePython:
+                if self.pythonExpanded { self.floatingWindows.minimize(self.pythonWindowID) }
+                else { self.openPython() }
             case .toggleSlidev:
                 self.toggleSlidevFromToolbox()
             }
@@ -2298,6 +2380,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             vc.onInsertText = { [weak self] card in
                 self?.insert(.text(card), successMessage: "已插入文本卡片")
+            }
+            vc.onSendToPython = { [weak self] latex in
+                let quoted = latex.replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "'", with: "\\'")
+                    .replacingOccurrences(of: "\n", with: "\\n")
+                    .replacingOccurrences(of: "\r", with: "\\r")
+                self?.openPython(source: "from sympy.parsing.latex import parse_latex\nexpr = parse_latex('\(quoted)')\nsp.simplify(expr)")
             }
             vc.onSendToGeoGebra = { [weak self] latex in
                 self?.openOfflineGeoGebraWindow(initialCommands: latex)

@@ -965,7 +965,7 @@ final class CanvasOverlayLayerView: UIView {
                 singleTap.require(toFail: doubleTap)
                 v.addGestureRecognizer(doubleTap)
             }
-            if case .formula = card {
+            if card.supportsDoubleTapEdit {
                 let edit = UITapGestureRecognizer(target: self, action: #selector(doubleTapFormula(_:)))
                 edit.numberOfTapsRequired = 2
                 singleTap.require(toFail: edit)
@@ -1035,7 +1035,7 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func doubleTapFormula(_ gesture: UITapGestureRecognizer) {
-        guard let i = gesture.view?.tag, cards.indices.contains(i), case .formula = cards[i] else { return }
+        guard let i = gesture.view?.tag, cards.indices.contains(i), cards[i].supportsDoubleTapEdit else { return }
         onEdit?(i)
     }
 

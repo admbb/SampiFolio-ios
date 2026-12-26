@@ -1,0 +1,4 @@
+module SFPythonBridge {
+    header "SFPythonBridge.h"
+    export *
+}

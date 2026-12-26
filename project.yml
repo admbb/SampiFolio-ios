@@ -179,6 +179,26 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.collab
         GENERATE_INFOPLIST_FILE: YES
 
+  SFPythonFeature:
+    type: framework.static
+    platform: iOS
+    sources:
+      - path: ios-app/Modules/SFPythonFeature/Sources
+    dependencies:
+      - target: SFModel
+      - target: SFUIKitDesign
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+      - framework: ios-app/Frameworks/Python.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.feature.python
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFPythonFeature/include"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFPythonFeature/include $(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
+        CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: NO
+
   SFOCRFeature:
     type: framework.static
     platform: iOS
@@ -259,6 +279,11 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
 
   SampiFolioApp:
+    putResourcesBeforeSourcesBuildPhase: true
+    postCompileScripts:
+      - name: Process Python libraries
+        basedOnDependencyAnalysis: false
+        script: bash "$PROJECT_DIR/scripts/process-python-ios.sh"
     type: application
     platform: iOS
     sources:
@@ -270,6 +295,9 @@ targets:
         type: group
         includes:
           - "*.ttf"
+      - path: ios-app/App/Resources/Bundled/python_app
+        buildPhase: resources
+        type: folder
       - path: ios-app/App/Resources/Bundled/katex
         buildPhase: resources
         type: folder
@@ -303,6 +331,10 @@ targets:
         embed: false
       - target: SFCollabFeature
         embed: false
+      - target: SFPythonFeature
+        embed: false
+      - framework: ios-app/Frameworks/Python.xcframework
+        embed: true
       - target: SFOCRFeature
         embed: false
       - target: SFAIFeature
@@ -315,9 +347,11 @@ targets:
       - sdk: PencilKit.framework
     settings:
       base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad
         # Explicit Swift dependency scanning follows SFOCRFeature's Clang module.
-        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include"
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include $(SRCROOT)/ios-app/Modules/SFPythonFeature/include"
         INFOPLIST_FILE: ios-app/App/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # SFOCRFeature is static, so libtool embeds OnnxRuntimeBindings.o without
@@ -363,7 +397,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sampifolio.ipad.tests
         # Explicit Swift dependency scanning follows SFOCRFeature's Clang module.
-        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include"
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/ios-app/Modules/SFOCRFeature/include $(SRCROOT)/ios-app/Modules/SFPythonFeature/include"
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SampiFolioApp.app/SampiFolioApp"
         BUNDLE_LOADER: "$(TEST_HOST)"

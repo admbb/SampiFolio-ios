@@ -258,14 +258,18 @@ public struct SFFormulaItem: Identifiable, Codable, Equatable {
     public var tintARGB: UInt32
     public var bgColorARGB: UInt32
 
+    public var pythonSource: String?
+
     public init(
         id: String = UUID().uuidString,
         worldRect: CGRect,
         latex: String,
         fontSize: CGFloat = 34.0,
         tintARGB: UInt32 = 0xFF0F172A,
-        bgColorARGB: UInt32 = 0x00000000
+        bgColorARGB: UInt32 = 0x00000000,
+        pythonSource: String? = nil
     ) {
+        self.pythonSource = pythonSource
         self.id = id
         self.worldRect = worldRect
         self.latex = latex
@@ -276,6 +280,7 @@ public struct SFFormulaItem: Identifiable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        pythonSource = try c.decodeIfPresent(String.self, forKey: .pythonSource)
         id = try c.decode(String.self, forKey: .id)
         worldRect = try c.decode(CGRect.self, forKey: .worldRect)
         latex = try c.decode(String.self, forKey: .latex)
@@ -328,14 +333,21 @@ public struct SFImageCard: Identifiable, Codable, Equatable {
     public var assetHash: String?
     public var assetByteCount: Int?
 
+    public var pythonSource: String?
+    public var pythonSVG: String?
+
     public init(
         id: String = UUID().uuidString,
         worldRect: CGRect,
         fileName: String,
         caption: String = "",
         assetHash: String? = nil,
-        assetByteCount: Int? = nil
+        assetByteCount: Int? = nil,
+        pythonSource: String? = nil,
+        pythonSVG: String? = nil
     ) {
+        self.pythonSource = pythonSource
+        self.pythonSVG = pythonSVG
         self.id = id
         self.worldRect = worldRect
         self.fileName = fileName
@@ -346,6 +358,8 @@ public struct SFImageCard: Identifiable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        pythonSource = try c.decodeIfPresent(String.self, forKey: .pythonSource)
+        pythonSVG = try c.decodeIfPresent(String.self, forKey: .pythonSVG)
         id = try c.decode(String.self, forKey: .id)
         worldRect = try c.decode(CGRect.self, forKey: .worldRect)
         fileName = try c.decode(String.self, forKey: .fileName)

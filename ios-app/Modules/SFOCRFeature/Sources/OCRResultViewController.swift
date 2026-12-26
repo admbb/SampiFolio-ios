@@ -36,6 +36,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     private var textHeightConstraint: NSLayoutConstraint!
 
     private let altInsertBtn = UIButton(type: .system)
+    private let pythonBtn = UIButton(type: .system)
     private let ggbBtn = UIButton(type: .system)
     private let calcBtn = UIButton(type: .system)
     private let copyBtn = UIButton(type: .system)
@@ -65,6 +66,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     public var onReplaceFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
     public var canReplaceOriginal = false
     public var onInsertText: ((SFTextCard) -> Void)?
+    public var onSendToPython: ((String) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
     public var onSendToCalculator: ((String) -> Void)?
     public var isEmbedded = false
@@ -557,7 +559,15 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         ggbBtn.isHidden = (onSendToGeoGebra == nil)
         calcBtn.isHidden = (onSendToCalculator == nil)
 
-        let transferRow = UIStackView(arrangedSubviews: [altInsertBtn, ggbBtn, calcBtn])
+        configureSecondaryTransferBtn(pythonBtn, title: "Python 演算", symbol: "chevron.left.forwardslash.chevron.right") { [weak self] in
+            guard let self else { return }
+            let latex = self.textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !latex.isEmpty else { return }
+            let callback = self.onSendToPython
+            self.finish { callback?(latex) }
+        }
+        pythonBtn.isHidden = mode != .formula || onSendToPython == nil
+        let transferRow = UIStackView(arrangedSubviews: [altInsertBtn, ggbBtn, calcBtn, pythonBtn])
         transferRow.axis = .horizontal
         transferRow.distribution = .fillEqually
         transferRow.spacing = 8
@@ -688,6 +698,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
     private func applyModeLayout() {
         let isFormula = (mode == .formula)
+        pythonBtn.isHidden = !isFormula || onSendToPython == nil
         previewHost.isHidden = !isFormula
         previewDivider.isHidden = !isFormula
         textHeightConstraint.constant = isFormula ? 82 : 156

@@ -51,6 +51,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
     case modelManager
     case problemBank
     case resourceCenter
+    case python
     case slidev
 
     public var allowsMultipleInstances: Bool {
@@ -79,6 +80,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
         case .modelManager: return "cpu"
         case .problemBank: return "checklist"
         case .resourceCenter: return "folder"
+        case .python: return "chevron.left.forwardslash.chevron.right"
         case .slidev: return "rectangle.on.rectangle.angled"
         }
     }
@@ -101,6 +103,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
         case .modelManager: return "OCR 模型"
         case .problemBank: return "题库与错题"
         case .resourceCenter: return "资源中心"
+        case .python: return "Python 演算"
         case .slidev: return "Slidev"
         }
     }

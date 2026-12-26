@@ -34,3 +34,8 @@ ios-app/Frameworks/SampiFolioCore.xcframework/
 *.sfsnap
 *.mathnote
 tmp/
+
+# Pinned offline Python build products
+/ios-app/Frameworks/Python.xcframework/
+/ios-app/Vendor/python_packages/
+__pycache__/

@@ -1833,6 +1833,7 @@ final class MathToolboxHubViewController: UIViewController {
         case openExcalidraw
         case toggleBrowser
         case toggleSlidev
+        case togglePython
     }
 
     var isEmbedded = false
@@ -1842,6 +1843,7 @@ final class MathToolboxHubViewController: UIViewController {
     var scratchpadActive = false
     var browserActive = false
     var slidevActive = false
+    var pythonActive = false
     var onAction: ((Action) -> Void)?
 
     private let scrollView = UIScrollView()
@@ -1926,7 +1928,10 @@ final class MathToolboxHubViewController: UIViewController {
         winRow3.axis = .horizontal
         winRow3.spacing = 8
         winRow3.distribution = .fillEqually
-        let winRow4 = UIStackView(arrangedSubviews: [slidevCard, UIView()])
+        let pythonCard = makeCompactCard(title: "Python 演算", symbol: "chevron.left.forwardslash.chevron.right", active: pythonActive) { [weak self] in
+            self?.dispatch(.togglePython)
+        }
+        let winRow4 = UIStackView(arrangedSubviews: [slidevCard, pythonCard])
         winRow4.axis = .horizontal
         winRow4.spacing = 8
         winRow4.distribution = .fillEqually

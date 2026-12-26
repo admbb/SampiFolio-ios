@@ -67,6 +67,7 @@ jobs:
       - name: Install XcodeGen & generate project
         run: |
           brew install xcodegen
+          python3 scripts/prepare-python-ios.py iphonesimulator
           xcodegen generate
       - name: Build & test on iPad Simulator
         run: |

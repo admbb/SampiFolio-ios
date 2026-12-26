@@ -263,7 +263,8 @@ final class WorkspaceOverlayStore {
                     fileName: v.fileName,
                     caption: v.caption,
                     assetHash: v.assetHash,
-                    assetByteCount: v.assetByteCount
+                    assetByteCount: v.assetByteCount,
+                    pythonSource: v.pythonSource, pythonSVG: v.pythonSVG
                 ),
                 payload
             )
@@ -287,7 +288,7 @@ final class WorkspaceOverlayStore {
         case .tape(let v):
             return .tape(SFTapeMask(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), revealed: v.revealed, label: v.label))
         case .formula(let v):
-            return .formula(SFFormulaItem(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), latex: v.latex, fontSize: v.fontSize, tintARGB: v.tintARGB, bgColorARGB: v.bgColorARGB))
+            return .formula(SFFormulaItem(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), latex: v.latex, fontSize: v.fontSize, tintARGB: v.tintARGB, bgColorARGB: v.bgColorARGB, pythonSource: v.pythonSource))
         }
     }
 }

@@ -64,6 +64,19 @@ enum OverlayCard: Codable, Equatable {
     case tape(SFTapeMask)
     case formula(SFFormulaItem)
 
+    var pythonSource: String? {
+        switch self {
+        case .formula(let item): return item.pythonSource
+        case .image(let item, _): return item.pythonSource
+        default: return nil
+        }
+    }
+
+    var supportsDoubleTapEdit: Bool {
+        if case .formula = self { return true }
+        return pythonSource != nil
+    }
+
     var rect: CGRect {
         get {
             switch self {
