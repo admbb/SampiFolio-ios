@@ -350,31 +350,42 @@ final class SFModalPythonTests: XCTestCase {
         XCTAssertEqual(cancelResult?.stderr, "已取消云端运行")
 
         // 2. Stale response from an earlier request must never overwrite a newer request.
+        let replyLock = NSLock()
         var firstCompletion: ((Result<(HTTPURLResponse, Data), Error>) -> Void)?
         var secondCompletion: ((Result<(HTTPURLResponse, Data), Error>) -> Void)?
-        var callCount = 0
-        let bothStarted = expectation(description: "both requests started")
-        MockModalURLProtocol.delayedHandler = { _, reply in
-            callCount += 1
-            if callCount == 1 {
+        let firstStarted = expectation(description: "first request started")
+        let secondStarted = expectation(description: "second request started")
+        MockModalURLProtocol.delayedHandler = { [weak self] request, reply in
+            let body = self?.bodyData(from: request)
+            let source = (try? body.flatMap { JSONSerialization.jsonObject(with: $0) as? [String: String] })?["source"]
+            replyLock.lock()
+            if source == "first" {
                 firstCompletion = reply
+                replyLock.unlock()
+                firstStarted.fulfill()
             } else {
                 secondCompletion = reply
-                bothStarted.fulfill()
+                replyLock.unlock()
+                secondStarted.fulfill()
             }
         }
         var callbacks: [String] = []
         let secondDone = expectation(description: "second callback received")
         executor.execute("first") { res in callbacks.append(res.stdout) }
+        await fulfillment(of: [firstStarted], timeout: 5)
         executor.execute("second") { res in
             callbacks.append(res.stdout)
             secondDone.fulfill()
         }
-        await fulfillment(of: [bothStarted], timeout: 5)
+        await fulfillment(of: [secondStarted], timeout: 5)
         let url = try XCTUnwrap(config.validEndpointURL)
         let okResp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        secondCompletion?(.success((okResp, Data(#"{"stdout":"SECOND","stderr":"","latex":"","svgs":[]}"#.utf8))))
-        firstCompletion?(.success((okResp, Data(#"{"stdout":"FIRST","stderr":"","latex":"","svgs":[]}"#.utf8))))
+        replyLock.lock()
+        let firstReply = firstCompletion
+        let secondReply = secondCompletion
+        replyLock.unlock()
+        secondReply?(.success((okResp, Data(#"{"stdout":"SECOND","stderr":"","latex":"","svgs":[]}"#.utf8))))
+        firstReply?(.success((okResp, Data(#"{"stdout":"FIRST","stderr":"","latex":"","svgs":[]}"#.utf8))))
         await fulfillment(of: [secondDone], timeout: 5)
         XCTAssertEqual(callbacks, ["SECOND"])
     }

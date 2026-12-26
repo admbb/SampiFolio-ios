@@ -573,6 +573,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         stageBackingView.addSubview(drawingPillView)
 
         buildAddressOverlay()
+        addressOverlay.isHidden = true
         addSubview(addressOverlay)
 
         cropOverlay.translatesAutoresizingMaskIntoConstraints = false

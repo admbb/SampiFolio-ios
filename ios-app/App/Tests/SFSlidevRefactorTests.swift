@@ -246,15 +246,23 @@ final class SFSlidevRefactorTests: XCTestCase {
         }
 
         // Stage backing uses soft neutral color (never pure black) and drawing pill tracks state.
+        let host = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        let hostVC = UIViewController()
+        host.rootViewController = hostVC
+        host.isHidden = false
+        defer { host.isHidden = true }
+
         let stage = SFSlidevStageView(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        hostVC.view.addSubview(stage)
         XCTAssertEqual(stage.backgroundColor, .clear)
-        stage.overrideUserInterfaceStyle = .light
+        host.overrideUserInterfaceStyle = .light
         stage.applyThemeColors()
         XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0))
-        stage.overrideUserInterfaceStyle = .dark
+        host.overrideUserInterfaceStyle = .dark
         stage.applyThemeColors()
         XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0))
 
+        XCTAssertFalse(stage.isAddressPickerVisible)
         XCTAssertTrue(stage.drawingPillView.isHidden)
         stage.updateDrawingState(drawing)
         XCTAssertFalse(stage.drawingPillView.isHidden)
@@ -279,8 +287,10 @@ final class SFSlidevRefactorTests: XCTestCase {
         let colorButtons = stage.drawingPillView.colorButtonsForTesting
         XCTAssertEqual(colorButtons.map(\.index), [0, 3, 1, 2, 6])
         for item in colorButtons { item.button.sendActions(for: .touchUpInside) }
+        XCTAssertTrue(stage.drawingPillView.undoButtonForTesting.isEnabled)
+        XCTAssertFalse(stage.drawingPillView.redoButtonForTesting.isEnabled)
+        XCTAssertTrue(stage.drawingPillView.clearButtonForTesting.isEnabled)
         stage.drawingPillView.undoButtonForTesting.sendActions(for: .touchUpInside)
-        stage.drawingPillView.redoButtonForTesting.sendActions(for: .touchUpInside)
         stage.drawingPillView.clearButtonForTesting.sendActions(for: .touchUpInside)
         XCTAssertEqual(dispatched, ["color:0", "color:3", "color:1", "color:2", "color:6", "undo", "clear"])
     }
