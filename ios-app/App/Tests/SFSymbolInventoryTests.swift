@@ -72,6 +72,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "plus",
         "plus.magnifyingglass",
         "plus.slash.minus",
+        "plus.rectangle.on.rectangle",
         "plus.square.on.square",
         "point.3.connected.trianglepath.dotted",
         "rectangle",

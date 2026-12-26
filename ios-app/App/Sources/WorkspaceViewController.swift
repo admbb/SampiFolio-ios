@@ -693,6 +693,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             self.canvasView?.wakeDisplayLink()
         }
+        overlayView.onCopySelection = { [weak self] in self?.copyLassoSelection() }
         overlayView.onDuplicateSelection = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
             if sf_engine_duplicate_selection(eng, 28, 28) > 0 {
@@ -746,6 +747,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         overlayView.onEditGeoGebraCard = { [weak self] _, item in
             self?.openGeoGebraCardForEditing(item)
         }
+        overlayView.onCopy = { [weak self] i in self?.copyCanvasCard(at: i) }
         overlayView.onDuplicate = { [weak self] in self?.duplicateCard($0) }
         overlayView.onScale = { [weak self] i, factor in self?.scaleCard(i, factor: factor) }
         overlayView.onDelete = { [weak self] i in
@@ -1629,9 +1631,24 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func croppedSnapshot(_ full: UIImage, preferSelection: Bool) -> UIImage {
+    private func copyLassoSelection() {
+        guard let selection = overlayView.lassoScreenRect else { return }
+        let generation = selectionGeneration
+        captureCanvas { [weak self] full in
+            guard let self, generation == self.selectionGeneration,
+                  self.overlayView.lassoScreenRect == selection else { return }
+            guard let full, let image = self.croppedSnapshot(full, preferSelection: true, requireSelection: true),
+                  self.clipboard.copyImage(image) else {
+                self.showToast("选区截图失败，请重新圈选")
+                return
+            }
+            self.showToast("已拷贝选区，可跨页或跨应用粘贴")
+        }
+    }
+
+    private func croppedSnapshot(_ full: UIImage, preferSelection: Bool, requireSelection: Bool = false) -> UIImage? {
         guard preferSelection, let rect = overlayView.lassoScreenRect, let cg = full.cgImage else {
-            return full
+            return requireSelection ? nil : full
         }
         let scale = full.scale
         // Selection chrome is hidden by `captureCanvas()`; keep a tight 4pt clean margin.
@@ -1644,7 +1661,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             height: padded.height * scale
         ).integral.intersection(imgBounds)
         guard pxRect.width >= 8, pxRect.height >= 8, let cropped = cg.cropping(to: pxRect) else {
-            return full
+            return requireSelection ? nil : full
         }
         return UIImage(cgImage: cropped, scale: scale, orientation: .up)
     }
@@ -3260,6 +3277,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         canvas.wakeDisplayLink()
     }
 
+    private func copyCanvasCard(at index: Int, cut: Bool = false) {
+        guard overlayReadable, pageOverlay.cards.indices.contains(index), pageOverlay.cards[index].canCopy else { return }
+        guard clipboard.copy(pageOverlay.cards[index], blobStore: blobStore) else {
+            showToast("拷贝失败，已保留原卡片")
+            return
+        }
+        if cut { deleteCard(at: index) }
+        else { showToast("已拷贝卡片") }
+    }
+
     private func deleteCard(at index: Int) {
         guard overlayReadable, pageOverlay.cards.indices.contains(index) else { return }
         var next = pageOverlay
@@ -4518,9 +4545,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     return
                 }
             }
-            // 3. Original card deleted -> fall back to inserting a new card
-            geoWindowView?.clearEditingCard()
-            insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode, aspectPreset: aspectPreset, successMessage: "原卡片已删除，已插入新 GeoGebra 卡片")
+            showToast("未找到原卡片，请选择「另插新卡」")
             return
         }
         insertNewGeoGebraCard(image: image, previewData: previewData, ggbBase64: ggbBase64, mode: mode, aspectPreset: aspectPreset, successMessage: "已插入 GeoGebra 卡片")
@@ -5777,12 +5802,33 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             ("5", "套索选择")
         ]
         var cmds: [UIKeyCommand] = [undo, redo, prevArrow, nextArrow, prevClick, nextClick, focus, zoomReset, zoomInEq, zoomInPlus, zoomOut, escape]
+        for (key, title) in [("c", "拷贝"), ("x", "剪切"), ("v", "粘贴")] {
+            let command = UIKeyCommand(input: key, modifierFlags: .command, action: #selector(handleCanvasClipboard(_:)))
+            command.discoverabilityTitle = title
+            cmds.append(command)
+        }
         for (key, title) in tools {
             let cmd = UIKeyCommand(input: key, modifierFlags: [], action: #selector(handleBrushShortcut(_:)))
             cmd.discoverabilityTitle = "切换到\(title)"
             cmds.append(cmd)
         }
         return cmds
+    }
+
+    @objc private func handleCanvasClipboard(_ command: UIKeyCommand) {
+        guard !isEditingTextInput(), overlayReadable, let canvas = canvasView else { return }
+        switch command.input {
+        case "c":
+            if let i = overlayView.selectedCardIndex { overlayView.onCopy?(i) }
+            else if overlayView.lassoScreenRect != nil { overlayView.onCopySelection?() }
+        case "x":
+            if let i = overlayView.selectedCardIndex { copyCanvasCard(at: i, cut: true) }
+        case "v":
+            if clipboard.canPaste {
+                pasteFromClipboard(at: canvas.physics.screenToWorld(canvas.physics.visibleCenterScreen))
+            }
+        default: break
+        }
     }
 
     @objc private func handleEscapeOverlayCommand() {
@@ -6126,8 +6172,7 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
             guard pageOverlay.cards.indices.contains(index) else { return }
             switch command {
             case .copy, .cut:
-                guard clipboard.copy(pageOverlay.cards[index], blobStore: blobStore) else { showToast("复制失败，已保留原卡片"); return }
-                if command == .cut { deleteCard(at: index) } else { showToast("已复制卡片") }
+                copyCanvasCard(at: index, cut: command == .cut)
             case .duplicate: duplicateCard(index)
             case .edit: editCard(index)
             case .delete: deleteCard(at: index)
@@ -6136,6 +6181,7 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
         case .selection:
             guard overlayView.lassoScreenRect != nil else { return }
             switch command {
+            case .copy: overlayView.onCopySelection?()
             case .duplicate: overlayView.onDuplicateSelection?()
             case .formulaOCR: overlayView.onOcrFormulaSelection?()
             case .textOCR: overlayView.onOcrTextSelection?()

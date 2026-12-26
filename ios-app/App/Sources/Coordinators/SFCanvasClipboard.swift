@@ -45,6 +45,17 @@ final class SFCanvasClipboard {
         return true
     }
 
+    @discardableResult
+    func copyImage(_ image: UIImage) -> Bool {
+        guard image.size.width > 0, image.size.height > 0 else { return false }
+        let previous = board.changeCount
+        board.image = image
+        guard board.changeCount != previous else { return false }
+        copiedCard = nil
+        systemPasteboardChangeCountAtCopy = -1
+        return true
+    }
+
     enum Payload {
         case card(OverlayCard)
         case image(UIImage)
@@ -78,7 +89,7 @@ enum CanvasMenuTarget: Equatable {
 }
 
 enum CanvasMenuCommand: String {
-    case copy = "复制", cut = "剪切", duplicate = "创建副本", edit = "编辑", delete = "删除"
+    case copy = "拷贝", cut = "剪切", duplicate = "创建副本", edit = "编辑", delete = "删除"
     case formulaOCR = "转公式", textOCR = "转文字"
     case paste = "粘贴", text = "插入文本", formula = "插入公式", image = "插入图片"
 
@@ -89,7 +100,7 @@ enum CanvasMenuCommand: String {
         case .card(_, let editable):
             commands = editable ? [.copy, .cut, .duplicate, .edit, .delete] : [.copy, .cut, .duplicate, .delete]
         case .selection:
-            commands = [.duplicate, .formulaOCR, .textOCR, .delete]
+            commands = [.copy, .duplicate, .formulaOCR, .textOCR, .delete]
         case .blank:
             commands = canPaste ? [.paste, .text, .formula, .image] : [.text, .formula, .image]
         }

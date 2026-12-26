@@ -119,6 +119,11 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
         XCTAssertEqual(pastedGeo.aspectPreset, geo.aspectPreset)
         XCTAssertEqual(pastedGeo.updatedAt, geo.updatedAt)
         XCTAssertEqual(preview, png)
+        XCTAssertNotEqual(pastedGeo.id, geo.id)
+        XCTAssertTrue(clip.copyImage(try XCTUnwrap(UIImage(data: png))))
+        XCTAssertNil(clip.copiedCard)
+        guard case .image? = clip.read() else { return XCTFail("Selection must replace editable card") }
+        XCTAssertTrue(clip.copy(.formula(formula)))
         board.string = "外部文本"
         guard case .string(let raw)? = clip.read() else { return XCTFail("External clipboard must win") }
         XCTAssertEqual(raw, "外部文本")
@@ -154,9 +159,9 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
             let menu = CanvasMenuCommand.menu(for: target, canPaste: paste) { _ in }
             return menu.children.map(\.title)
         }
-        XCTAssertEqual(titles(card), ["复制", "剪切", "创建副本", "编辑", "删除"])
-        XCTAssertEqual(titles(.card(0, editable: false)), ["复制", "剪切", "创建副本", "删除"])
-        XCTAssertEqual(titles(selection), ["创建副本", "转公式", "转文字", "删除"])
+        XCTAssertEqual(titles(card), ["拷贝", "剪切", "创建副本", "编辑", "删除"])
+        XCTAssertEqual(titles(.card(0, editable: false)), ["拷贝", "剪切", "创建副本", "删除"])
+        XCTAssertEqual(titles(selection), ["拷贝", "创建副本", "转公式", "转文字", "删除"])
         XCTAssertEqual(titles(blank), ["插入文本", "插入公式", "插入图片"])
         XCTAssertEqual(titles(blank, true), ["粘贴", "插入文本", "插入公式", "插入图片"])
     }

@@ -152,6 +152,7 @@ final class CanvasOverlayLayerView: UIView {
     var onEdit: ((Int) -> Void)?
     var onCropImage: ((Int) -> Void)?
     var onEditGeoGebraCard: ((Int, SFGeoGebraCard) -> Void)?
+    var onCopy: ((Int) -> Void)?
     var onDuplicate: ((Int) -> Void)?
     var onScale: ((Int, CGFloat) -> Void)?
     var onDelete: ((Int) -> Void)?
@@ -190,6 +191,7 @@ final class CanvasOverlayLayerView: UIView {
     var onBeginTransformSelection: (() -> Void)?
     var onPreviewTransformSelection: ((_ dxWorld: CGFloat, _ dyWorld: CGFloat, _ scale: CGFloat, _ anchorWorld: CGPoint) -> Void)?
     var onCommitTransformSelection: ((_ cancel: Bool) -> Void)?
+    var onCopySelection: (() -> Void)?
     var onDuplicateSelection: (() -> Void)?
     var onClearSelection: (() -> Void)?
     var onOcrTextSelection: (() -> Void)?
@@ -289,10 +291,11 @@ final class CanvasOverlayLayerView: UIView {
     private var lassoTransformAnchorWorld = CGPoint.zero
     private var isDraggingLasso = false
     private let cardBar = SFFloatingPillView(axis: .horizontal)
+    private var cCopy: UIButton!
     private var cCrop: UIButton!
     private let cEdit = UIButton(type: .system)
     private let cTapeToggle = UIButton(type: .system)
-    private var selectedCardIndex: Int? {
+    private(set) var selectedCardIndex: Int? {
         didSet {
             if selectedCardIndex != oldValue {
                 cancelCardResize()
@@ -404,7 +407,10 @@ final class CanvasOverlayLayerView: UIView {
         let maskBtn = makeLassoIconButton(symbol: "eye.slash", tint: .label, label: "加胶带遮盖") { [weak self] in
             self?.onMaskSelection?()
         }
-        let dupBtn = makeLassoIconButton(symbol: "doc.on.doc", tint: .label, label: "复制") { [weak self] in
+        let copyBtn = makeLassoIconButton(symbol: "doc.on.doc", tint: .label, label: "拷贝选区") { [weak self] in
+            self?.onCopySelection?()
+        }
+        let dupBtn = makeLassoIconButton(symbol: "plus.square.on.square", tint: .label, label: "创建副本") { [weak self] in
             self?.onDuplicateSelection?()
         }
         let moreLassoBtn = makeLassoIconButton(symbol: "ellipsis", tint: .label, label: "更多选区调整")
@@ -440,10 +446,11 @@ final class CanvasOverlayLayerView: UIView {
         [
             makeLassoGroup([askAI, toFormula, toText]),
             makeLassoDivider(),
-            makeLassoGroup([maskBtn, dupBtn, moreLassoBtn]),
+            makeLassoGroup([maskBtn, copyBtn, dupBtn, moreLassoBtn]),
             makeLassoDivider(),
             makeLassoGroup([delBtn, closeBtn])
         ].forEach { lassoRow.addArrangedSubview($0) }
+        lassoBar.accessibilityIdentifier = "overlay.lassoBar"
         lassoBar.contentStack.spacing = 0
         lassoBar.contentStack.addArrangedSubview(lassoRow)
         lassoBar.isHidden = true
@@ -528,7 +535,11 @@ final class CanvasOverlayLayerView: UIView {
                   case .image = self.cards[i] else { return }
             self.onCropImage?(i)
         }
-        let cDup = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "复制卡片") { [weak self] in
+        cCopy = makeCardIconButton(symbol: "doc.on.doc", tint: .label, label: "拷贝") { [weak self] in
+            guard let self, let i = self.selectedCardIndex else { return }
+            self.onCopy?(i)
+        }
+        let cDup = makeCardIconButton(symbol: "plus.square.on.square", tint: .label, label: "创建副本") { [weak self] in
             guard let i = self?.selectedCardIndex else { return }
             self?.onDuplicate?(i)
             self?.selectedCardIndex = nil
@@ -1116,6 +1127,12 @@ final class CanvasOverlayLayerView: UIView {
                 }
                 v.layer.borderWidth = 0
             }
+        }
+        if let i = selected, cards.indices.contains(i), cards[i].canCopy {
+            if cCopy.superview == nil { cardBar.contentStack.insertArrangedSubview(cCopy, at: 2) }
+        } else if cCopy.superview != nil {
+            cardBar.contentStack.removeArrangedSubview(cCopy)
+            cCopy.removeFromSuperview()
         }
         if let i = selected, cards.indices.contains(i), case .image = cards[i] {
             if cCrop.superview == nil { cardBar.contentStack.insertArrangedSubview(cCrop, at: 2) }

@@ -714,7 +714,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let overflowBtn = UIButton(type: .system)
     private let actionDivider = UIView()
     private let aspectBtn = UIButton(type: .system)
-    private let insertBtn = UIButton(type: .system)
+    private let insertBtn = SFDesignTokens.floatingButton()
+    private let insertNewBtn = SFDesignTokens.floatingButton()
     private let cropGuideView = GeoGebraCropGuideView()
 
     // Transient non-blocking banner (only visible while loading slowly or on error — zero footer height!)
@@ -775,6 +776,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     public var aspectButtonForTesting: UIButton { aspectBtn }
     public var insertButtonForTesting: UIButton { insertBtn }
+    public var pendingExportTargetForTesting: String? { pendingCardExport?.editingCardID }
+    public var hasPendingCardExportForTesting: Bool { pendingCardExport != nil }
     public var cropGuideViewForTesting: GeoGebraCropGuideView { cropGuideView }
     public var headerViewForTesting: UIView { customHeaderView }
     public var showAspectGuideForTesting: Bool { showAspectGuide }
@@ -784,7 +787,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     private var isGeoReady = false {
         didSet {
-            [modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, insertBtn].forEach {
+            [modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, insertBtn, insertNewBtn].forEach {
                 $0.isEnabled = isGeoReady
             }
             refreshOverflowMenu()
@@ -940,10 +943,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         configureAspectButton(showsLeadingIcon: true)
 
         configureInsertButton(iconOnly: false)
+        insertNewBtn.accessibilityIdentifier = "geo.insertNew"
+        SFDesignTokens.applyIconInteraction(to: insertNewBtn, tooltip: "重新插入为新卡片")
+        insertNewBtn.addAction(UIAction { [weak self] _ in self?.requestCardExport(saveAsNew: true) }, for: .touchUpInside)
         insertBtn.accessibilityIdentifier = "geo.insert"
         insertBtn.addAction(UIAction { [weak self] _ in self?.requestCardExport(saveAsNew: false) }, for: .touchUpInside)
 
-        [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, aspectBtn, insertBtn].forEach {
+        [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, aspectBtn, insertNewBtn, insertBtn].forEach {
             headerView.addSubview($0)
         }
     }
@@ -1019,6 +1025,18 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         insertBtn.configuration = cfg
         insertBtn.titleLabel?.numberOfLines = 1
         insertBtn.accessibilityLabel = actionTitle
+        insertNewBtn.isHidden = editingCardID == nil
+        var secondary = cfg
+        secondary.baseBackgroundColor = SFDesignTokens.surfaceSecondary
+        secondary.baseForegroundColor = SFDesignTokens.brandText
+        if iconOnly {
+            secondary.image = UIImage(systemName: "plus.rectangle.on.rectangle",
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+        } else {
+            secondary.title = "另插新卡"
+        }
+        insertNewBtn.configuration = secondary
+        insertNewBtn.titleLabel?.numberOfLines = 1
     }
 
     private func configureAspectButton(showsLeadingIcon: Bool) {
@@ -1139,6 +1157,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func updateEditingUI() {
+        pendingCardExport?.timeoutWork?.cancel()
+        pendingCardExport = nil
+        insertBtn.showsMenuAsPrimaryAction = false
+        insertBtn.menu = editingCardID == nil ? nil : UIMenu(children: [
+            UIAction(title: "更新原卡片") { [weak self] _ in self?.requestCardExport(saveAsNew: false) },
+            UIAction(title: "重新插入为新卡片") { [weak self] _ in self?.requestCardExport(saveAsNew: true) }
+        ])
         lastHeaderConfigKey = nil
         configureInsertButton(iconOnly: lastIconOnlyInsert)
         configureAspectButton(showsLeadingIcon: lastShowsAspectLeadingIcon)
@@ -1244,13 +1269,18 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         configureInsertButton(iconOnly: iconOnlyInsert)
         configureAspectButton(showsLeadingIcon: showsLeadingIcon)
 
+        var showNew = editingCardID != nil
+        func newWidth() -> CGFloat {
+            iconOnlyInsert ? 36 : measuredButtonWidth(insertNewBtn, minWidth: 74)
+        }
         func computeNeededWidth(titleMin: CGFloat) -> CGFloat {
             let insW = iconOnlyInsert ? 36 : measuredButtonWidth(insertBtn, minWidth: 74)
             let aspW = measuredButtonWidth(aspectBtn, minWidth: 50)
             let divW: CGFloat = showDivider ? (gap + 1) : 0
             let toolsW: CGFloat = showAllFour ? (4 * 32 + 3 * gap) : (2 * 32 + gap)
             let modeW: CGFloat = showSeg ? 204 : 32
-            return leadingPad + titleMin + 8 + modeW + gap + toolsW + divW + gap + aspW + gap + insW + trailingPad
+            let actions = insW + (showNew ? gap + newWidth() : 0)
+            return leadingPad + titleMin + 8 + modeW + gap + toolsW + divW + gap + aspW + gap + actions + trailingPad
         }
 
         let titleMinFull: CGFloat = bp == 0 ? 52 : 64
@@ -1274,12 +1304,21 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
         lastHeaderConfigKey = "\(bp)|\(showsLeadingIcon)|\(showAllFour)|\(showSeg)|\(showDivider)|\(iconOnlyInsert)|\(currentAspectPreset.rawValue)|\(editingKey)|\(styleKey)"
 
+        // At the smallest widths both export actions remain in the primary button menu.
+        if computeNeededWidth(titleMin: 0) > hw { showNew = false }
+        insertNewBtn.isHidden = !showNew
         var rx = hw - trailingPad
         let insertW = iconOnlyInsert ? 36 : measuredButtonWidth(insertBtn, minWidth: 74)
         rx -= insertW
         insertBtn.frame = CGRect(x: rx, y: rowY - 16, width: insertW, height: 32)
         rx -= gap
 
+        if showNew {
+            let width = newWidth()
+            rx -= width
+            insertNewBtn.frame = CGRect(x: rx, y: rowY - 16, width: width, height: 32)
+            rx -= gap
+        }
         let aspectW = measuredButtonWidth(aspectBtn, minWidth: 50)
         rx -= aspectW
         aspectBtn.frame = CGRect(x: rx, y: rowY - 16, width: aspectW, height: 32)

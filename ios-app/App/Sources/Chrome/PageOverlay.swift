@@ -77,6 +77,11 @@ enum OverlayCard: Codable, Equatable {
         return .image(card, result.data)
     }
 
+    var canCopy: Bool {
+        if case .tape = self { return false }
+        return true
+    }
+
     var cardID: String {
         switch self {
         case .text(let v): return v.id

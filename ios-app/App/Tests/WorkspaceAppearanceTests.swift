@@ -980,16 +980,17 @@ final class WorkspaceAppearanceTests: XCTestCase {
         divider.layoutIfNeeded()
         XCTAssertEqual(divider.backgroundColor, .clear)
 
-        // V16 lassoBar: 3 groups, 8 icon-only buttons, zero text titles, zero horizontal scroll view
+        // V16 lassoBar: 3 groups, 9 icon-only buttons, zero text titles, zero horizontal scroll view
         let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
         overlay.lassoScreenRect = CGRect(x: 300, y: 300, width: 180, height: 120)
         overlay.layoutIfNeeded()
         XCTAssertTrue(descendants(overlay).compactMap { $0 as? UIScrollView }.isEmpty)
-        let lassoButtons = descendants(overlay).compactMap { $0 as? UIButton }.filter {
+        let lassoBar = try XCTUnwrap(overlay.subviews.first { $0.accessibilityIdentifier == "overlay.lassoBar" })
+        let lassoButtons = descendants(lassoBar).compactMap { $0 as? UIButton }.filter {
             let lbl = $0.accessibilityLabel ?? ""
-            return ["AI 解答", "转公式", "转文字", "加胶带遮盖", "复制", "更多选区调整", "删除", "取消选择"].contains(lbl)
+            return ["AI 解答", "转公式", "转文字", "加胶带遮盖", "拷贝选区", "创建副本", "更多选区调整", "删除", "取消选择"].contains(lbl)
         }
-        XCTAssertEqual(lassoButtons.count, 8)
+        XCTAssertEqual(lassoButtons.count, 9)
         for btn in lassoButtons {
             XCTAssertTrue((btn.title(for: .normal) ?? "").isEmpty)
             XCTAssertTrue((btn.configuration?.title ?? "").isEmpty)
@@ -1562,6 +1563,47 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertFalse(overlay.deselectAll(), "Empty selection must return false")
         overlay.display([.image(SFImageCard(worldRect: CGRect(x: 20, y: 20, width: 100, height: 80), fileName: "a.png", caption: "a"), pngData)])
         XCTAssertFalse(overlay.deselectAll(), "No selected card must still return false")
+    }
+
+    func testCopyAndDuplicateAreIndependent() throws {
+        let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        overlay.fingerObjectEditingEnabled = true
+        let r = CGRect(x: 80, y: 150, width: 100, height: 60)
+        let cards: [OverlayCard] = [.image(SFImageCard(worldRect: r, fileName: "x.png"), Data()),
+                                    .text(SFTextCard(worldRect: r, text: "题目")),
+                                    .formula(SFFormulaItem(worldRect: r, latex: "x")),
+                                    .geogebra(SFGeoGebraCard(worldRect: r, ggbBase64: "YQ=="), Data()),
+                                    .tape(SFTapeMask(worldRect: r))]
+        overlay.display(cards)
+        overlay.position(worldToScreen: { $0 }, scale: 1)
+        let bar = try XCTUnwrap(overlay.subviews.first { $0.accessibilityIdentifier == "overlay.cardBar" })
+        func button(_ title: String) -> UIButton? {
+            descendants(bar).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == title }
+        }
+        var copies: [Int] = []
+        var duplicates: [Int] = []
+        overlay.onCopy = { copies.append($0) }
+        overlay.onDuplicate = { duplicates.append($0) }
+        for i in 0..<4 {
+            overlay.toggleCardSelection(at: i)
+            let copy = try XCTUnwrap(button("拷贝"))
+            XCTAssertNotNil(copy.pointerStyleProvider)
+            copy.sendActions(for: .touchUpInside)
+            XCTAssertEqual(overlay.selectedCardIndex, i)
+            XCTAssertEqual(duplicates.count, i)
+            try XCTUnwrap(button("创建副本")).sendActions(for: .touchUpInside)
+            XCTAssertNil(overlay.selectedCardIndex)
+        }
+        XCTAssertEqual(copies, [0, 1, 2, 3])
+        XCTAssertEqual(duplicates, [0, 1, 2, 3])
+        overlay.toggleCardSelection(at: 4)
+        XCTAssertNil(button("拷贝"))
+        overlay.lassoScreenRect = r
+        var copiedSelection = false
+        overlay.onCopySelection = { copiedSelection = true }
+        let copySelection = try XCTUnwrap(descendants(overlay).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "拷贝选区" })
+        copySelection.sendActions(for: .touchUpInside)
+        XCTAssertTrue(copiedSelection)
     }
 
     func testCardBarUsesPureIconsWithoutTextTitles() throws {
@@ -2141,6 +2183,37 @@ final class WorkspaceAppearanceTests: XCTestCase {
         } else {
             XCTFail("Expected .mappingMismatch when exported image aspect matches neither plot nor viewport")
         }
+    }
+
+    func testGeoGebraInsertNewKeepsOriginalTarget() throws {
+        let geo = GeoGebraWindowView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        let header = geo.headerViewForTesting
+        let insert = geo.insertButtonForTesting
+        let second = try XCTUnwrap(header.subviews.first { $0.accessibilityIdentifier == "geo.insertNew" } as? UIButton)
+        XCTAssertTrue(second.isHidden)
+        geo.loadCardForEditing(cardID: "original", ggbBase64: "YQ==", mode: "graphing", aspectPreset: "window")
+        geo.setGeoReadyForTesting(true)
+        for width in [CGFloat(800), 290, 250] {
+            header.frame = CGRect(x: 0, y: 0, width: width, height: 52)
+            geo.layoutHeaderForTesting(shellWidth: width + 90)
+            XCTAssertEqual(insert.menu?.children.map(\.title), ["更新原卡片", "重新插入为新卡片"])
+            if width >= 290 {
+                XCTAssertFalse(second.isHidden)
+                XCTAssertLessThanOrEqual(second.frame.maxX, insert.frame.minX)
+                XCTAssertLessThanOrEqual(geo.aspectButtonForTesting.frame.maxX, second.frame.minX)
+                if width == 800 { XCTAssertEqual(second.configuration?.title, "另插新卡") }
+                else { XCTAssertNotNil(second.configuration?.image) }
+                second.sendActions(for: .touchUpInside)
+                XCTAssertTrue(geo.hasPendingCardExportForTesting)
+                XCTAssertNil(geo.pendingExportTargetForTesting)
+            }
+            insert.sendActions(for: .touchUpInside)
+            XCTAssertEqual(geo.pendingExportTargetForTesting, "original")
+        }
+        geo.clearEditingCard()
+        XCTAssertTrue(second.isHidden)
+        XCTAssertNil(insert.menu)
+        XCTAssertFalse(geo.hasPendingCardExportForTesting)
     }
 
     func testV18GeoGebraHeaderBreakpointsAndInsertButtonAppearance() throws {
