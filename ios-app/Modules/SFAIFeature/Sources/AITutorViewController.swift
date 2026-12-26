@@ -760,10 +760,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
         ]
         promptField.inputAccessoryView = toolbar
-        let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendFromKeyboard))
-        command.discoverabilityTitle = "发送提问"
-        command.wantsPriorityOverSystemBehavior = true
-        promptField.addKeyCommand(command)
+
 
         stageBtn.translatesAutoresizingMaskIntoConstraints = false
         stageBtn.showsMenuAsPrimaryAction = true
@@ -1140,6 +1137,13 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         promptField.selectedRange = NSRange(location: promptField.textStorage.length, length: 0)
         textViewDidChange(promptField)
         if focus { promptField.becomeFirstResponder() }
+    }
+
+    public override var keyCommands: [UIKeyCommand]? {
+        let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendFromKeyboard))
+        command.discoverabilityTitle = "发送提问"
+        command.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [command]
     }
 
     @objc private func sendFromKeyboard() {
