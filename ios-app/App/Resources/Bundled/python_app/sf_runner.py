@@ -21,6 +21,7 @@ _MODULES = {"sp": _MATH, "np": _NUMERIC, "plt": _PLOT}
 _ALLOWED = (ast.Module, ast.Assign, ast.Name, ast.Load, ast.Store, ast.Expr, ast.Constant,
             ast.Tuple, ast.List, ast.Call, ast.Attribute, ast.keyword, ast.BinOp, ast.UnaryOp,
             ast.UAdd, ast.USub, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod,
+            ast.IfExp, ast.BoolOp, ast.And, ast.Or, ast.Not, ast.For, ast.ListComp, ast.comprehension,
             ast.While, ast.Pass, ast.Compare, ast.Lt, ast.Gt, ast.LtE, ast.GtE, ast.Eq, ast.NotEq)
 _sessions = {}
 
@@ -48,10 +49,34 @@ def _check(source):
     nodes = list(ast.walk(tree))
     if len(nodes) > 1200:
         raise ValueError("表达式过长")
+    ranges = set()
+
+    def validate_loops(node, depth=0):
+        if isinstance(node, ast.For):
+            if node.orelse:
+                raise PermissionError("课堂模式不支持 for ... else")
+            depth += 1
+        if isinstance(node, ast.ListComp):
+            depth += len(node.generators)
+        if depth > 2:
+            raise ValueError("循环和列表推导最多嵌套两层")
+        if isinstance(node, (ast.For, ast.comprehension)):
+            it = node.iter
+            if (not isinstance(node.target, ast.Name) or getattr(node, "is_async", False)
+                    or not isinstance(it, ast.Call) or not isinstance(it.func, ast.Name)
+                    or it.func.id != "range" or it.keywords):
+                raise PermissionError("循环仅允许单个变量遍历 range")
+            ranges.add(it.func)
+        for child in ast.iter_child_nodes(node):
+            validate_loops(child, depth)
+
+    validate_loops(tree)
     for node in nodes:
         if not isinstance(node, _ALLOWED):
             raise PermissionError("课堂模式禁用 " + type(node).__name__)
         if isinstance(node, ast.Name):
+            if node.id == "range" and node not in ranges:
+                raise PermissionError("range 只能用于 for 或列表推导")
             if node.id.startswith("_") or (isinstance(node.ctx, ast.Store) and node.id in (*_MODULES, "print", "parse_latex", "plot_expr")):
                 raise PermissionError("禁用名称 " + node.id)
             if node.id == "plot_expr":
@@ -63,9 +88,9 @@ def _check(source):
                 raise PermissionError("禁用属性 " + node.attr)
         if isinstance(node, ast.Call):
             if not isinstance(node.func, ast.Attribute) and not (isinstance(node.func, ast.Name)
-                    and node.func.id in ("print", "parse_latex", "plot_expr", "abs", "round", "sum", "len")):
+                    and node.func.id in ("range", "print", "parse_latex", "plot_expr", "abs", "round", "sum", "len")):
                 raise PermissionError("只允许数学函数、绘图与打印")
-            if any(k.arg not in ("color", "label", "linewidth", "alpha", "marker", "positive", "real", "integer")
+            if any(k.arg not in ("color", "label", "width", "linewidth", "alpha", "marker", "positive", "real", "integer")
                    for k in node.keywords):
                 raise PermissionError("不支持该命名参数")
         if isinstance(node, ast.While) and (node.orelse or not all(isinstance(t, ast.Pass) for t in node.body)):
@@ -179,7 +204,28 @@ def _bounded(op, a, b):
     return a * b
 
 
+def _range(*args):
+    if not 1 <= len(args) <= 3 or any(type(v) is not int for v in args):
+        raise ValueError("range 只接受一到三个整数")
+    if len(args) == 3 and args[2] == 0:
+        raise ValueError("range 步长不能为零")
+    values = range(*args)
+    if len(values[:2001]) > 2000:
+        raise ValueError("单次 range 最多 2000 步")
+    return values
+
+
 class _Limits(ast.NodeTransformer):
+    def visit_For(self, node):
+        self.generic_visit(node)
+        node.body.insert(0, ast.Expr(ast.Call(ast.Name("_check_time", ast.Load()), [], [])))
+        return node
+
+    def visit_ListComp(self, node):
+        self.generic_visit(node)
+        node.elt = ast.Call(ast.Name("_element", ast.Load()), [node.elt], [])
+        return node
+
     def visit_BinOp(self, node):
         self.generic_visit(node)
         if isinstance(node.op, (ast.Mult, ast.Pow)):
@@ -233,8 +279,29 @@ def run(source, session="default", reset=False):
             env["np"].linspace = _samples
         if "plt" in modules:
             import matplotlib.pyplot as plt
-            plt.rcParams.update({"svg.fonttype": "none", "text.usetex": False, "figure.figsize": (6, 4)})
-            env["plt"] = SimpleNamespace(**{k: getattr(plt, k) for k in _PLOT})
+            plt.rcParams.update({
+                "svg.fonttype": "none", "text.usetex": False, "figure.figsize": (6, 4),
+                "font.family": "sans-serif",
+                "font.sans-serif": ["PingFang SC", "Hiragino Sans GB", "Heiti SC", "Arial Unicode MS", "DejaVu Sans"],
+                "axes.unicode_minus": False,
+            })
+            plot_calls = bars = 0
+
+            def plot_call(fn):
+                def draw(*args, **kwargs):
+                    nonlocal plot_calls, bars
+                    plot_calls += 1
+                    if plot_calls > 256:
+                        raise ValueError("请合并绘图数据，绘图调用最多 256 次")
+                    if fn == plt.bar:
+                        bars += max((len(v) if hasattr(v, "__len__") else 1 for v in args), default=1)
+                        if bars > 2000:
+                            raise ValueError("柱状图最多绘制 2000 个矩形")
+                    fn(*args, **kwargs)
+                return draw
+
+            env["plt"] = SimpleNamespace(**{k: plot_call(getattr(plt, k)) for k in _PLOT})
+            env["plot_expr"] = plot_call(_plot_expr)
         env.update(_sessions.get(session, {}))
         tree = _Limits().visit(tree)
         if tree.body and isinstance(tree.body[-1], ast.Expr):
@@ -250,7 +317,28 @@ def run(source, session="default", reset=False):
             check_time()
             return trace if frame.f_code.co_filename == "<classroom>" else None
 
-        env["_check_time"] = check_time
+        steps = elements = 0
+
+        def classroom_range(*args):
+            nonlocal steps
+            values = _range(*args)
+            steps += len(values)
+            if steps > 10000:
+                raise ValueError("本次演算循环累计超过 10000 步")
+            for value in values:
+                check_time()
+                yield value
+
+        def element(value):
+            nonlocal elements
+            elements += 1
+            if elements > 2000:
+                raise ValueError("列表推导累计最多生成 2000 项")
+            if isinstance(value, SimpleNamespace) or callable(value) or getattr(value, "size", 0) > 1:
+                raise ValueError("列表推导请使用标量或短列表")
+            return value
+
+        env.update(_check_time=check_time, _element=element, range=classroom_range)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Glyph .* missing from font.*")
             warnings.filterwarnings("ignore", message="Glyph .* missing from current font.*")
@@ -259,7 +347,12 @@ def run(source, session="default", reset=False):
             if plt and plt.get_fignums():
                 buf = io.StringIO()
                 plt.savefig(buf, format="svg", transparent=True)
-                svg = buf.getvalue()
+                # Matplotlib 3.6 serializes only the generic family in inline styles.
+                # Resolve Chinese glyphs in WebKit using the device's system fonts.
+                svg = buf.getvalue().replace("</defs>", (
+                    '<style type="text/css">text{font-family:"PingFang SC","Hiragino Sans GB",'
+                    '"Heiti SC","Arial Unicode MS","DejaVu Sans",sans-serif !important}</style></defs>'
+                ), 1)
                 if len(svg) > 1500000:
                     raise ValueError("图形过大，请减少采样点")
                 result["svgs"] = [svg]
@@ -269,7 +362,7 @@ def run(source, session="default", reset=False):
                 if len(result["latex"]) > 16384:
                     raise ValueError("公式过长，请简化输出")
             values = {k: v for k, v in env.items() if not k.startswith("_")
-                      and k not in (*_MODULES, "print", "parse_latex", "plot_expr", "sum", "len", "round", "abs")}
+                      and k not in (*_MODULES, "range", "print", "parse_latex", "plot_expr", "sum", "len", "round", "abs")}
             if len(values) > 128:
                 raise ValueError("变量过多，请重置环境")
             check_time()

@@ -18,7 +18,7 @@ public enum SFDesignTokens {
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = accessibilityLabel
         button.accessibilityIdentifier = accessibilityIdentifier
-        button.isPointerInteractionEnabled = true
+        applyNoPlatterHover(to: button)
         let glass = SFGlassMaterialView(interactive: false, shape: .capsule, style: .regular)
         glass.isUserInteractionEnabled = false
         glass.translatesAutoresizingMaskIntoConstraints = false
@@ -219,11 +219,34 @@ public enum SFDesignTokens {
         return UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0)
     }
 
+    /// Preserve a caller's custom pointer provider and the existing button surface.
+    public static func applyNoPlatterHover(to button: UIButton) {
+        button.isPointerInteractionEnabled = true
+        if #available(iOS 17.0, *) { button.hoverStyle = nil }
+        if button.pointerStyleProvider == nil {
+            button.pointerStyleProvider = { btn, _, _ in
+                let params = UIPreviewParameters()
+                params.backgroundColor = .clear
+                let targetView: UIView = (btn.imageView.flatMap { $0.bounds.width > 0 ? $0 : nil }) ?? btn
+                let preview = UITargetedPreview(view: targetView, parameters: params)
+                return UIPointerStyle(
+                    effect: .hover(preview, preferredTintMode: .none, prefersShadow: false, prefersScaledContent: false),
+                    shape: nil
+                )
+            }
+        }
+    }
+
+    @MainActor
+    public static func floatingButton() -> UIButton {
+        let button = UIButton(type: .system)
+        applyNoPlatterHover(to: button)
+        return button
+    }
+
     /// Idempotently enables pointer magnetism, VoiceOver label, and hover tooltip on icon-only buttons.
     public static func applyIconInteraction(to button: UIButton, tooltip: String) {
-        if #available(iOS 13.4, *) {
-            button.isPointerInteractionEnabled = true
-        }
+        applyNoPlatterHover(to: button)
         button.accessibilityLabel = tooltip
         if #available(iOS 17.0, *) {
             for interaction in button.interactions where interaction is UIToolTipInteraction {
@@ -242,9 +265,6 @@ public enum SFDesignTokens {
         activeColorProvider: (() -> UIColor)? = nil
     ) {
         applyIconInteraction(to: button, tooltip: tooltip)
-        if #available(iOS 17.0, *) {
-            button.hoverStyle = nil
-        }
         button.backgroundColor = .clear
         if var cfg = button.configuration {
             cfg.background.backgroundColor = .clear
@@ -252,16 +272,6 @@ public enum SFDesignTokens {
             button.configuration = cfg
         }
         if #available(iOS 13.4, *) {
-            button.pointerStyleProvider = { btn, _, _ in
-                let params = UIPreviewParameters()
-                params.backgroundColor = .clear
-                let targetView: UIView = (btn.imageView.flatMap { $0.bounds.width > 0 ? $0 : nil }) ?? btn
-                let preview = UITargetedPreview(view: targetView, parameters: params)
-                return UIPointerStyle(
-                    effect: .hover(preview, preferredTintMode: .none, prefersShadow: false, prefersScaledContent: false),
-                    shape: nil
-                )
-            }
             for gr in (button.gestureRecognizers ?? []) where gr is SFPureIconHoverGestureRecognizer {
                 button.removeGestureRecognizer(gr)
             }
@@ -281,9 +291,7 @@ public enum SFDesignTokens {
         scaleImage: Bool = true,
         activeColorProvider: (() -> UIColor)? = nil
     ) {
-        if #available(iOS 13.4, *) {
-            button.isPointerInteractionEnabled = true
-        }
+        applyNoPlatterHover(to: button)
         if let tooltip {
             button.accessibilityLabel = tooltip
             if #available(iOS 17.0, *) {
@@ -292,9 +300,6 @@ public enum SFDesignTokens {
                 }
                 button.addInteraction(UIToolTipInteraction(defaultToolTip: tooltip))
             }
-        }
-        if #available(iOS 17.0, *) {
-            button.hoverStyle = nil
         }
         // Deliberately do NOT clear backgroundColor / configuration.background here.
         if #available(iOS 13.4, *) {

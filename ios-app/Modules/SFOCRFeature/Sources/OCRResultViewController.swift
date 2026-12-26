@@ -36,6 +36,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     private var textHeightConstraint: NSLayoutConstraint!
 
     private let altInsertBtn = UIButton(type: .system)
+    private let aiBtn = SFDesignTokens.floatingButton()
     private let pythonBtn = UIButton(type: .system)
     private let ggbBtn = UIButton(type: .system)
     private let calcBtn = UIButton(type: .system)
@@ -44,7 +45,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
     private var previewReady = false
     private var previewDebounce: DispatchWorkItem?
-    private var lastMeasuredSize = CGSize(width: 420, height: 84)
+    private var measurement: (latex: String, size: CGSize)?
     private var isApplyingHighlight = false
     private var localInFlight = false
     private var retryLocal = false
@@ -66,6 +67,9 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     public var onReplaceFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
     public var canReplaceOriginal = false
     public var onInsertText: ((SFTextCard) -> Void)?
+    public var onSendToAI: ((String, SFOCRMode) -> Void)? {
+        didSet { aiBtn.isHidden = onSendToAI == nil }
+    }
     public var onSendToPython: ((String) -> Void)?
     public var onSendToGeoGebra: ((String) -> Void)?
     public var onSendToCalculator: ((String) -> Void)?
@@ -567,11 +571,33 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             self.finish { callback?(latex) }
         }
         pythonBtn.isHidden = mode != .formula || onSendToPython == nil
-        let transferRow = UIStackView(arrangedSubviews: [altInsertBtn, ggbBtn, calcBtn, pythonBtn])
+        configureSecondaryTransferBtn(aiBtn, title: "问 AI", symbol: "sparkles") { [weak self] in
+            guard let self, let callback = self.onSendToAI else { return }
+            let mode = self.mode
+            let text = self.textView.text ?? ""
+            let content = mode == .formula ? SFLatexSanitizer.sanitize(text) : text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { self.setStatus("内容为空"); return }
+            self.finish { callback(content, mode) }
+        }
+        aiBtn.isHidden = onSendToAI == nil
+        let transfers = UIScrollView()
+        transfers.showsHorizontalScrollIndicator = false
+        let transferRow = UIStackView(arrangedSubviews: [altInsertBtn, ggbBtn, calcBtn, pythonBtn, aiBtn])
         transferRow.axis = .horizontal
-        transferRow.distribution = .fillEqually
+        transferRow.distribution = .fill
         transferRow.spacing = 8
-        transferRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        transferRow.translatesAutoresizingMaskIntoConstraints = false
+        transfers.addSubview(transferRow)
+        let guide = transfers.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            transfers.heightAnchor.constraint(equalToConstant: 34),
+            transferRow.heightAnchor.constraint(equalTo: transfers.frameLayoutGuide.heightAnchor),
+            transferRow.topAnchor.constraint(equalTo: guide.topAnchor),
+            transferRow.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            transferRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            transferRow.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            transferRow.widthAnchor.constraint(greaterThanOrEqualTo: transfers.frameLayoutGuide.widthAnchor)
+        ])
 
         // Lower tier: Copy + Primary deep ink-blue CTA
         var copyCfg = UIButton.Configuration.filled()
@@ -637,7 +663,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         primaryRow.spacing = 8
         primaryRow.alignment = .center
 
-        let footerStack = UIStackView(arrangedSubviews: [transferRow, primaryRow])
+        let footerStack = UIStackView(arrangedSubviews: [transfers, primaryRow])
         footerStack.axis = .vertical
         footerStack.spacing = 8
         footerStack.translatesAutoresizingMaskIntoConstraints = false
@@ -658,6 +684,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     private func configureSecondaryTransferBtn(_ btn: UIButton, title: String, symbol: String, action: @escaping () -> Void) {
+        SFDesignTokens.applyNoPlatterHover(to: btn)
+        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
         var cfg = UIButton.Configuration.filled()
         cfg.title = title
         cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
@@ -723,6 +751,24 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         schedulePreviewUpdate(immediate: true)
     }
 
+    private func formulaSize(_ latex: String) -> CGSize {
+        if let measurement, measurement.latex == latex { return measurement.size }
+        let lines = latex.components(separatedBy: "\n")
+        let count = lines.map(\.count).max() ?? 0
+        let tall = latex.contains("\\frac") || latex.contains("\\int") || latex.contains("\\sum")
+        return CGSize(width: min(960, max(56, 16 + CGFloat(count) * 17)),
+                      height: min(520, max(36, CGFloat(lines.count) * (tall ? 74 : 42))))
+    }
+
+    private func textSize(_ text: String) -> CGSize {
+        let bounds = (text as NSString).boundingRect(
+            with: CGSize(width: 504, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: UIFont.systemFont(ofSize: 20, weight: .regular)], context: nil)
+        return CGSize(width: min(520, max(72, ceil(bounds.width) + 16)),
+                      height: min(640, max(36, ceil(bounds.height) + 12)))
+    }
+
     private func insertAsFormula() {
         let t = SFLatexSanitizer.sanitize(textView.text ?? "")
         guard !t.isEmpty else {
@@ -730,10 +776,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             return
         }
         guard confirmInsertIfNeeded(contentToCopy: t) else { return }
-        let boxW = max(120, min(960, lastMeasuredSize.width))
-        let boxH = max(52, min(520, lastMeasuredSize.height))
         onInsertFormula?(SFFormulaItem(
-            worldRect: CGRect(x: 120, y: 200, width: boxW, height: boxH),
+            worldRect: CGRect(origin: CGPoint(x: 120, y: 200), size: formulaSize(t)),
             latex: t,
             bgColorARGB: bgPicker.selectedARGB
         ))
@@ -744,7 +788,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         let latex = SFLatexSanitizer.sanitize(textView.text ?? "")
         guard !latex.isEmpty else { setStatus("内容为空"); return }
         guard canReplaceOriginal, let replace = onReplaceFormula, confirmInsertIfNeeded(contentToCopy: latex) else { return }
-        let item = SFFormulaItem(worldRect: CGRect(x: 0, y: 0, width: max(120, min(960, lastMeasuredSize.width)), height: max(52, min(520, lastMeasuredSize.height))), latex: latex, bgColorARGB: bgPicker.selectedARGB)
+        let item = SFFormulaItem(worldRect: CGRect(origin: .zero, size: formulaSize(latex)), latex: latex, bgColorARGB: bgPicker.selectedARGB)
         altInsertBtn.isEnabled = false
         replace(item) { [weak self] success in
             guard let self else { return }
@@ -761,7 +805,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         }
         guard confirmInsertIfNeeded(contentToCopy: t) else { return }
         onInsertText?(SFTextCard(
-            worldRect: CGRect(x: 120, y: 240, width: 380, height: 120),
+            worldRect: CGRect(origin: CGPoint(x: 120, y: 240), size: textSize(t)),
             text: t,
             bgColorARGB: bgPicker.selectedARGB
         ))
@@ -921,16 +965,18 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         return { ok: false, width: 0, height: 0 };
         """
         previewWebView.callAsyncJavaScript(script, arguments: ["latex": sanitized, "color": color], in: nil, in: .page) { [weak self] result in
-            guard let self else { return }
-            if case .success(let raw) = result, let dict = raw as? [String: Any] {
-                let w = (dict["width"] as? NSNumber)?.doubleValue ?? 420
-                let h = (dict["height"] as? NSNumber)?.doubleValue ?? 84
-                let scale = 34.0 / 24.0
-                self.lastMeasuredSize = CGSize(
-                    width: max(120, min(960, w * scale)),
-                    height: max(52, min(520, h * scale))
-                )
-            }
+            guard let self, self.mode == .formula,
+                  SFLatexSanitizer.sanitize(self.textView.text ?? "") == sanitized else { return }
+            self.measurement = nil
+            guard case .success(let raw) = result, let dict = raw as? [String: Any],
+                  dict["ok"] as? Bool == true, (dict["error"] as? String ?? "").isEmpty,
+                  let w = dict["width"] as? NSNumber, let h = dict["height"] as? NSNumber,
+                  w.doubleValue > 0, h.doubleValue > 0 else { return }
+            // KaTeX preview already includes 12 pt horizontal and 8 pt vertical insets per side.
+            let scale = 34.0 / 24.0
+            self.measurement = (sanitized, CGSize(
+                width: max(56, min(960, ceil((w.doubleValue - 24) * scale) + 16)),
+                height: max(36, min(520, ceil((h.doubleValue - 16) * scale) + 12))))
         }
     }
 

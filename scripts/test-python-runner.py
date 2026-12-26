@@ -38,6 +38,40 @@ class RunnerTests(unittest.TestCase):
             self.assertIn("二次函数", svg)
             self.assertIn("fill: none", svg)
 
+    def test_negative_axis_and_chinese(self):
+        result = execute("plt.plot([-2, 0, 2], [-1, 0, 1], label='斜率')\nplt.legend()\nplt.title('负半轴')")
+        self.assertFalse(result["stderr"])
+        svg, = result["svgs"]
+        labels = [v.text for v in ET.fromstring(svg).iter() if v.tag.endswith("}text")]
+        self.assertIn("负半轴", labels)
+        self.assertIn("斜率", labels)
+        self.assertIn("PingFang SC", svg)
+        self.assertTrue(any(t and t.startswith("-") for t in labels))
+
+    def test_classroom_math(self):
+        for code, answer in [
+            ("a,b=0,1\nfor i in range(10):\n a,b=b,a+b\nprint(a)", "55"),
+            ("s=0\nfor i in range(1,5):\n s=s+i/16\nprint(s)", "0.625"),
+            ("print([i if i>0 and not i==2 or i==0 else -i for i in range(-2,3)])", "[2, 1, 0, 1, -2]"),
+            ("print([[i*j for j in range(2)] for i in range(2)])", "[[0, 0], [0, 1]]"),
+            ("print(sum([i for i in range(2000)]))", "1999000"),
+        ]:
+            result = execute(code)
+            self.assertFalse(result["stderr"])
+            self.assertEqual(result["stdout"].strip(), answer)
+
+    def test_loop_guards(self):
+        for code in ["for i in range(10**8): pass", "[i for i in range(2.5)]",
+                     "[i for i in range(3,0,0)]", "range(2)", "r=range",
+                     "for i in range(2): pass\nelse: pass", "for i in [1,2]: pass",
+                     "[i for i in range(2) for j in range(2) for k in range(2)]",
+                     "for i in range(2):\n a=[[k for k in range(1)] for j in range(1)]",
+                     "[i for i in range(50) for j in range(50)]",
+                     "for i in range(100):\n for j in range(200): pass",
+                     "[open('x') for i in range(2)]", "for sp in range(1): pass",
+                     "[i.__class__ for i in range(2)]", "def f(): pass"]:
+            self.assertRegex(execute(code)["stderr"], r"[\u4e00-\u9fff]", code)
+
     def test_policy(self):
         for name in "ctypes subprocess pip socket urllib http os sys".split():
             self.assertIn("禁用", execute("import " + name)["stderr"])

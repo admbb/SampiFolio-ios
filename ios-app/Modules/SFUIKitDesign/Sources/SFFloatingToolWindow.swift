@@ -999,8 +999,7 @@ extension SFFloatingToolWindow: UIGestureRecognizerDelegate {
 @available(iOS 13.4, *)
 extension SFFloatingToolWindow: UIPointerInteractionDelegate {
     public func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        guard let v = interaction.view else { return nil }
-        return UIPointerStyle(effect: .highlight(UITargetedPreview(view: v)))
+        return nil
     }
 }
 
@@ -1009,7 +1008,7 @@ extension SFFloatingToolWindow: UIPointerInteractionDelegate {
 @MainActor
 public final class SFFloatingBubbleView: UIView, UIContextMenuInteractionDelegate {
     public let windowID: SFFloatingWindowID
-    private let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
+    private let glass = SFGlassMaterialView(interactive: false, shape: .capsule)
     private let iconView = UIImageView()
     private var idleTimer: Timer?
     private var dragging = false
@@ -1190,7 +1189,7 @@ public final class SFFloatingEdgeTabView: UIView, UIContextMenuInteractionDelega
         self.side = side
         let visualRadius = SFFloatingThresholds.tabProtrusion * 0.5
         self.glass = SFGlassMaterialView(
-            interactive: true,
+            interactive: false,
             shape: side == .left ? .rightCorners(visualRadius) : .leftCorners(visualRadius)
         )
         super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight))
@@ -1532,7 +1531,8 @@ public enum SFFloatingMenuAction {
 public final class SFFloatingTabGroupView: UIButton {
     public init(count: Int, menu: UIMenu) {
         super.init(frame: CGRect(x: 0, y: 0, width: SFFloatingThresholds.minTouchTarget, height: SFFloatingThresholds.tabHeight))
-        let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
+        SFDesignTokens.applyNoPlatterHover(to: self)
+        let glass = SFGlassMaterialView(interactive: false, shape: .capsule)
         glass.frame = bounds.insetBy(dx: 4, dy: 6)
         glass.isUserInteractionEnabled = false
         addSubview(glass)

@@ -4,7 +4,7 @@ import SFUIKitDesign
 import SFModel
 import SFInkCanvas
 import SFMediaWindowFeature
-import SFAIFeature
+@testable import SFAIFeature
 import SFStorage
 import SFOCRFeature
 import SFCalculatorFeature
@@ -1661,6 +1661,65 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let plusBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "增大字号" })
         plusBtn.sendActions(for: .touchUpInside)
         XCTAssertEqual(vc.selectedFontSizeForTesting, 36)
+    }
+
+    func testOCRCompactCardsAndAITransfer() throws {
+        for mode in [SFOCRMode.formula, .text] {
+            let vc = OCRResultViewController(sourceImage: UIImage(), mode: mode)
+            vc.isEmbedded = true
+            var content = ""
+            var size = CGSize.zero
+            vc.onSendToAI = { value, sentMode in
+                content = value
+                XCTAssertEqual(sentMode, mode)
+            }
+            vc.onInsertText = { size = $0.worldRect.size }
+            vc.onInsertFormula = { size = $0.worldRect.size }
+            vc.onSendToCalculator = { _ in }
+            vc.onSendToGeoGebra = { _ in }
+            vc.onSendToPython = { _ in }
+            vc.loadViewIfNeeded()
+            vc.view.frame = CGRect(x: 0, y: 0, width: 320, height: 540)
+            vc.view.layoutIfNeeded()
+            let views = descendants(vc.view)
+            let field = try XCTUnwrap(views.compactMap { $0 as? UITextView }.first { $0.accessibilityLabel == "识别结果，可编辑" })
+            let buttons = views.compactMap { $0 as? UIButton }
+            let ai = try XCTUnwrap(buttons.first { $0.configuration?.title == "问 AI" })
+            XCTAssertFalse(ai.isHidden)
+            let scroll = try XCTUnwrap(ai.superview?.superview as? UIScrollView)
+            XCTAssertGreaterThan(scroll.contentSize.width, scroll.bounds.width)
+            let value = mode == .formula ? "x^2" : "解："
+            field.text = "  " + value + "  "
+            ai.sendActions(for: .touchUpInside)
+            XCTAssertEqual(content, value)
+            let title = mode == .formula ? "插入公式" : "插入文本卡"
+            let insert = try XCTUnwrap(buttons.first { $0.configuration?.title == title })
+            insert.sendActions(for: .touchUpInside)
+            XCTAssertTrue((56...119).contains(size.width))
+            XCTAssertTrue((36...51).contains(size.height))
+        }
+    }
+
+    func testTutorDraftSubmissionAndRecovery() throws {
+        let tutor = AITutorViewController()
+        tutor.isEmbedded = true
+        tutor.appendOrPrefillPrompt("请化简", focus: false)
+        tutor.appendOrPrefillPrompt("$$\nx^2\n$$", focus: false)
+        let views = descendants(tutor.view)
+        let field = try XCTUnwrap(views.compactMap { $0 as? UITextView }.first { $0.accessibilityLabel == "输入问题" })
+        let send = try XCTUnwrap(views.first { $0.accessibilityIdentifier == "ai.sendStop" })
+        let question = "请化简\n$$\nx^2\n$$"
+        XCTAssertEqual(field.text, question)
+        tutor.beginPromptSubmission(question)
+        XCTAssertEqual(field.text, "")
+        XCTAssertEqual(send.accessibilityLabel, "停止生成")
+        XCTAssertTrue(field.constraints.contains { $0.firstAttribute == .height && $0.constant == 42 })
+        tutor.restoreUnansweredPrompt()
+        XCTAssertEqual(field.text, question)
+        tutor.beginPromptSubmission(question)
+        tutor.appendOrPrefillPrompt("下一题", focus: false)
+        tutor.restoreUnansweredPrompt()
+        XCTAssertEqual(field.text, "下一题")
     }
 
     func testOCRResultRefactorControlsKaTeXAndDualTierFooter() throws {

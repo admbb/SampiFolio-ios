@@ -760,6 +760,10 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
         ]
         promptField.inputAccessoryView = toolbar
+        let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendFromKeyboard))
+        command.discoverabilityTitle = "发送提问"
+        command.wantsPriorityOverSystemBehavior = true
+        promptField.addKeyCommand(command)
 
         stageBtn.translatesAutoresizingMaskIntoConstraints = false
         stageBtn.showsMenuAsPrimaryAction = true
@@ -1128,7 +1132,38 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         sendPrompt()
     }
 
+    public func appendOrPrefillPrompt(_ text: String, focus: Bool = true) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        loadViewIfNeeded()
+        let draft = promptField.text ?? ""
+        promptField.text = draft.isEmpty || draft.hasSuffix("\n") ? draft + text : draft + "\n" + text
+        promptField.selectedRange = NSRange(location: promptField.textStorage.length, length: 0)
+        textViewDidChange(promptField)
+        if focus { promptField.becomeFirstResponder() }
+    }
+
+    @objc private func sendFromKeyboard() {
+        guard promptField.isFirstResponder, promptField.markedTextRange == nil, !isStreaming,
+              !(promptField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        sendPrompt()
+    }
+
+    func beginPromptSubmission(_ text: String) {
+        lastSubmittedPrompt = text
+        isStreaming = true
+        promptField.text = ""
+        textViewDidChange(promptField)
+    }
+
+    func restoreUnansweredPrompt() {
+        guard answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (promptField.text ?? "").isEmpty, !lastSubmittedPrompt.isEmpty else { return }
+        promptField.text = lastSubmittedPrompt
+        textViewDidChange(promptField)
+    }
+
     private func sendPrompt() {
+        guard !isStreaming else { return }
         let userText = (promptField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !userText.isEmpty else {
             showTransientBanner("请输入问题后再发送")
@@ -1172,16 +1207,14 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         let apiKey = SFAIModelCatalogStore.apiKey(for: current.profile.endpoint)
         let id = UUID()
         requestID = id
-        lastSubmittedPrompt = userText
         lastProviderKey = providerKey
         answerText = ""
         responseView.text = ""
         userScrolledUp = false
         responseModeSeg.selectedSegmentIndex = 1 // stream smoothly in plain text
         applyResponseDisplayMode()
-        isStreaming = true
+        beginPromptSubmission(userText)
         lastStreamRenderTime = 0
-        updateSendStopButton()
         updateAnswerActions()
         refreshModelMenu()
         showTransientBanner("正在思考…", autoHide: false)
@@ -1216,6 +1249,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                         self.responseModeSeg.selectedSegmentIndex = 0 // switch to 公式排版 after completion
                         self.applyResponseDisplayMode()
                     } else {
+                        self.restoreUnansweredPrompt()
                         self.showTransientBanner("未收到有效回答，请检查服务配置", isError: true)
                     }
                     self.updateSendStopButton()
@@ -1235,6 +1269,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                     guard let self, self.requestID == id else { return }
                     self.isStreaming = false
                     self.renderStreamingText()
+                    self.restoreUnansweredPrompt()
                     self.showTransientBanner("请求未完成：\(message)", isError: true)
                     self.updateSendStopButton()
                     self.updateAnswerActions()
@@ -1410,7 +1445,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func updatePromptInputHeight() {
         let width = max(120, promptField.bounds.width)
         let fitting = promptField.sizeThatFits(CGSize(width: width, height: 200)).height
-        let clamped = max(42, min(92, ceil(fitting)))
+        let clamped: CGFloat = (promptField.text ?? "").isEmpty ? 42 : max(42, min(92, ceil(fitting)))
         if inputHeightConstraint.constant != clamped {
             inputHeightConstraint.constant = clamped
         }

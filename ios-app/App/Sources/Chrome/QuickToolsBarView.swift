@@ -6,7 +6,7 @@ import SFUIKitDesign
 /// Visual size 28×52 pt, hit target 44×52 pt, monochrome `chevron.left`, single glass layer.
 @MainActor
 final class SFQuickToolsCollapsedTabView: UIControl {
-    private let glass = SFGlassMaterialView(interactive: true, shape: .leftCorners(14))
+    private let glass = SFGlassMaterialView(interactive: false, shape: .leftCorners(14))
     private let iconView = UIImageView()
     var onExpand: (() -> Void)?
 
@@ -67,11 +67,11 @@ final class SFQuickToolsCollapsedTabView: UIControl {
 final class QuickToolsBarView: UIView, UIGestureRecognizerDelegate {
     let workspaceId: String
 
-    private let glass = SFGlassMaterialView(interactive: true, shape: .rounded(SFQuickWheelGeometry.barCornerRadius))
+    private let glass = SFGlassMaterialView(interactive: false, shape: .rounded(SFQuickWheelGeometry.barCornerRadius))
     private let gripArea = UIView()
     private let gripPill = UIView()
-    private let pinBtn = UIButton(type: .system)
-    private let settingsBtn = UIButton(type: .system)
+    private let pinBtn = SFDesignTokens.floatingButton()
+    private let settingsBtn = SFDesignTokens.floatingButton()
     private let separator = UIView()
     private let gridScroll = UIScrollView()
     private let gridContainer = UIView()
@@ -311,7 +311,7 @@ final class QuickToolsBarView: UIView, UIGestureRecognizerDelegate {
         toolButtons.removeAll()
         let symCfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
         for tool in tools {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.floatingButton()
             var cfg = UIButton.Configuration.plain()
             cfg.image = UIImage(systemName: tool.sfSymbolName, withConfiguration: symCfg)
             if showLabels {

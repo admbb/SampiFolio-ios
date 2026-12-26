@@ -2381,6 +2381,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.onInsertText = { [weak self] card in
                 self?.insert(.text(card), successMessage: "已插入文本卡片")
             }
+            vc.onSendToAI = { [weak self] content, mode in
+                let prompt = mode == .formula ? "$$\n\(content)\n$$" : content
+                self?.presentAITutor(attachCanvas: false, initialPrompt: prompt)
+            }
             vc.onSendToPython = { [weak self] latex in
                 let quoted = latex.replacingOccurrences(of: "\\", with: "\\\\")
                     .replacingOccurrences(of: "'", with: "\\'")
@@ -2547,7 +2551,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         attachCanvas: Bool,
         preferSelection: Bool = false,
         explicitSource: UIImage? = nil,
-        explicitLabel: String? = nil
+        explicitLabel: String? = nil,
+        initialPrompt: String? = nil
     ) {
         let snapshot: UIImage?
         let sourceLabel: String?
@@ -2598,9 +2603,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             return vc
         }
-        // Always update the attachment source on the actual controller (handles open AND recall!).
+        // OCR appends to the draft without replacing an existing attachment.
         if let vc = floatingWindows.entries[id]?.controller as? AITutorViewController {
-            vc.updateAttachmentSource(image: snapshot, label: sourceLabel)
+            if let initialPrompt { vc.appendOrPrefillPrompt(initialPrompt) }
+            else { vc.updateAttachmentSource(image: snapshot, label: sourceLabel) }
         }
     }
 

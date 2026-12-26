@@ -32,7 +32,7 @@ private func sfSnappedFrame(center: CGPoint, size: CGSize, scale: CGFloat) -> CG
 private func installWheelGlass(in host: UIView, radius: CGFloat, quarter: Bool) -> SFGlassMaterialView {
     host.clipsToBounds = false
     let glass = SFGlassMaterialView(
-        interactive: true,
+        interactive: false,
         shape: .capsule,
         style: .clear,
         showsFallbackBorder: false
@@ -118,7 +118,7 @@ final class WorkspaceTopLeftPill: UIView, UIContextMenuInteractionDelegate {
     }
 
     let pill = SFFloatingPillView(axis: .horizontal)
-    private let bookshelfBtn = UIButton(type: .system)
+    private let bookshelfBtn = SFDesignTokens.floatingButton()
     private var isCollabActive = false
     var bookshelfTintColorForTesting: UIColor { bookshelfBtn.tintColor }
     func updateCollabActive(_ active: Bool) {
@@ -126,7 +126,7 @@ final class WorkspaceTopLeftPill: UIView, UIContextMenuInteractionDelegate {
         bookshelfBtn.tintColor = active ? .systemGreen : .label
         bookshelfBtn.accessibilityValue = active ? "局域网协作运行中" : nil
     }
-    private let titleBtn = UIButton(type: .system)
+    private let titleBtn = SFDesignTokens.floatingButton()
     private let modeDivider = UIView()
     private let modeBtn = MenuLifecycleButton(type: .system)
     private var pillWidthConstraint: NSLayoutConstraint!
@@ -456,10 +456,10 @@ final class WorkspaceTopLeftPill: UIView, UIContextMenuInteractionDelegate {
 /// Workspace commands grouped by notebook, classroom, and learning tools.
 final class WorkspaceTopRightPill: UIView {
     let pill = SFFloatingPillView(axis: .horizontal)
-    private let referenceBtn = UIButton(type: .system)
-    private let bookmarkBtn = UIButton(type: .system)
-    private let toolsBtn = UIButton(type: .system)
-    private let moreBtn = UIButton(type: .system)
+    private let referenceBtn = SFDesignTokens.floatingButton()
+    private let bookmarkBtn = SFDesignTokens.floatingButton()
+    private let toolsBtn = SFDesignTokens.floatingButton()
+    private let moreBtn = SFDesignTokens.floatingButton()
     private(set) var isCompact = false
     private var bookmarked = false
     private var geoActive = false
@@ -553,7 +553,7 @@ private final class PagePillHitButton: UIButton {
 /// Bottom-right minimal glass capsule (V12 §17):
 /// - At physical scale `1.0` (±0.00001): `1/1` (target 46–52 pt wide × 32 pt tall)
 /// - At any other valid scale: `1/1 · 50%` (target 82–88 pt wide × 32 pt tall)
-/// - Single `SFGlassMaterialView(interactive: true, shape: .capsule)` layer; no persistent arrows/divider/fill.
+/// - Single `SFGlassMaterialView(interactive: false, shape: .capsule)` layer; no persistent arrows/divider/fill.
 /// - Anchored at bottom-right; collapsing only pulls the left edge inward.
 final class WorkspacePagePill: UIView {
     struct PageMenuState: Equatable {
@@ -579,7 +579,7 @@ final class WorkspacePagePill: UIView {
     static let hitExpandX: CGFloat = 6
     static let hitExpandY: CGFloat = 6
 
-    private let glass = SFGlassMaterialView(interactive: true, shape: .capsule)
+    private let glass = SFGlassMaterialView(interactive: false, shape: .capsule)
     private let contentStack = UIStackView()
     private let pageLabel = UILabel()
     private let dotLabel = UILabel()
@@ -673,12 +673,7 @@ final class WorkspacePagePill: UIView {
         pageBtn.onWillDisplayMenu = { [weak self] in
             self?.refreshMenuFromProvider()
         }
-        if #available(iOS 15.0, *) {
-            pageBtn.pointerStyleProvider = { button, proposedEffect, _ in
-                let hoverRect = button.bounds.insetBy(dx: 4, dy: 6)
-                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(hoverRect, radius: max(4, hoverRect.height * 0.5)))
-            }
-        }
+        SFDesignTokens.applyNoPlatterHover(to: pageBtn)
 
         dotLabel.text = "·"
         dotLabel.textColor = .tertiaryLabel
@@ -703,12 +698,7 @@ final class WorkspacePagePill: UIView {
         zoomBtn.addAction(UIAction { [weak self] _ in
             self?.handleZoomTap()
         }, for: .touchUpInside)
-        if #available(iOS 15.0, *) {
-            zoomBtn.pointerStyleProvider = { button, proposedEffect, _ in
-                let hoverRect = button.bounds.insetBy(dx: 4, dy: 6)
-                return UIPointerStyle(effect: proposedEffect, shape: .roundedRect(hoverRect, radius: max(4, hoverRect.height * 0.5)))
-            }
-        }
+        SFDesignTokens.applyNoPlatterHover(to: zoomBtn)
 
         contentStack.isUserInteractionEnabled = false
         contentStack.addArrangedSubview(pageLabel)
@@ -1029,7 +1019,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     private static let wheelSize: CGFloat = SFBrushWheelGeometry.discRadius
     private static let outerRadius: CGFloat = SFBrushWheelGeometry.discRadius
 
-    private let toggleBtn = UIButton(type: .system)
+    private let toggleBtn = SFDesignTokens.floatingButton()
     private var toggleGlass: UIVisualEffectView!
     private let toggleForeground = CollapsedBrushForegroundView()
     private let discContainer = UIView()
@@ -1055,8 +1045,8 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
     }
     var glassShapeForTesting: SFDesignTokens.GlassShape? { wheelGlass.shape }
     private let arcView = BrushQuarterArcCanvasView()
-    private let pinBtn = UIButton(type: .system)
-    private let settingsBtn = UIButton(type: .system)
+    private let pinBtn = SFDesignTokens.floatingButton()
+    private let settingsBtn = SFDesignTokens.floatingButton()
     private let readoutLabel = UILabel()
     private let strokePreview = SineStrokePreviewView()
     private let eraserRingView = UIView()
@@ -1594,7 +1584,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             let modes: [(String, UInt8, String)] = [("整笔", SFEraserMode.stroke.rawValue, "整笔擦除"), ("局部", SFEraserMode.precision.rawValue, "局部擦除")]
             let eraserSize = CGSize(width: 44 * scale, height: 26 * scale)
             for (i, item) in modes.enumerated() {
-                let b = UIButton(type: .system)
+                let b = SFDesignTokens.floatingButton()
                 b.setTitle(item.0, for: .normal)
                 b.titleLabel?.font = .systemFont(ofSize: 11 * scale, weight: .semibold)
                 let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.eraserModeAnglesDeg[i], height: r)
@@ -1616,7 +1606,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
                 eraserModeButtons.append(b)
             }
 
-            let clearBtn = UIButton(type: .system)
+            let clearBtn = SFDesignTokens.floatingButton()
             let d = SFBrushWheelGeometry.outerDiameter * scale
             let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.eraserClearAngleDeg, height: r)
             clearBtn.frame = sfSnappedFrame(center: pt, size: CGSize(width: d, height: d), scale: px)
@@ -1644,7 +1634,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
             let coreSize = CGSize(width: coreD, height: coreD)
             for i in 0..<activeSlots.count {
                 let argb = activeSlots[i].colorARGB
-                let b = UIButton(type: .system)
+                let b = SFDesignTokens.floatingButton()
                 configureOuterRingButton(b)
                 let pt = SFBrushWheelGeometry.polarPoint(radius: outerR, angleDeg: SFBrushWheelGeometry.outerAnglesDeg[i + 1], height: r)
                 b.frame = sfSnappedFrame(center: pt, size: outerSize, scale: px)
@@ -1706,7 +1696,7 @@ final class BrushQuickWheelView: UIView, UIContextMenuInteractionDelegate {
         let iconCfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.innerIconSize * scale, weight: .semibold)
         for i in 0..<4 {
             let action = quickSlots[i]
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.floatingButton()
             let pt = SFBrushWheelGeometry.polarPoint(radius: innerR, angleDeg: SFBrushWheelGeometry.innerActionAnglesDeg[i], height: r)
             b.frame = sfSnappedFrame(center: pt, size: innerSize, scale: px)
             b.layer.cornerRadius = innerD * 0.5
@@ -2161,9 +2151,9 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     }
     var glassShapeForTesting: SFDesignTokens.GlassShape? { wheelGlass.shape }
     private let discBg = QuickHalfDiscCanvasView()
-    private let pinBtn = UIButton(type: .system)
-    private let settingsBtn = UIButton(type: .system)
-    private let earBtn = UIButton(type: .system)
+    private let pinBtn = SFDesignTokens.floatingButton()
+    private let settingsBtn = SFDesignTokens.floatingButton()
+    private let earBtn = SFDesignTokens.floatingButton()
     private let earCapsule = UIView()
     private let earChevron = UIImageView()
     private var earTrailingConstraint: NSLayoutConstraint!
@@ -2297,7 +2287,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
 
         // Build 3 fixed single-ring mid-ring brush buttons (hidden in dual mode)
         for i in 0..<3 {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.floatingButton()
             b.bounds = CGRect(x: 0, y: 0, width: SFQuickWheelGeometry.midRingDiameter, height: SFQuickWheelGeometry.midRingDiameter)
             b.layer.cornerRadius = SFQuickWheelGeometry.midRingDiameter * 0.5
             b.layer.borderWidth = 1.0
@@ -2823,7 +2813,7 @@ final class QuickActionWheelView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func makeToolButton(tool: SFQuickToolID, center: CGPoint, scale: CGFloat, pixelScale px: CGFloat) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.floatingButton()
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: tool.sfSymbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17 * scale, weight: .medium))
         if showLabels {

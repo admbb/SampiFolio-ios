@@ -1,10 +1,44 @@
 import XCTest
 import UIKit
 import SFUIKitDesign
+@testable import SampiFolioApp
 
 /// Unit tests for the Wave 2 hover-tint base (`applyHoverTintInteraction`).
 /// These verify background preservation, configuration compatibility, and idempotency.
 final class SFHoverInteractionTests: XCTestCase {
+    @MainActor
+    func testNoPlatterOnDockPillsAndWindowControls() {
+        func buttons(_ root: UIView) -> [UIButton] {
+            if let button = root as? UIButton { return [button] }
+            return root.subviews.flatMap { buttons($0) }
+        }
+        let icon = UIButton(type: .system)
+        SFDesignTokens.applyIconInteraction(to: icon, tooltip: "工具")
+        let tinted = UIButton(type: .system)
+        SFDesignTokens.applyHoverTintInteraction(to: tinted)
+        let header = SFDesignTokens.makeGlassCircleHeaderButton(symbol: "xmark", accessibilityLabel: "关闭")
+        let dock = MovableToolDockView()
+        let dockButtons = buttons(dock)
+        XCTAssertTrue(dockButtons.contains { $0.accessibilityIdentifier == "dock.insertButton" })
+        XCTAssertTrue(dockButtons.contains { $0.accessibilityIdentifier == "dock.pageArrow" })
+        for color in ["黑色", "蓝色", "红色"] {
+            XCTAssertTrue(dockButtons.contains { $0.accessibilityLabel?.contains(color) == true })
+        }
+        let pill = WorkspacePagePill()
+        let panel = SFFloatingToolWindow(
+            id: SFFloatingWindowID(workspaceId: "hover", kind: .python), title: "Python",
+            record: SFFloatingWindowRecord(lastExpandedFrame: CGRect(x: 0, y: 0, width: 460, height: 540)))
+        let controls = [icon, tinted, header, pill.pageButtonForTesting, pill.zoomButtonForTesting]
+        for button in controls + dockButtons + buttons(panel) {
+            XCTAssertTrue(button.isPointerInteractionEnabled, button.accessibilityLabel ?? "")
+            XCTAssertNotNil(button.pointerStyleProvider, button.accessibilityLabel ?? "")
+            if #available(iOS 17.0, *) { XCTAssertNil(button.hoverStyle) }
+        }
+        if #available(iOS 17.0, *) {
+            XCTAssertEqual(icon.interactions.filter { $0 is UIToolTipInteraction }.count, 1)
+        }
+    }
+
 
     @MainActor
     private func hoverRecognizerCount(_ button: UIButton) -> Int {

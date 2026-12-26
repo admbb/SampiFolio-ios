@@ -9,7 +9,7 @@ import SFUIKitDesign
 final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGestureRecognizerDelegate {
     let workspaceId: String
 
-    private let capsuleGlass = SFGlassMaterialView(interactive: true, shape: .capsule)
+    private let capsuleGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
     private let scrollView = UIScrollView()
     private let rowStack = UIStackView()
 
@@ -39,11 +39,11 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
     private let groupD = UIStackView()
     private var groupDWidthConstraint: NSLayoutConstraint!
     private var groupDHeightConstraint: NSLayoutConstraint!
-    private let pinBtn = UIButton(type: .system)
-    private let settingsBtn = UIButton(type: .system)
+    private let pinBtn = SFDesignTokens.floatingButton()
+    private let settingsBtn = SFDesignTokens.floatingButton()
 
     // Collapsed 44pt bubble
-    private let toggleBtn = UIButton(type: .system)
+    private let toggleBtn = SFDesignTokens.floatingButton()
     private var toggleGlass: UIVisualEffectView!
     private let toggleForeground = CollapsedBrushForegroundView()
 
@@ -527,7 +527,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         if brush.tool == .eraser {
             let modes: [(String, UInt8, String)] = [("整笔", SFEraserMode.stroke.rawValue, "整笔擦除"), ("局部", SFEraserMode.precision.rawValue, "局部擦除")]
             for (i, item) in modes.enumerated() {
-                let b = UIButton(type: .system)
+                let b = SFDesignTokens.floatingButton()
                 b.setTitle(item.0, for: .normal)
                 b.titleLabel?.font = .systemFont(ofSize: vertical ? 12 : 13, weight: .semibold)
                 if vertical {
@@ -553,7 +553,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
                 eraserModeButtons.append(b)
             }
 
-            let clearBtn = UIButton(type: .system)
+            let clearBtn = SFDesignTokens.floatingButton()
             clearBtn.setImage(
                 UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: vertical ? 12 : 14, weight: .semibold)),
                 for: .normal
@@ -586,7 +586,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
             let coreD = SFBrushWheelGeometry.inkCoreDiameter
             for i in 0..<min(6, paletteSlots.count) {
                 let argb = paletteSlots[i].colorARGB
-                let b = UIButton(type: .system)
+                let b = SFDesignTokens.floatingButton()
                 b.bounds = CGRect(x: 0, y: 0, width: outerD, height: outerD)
                 if vertical {
                     b.center = CGPoint(x: SFBrushBarGeometry.barHeight * 0.5, y: slotLen * (CGFloat(i) + 0.5))
@@ -652,7 +652,7 @@ final class BrushFloatingBarView: UIView, UIContextMenuInteractionDelegate, UIGe
         let iconCfg = UIImage.SymbolConfiguration(pointSize: SFBrushWheelGeometry.innerIconSize, weight: .semibold)
         for i in 0..<4 {
             let action = quickSlots[i]
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.floatingButton()
             b.accessibilityLabel = action.displayName
             b.accessibilityHint = "轻点打开、收起或召回，长按替换快捷动作"
             b.tag = 700 + i

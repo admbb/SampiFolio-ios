@@ -30,11 +30,21 @@ final class SFPythonFeatureTests: XCTestCase {
     }
 
     func testChinesePlot() async throws {
-        let result = try await runCode("plt.plot([0, 1, 2], [0, 1, 4])\nplt.title('二次函数')")
+        let result = try await runCode("plt.plot([-2, 0, 2], [4, 0, 4])\nplt.title('二次函数')")
         XCTAssertEqual(result.stderr, "")
         let svg = try XCTUnwrap(result.svgs.first)
         XCTAssertTrue(svg.contains("<svg") && svg.contains("二次函数") && svg.contains("</svg>"))
         XCTAssertFalse(svg.contains("�"))
+        XCTAssertTrue(svg.contains("PingFang SC"))
+        XCTAssertFalse(svg.contains("−"))
+    }
+
+    func testBoundedClassroomCode() async throws {
+        let result = try await runCode("a,b=0,1\nfor i in range(10):\n a,b=b,a+b\nprint(a, [i if i>0 else -i for i in range(-1,2)])")
+        XCTAssertEqual(result.stderr, "")
+        XCTAssertEqual(result.stdout, "55 [1, 0, 1]\n")
+        let denied = try await runCode("for i in range(10**8): pass")
+        XCTAssertTrue(denied.stderr.contains("2000"))
     }
 
     func testRestrictedModules() async throws {

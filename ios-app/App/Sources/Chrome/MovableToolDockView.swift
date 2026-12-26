@@ -67,10 +67,10 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     // Two-glass container (main capsule + independent 50pt circular insert button)
     private let glassHost: UIView
     private let glassContent: UIView
-    private let mainGlass = SFGlassMaterialView(interactive: true, shape: .capsule)
-    private let insertGlass = SFGlassMaterialView(interactive: true, shape: .capsule)
-    private let insertBtn = UIButton(type: .system)
-    private let pageNavBtn = UIButton(type: .system)
+    private let mainGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
+    private let insertGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
+    private let insertBtn = SFDesignTokens.floatingButton()
+    private let pageNavBtn = SFDesignTokens.floatingButton()
     private let scroll = UIScrollView()
 
     // Reusable items shared across both pages (state persists across page flips)
@@ -84,7 +84,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private var paperBtn: UIButton!
     private var geometryBtn: UIButton!
     private var lassoMode: UInt8 = SFDockPreferences.lassoMode()
-    private let windowsBtn = UIButton(type: .system)
+    private let windowsBtn = SFDesignTokens.floatingButton()
     private let primaryDivider = UIView()
     private var primaryDivW: NSLayoutConstraint!
     private var primaryDivH: NSLayoutConstraint!
@@ -554,7 +554,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func makeColorDotButton(name: String, argb: UInt32) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = SFDesignTokens.floatingButton()
         button.accessibilityLabel = "画笔颜色，\(name)"
         let w = button.widthAnchor.constraint(equalToConstant: 44)
         w.priority = UILayoutPriority(999)
@@ -1003,7 +1003,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func makeIconBtn(symbol: String, tint: UIColor, label: String, action: @escaping () -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.floatingButton()
         b.setImage(UIImage(systemName: symbol), for: .normal)
         b.setPreferredSymbolConfiguration(SFDesignTokens.actionSymbolConfiguration, forImageIn: .normal)
         b.tintColor = tint.withAlphaComponent(0.86)
@@ -1123,7 +1123,7 @@ final class ToolOptionsBubbleView: UIView {
             row.spacing = 4
             row.distribution = .fillEqually
             for shape in shapes {
-                let b = UIButton(type: .system)
+                let b = SFDesignTokens.floatingButton()
                 b.setImage(UIImage(systemName: shape.sfSymbolName), for: .normal)
                 b.accessibilityLabel = shape.displayName
                 b.layer.cornerRadius = 10
@@ -1217,7 +1217,7 @@ final class ToolOptionsBubbleView: UIView {
         presetRow.spacing = 8
         presetRow.distribution = .fillEqually
         for (idx, val) in presets.enumerated() {
-            let b = UIButton(type: .system)
+            let b = SFDesignTokens.floatingButton()
             b.layer.cornerRadius = 10
             b.layer.cornerCurve = .continuous
             b.heightAnchor.constraint(equalToConstant: 32).isActive = true
@@ -1285,7 +1285,7 @@ final class ToolOptionsBubbleView: UIView {
             divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
             stack.addArrangedSubview(divider)
 
-            let clearBtn = UIButton(type: .system)
+            let clearBtn = SFDesignTokens.floatingButton()
             var cfg = UIButton.Configuration.filled()
             cfg.title = "清空本页"
             cfg.image = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -1357,7 +1357,7 @@ final class ToolOptionsBubbleView: UIView {
     }
 
     private func makeToggleChip(_ title: String, active: Bool, onTap: @escaping (UIButton) -> Void) -> UIButton {
-        let b = UIButton(type: .system)
+        let b = SFDesignTokens.floatingButton()
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         b.layer.cornerRadius = 10
