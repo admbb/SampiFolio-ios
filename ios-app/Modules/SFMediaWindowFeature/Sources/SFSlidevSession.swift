@@ -2,21 +2,19 @@ import UIKit
 import WebKit
 import SFUIKitDesign
 
-@MainActor
-public enum SFSlidevDisplayMode: String, Codable, Equatable {
+public enum SFSlidevDisplayMode: String, Codable, Equatable, Sendable {
     case closed
     case splitDock
     case float
     case edgeTab
 }
 
-@MainActor
-public enum SFSlidevDockPosition: String, Codable, Equatable {
+public enum SFSlidevDockPosition: String, Codable, Equatable, Sendable {
     case top   // 竖屏默认
     case left  // 横屏默认
 }
 
-public enum SFSlidevDrawingMode: String, CaseIterable {
+public enum SFSlidevDrawingMode: String, CaseIterable, Sendable {
     case stylus, line, arrow, rectangle, ellipse, eraseLine
 }
 
@@ -36,7 +34,7 @@ public enum SFSlidevDrauuCommand {
     }
 }
 
-public struct SFSlidevDrauuState: Equatable {
+public struct SFSlidevDrauuState: Equatable, Sendable {
     public let isAvailable, isEnabled, canUndo, canRedo, canClear: Bool
     public let mode: SFSlidevDrawingMode
     public let colorIndex: Int
@@ -53,8 +51,7 @@ public struct SFSlidevDrauuState: Equatable {
     }
 }
 
-@MainActor
-public struct SFSlidevSessionState: Equatable {
+public struct SFSlidevSessionState: Equatable, Sendable {
     public var currentURL: URL?
     public var currentSlideIndex: Int = 1          // 1-based，优先从 URL 路径/Hash 解析
     public var totalSlides: Int? = nil             // 无法读取时为 nil，胶囊降级显示 "P\(currentSlideIndex)"
