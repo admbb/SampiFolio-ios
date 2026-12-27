@@ -180,7 +180,8 @@ final class SFOnboardingTests: XCTestCase {
         let practice = try XCTUnwrap(SFOnboardingPracticeController(configuration: cfg, context: context, store: store))
         practice.view.frame = CGRect(x: 0, y: 0, width: 860, height: 620)
         practice.view.layoutIfNeeded()
-        let canvas = try XCTUnwrap(practice.view.subviews.compactMap { $0 as? CanvasMetalView }.first)
+        let canvas = practice.canvas
+        XCTAssertTrue(canvas.superview === practice.view)
         XCTAssertNotEqual(original, canvas.engine)
         var request = SFFrameRequest()
         request.viewport_w = 860
@@ -224,27 +225,36 @@ final class SFOnboardingTests: XCTestCase {
     }
     func testNarrowAndWideTourCards() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 780, height: 640))
+        let root = UIViewController()
+        window.rootViewController = root
         window.isHidden = false
         defer { window.isHidden = true }
         for width: CGFloat in [280, 375, 760] {
             let host = UIView(frame: CGRect(x: 0, y: 0, width: width, height: width < 300 ? 225 : 460))
             host.overrideUserInterfaceStyle = width == 375 ? .dark : .light
             host.backgroundColor = .systemGroupedBackground
-            window.addSubview(host)
-            let button = SFGuideSurface.action("工具箱", filled: true) {}
+            root.view.addSubview(host)
+            let button = SFGuideSurface.action("绘图模式", filled: true) {}
             button.frame = CGRect(x: width - 104, y: 16, width: 88, height: 40)
             host.addSubview(button)
+            window.layoutIfNeeded()
+            host.layoutIfNeeded()
             let overlay = SFSpotlightTourOverlayView(frame: host.bounds)
             host.addSubview(overlay)
             overlay.start(SFMiniTourID.geoGebraEditor.guide.pages.map {
                 .init(page: $0, anchor: { button }, shape: .pill)
             })
             host.layoutIfNeeded()
+            let visible = SFGuideLayout.visible(button, in: overlay)
+            XCTAssertNotNil(visible, "button \(button.frame), host \(host.bounds), overlay \(overlay.bounds)")
+            XCTAssertTrue(overlay.cutout?.contains(button.center) == true,
+                          "anchor \(String(describing: visible)), card \(overlay.card.frame), safe \(overlay.safeAreaInsets)")
+            XCTAssertFalse(overlay.card.frame.intersects(button.frame))
             XCTAssertTrue(host.bounds.contains(overlay.card.frame))
             XCTAssertEqual(overlay.card.bounds.width, min(width - 32, 320), accuracy: 1)
             XCTAssertGreaterThan(overlay.card.bounds.height, 100)
             let image = UIGraphicsImageRenderer(bounds: host.bounds).image { _ in
-                host.drawHierarchy(in: host.bounds, afterScreenUpdates: true)
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
             let attachment = XCTAttachment(image: image)
             attachment.name = "Onboarding-\(Int(width))"

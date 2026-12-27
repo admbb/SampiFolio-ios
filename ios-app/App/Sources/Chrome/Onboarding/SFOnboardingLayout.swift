@@ -26,7 +26,11 @@ enum SFGuideLayout {
         var parent: UIView? = anchor
         while let view = parent {
             guard !view.isHidden, view.alpha > 0.01 else { return nil }
-            if view.clipsToBounds && !view.bounds.insetBy(dx: -1, dy: -1).contains(anchor.convert(anchor.bounds, to: view)) { return nil }
+            if view !== anchor && view.clipsToBounds {
+                let clip = view.convert(view.bounds, to: host).insetBy(dx: -1, dy: -1)
+                if !clip.contains(rect) { return nil }
+            }
+            if view === window { break }
             parent = view.superview
         }
         return rect
@@ -37,6 +41,9 @@ enum SFGuideLayout {
 class SFGuideSurface: UIView {
     let card = SFGlassMaterialView(shape: .rounded(20))
     let arrow = CAShapeLayer()
+    // Keep a legible surface even when the system drops backdrop sampling
+    // during window transitions, snapshots or Reduce Transparency changes.
+    private let backing = UIView()
     let stack = UIStackView()
     private let scroll = UIScrollView()
     private var contentWidth: NSLayoutConstraint!
@@ -51,6 +58,12 @@ class SFGuideSurface: UIView {
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         layer.addSublayer(arrow)
         addSubview(card)
+        backing.isUserInteractionEnabled = false
+        backing.layer.cornerCurve = .continuous
+        backing.layer.cornerRadius = 20
+        backing.layer.borderWidth = 0.75
+        backing.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.contentView.addSubview(backing)
         card.contentView.addSubview(scroll)
         scroll.addSubview(stack)
         stack.axis = .vertical
@@ -107,8 +120,20 @@ class SFGuideSurface: UIView {
         let h = stack.systemLayoutSizeFitting(CGSize(width: w - 28, height: 0),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
         let r = (anchorRect?(self) ?? SFGuideLayout.visible(anchor(), in: self))?.insetBy(dx: -6, dy: -6)
-        let (frame, direction) = SFGuideLayout.place(CGSize(width: w, height: ceil(h) + 24), in: area, near: r)
+        let desiredHeight = ceil(h) + 24
+        var (frame, direction) = SFGuideLayout.place(CGSize(width: w, height: desiredHeight), in: area, near: r)
+        if direction == .none, let r {
+            // A short floating window can still fit the title and a scrollable body.
+            let verticalRoom = max(area.maxY - r.maxY, r.minY - area.minY) - 12
+            if verticalRoom >= 104 {
+                (frame, direction) = SFGuideLayout.place(CGSize(width: w, height: floor(verticalRoom)), in: area, near: r)
+            }
+        }
         card.frame = frame
+        backing.frame = card.bounds
+        backing.backgroundColor = UIColor.secondarySystemGroupedBackground.withAlphaComponent(
+            UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.91)
+        backing.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         scroll.frame = card.bounds.insetBy(dx: 14, dy: 12)
         target = direction == .none ? nil : r
         arrow.path = nil
@@ -131,7 +156,7 @@ class SFGuideSurface: UIView {
             triangle(CGPoint(x: base, y: y - 8), CGPoint(x: base + (direction == .left ? -10 : 10), y: y), CGPoint(x: base, y: y + 8))
         case .none: break
         }
-        arrow.fillColor = UIColor.secondarySystemBackground.resolvedColor(with: traitCollection).cgColor
+        arrow.fillColor = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traitCollection).cgColor
         arrow.path = p.cgPath
     }
 }

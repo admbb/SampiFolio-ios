@@ -9,7 +9,7 @@ import CSampiFolioCore
 /// No notebook, file store, undo coordinator, collaboration or export bindings.
 final class SFOnboardingPracticeController: UIViewController {
     private let store: SFOnboardingStore
-    private let canvas: CanvasMetalView
+    let canvas: CanvasMetalView
     private let overlay = CanvasOverlayLayerView()
     private let prompt = SFGuideSurface.label("", size: 16, bold: true)
     private let detail = SFGuideSurface.label("", size: 14)

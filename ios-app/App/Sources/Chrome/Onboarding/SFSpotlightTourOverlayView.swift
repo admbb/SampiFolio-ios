@@ -53,7 +53,7 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
         backgroundTap.cancelsTouchesInView = false
         addGestureRecognizer(backgroundTap)
         render()
-        becomeFirstResponder()
+        if window?.isKeyWindow == true { becomeFirstResponder() }
     }
     @objc private func tapBackground(_ tap: UITapGestureRecognizer) {
         if !card.frame.contains(tap.location(in: self)) { nextStep() }
@@ -79,11 +79,17 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
         badge.textColor = SFDesignTokens.brandAccent
         let skip = Self.action("跳过") { [weak self] in self?.stop() }
         skip.accessibilityIdentifier = "onboarding.spotlight.skip"
+        let short = bounds.height < 260 && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let title = Self.label(step.page.title, size: short ? 15 : 17, bold: true)
+        stack.spacing = short ? 3 : 8
         let header = UIStackView(arrangedSubviews: [badge, UIView(), skip])
+        if short {
+            header.insertArrangedSubview(title, at: 1)
+            header.spacing = 5
+        }
         header.alignment = .center
         stack.addArrangedSubview(header)
-        let title = Self.label(step.page.title, size: 17, bold: true)
-        stack.addArrangedSubview(title)
+        if !short { stack.addArrangedSubview(title) }
         stack.addArrangedSubview(Self.label(step.page.detail, size: 14))
         let prev = Self.action("上一步") { [weak self] in self?.back() }
         prev.accessibilityIdentifier = "onboarding.spotlight.prev"
