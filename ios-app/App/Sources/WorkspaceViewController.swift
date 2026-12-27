@@ -5437,7 +5437,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let locked = !self.slidevSession.state.aspectRatioLocked
             self.slidevSession.setAspectRatioLocked(locked)
             if let entry = self.floatingWindows.entries[self.slidevWindowID] {
-                entry.windowView.lockedContentAspectRatio = locked ? (16.0 / 9.0) : nil
+                entry.windowView.lockedContentAspectRatio = locked ? SFSlidevStageView.webAspectRatio : nil
                 if locked {
                     let safe = self.view.safeAreaLayoutGuide.layoutFrame
                     entry.windowView.applyAspectRatioLockIfNeeded(within: safe)
@@ -5525,7 +5525,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if floatingWindows.entries[id] != nil { return }
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let w = min(max(360, (safe.width * 0.46).rounded()), 560)
-        let h = 52 + (w * 9.0 / 16.0).rounded()
+        let inset = SFSlidevStageView.webInset
+        let h = SFFloatingToolWindow.titleBarHeight + 2 * inset + (w - 2 * inset) / SFSlidevStageView.webAspectRatio
         let defaultFrame = CGRect(
             x: max(safe.minX + 16, min(safe.maxX - w - 16, safe.minX + 20)),
             y: max(safe.minY + 64, min(safe.maxY - h - 24, safe.minY + 68)),
@@ -5552,7 +5553,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             },
             onShellCreated: { [weak self] shell, _ in
                 guard let self else { return }
-                shell.lockedContentAspectRatio = self.slidevSession.state.aspectRatioLocked ? (16.0 / 9.0) : nil
+                shell.lockedContentInsets = UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+                shell.lockedContentAspectRatio = self.slidevSession.state.aspectRatioLocked ? SFSlidevStageView.webAspectRatio : nil
             }
         ) { [weak self] in
             let vc = UIViewController()
@@ -5639,12 +5641,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         case .float:
             ensureSlidevCoordinatorEntry()
             if let entry = floatingWindows.entries[slidevWindowID] {
-                entry.windowView.lockedContentAspectRatio = state.aspectRatioLocked ? (16.0 / 9.0) : nil
+                entry.windowView.lockedContentAspectRatio = state.aspectRatioLocked ? SFSlidevStageView.webAspectRatio : nil
                 entry.windowView.installCustomHeader(
                     slidevHeaderBar,
                     showsMaximizeButton: false,
                     allowsDoubleTapMaximize: false,
-                    cornerMaskDisabled: true,
+                    cornerMaskDisabled: false,
                     hidesBuiltInWindowControls: true
                 )
                 if slidevStageView.superview !== entry.windowView.contentContainer {

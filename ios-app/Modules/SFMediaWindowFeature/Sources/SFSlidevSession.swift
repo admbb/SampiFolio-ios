@@ -610,7 +610,29 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
             WKUserScript(source: Self.drauuBridge, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
 
+        // Scope to Slidev's player, including its inline black letterbox background.
+        let playerMargins = """
+        (() => {
+          const style = document.createElement('style')
+          style.textContent = `
+            html:has(#page-root #slide-container #slide-content),
+            body:has(#page-root #slide-container #slide-content),
+            #app:has(#page-root #slide-container #slide-content),
+            #page-root:has(#slide-container #slide-content),
+            #page-root #slide-container:has(#slide-content) {
+              background-color: transparent !important;
+            }`
+          document.head.appendChild(style)
+        })()
+        """
+        config.userContentController.addUserScript(
+            WKUserScript(source: playerMargins, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
         let wv = WKWebView(frame: .zero, configuration: config)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.backgroundColor = .clear
+        wv.underPageBackgroundColor = .clear
         wv.customUserAgent = Self.desktopUserAgent
         wv.allowsBackForwardNavigationGestures = false
         wv.navigationDelegate = self

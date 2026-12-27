@@ -596,8 +596,9 @@ final class WorkspaceAppearanceTests: XCTestCase {
             if name.hasPrefix("GeoGebra-") {
                 let controls = descendants(controller.view)
                 let insert = try XCTUnwrap(controls.first { $0.accessibilityIdentifier == "geo.insert" } as? UIButton)
-                let modes = try XCTUnwrap(controls.compactMap { $0 as? UISegmentedControl }.first)
-                XCTAssertEqual(modes.isHidden, dark)
+                let modes = try XCTUnwrap(controls.first { $0.accessibilityIdentifier == "geo.mode" } as? UIButton)
+                XCTAssertFalse(modes.isHidden)
+                XCTAssertEqual(modes.menu?.children.count, 7)
                 XCTAssertGreaterThanOrEqual(insert.bounds.width, dark ? 36 : 44)
                 for _ in 0..<150 {
                     if insert.isEnabled { break }
@@ -2265,10 +2266,19 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let aspect = gv.aspectButtonForTesting
         let insert = gv.insertButtonForTesting
 
+        let modes = try XCTUnwrap(gv.headerViewForTesting.subviews.first { $0.accessibilityIdentifier == "geo.mode" } as? UIButton)
+        XCTAssertEqual(modes.menu?.children.map(\.title), ["函数", "几何", "3D", "经典", "CAS", "科学计算", "套件"])
+        XCTAssertTrue(modes.showsMenuAsPrimaryAction)
+
         // Verify breakpoints 399/400, 519/520, 719/720 and header widths 289/290
         for (shellW, headerW) in [(399, 289), (399, 290), (400, 310), (519, 430), (520, 400), (719, 599), (720, 600)] as [(CGFloat, CGFloat)] {
             gv.headerViewForTesting.frame = CGRect(x: 0, y: 0, width: headerW, height: 52)
             gv.layoutHeaderForTesting(shellWidth: shellW)
+            XCTAssertGreaterThanOrEqual(modes.frame.width, 32)
+            if headerW == 600 { XCTAssertEqual(modes.configuration?.title, "函数") }
+            for case let button as UIButton in gv.headerViewForTesting.subviews where button !== modes && !button.isHidden {
+                XCTAssertFalse(modes.frame.intersects(button.frame))
+            }
             let shownText = aspect.configuration?.title ?? aspect.configuration?.attributedTitle.map { String($0.characters) } ?? ""
             XCTAssertTrue(shownText.contains("16:9"), "Full shortTitle must stay visible at shell=\(shellW) header=\(headerW), got '\(shownText)'")
             XCTAssertLessThanOrEqual(aspect.frame.maxX, insert.frame.minX + 0.5, "aspectBtn must not overlap insertBtn at shell=\(shellW) header=\(headerW)")

@@ -10,6 +10,35 @@ import SFMediaWindowFeature
 @MainActor
 final class SFSlidevRefactorTests: XCTestCase {
 
+    func testSlidevLockMeasuresWebViewportAndRestoresBottomMask() throws {
+        let shell = SFFloatingToolWindow(
+            id: SFFloatingWindowID(workspaceId: "test", kind: .slidev),
+            title: "Slidev", record: SFFloatingWindowRecord(mode: .expanded,
+                lastExpandedFrame: CGRect(x: 20, y: 20, width: 480, height: 322)))
+        shell.minSize = CGSize(width: 320, height: 232)
+        shell.installCustomHeader(UIView(), cornerMaskDisabled: true)
+        shell.installCustomHeader(UIView(), cornerMaskDisabled: false)
+        XCTAssertTrue(shell.contentContainer.clipsToBounds)
+        XCTAssertEqual(shell.contentContainer.layer.cornerRadius, SFDesignTokens.cornerPanel)
+        let inset = SFSlidevStageView.webInset
+        shell.lockedContentInsets = UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        shell.lockedContentAspectRatio = SFSlidevStageView.webAspectRatio
+        shell.applyAspectRatioLockIfNeeded(within: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        XCTAssertEqual(shell.bounds.height, 329, accuracy: 0.001)
+        let stage = SFSlidevStageView()
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        stage.reparentWebView(web)
+        shell.contentContainer.addSubview(stage)
+        for width in [CGFloat(1024), 400, 336] {
+            shell.fitInside(CGRect(x: 0, y: 0, width: width, height: 768))
+            shell.layoutIfNeeded()
+            stage.frame = shell.contentContainer.bounds
+            stage.layoutIfNeeded()
+            XCTAssertEqual(web.bounds.width, shell.bounds.width - 16, accuracy: 0.01)
+            XCTAssertEqual(web.bounds.width / web.bounds.height, 16.0 / 9, accuracy: 0.005)
+        }
+    }
+
     // MARK: - 1. Legacy Insert Hub Layout Compatibility
 
     func testInsertHubLayoutFiltersLegacySlidevIDWithoutCrashing() throws {
@@ -245,7 +274,7 @@ final class SFSlidevRefactorTests: XCTestCase {
             if #available(iOS 17.0, *) { XCTAssertNil(button.hoverStyle) }
         }
 
-        // Stage backing uses soft neutral color (never pure black) and drawing pill tracks state.
+        // Stage backing lets the shell show through and drawing pill tracks state.
         let host = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
         let hostVC = UIViewController()
         host.rootViewController = hostVC
@@ -263,7 +292,7 @@ final class SFSlidevRefactorTests: XCTestCase {
             stage.updateTraitsIfNeeded()
         }
         stage.applyThemeColors()
-        XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0))
+        XCTAssertEqual(stage.stageBackingView.backgroundColor, .clear)
         host.overrideUserInterfaceStyle = .dark
         stage.overrideUserInterfaceStyle = .dark
         if #available(iOS 17.0, *) {
@@ -272,7 +301,7 @@ final class SFSlidevRefactorTests: XCTestCase {
             stage.updateTraitsIfNeeded()
         }
         stage.applyThemeColors()
-        XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0))
+        XCTAssertEqual(stage.stageBackingView.backgroundColor, .clear)
 
         XCTAssertFalse(stage.isAddressPickerVisible)
         XCTAssertTrue(stage.drawingPillView.isHidden)

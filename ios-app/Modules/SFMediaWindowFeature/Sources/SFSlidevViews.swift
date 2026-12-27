@@ -579,6 +579,8 @@ extension SFSlidevDrawingPillView: UIContextMenuInteractionDelegate {
 
 @MainActor
 public final class SFSlidevStageView: UIView, UITextFieldDelegate {
+    public static let webInset: CGFloat = 8
+    public static let webAspectRatio: CGFloat = 16.0 / 9.0
     public let stageBackingView = UIView()
     private let webContainer = UIView()
     public let cropOverlay = SFSlidevCropOverlayView()
@@ -618,7 +620,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
         webContainer.translatesAutoresizingMaskIntoConstraints = false
         webContainer.backgroundColor = .clear
-        webContainer.layer.cornerRadius = 12
+        webContainer.layer.cornerRadius = 16
         webContainer.layer.cornerCurve = .continuous
         webContainer.layer.borderWidth = 0.5
         webContainer.clipsToBounds = true
@@ -641,6 +643,9 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         addSubview(addressOverlay)
 
         cropOverlay.translatesAutoresizingMaskIntoConstraints = false
+        cropOverlay.layer.cornerRadius = webContainer.layer.cornerRadius
+        cropOverlay.layer.cornerCurve = .continuous
+        cropOverlay.clipsToBounds = true
         cropOverlay.isHidden = true
         cropOverlay.onCancel = { [weak self] in
             self?.setCropMode(false)
@@ -658,10 +663,10 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             stageBackingView.leadingAnchor.constraint(equalTo: leadingAnchor),
             stageBackingView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            webContainer.topAnchor.constraint(equalTo: stageBackingView.topAnchor, constant: 6),
-            webContainer.bottomAnchor.constraint(equalTo: stageBackingView.bottomAnchor, constant: -6),
-            webContainer.leadingAnchor.constraint(equalTo: stageBackingView.leadingAnchor, constant: 6),
-            webContainer.trailingAnchor.constraint(equalTo: stageBackingView.trailingAnchor, constant: -6),
+            webContainer.topAnchor.constraint(equalTo: stageBackingView.topAnchor, constant: Self.webInset),
+            webContainer.bottomAnchor.constraint(equalTo: stageBackingView.bottomAnchor, constant: -Self.webInset),
+            webContainer.leadingAnchor.constraint(equalTo: stageBackingView.leadingAnchor, constant: Self.webInset),
+            webContainer.trailingAnchor.constraint(equalTo: stageBackingView.trailingAnchor, constant: -Self.webInset),
 
             progressBar.topAnchor.constraint(equalTo: webContainer.topAnchor),
             progressBar.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
@@ -677,10 +682,10 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             addressOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
             addressOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            cropOverlay.topAnchor.constraint(equalTo: topAnchor),
-            cropOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
-            cropOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
-            cropOverlay.trailingAnchor.constraint(equalTo: trailingAnchor)
+            cropOverlay.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            cropOverlay.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor),
+            cropOverlay.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            cropOverlay.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor)
         ])
 
         if #available(iOS 17.0, *) {
@@ -704,11 +709,8 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     }
 
     public func applyThemeColors() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
         let hairline = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
-        stageBackingView.backgroundColor = isDark
-            ? UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0)
-            : UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0)
+        stageBackingView.backgroundColor = .clear
         webContainer.layer.borderColor = hairline.cgColor
         addressOverlay.backgroundColor = SFDesignTokens.surfaceElevated.resolvedColor(with: traitCollection)
         progressBar.progressTintColor = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)

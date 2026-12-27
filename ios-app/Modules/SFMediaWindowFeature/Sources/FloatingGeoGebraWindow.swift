@@ -704,7 +704,6 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let customHeaderView = HeaderLayoutView()
     public var headerView: UIView { customHeaderView }
     private let headerTitle = UILabel()
-    private let modeBar = UISegmentedControl(items: ["函数", "几何", "3D", "经典"])
     private let modeMenuBtn = SFDesignTokens.compactButton()
     private let tplBtn = SFDesignTokens.compactButton()
     private let saveTplBtn = SFDesignTokens.compactButton()
@@ -746,8 +745,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         var timeoutWork: DispatchWorkItem?
     }
 
-    private let modes = ["graphing", "geometry", "3d", "classic"]
-    private let names = ["函数", "几何", "3D", "经典"]
+    private let modes = ["graphing", "geometry", "3d", "classic", "cas", "scientific", "suite"]
+    private let names = ["函数", "几何", "3D", "经典", "CAS", "科学计算", "套件"]
+    private static let compactModeWidth: CGFloat = 32
     private var currentMode = "graphing"
     private var currentAspectPreset: GeoGebraAspectPreset = GeoGebraAspectPreset.loadPreferred()
     private var showAspectGuide: Bool = GeoGebraAspectPreset.loadShowAspectGuide()
@@ -797,7 +797,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     private var isGeoReady = false {
         didSet {
-            [modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, insertBtn, insertNewBtn].forEach {
+            [modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, insertBtn, insertNewBtn].forEach {
                 $0.isEnabled = isGeoReady
             }
             refreshOverflowMenu()
@@ -909,22 +909,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         headerTitle.isUserInteractionEnabled = false
         headerTitle.accessibilityTraits = .header
 
-        // Native segmented control: subtle white selected chip in light mode, dynamic in dark mode (NO solid blue!).
-        modeBar.selectedSegmentIndex = 0
-        modeBar.setTitleTextAttributes([
-            .font: UIFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: UIColor.secondaryLabel
-        ], for: .normal)
-        modeBar.setTitleTextAttributes([
-            .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: UIColor.label
-        ], for: .selected)
-        modeBar.addAction(UIAction { [weak self] _ in
-            guard let self, self.modes.indices.contains(self.modeBar.selectedSegmentIndex) else { return }
-            self.setMode(self.modes[self.modeBar.selectedSegmentIndex])
-        }, for: .valueChanged)
-
         styleCircleButton(modeMenuBtn, symbol: "chart.xyaxis.line", label: "切换模式")
+        modeMenuBtn.accessibilityIdentifier = "geo.mode"
         modeMenuBtn.showsMenuAsPrimaryAction = true
 
         styleCircleButton(tplBtn, symbol: "square.grid.2x2", label: "模板库")
@@ -960,7 +946,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         insertBtn.accessibilityIdentifier = "geo.insert"
         insertBtn.addAction(UIAction { [weak self] _ in self?.requestCardExport(saveAsNew: false) }, for: .touchUpInside)
 
-        [headerTitle, modeBar, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, aspectBtn, insertNewBtn, insertBtn].forEach {
+        [headerTitle, modeMenuBtn, tplBtn, saveTplBtn, ggbBtn, resetBtn, overflowBtn, actionDivider, aspectBtn, insertNewBtn, insertBtn].forEach {
             headerView.addSubview($0)
         }
     }
@@ -1264,7 +1250,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         // Start from ideal configuration for the breakpoint, then progressively shed decoration/secondary actions if tight.
         var showsLeadingIcon = (bp >= 1)
         var showAllFour = (bp >= 2)
-        var showSeg = (bp >= 3)
+        let pillWidth: CGFloat = 94
         var showDivider = (bp >= 1)
         var iconOnlyInsert = (bp == 0 && hw < 290)
 
@@ -1280,7 +1266,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             let aspW = measuredButtonWidth(aspectBtn, minWidth: 50)
             let divW: CGFloat = showDivider ? (gap + 1) : 0
             let toolsW: CGFloat = showAllFour ? (4 * 32 + 3 * gap) : (2 * 32 + gap)
-            let modeW: CGFloat = showSeg ? 204 : 32
+            let modeW = Self.compactModeWidth
             let actions = insW + (showNew ? gap + newWidth() : 0)
             return leadingPad + titleMin + 8 + modeW + gap + toolsW + divW + gap + aspW + gap + actions + trailingPad
         }
@@ -1289,9 +1275,6 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         if computeNeededWidth(titleMin: titleMinFull) > hw && showsLeadingIcon {
             showsLeadingIcon = false
             configureAspectButton(showsLeadingIcon: false)
-        }
-        if computeNeededWidth(titleMin: titleMinFull) > hw && showSeg {
-            showSeg = false
         }
         if computeNeededWidth(titleMin: titleMinFull) > hw && showAllFour {
             showAllFour = false
@@ -1304,7 +1287,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             configureInsertButton(iconOnly: true)
         }
 
-        lastHeaderConfigKey = "\(bp)|\(showsLeadingIcon)|\(showAllFour)|\(showSeg)|\(showDivider)|\(iconOnlyInsert)|\(currentAspectPreset.rawValue)|\(editingKey)|\(styleKey)"
+        lastHeaderConfigKey = "\(bp)|\(showsLeadingIcon)|\(showAllFour)|\(showDivider)|\(iconOnlyInsert)|\(currentAspectPreset.rawValue)|\(editingKey)|\(styleKey)"
 
         // At the smallest widths both export actions remain in the primary button menu.
         if computeNeededWidth(titleMin: 0) > hw { showNew = false }
@@ -1355,11 +1338,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         let titleMaxW: CGFloat = bp == 0 ? 74 : 84
         let titleMeasured = min(titleMaxW, ceil(headerTitle.sizeThatFits(CGSize(width: titleMaxW, height: 24)).width))
         var lx = leadingPad
-        modeBar.isHidden = !showSeg
-        modeMenuBtn.isHidden = showSeg
-
         let rightLimit = rx - 2
-        let modeNeededW: CGFloat = showSeg ? 204 : 32
+        let modeNeededW: CGFloat = rightLimit - lx >= pillWidth ? pillWidth : Self.compactModeWidth
         let availForTitle = max(0, min(titleMeasured, rightLimit - lx - modeNeededW - 6))
         headerTitle.isHidden = availForTitle < 24
         headerTitle.frame = CGRect(x: lx, y: rowY - 12, width: availForTitle, height: 24)
@@ -1367,12 +1347,30 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             lx += availForTitle + 6
         }
 
-        if showSeg {
-            let segW = min(204, max(120, rightLimit - lx))
-            modeBar.frame = CGRect(x: lx, y: rowY - 16, width: segW, height: 32)
-        } else {
-            modeMenuBtn.frame = CGRect(x: lx, y: rowY - 16, width: 32, height: 32)
+        let previousWidth = modeMenuBtn.bounds.width
+        modeMenuBtn.frame = CGRect(x: lx, y: rowY - 16, width: modeNeededW, height: 32)
+        if previousWidth != modeNeededW { updateModeButton() }
+    }
+
+    private func updateModeButton() {
+        guard let index = modes.firstIndex(of: currentMode) else { return }
+        let compact = modeMenuBtn.bounds.width <= Self.compactModeWidth
+        let title = compact ? nil : names[index]
+        let symbol = compact ? symbolForMode(currentMode) : "chevron.down"
+        var cfg = UIButton.Configuration.plain()
+        cfg.contentInsets = .zero
+        cfg.baseForegroundColor = .label
+        cfg.imagePlacement = .trailing
+        cfg.imagePadding = compact ? 0 : 5
+        cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(
+            pointSize: compact ? 15 : 11, weight: .medium))
+        cfg.title = title
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var result = incoming
+            result.font = .systemFont(ofSize: 13, weight: .semibold)
+            return result
         }
+        modeMenuBtn.configuration = cfg
     }
 
     private func symbolForMode(_ mode: String) -> String {
@@ -1380,6 +1378,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         case "geometry": return "triangle"
         case "3d": return "cube"
         case "classic": return "square.grid.2x2"
+        case "cas": return "function"
+        case "scientific": return "plus.forwardslash.minus"
+        case "suite": return "square.stack.3d.up"
         default: return "chart.xyaxis.line"
         }
     }
@@ -1387,8 +1388,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private func selectMode(_ mode: String) {
         guard let index = modes.firstIndex(of: mode) else { return }
         currentMode = mode
-        modeBar.selectedSegmentIndex = index
-        modeMenuBtn.setImage(UIImage(systemName: symbolForMode(mode), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
+        updateModeButton()
         modeMenuBtn.accessibilityValue = names[index]
         modeMenuBtn.menu = UIMenu(title: "GeoGebra 模式", children: modes.enumerated().map { i, key in
             UIAction(title: names[i], image: UIImage(systemName: symbolForMode(key)), state: i == index ? .on : .off) { [weak self] _ in

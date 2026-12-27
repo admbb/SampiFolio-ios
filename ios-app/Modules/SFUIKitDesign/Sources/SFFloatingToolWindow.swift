@@ -172,6 +172,8 @@ public final class SFFloatingToolWindow: UIView {
 
     public private(set) var record: SFFloatingWindowRecord
     public var minSize = CGSize(width: SFFloatingThresholds.minWindowWidth, height: SFFloatingThresholds.minWindowHeight)
+    public static let titleBarHeight: CGFloat = 52
+    public var lockedContentInsets: UIEdgeInsets = .zero
     /// Optional locked content aspect ratio (width / height, excluding the 52pt title bar).
     public var lockedContentAspectRatio: CGFloat? = nil
     public var usableBoundsProvider: (() -> CGRect)?
@@ -437,7 +439,7 @@ public final class SFFloatingToolWindow: UIView {
             titleBar.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
             titleBar.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor),
             titleBar.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor),
-            titleBar.heightAnchor.constraint(equalToConstant: 52),
+            titleBar.heightAnchor.constraint(equalToConstant: Self.titleBarHeight),
 
             grabberTopConstraint,
             grabber.centerXAnchor.constraint(equalTo: titleBar.centerXAnchor),
@@ -531,7 +533,7 @@ public final class SFFloatingToolWindow: UIView {
     }
 
     /// Installs a single-row custom header inside the 52pt shell titleBar (V9 §8.1, §14.2).
-    /// Removes default icon, default title, separator hairline, and the bottom corner mask on `contentContainer`.
+    /// Replaces the stock title and separator. Set cornerMaskDisabled to false to clip the bottom corners.
     public func installCustomHeader(
         _ customView: UIView,
         showsMaximizeButton: Bool = true,
@@ -571,10 +573,8 @@ public final class SFFloatingToolWindow: UIView {
         contentTopToSepConstraint.isActive = false
         contentTopToTitleBarConstraint.isActive = true
 
-        if cornerMaskDisabled {
-            contentContainer.clipsToBounds = false
-            contentContainer.layer.cornerRadius = 0
-        }
+        contentContainer.clipsToBounds = !cornerMaskDisabled
+        contentContainer.layer.cornerRadius = cornerMaskDisabled ? 0 : SFDesignTokens.cornerPanel
 
         if allowsDoubleTapMaximize {
             titleBar.accessibilityCustomActions = [
@@ -663,7 +663,8 @@ public final class SFFloatingToolWindow: UIView {
         if record.isMaximized {
             frame = SFFloatingStateMachine.clampExpanded(safe.insetBy(dx: 8, dy: 8), within: safe, minSize: minSize)
         } else {
-            frame = SFFloatingStateMachine.clampExpanded(frame, within: safe, minSize: minSize)
+            let fitted = SFFloatingStateMachine.clampExpanded(frame, within: safe, minSize: minSize)
+            frame = applyAspectRatioLock(to: fitted, region: .bottomRight, safe: safe)
         }
         record.lastExpandedFrame = frame
     }
@@ -751,46 +752,25 @@ public final class SFFloatingToolWindow: UIView {
         guard let ratio = lockedContentAspectRatio, ratio.isFinite, ratio > 0.1 else {
             return rect
         }
-        let headerH: CGFloat = 52
-        let maxW = max(minSize.width, safe.maxX - safe.minX)
-        let maxH = max(minSize.height, safe.maxY - safe.minY)
-        var w = max(minSize.width, min(maxW, rect.width))
-        var h: CGFloat
-        if region == .bottomEdge {
-            h = max(minSize.height, min(maxH, rect.height))
-            w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
-            h = min(maxH, max(minSize.height, headerH + (w / ratio).rounded()))
-        } else {
-            h = headerH + (w / ratio).rounded()
-            if h > maxH {
-                h = maxH
-                w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
-            } else if h < minSize.height {
-                h = minSize.height
-                w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
-            }
+        let dx = lockedContentInsets.left + lockedContentInsets.right
+        let dy = Self.titleBarHeight + lockedContentInsets.top + lockedContentInsets.bottom
+        // Use the padded bounds so the final clamp cannot trim just one axis.
+        let available = SFFloatingStateMachine.clampExpanded(safe, within: safe, minSize: minSize)
+        let fromLeft = region == .bottomLeft || region == .leftEdge
+        let roomX = fromLeft ? rect.maxX - available.minX : available.maxX - rect.minX
+        let roomY = available.maxY - rect.minY
+        let minWidth = max(min(minSize.width, available.width), dx + (min(minSize.height, available.height) - dy) * ratio)
+        let maxWidth = min(available.width, dx + (available.height - dy) * ratio)
+        guard maxWidth >= minWidth else {
+            // Split View can be too small for both minima. Keep controls accessible.
+            return SFFloatingStateMachine.clampExpanded(rect, within: safe, minSize: minSize)
         }
-        let maxAllowedHFromBottom = max(minSize.height, safe.maxY - rect.minY)
-        if h > maxAllowedHFromBottom {
-            h = maxAllowedHFromBottom
-            w = max(minSize.width, min(maxW, ((h - headerH) * ratio).rounded()))
-        }
-        var originX = rect.origin.x
-        switch region {
-        case .bottomLeft, .leftEdge:
-            originX = rect.maxX - w
-            if originX < safe.minX {
-                originX = safe.minX
-                w = max(minSize.width, min(maxW, rect.maxX - safe.minX))
-                h = min(maxAllowedHFromBottom, headerH + (w / ratio).rounded())
-            }
-        default:
-            if originX + w > safe.maxX {
-                w = max(minSize.width, safe.maxX - originX)
-                h = min(maxAllowedHFromBottom, headerH + (w / ratio).rounded())
-            }
-        }
-        return CGRect(x: originX, y: rect.minY, width: w, height: h)
+        let requested = region == .bottomEdge ? dx + (rect.height - dy) * ratio : rect.width
+        let width = max(minWidth, min(requested, maxWidth, roomX, dx + (roomY - dy) * ratio))
+        let height = dy + (width - dx) / ratio
+        let x = fromLeft ? rect.maxX - width : rect.minX
+        let result = CGRect(x: x, y: rect.minY, width: width, height: height)
+        return SFFloatingStateMachine.clampExpanded(result, within: safe, minSize: minSize)
     }
 
     public func applyAspectRatioLockIfNeeded(within safe: CGRect) {
