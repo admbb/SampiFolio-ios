@@ -146,7 +146,7 @@ private final class AssetCell: UICollectionViewCell {
 }
 
 private final class AssetGridController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDragDelegate {
-    private let tab: SFAssetHubTab
+    private let assetTab: SFAssetHubTab
     private let store = StickerAssetStore.shared
     private let search = UISearchTextField()
     private let grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
@@ -158,25 +158,25 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
     private var hub: StickerAndAssetHubViewController? { parent as? StickerAndAssetHubViewController }
     private let empty = UILabel()
 
-    init(_ tab: SFAssetHubTab) {
-        self.tab = tab
+    init(_ assetTab: SFAssetHubTab) {
+        self.assetTab = assetTab
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        search.placeholder = ["搜索最近使用", "搜索官方贴纸", "搜索情绪或英文名", "搜索图标，如必考、数学、clock"][tab.rawValue]
+        search.placeholder = ["搜索最近使用", "搜索官方贴纸", "搜索情绪或英文名", "搜索图标，如必考、数学、clock"][assetTab.rawValue]
         search.clearButtonMode = .whileEditing
         search.autocorrectionType = .no
         search.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .editingChanged)
         search.addAction(UIAction { [weak self] _ in self?.search.resignFirstResponder() }, for: .editingDidEndOnExit)
         search.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        search.isHidden = tab == .official
+        search.isHidden = assetTab == .official
         let stack = UIStackView(arrangedSubviews: [search])
         stack.axis = .vertical
         stack.spacing = 5
-        if tab == .recent {
+        if assetTab == .recent {
             let label = UILabel()
             label.text = "按使用时间倒序"
             label.font = .preferredFont(forTextStyle: .caption1)
@@ -186,7 +186,7 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
             clear.addAction(UIAction { [weak self] _ in self?.store.clear() }, for: .touchUpInside)
             stack.addArrangedSubview(UIStackView(arrangedSubviews: [label, clear]))
         }
-        if tab == .icon {
+        if assetTab == .icon {
             let weight = segments(["双色", "实心", "粗线", "常规"]) { [weak self] in self?.style.weight = $0 }
             let shape = segments(["纯图", "徽章", "印章"]) { [weak self] in self?.style.shape = $0 }
             let row = UIStackView(arrangedSubviews: [weight, shape])
@@ -209,8 +209,8 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
             }
             stack.addArrangedSubview(colors)
         }
-        if tab == .icon || tab == .emoji {
-            let labels = tab == .icon ? ["全部", "高频学业", "理科符号", "批注箭头", "时间打卡", "收藏"] :
+        if assetTab == .icon || assetTab == .emoji {
+            let labels = assetTab == .icon ? ["全部", "高频学业", "理科符号", "批注箭头", "时间打卡", "收藏"] :
                 ["全部", "开心鼓励", "思考困惑", "疲惫崩溃", "爱心点赞"]
             stack.addArrangedSubview(segments(labels) { [weak self] in self?.filter = $0 })
         }
@@ -254,14 +254,14 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
 
     @objc private func refresh() {
         let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let items = store.catalogs[tab] ?? []
-        search.isHidden = tab == .official && items.isEmpty
-        if tab == .recent {
+        let items = store.catalogs[assetTab] ?? []
+        search.isHidden = assetTab == .official && items.isEmpty
+        if assetTab == .recent {
             records = store.recent.filter { $0.item.matches(query) }
         } else {
             records = items.filter { item in
                 (filter == 0 || (filter == 5 ? store.favorites.contains(item.id) : item.cat == filter)) && item.matches(query)
-            }.map { SFRecentAssetRecord(tab: tab, item: $0, style: style) }
+            }.map { SFRecentAssetRecord(tab: assetTab, item: $0, style: style) }
         }
         for (index, dot) in dots.enumerated() {
             dot.layer.borderWidth = index == style.color ? 3 : 0.5
@@ -270,7 +270,7 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
         empty.isHidden = !records.isEmpty
         empty.layer.sublayers?.filter { $0.name == "placeholder" }.forEach { $0.removeFromSuperlayer() }
         empty.text = search.isHidden ? "\n\n\nSampiFolio 官方贴纸预留位" :
-            (tab == .recent && query.isEmpty ? "插入的贴纸与元件会出现在这里" : "没有匹配的素材")
+            (assetTab == .recent && query.isEmpty ? "插入的贴纸与元件会出现在这里" : "没有匹配的素材")
         grid.reloadData()
         view.setNeedsLayout()
     }
@@ -298,9 +298,9 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let count: CGFloat = tab == .emoji ? 5 : (tab == .official && grid.bounds.width < 340 ? 3 : 4)
+        let count: CGFloat = assetTab == .emoji ? 5 : (assetTab == .official && grid.bounds.width < 340 ? 3 : 4)
         let w = max(1, floor((grid.bounds.width - (count - 1) * 10) / count))
-        return CGSize(width: w, height: w + (tab == .icon || tab == .recent ? 18 : 0))
+        return CGSize(width: w, height: w + (assetTab == .icon || assetTab == .recent ? 18 : 0))
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -310,9 +310,9 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
         cell.art.image = nil
         cell.contentView.backgroundColor = record.tab == .icon && record.style.color == 7 ? .darkGray : .secondarySystemFill
         cell.name.text = record.item.zh
-        cell.name.isHidden = tab != .icon && tab != .recent
+        cell.name.isHidden = assetTab != .icon && assetTab != .recent
         cell.accessibilityLabel = record.item.zh
-        cell.star.isHidden = tab != .icon
+        cell.star.isHidden = assetTab != .icon
         cell.star.setTitle(store.favorites.contains(record.item.id) ? "★" : "☆", for: .normal)
         cell.star.accessibilityLabel = "收藏" + record.item.zh
         cell.favorite = { [weak self] in self?.store.toggle(record.item.id) }
