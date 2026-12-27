@@ -124,27 +124,29 @@ public enum HandoutPDFGenerator {
                     let slotY = topY + CGFloat(localSlot) * (slotHeight + slotGap)
                     let slotRect = CGRect(x: marginX, y: slotY, width: contentWidth, height: slotHeight)
 
-                    let rawImage = problem.imageFileName.flatMap { imageLoader($0) }
-                    let renderedImage: UIImage?
-                    if let img = rawImage {
-                        if options.isTeacherEdition {
-                            renderedImage = img
+                    autoreleasepool {
+                        let rawImage = problem.imageFileName.flatMap { imageLoader($0) }
+                        let renderedImage: UIImage?
+                        if let img = rawImage {
+                            if options.isTeacherEdition {
+                                renderedImage = img
+                            } else {
+                                let masks = maskedRegionsProvider?(problem) ?? []
+                                renderedImage = flattenImage(img, maskingNormalizedRects: masks, scale: 2.0, fitting: slotRect.size)
+                            }
                         } else {
-                            let masks = maskedRegionsProvider?(problem) ?? []
-                            renderedImage = flattenImage(img, maskingNormalizedRects: masks, scale: 2.0)
+                            renderedImage = nil
                         }
-                    } else {
-                        renderedImage = nil
-                    }
 
-                    drawProblemSlot(
-                        cg: cg,
-                        rect: slotRect,
-                        displayNumber: problemIdx + 1,
-                        problem: problem,
-                        image: renderedImage,
-                        options: options
-                    )
+                        drawProblemSlot(
+                            cg: cg,
+                            rect: slotRect,
+                            displayNumber: problemIdx + 1,
+                            problem: problem,
+                            image: renderedImage,
+                            options: options
+                        )
+                    }
 
                     if perPage == 2 && localSlot == 0 && (startIdx + 1) < endIdx {
                         let dividerY = slotY + slotHeight + slotGap * 0.5
@@ -167,9 +169,14 @@ public enum HandoutPDFGenerator {
     public static func flattenImage(
         _ image: UIImage,
         maskingNormalizedRects rects: [CGRect],
-        scale: CGFloat = 2.0
+        scale: CGFloat = 2.0,
+        fitting slot: CGSize? = nil
     ) -> UIImage {
-        let baseSize = CGSize(width: max(1, image.size.width), height: max(1, image.size.height))
+        var baseSize = CGSize(width: max(1, image.size.width), height: max(1, image.size.height))
+        if let slot {
+            let ratio = min(1, slot.width / baseSize.width, slot.height / baseSize.height)
+            baseSize = CGSize(width: max(1, baseSize.width * ratio), height: max(1, baseSize.height * ratio))
+        }
         let clampedScale = scale.isFinite ? max(1.0, min(scale, 3.0)) : 1
         let drawBody: (CGContext) -> Void = { cg in
             let bounds = CGRect(origin: .zero, size: baseSize)

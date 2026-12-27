@@ -149,7 +149,7 @@ enum CollabWebViewerHTML {
   const query = new URLSearchParams(location.search);
   const viewToken = query.get('t') || '';
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const requestedPort = query.get('ws') || location.port;
+  const requestedPort = '__SF_WS_PORT__';
   const wsPort = /^[0-9]{1,5}$/.test(requestedPort) && +requestedPort > 0 && +requestedPort <= 65535
     ? requestedPort : location.port;
   const hostWithPort = wsPort ? `${location.hostname}:${wsPort}` : location.hostname;

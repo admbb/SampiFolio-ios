@@ -621,6 +621,11 @@ final class ExcalidrawMarketStore {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { cont in
                     lock.lock()
+                    guard !didFinish else {
+                        lock.unlock()
+                        cont.resume(throwing: LibraryError.cancelled)
+                        return
+                    }
                     self.continuation = cont
                     let config = URLSessionConfiguration.ephemeral
                     config.timeoutIntervalForRequest = 30

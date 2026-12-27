@@ -314,6 +314,26 @@ final class SFMediaBlobStoreTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    func testGCOnlyReapsExpiredBlobTemps() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let hash = try store.put(Data([1, 2, 3]))
+        let directory = tempRoot.appendingPathComponent("sync-blobs")
+        let old = directory.appendingPathComponent(".\(hash).\(UUID().uuidString).tmp")
+        let fresh = directory.appendingPathComponent(".\(hash).\(UUID().uuidString).tmp")
+        let other = directory.appendingPathComponent(".unrelated.tmp")
+        for file in [old, fresh, other] {
+            try Data([1]).write(to: file)
+            if file != fresh {
+                try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-172800)], ofItemAtPath: file.path)
+            }
+        }
+        let result = SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store)
+        XCTAssertFalse(result.abortedDueToScanError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+    }
+
     func testMediaBlobGCPreservesLiveAndGracePeriodOrphans() throws {
         let store = SFMediaBlobStore(rootURL: tempRoot)
         let walHash = try store.put(Data(repeating: 0x01, count: 64))

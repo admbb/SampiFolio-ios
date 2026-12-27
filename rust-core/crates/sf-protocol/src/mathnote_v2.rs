@@ -90,9 +90,10 @@ fn valid_point(x: f64, y: f64, pressure: f64, tilt: f64, radius: f64) -> bool {
 
 pub(crate) fn validate_stroke(s: &InkStroke) -> Result<(), String> {
     validate_stamp(s.version, s.version_nonce)?;
-    if !is_safe_id(&s.id)
-        || !(s.width > 0.0 && s.width <= 100_000.0)
-        || s.points.len() > MAX_POINTS_PER_STROKE
+    if !(is_safe_id(&s.id)
+        && s.width > 0.0
+        && s.width <= 100_000.0
+        && s.points.len() <= MAX_POINTS_PER_STROKE)
     {
         return Err("invalid stroke".into());
     }

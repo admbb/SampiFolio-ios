@@ -127,7 +127,6 @@ public final class ComputeBakeScheduler {
                 break
             }
             let stage = retryStage ?? buffers.computeStages[stageIdx]
-            retryStage = nil
             let binding = buffers.computeBinding(stage: stage)
             let capacity = Int(binding.cubic_cap)
             sf_engine_bind_shared_buffers(engine, binding)
@@ -152,6 +151,7 @@ public final class ComputeBakeScheduler {
                 tilePool.releaseStagingCache()
                 break
             }
+            retryStage = nil
             var slotCheck: UInt32 = batch.slot_index
             let expectedGen = sf_engine_tile_generation(
                 engine,

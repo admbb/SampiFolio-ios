@@ -43,6 +43,7 @@ enum PresentationOutputMode: Int {
 }
 
 final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate, UIColorPickerViewControllerDelegate, UIDropInteractionDelegate, UIGestureRecognizerDelegate {
+    private static var scheduledStartupGC = false
     private static let workspaces = NSHashTable<WorkspaceViewController>.weakObjects()
     private static func isOpen(_ id: String) -> Bool {
         workspaces.allObjects.contains {
@@ -347,6 +348,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         activeNotebookId = (available.first { $0.id == last } ?? available.first
             ?? library.createNotebook(title: "新窗口笔记")).id
         _ = trashStore.purgeExpiredItems(library: library)
+        // A failed overlay transaction may leave shared content-addressed blobs.
+        // Sweep once per launch, after recovery, with the normal grace period.
+        if !Self.scheduledStartupGC {
+            Self.scheduledStartupGC = true
+            let root = library.rootURL
+            let store = blobStore
+            DispatchQueue.global(qos: .utility).async {
+                _ = SFMediaBlobGC.collectGarbage(rootURL: root, blobStore: store)
+            }
+        }
         Self.workspaces.add(self)
         setupEngineAndCanvas()
         view.addInteraction(canvasEditMenu)
@@ -4062,8 +4073,12 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     return
                 }
                 let expectedBook = self.activeNotebookId
+                let session = self.roomSync.session
+                let epoch = self.roomSync.notebookEpoch
                 let applyAndVerify: (Data) -> RoomSync.MergeReceiptOutcome = { [weak self] payload in
-                    guard let self, self.activeNotebookId == expectedBook, let liveEng = self.engine else {
+                    guard let self, self.roomSync.session == session,
+                          self.roomSync.notebookEpoch == epoch,
+                          self.activeNotebookId == expectedBook, let liveEng = self.engine else {
                         return .failed
                     }
                     guard payload.count >= 64 else { return .failed }
@@ -4082,29 +4097,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     return .merged
                 }
                 if !self.view.isUserInteractionEnabled {
-                    let needsDrain = self.overlayStore.deferRemote(data)
-                    WorkspaceInteractionLock.whenUnlocked(self.view) { [weak self] in
-                        guard let self else {
-                            confirm(.failed)
-                            return
-                        }
-                        if needsDrain {
-                            var allOK = true
-                            for payload in self.overlayStore.consumeDeferredRemote() {
-                                if applyAndVerify(payload) != .merged {
-                                    allOK = false
-                                }
-                            }
-                            confirm(allOK ? .merged : .failed)
-                        } else {
-                            guard let liveEng = self.engine,
-                                  self.activeNotebookId == expectedBook,
-                                  sf_wal_flush_interactive(liveEng) else {
-                                confirm(.failed)
-                                return
-                            }
-                            confirm(.merged)
-                        }
+                    WorkspaceInteractionLock.whenUnlocked(self.view) {
+                        confirm(applyAndVerify(data))
                     }
                 } else {
                     confirm(applyAndVerify(data))
@@ -5314,7 +5308,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             report("无法打开笔记，已保留当前笔记。")
             return
         }
-        overlayStore.clearDeferredRemote()
         ggbImportRequest = UUID()
         undoCoordinator.reset()
         roomSync.stop()

@@ -50,6 +50,12 @@ impl Outbox {
     }
 
     pub fn send(&self, text: Arc<str>) {
+        if !self.try_send(text) {
+            self.stop.notify_one();
+        }
+    }
+
+    fn try_send(&self, text: Arc<str>) -> bool {
         // A missing delta cannot be recovered by dropping subsequent frames.
         if let Ok(permit) = self
             .capacity
@@ -64,10 +70,10 @@ impl Outbox {
                 })
                 .is_ok()
             {
-                return;
+                return true;
             }
         }
-        self.stop.notify_one();
+        false
     }
 }
 
@@ -116,6 +122,8 @@ pub struct Room {
     pub live_strokes: HashMap<u64, CachedStroke>,
     pub live_stroke_order: VecDeque<u64>,
     pub last_viewport: Option<(Arc<str>, OwnedSemaphorePermit)>,
+    vector_window: Instant,
+    vector_bytes: usize,
     pub last_empty_at: Option<Instant>,
 }
 
@@ -135,6 +143,8 @@ impl Room {
             live_strokes: HashMap::new(),
             live_stroke_order: VecDeque::new(),
             last_viewport: None,
+            vector_window: Instant::now(),
+            vector_bytes: 0,
             last_empty_at: Some(Instant::now()),
         }
     }
@@ -275,8 +285,8 @@ impl Room {
             "width": meta.width,
             "height": meta.height,
             "url": format!(
-                "/api/rooms/{}/pages/{}?rev={}&t={}",
-                self.code, meta.page, meta.rev, self.view_token
+                "/api/rooms/{}/pages/{}?rev={}",
+                self.code, meta.page, meta.rev
             ),
         })
         .to_string()
@@ -311,6 +321,28 @@ impl Room {
             "webViewers": web_viewers,
         })
         .to_string()
+    }
+
+    pub fn broadcast_vector(&mut self, msg: &str, sender: &str) {
+        if self.vector_window.elapsed() >= Duration::from_secs(1) {
+            self.vector_window = Instant::now();
+            self.vector_bytes = 0;
+        }
+        let cost = msg.len().saturating_mul(self.clients.len());
+        if cost > (8 * 1024 * 1024) - self.vector_bytes {
+            return;
+        }
+        self.vector_bytes += cost;
+        let msg: Arc<str> = msg.into();
+        for (id, c) in &self.clients {
+            if id != sender
+                && !c.is_web_viewer
+                && c.tx.capacity.available_permits() > QUEUE_BYTES / 2
+                && c.tx.tx.capacity() > VIEWER_CHANNEL_CAP / 2
+            {
+                let _ = c.tx.try_send(msg.clone());
+            }
+        }
     }
 
     pub fn broadcast_all(&self, msg: &str, exclude: Option<&str>) {
@@ -590,6 +622,42 @@ mod tests {
         assert_eq!(cache.available_permits(), 3);
         drop(room);
         assert_eq!(cache.available_permits(), 4);
+    }
+
+    #[tokio::test]
+    async fn vectors_leave_capacity_for_durable_updates() {
+        let mut room = Room::new("123456".into(), Arc::new(Semaphore::new(CACHE_BYTES)));
+        let (tx, rx) = Outbox::new();
+        room.clients.insert(
+            "peer".into(),
+            ClientInfo {
+                id: "peer".into(),
+                name: "test".into(),
+                is_host: false,
+                is_web_viewer: false,
+                tx: tx.clone(),
+            },
+        );
+        for _ in 0..=VIEWER_CHANNEL_CAP {
+            room.broadcast_vector("sync", "sender");
+        }
+        assert!(!rx.is_empty() && rx.len() < VIEWER_CHANNEL_CAP);
+        let before = rx.len();
+        tx.send("delta".into());
+        assert_eq!(rx.len(), before + 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), tx.stop.notified())
+                .await
+                .is_err()
+        );
+        assert!(!room
+            .page_meta_message(&PageMeta {
+                page: 0,
+                rev: 1,
+                width: 1,
+                height: 1
+            })
+            .contains(&room.view_token));
     }
 
     #[tokio::test]

@@ -47,9 +47,22 @@ impl Drop for ConnGuard {
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     OptionalClientIp(client_ip): OptionalClientIp,
 ) -> Response {
+    if let Some(origin) = headers.get("origin") {
+        let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        if headers.get_all("origin").iter().count() != 1
+            || !origin
+                .to_str()
+                .is_ok_and(|s| s == format!("https://{host}") || s == format!("http://{host}"))
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
     let Ok(slot) = state.connections.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -95,6 +108,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
     let mut attempts = 0;
     let mut window = Instant::now();
     let mut frames = 0;
+    let mut vectors = 0;
     let mut bytes = 0;
     let mut joined_room: Option<String> = None;
     let mut member_id: Option<String> = None;
@@ -117,6 +131,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
         }
         if window.elapsed() >= Duration::from_secs(1) {
             window = Instant::now();
+            vectors = 0;
             frames = 0;
             bytes = 0;
         }
@@ -333,10 +348,14 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
                 room.broadcast_all(&m, None);
             }
             "sync_vector" => {
+                vectors += 1;
+                if vectors > 8 || text.len() > 16384 {
+                    continue;
+                }
                 obj["from"] = json!(sender_id);
                 let out = obj.to_string();
-                let room = room_arc.read().await;
-                room.broadcast_all(&out, Some(sender_id));
+                let mut room = room_arc.write().await;
+                room.broadcast_vector(&out, sender_id);
             }
             "delta_batch" | "room_asset" => {
                 let room = room_arc.read().await;

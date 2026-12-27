@@ -241,7 +241,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         isExternalRelayHost = active && !ownsEmbeddedRoom
         if isExternalRelayHost, let base = activeRelayHTTPBaseURL, roomCode.count == 6 {
             let trimmedBase = base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let tokenSuffix = viewToken.isEmpty ? "" : "?t=\(viewToken)"
+            let tokenSuffix = viewToken.isEmpty ? "" : "#t=\(viewToken)"
             let viewerURL = "\(trimmedBase)/r/\(roomCode)\(tokenSuffix)"
             activePairingURL = viewerURL
             hostRoomCodeLabel.text = Self.formattedRoomCode(roomCode)

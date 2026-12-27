@@ -22,7 +22,7 @@ struct Args {
     #[arg(long, env = "PORT", default_value_t = 8787)]
     port: u16,
 
-    #[arg(long, env = "BIND_ADDR", default_value = "0.0.0.0")]
+    #[arg(long, env = "BIND_ADDR", default_value = "127.0.0.1")]
     bind: String,
 }
 
@@ -78,6 +78,9 @@ async fn main() {
         }
     };
 
+    if !addr.ip().is_loopback() {
+        eprintln!("警告：当前监听明文 HTTP/WS，仅适用于可信局域网或隔离的 TLS 反代后端。禁止直接暴露到公网。");
+    }
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -91,7 +94,11 @@ async fn main() {
         }
     };
 
-    let lan_ip = detect_lan_ipv4();
+    let lan_ip = if addr.ip().is_loopback() {
+        addr.ip().to_string()
+    } else {
+        detect_lan_ipv4()
+    };
     println!("====================================================");
     println!("  SampiFolio Relay Server 已启动");
     println!("  监听地址:     {addr}");
@@ -168,6 +175,18 @@ mod tests {
             let r = room_arc.read().await;
             (r.host_secret.clone(), r.view_token.clone())
         };
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/rooms/123456/pages")
+                    .header("x-view-token", &view_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
 
         // Missing room -> 404 (prevents room enumeration)
         let resp = app
@@ -315,6 +334,25 @@ mod tests {
             .await
             .unwrap();
         });
+
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        for origin in ["null", "https://unrelated.invalid"] {
+            let mut req = format!("ws://127.0.0.1:{port}/ws")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut().insert("Origin", origin.parse().unwrap());
+            assert!(matches!(tokio_tungstenite::connect_async(req).await,
+                Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN));
+        }
+        let mut same = format!("ws://127.0.0.1:{port}/ws")
+            .into_client_request()
+            .unwrap();
+        same.headers_mut().insert(
+            "Origin",
+            format!("http://127.0.0.1:{port}").parse().unwrap(),
+        );
+        let (mut browser, _) = tokio_tungstenite::connect_async(same).await.unwrap();
+        browser.close(None).await.unwrap();
 
         // Host connects on `/`
         let (mut host_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/"))

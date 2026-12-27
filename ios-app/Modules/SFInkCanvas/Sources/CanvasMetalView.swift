@@ -606,7 +606,7 @@ public final class CanvasMetalView: UIView {
     }
 
     public func captureSnapshotImage(completion: @escaping (UIImage?) -> Void) {
-        guard bounds.width > 0, bounds.height > 0 else { completion(nil); return }
+        guard !isTornDown, !isSuspendedForExport, bounds.width > 0, bounds.height > 0 else { completion(nil); return }
         let scale = metalLayer.contentsScale
         let revision = displayRevision
         let page = currentPageIndex
@@ -860,6 +860,10 @@ public final class CanvasMetalView: UIView {
                 let code = sf_engine_snap_active_stroke(engine, UInt64(now * 1e9))
                 if code > 0 {
                     holdSnapFired = true
+                    if code == 1 {
+                        equalsGuide.observeCommittedStroke(tool: activeTool, start: strokeStartWorld,
+                            end: strokeEndWorld, minY: strokeMinY, maxY: strokeMaxY)
+                    }
                     snapFeedback.impactOccurred()
                     onStrokeCommitted?()
                     onSmartShapeSnapped?(code)

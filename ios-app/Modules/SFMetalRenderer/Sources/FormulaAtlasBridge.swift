@@ -110,6 +110,7 @@ public final class FormulaAtlasBridge {
     public func textureEntry(
         for item: SFFormulaItem,
         effectiveScale: CGFloat,
+        exporting: Bool = false,
         onReady: (() -> Void)? = nil
     ) -> (texture: MTLTexture, naturalSize: CGSize)? {
         guard item.fontSize.isFinite, item.worldRect.width.isFinite, item.worldRect.height.isFinite else { return nil }
@@ -134,7 +135,7 @@ public final class FormulaAtlasBridge {
             let now = CACurrentMediaTime()
             let cooledDown = (retryAfter[flightKey] ?? 0) <= now
             let attempts = attemptCounts[flightKey] ?? 0
-            let shouldStart = cooledDown && attempts < 3 && inFlightKeys.count < 2 && inFlightKeys.insert(flightKey).inserted
+            let shouldStart = cooledDown && attempts < 3 && inFlightKeys.count < (exporting ? 4 : 2) && inFlightKeys.insert(flightKey).inserted
             let requestGeneration = generation
             let taskKey = TaskKey(flight: flightKey, generation: requestGeneration)
             access.leave()

@@ -11,7 +11,11 @@ use crate::state::{constant_time_eq, is_valid_room_code, AppState, Room, MAX_PAG
 pub const VIEWER_HTML: &str = include_str!("../web/viewer.html");
 
 fn is_authorized(room: &Room, query_token: Option<&str>, headers: &HeaderMap) -> bool {
-    if let Some(token) = query_token {
+    if let Some(token) = headers
+        .get("x-view-token")
+        .and_then(|v| v.to_str().ok())
+        .or(query_token)
+    {
         if !token.is_empty() && constant_time_eq(token, &room.view_token) {
             return true;
         }

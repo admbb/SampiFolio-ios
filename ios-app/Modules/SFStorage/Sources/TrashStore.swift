@@ -572,6 +572,20 @@ public final class TrashStore {
                     let books = library.loadNotebooks()
                     guard !library.isCatalogReadOnlyDueToCorruption else { return }
                     if books.contains(where: { $0.id == intent.notebookID }) {
+                        let owned = [recovered.snapshotFileName, recovered.problemsSnapshotFileName].compactMap { $0 }
+                        for name in owned {
+                            guard intent.phase == .softDeletingNotebook,
+                                  name == "nb-\(intent.deleteID).sfwal" || name == "problems-\(intent.deleteID).json",
+                                  SFStorageFile.isDirectory(snapshotsDir),
+                                  !index.items.contains(where: { $0.snapshotFileName == name || $0.problemsSnapshotFileName == name })
+                            else { return }
+                            let file = snapshotsDir.appendingPathComponent(name)
+                            do {
+                                if try SFStorageFile.stampIfPresent(file) != nil {
+                                    try FileManager.default.removeItem(at: file)
+                                }
+                            } catch { return } // Retry from the intent on next launch.
+                        }
                         clearIntentLocked()
                         return
                     }

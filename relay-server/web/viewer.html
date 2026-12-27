@@ -142,12 +142,9 @@
   const match = location.pathname.match(/\/r\/([0-9]{6})/);
   const room = match ? match[1] : (new URLSearchParams(location.search).get('room') || '');
   const query = new URLSearchParams(location.search);
-  const viewToken = query.get('t') || '';
+  const viewToken = new URLSearchParams(location.hash.slice(1)).get('t') || query.get('t') || '';
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const port = query.get('ws');
-  const wsPort = /^[0-9]{1,5}$/.test(port) && +port > 0 && +port <= 65535 ? port : location.port;
-  const hostWithPort = wsPort ? `${location.hostname}:${wsPort}` : location.hostname;
-  const wsURL = `${wsProto}//${hostWithPort}/ws`;
+  const wsURL = wsProto + "//" + location.host + "/ws";
   const clientId = 'web-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
   const stage = document.getElementById('stage');
@@ -263,9 +260,9 @@
     nextPageBtn.disabled = keys.length <= 1 || idx >= keys.length - 1;
   }
 
-  function withToken(url) {
-    if (!viewToken || /[?&]t=/.test(url)) return url;
-    return `${url}${url.includes('?') ? '&' : '?'}t=${encodeURIComponent(viewToken)}`;
+  function fetchPage(url) {
+    return fetch(url, { mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { 'X-View-Token': viewToken } });
   }
 
   function resetNotebookSession(nextEpoch) {
@@ -302,7 +299,7 @@
 
     const epochParam = meta.epoch != null ? `&e=${encodeURIComponent(meta.epoch)}` : '';
     const rawUrl = meta.url || `/api/rooms/${encodeURIComponent(room)}/pages/${meta.page}?rev=${rev}${epochParam}`;
-    const url = withToken(rawUrl);
+    const url = rawUrl;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -332,7 +329,16 @@
         fitPageToStage();
       }
     };
-    img.src = url;
+    fetchPage(url).then(r => {
+      if (!r.ok) throw Error('page unavailable');
+      return r.blob();
+    }).then(blob => {
+      const local = URL.createObjectURL(blob);
+      const release = () => URL.revokeObjectURL(local);
+      img.addEventListener('load', release, { once: true });
+      img.onerror = release;
+      img.src = local;
+    }).catch(() => {});
   }
 
   function switchToPage(pageIdx, manual) {
@@ -350,7 +356,7 @@
   function fetchPagesList() {
     if (!room) return;
     const reqSession = session;
-    fetch(withToken(`/api/rooms/${encodeURIComponent(room)}/pages`), { cache: 'no-store' })
+    fetchPage(`/api/rooms/${encodeURIComponent(room)}/pages`)
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (reqSession !== session || !data || !Array.isArray(data.pages)) return;

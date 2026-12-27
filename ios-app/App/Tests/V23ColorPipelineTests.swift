@@ -270,6 +270,25 @@ final class V23ColorPipelineTests: XCTestCase {
 
     // MARK: - Layer Color Space Tag
 
+    func testHandoutMaskFitsPrintSlotAndStaysOpaque() throws {
+        let source = try XCTUnwrap(SFDesignTokens.renderSRGBImage(
+            size: CGSize(width: 640, height: 320), scale: 1, opaque: true
+        ) { context in
+            context.setFillColor(UIColor.black.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: 640, height: 320))
+        })
+        let image = HandoutPDFGenerator.flattenImage(source, maskingNormalizedRects: [
+            CGRect(x: 0, y: 0, width: 0.5, height: 1)
+        ], scale: 2, fitting: CGSize(width: 100, height: 100))
+        let cg = try XCTUnwrap(image.cgImage)
+        XCTAssertEqual(cg.width, 200)
+        XCTAssertEqual(cg.height, 100)
+        let covered = try sampleRGBA(cg, x: 50, y: 50)
+        XCTAssertLessThanOrEqual(maxChannelError(covered, 0xFFF0F2F7), 1)
+        let visible = try sampleRGBA(cg, x: 150, y: 50)
+        XCTAssertLessThan(visible.r, 5)
+    }
+
     func testStudentHandoutCoversReversedAndSubpixelMasks() throws {
         let source = try XCTUnwrap(SFDesignTokens.renderSRGBImage(
             size: CGSize(width: 32, height: 32), scale: 1, opaque: true

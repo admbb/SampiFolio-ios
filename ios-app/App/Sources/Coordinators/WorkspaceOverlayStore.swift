@@ -58,7 +58,6 @@ final class WorkspaceOverlayStore {
     private enum LoadState { case loading, ready, failed }
     private var state: LoadState = .ready
     var isReadable: Bool { state == .ready }
-    private var deferredRemote: [Data] = []
 
     func beginPageSwitch() {
         revision = UUID()
@@ -76,21 +75,6 @@ final class WorkspaceOverlayStore {
 
     func applyTransient(_ overlay: PageOverlay) {
         committed = overlay
-    }
-
-    func clearDeferredRemote() {
-        deferredRemote.removeAll()
-    }
-
-    @discardableResult
-    func deferRemote(_ data: Data) -> Bool {
-        deferredRemote.append(data)
-        return deferredRemote.count == 1
-    }
-
-    func consumeDeferredRemote() -> [Data] {
-        defer { deferredRemote.removeAll() }
-        return deferredRemote
     }
 
     func read(

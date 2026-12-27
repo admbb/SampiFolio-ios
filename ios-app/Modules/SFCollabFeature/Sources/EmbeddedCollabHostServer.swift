@@ -607,7 +607,7 @@ public final class EmbeddedCollabHostServer {
 
         // GET /r/{room}
         if comps.count == 2, comps[0] == "r", comps[1].count == 6, comps[1].allSatisfy({ $0.isASCII && $0.isNumber }) {
-            let body = Data(CollabWebViewerHTML.content.utf8)
+            let body = Data(CollabWebViewerHTML.content.replacingOccurrences(of: "__SF_WS_PORT__", with: String(configuredPort)).utf8)
             sendHTTPResponse(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", cacheControl: "no-store", body: body, timeout: timeout)
             return
         }

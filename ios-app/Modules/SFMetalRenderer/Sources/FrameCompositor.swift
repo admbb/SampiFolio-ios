@@ -187,8 +187,25 @@ public final class FrameCompositor {
                 onTileReady: onAsyncTileReady)
         }
 
-        guard let drawable = layer.nextDrawable(),
-              let cmdBuffer = context.displayQueue.makeCommandBuffer() else {
+        let drawable: CAMetalDrawable?
+        let targetTexture: MTLTexture
+        if projection {
+            drawable = nil
+            let size = layer.drawableSize
+            guard (1...16384).contains(size.width), (1...16384).contains(size.height),
+                  size.width * size.height <= 16_777_216 else { return false }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: layer.pixelFormat, width: Int(size.width), height: Int(size.height), mipmapped: false)
+            descriptor.storageMode = .private
+            descriptor.usage = .renderTarget
+            guard let texture = context.device.makeTexture(descriptor: descriptor) else { return false }
+            targetTexture = texture
+        } else {
+            guard let surface = layer.nextDrawable() else { return true }
+            drawable = surface
+            targetTexture = surface.texture
+        }
+        guard let cmdBuffer = context.displayQueue.makeCommandBuffer() else {
             return true
         }
 
@@ -217,7 +234,7 @@ public final class FrameCompositor {
         )
 
         let pass = renderPassDescriptor
-        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].texture = targetTexture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
 
@@ -335,7 +352,7 @@ public final class FrameCompositor {
             enc.setVertexBuffer(buffers.liveVertexBuffers[slotIdx], offset: 0, index: 0)
             enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 1)
             var drawCount: UInt32 = 0
-            let full = MTLScissorRect(x: 0, y: 0, width: drawable.texture.width, height: drawable.texture.height)
+            let full = MTLScissorRect(x: 0, y: 0, width: targetTexture.width, height: targetTexture.height)
             if let draws = sf_engine_live_draws(engine, &drawCount) {
                 for i in 0..<Int(drawCount) {
                     let draw = draws[i]
@@ -405,13 +422,13 @@ public final class FrameCompositor {
 
         enc.endEncoding()
         var snapshotBuffer: MTLBuffer?
-        let width = drawable.texture.width
-        let height = drawable.texture.height
+        let width = targetTexture.width
+        let height = targetTexture.height
         let bytesPerRow = ((width * 4 + 255) / 256) * 256
-        if asyncSnapshot != nil, !layer.framebufferOnly,
+        if asyncSnapshot != nil, projection || !layer.framebufferOnly,
            let buffer = context.device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared),
            let blit = cmdBuffer.makeBlitCommandEncoder() {
-            blit.copy(from: drawable.texture, sourceSlice: 0, sourceLevel: 0,
+            blit.copy(from: targetTexture, sourceSlice: 0, sourceLevel: 0,
                       sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
                       sourceSize: MTLSize(width: width, height: height, depth: 1),
                       to: buffer, destinationOffset: 0, destinationBytesPerRow: bytesPerRow,
@@ -428,7 +445,7 @@ public final class FrameCompositor {
         liveSlots[slotIdx] = cmdBuffer
         nextSlot = (slotIdx + 1) % liveSlots.count
         onBeforePresent?()
-        cmdBuffer.present(drawable)
+        if let drawable { cmdBuffer.present(drawable) }
         cmdBuffer.commit()
         return output.active_stroke_in_flight != 0 || output.has_pending_bake != 0 || bakeScheduler.hasPendingAtomicCommit
     }
@@ -447,7 +464,7 @@ public final class FrameCompositor {
         theme: SFPaperTheme,
         pageFormulas: [SFFormulaItem],
         pageUnderInkCards: [SFUnderInkCard] = [],
-        maxWaitSec: TimeInterval = 3.0,
+        maxWaitSec: TimeInterval = 15.0,
         darkMode: Bool? = nil,
         followSystemDark: Bool? = nil,
         completion: @escaping (CGImage?) -> Void
@@ -749,7 +766,7 @@ public final class FrameCompositor {
                 }
             }
             for item in pageFormulas {
-                if self.formulaBridge.texture(for: item, effectiveScale: renderScale, onReady: {}) == nil {
+                if self.formulaBridge.textureEntry(for: item, effectiveScale: renderScale, exporting: true, onReady: {}) == nil {
                     waiting = true
                 }
             }
@@ -891,6 +908,26 @@ public final class FrameCompositor {
         let scaleX = Float(pxW) / Float(safeRect.width)
         let scaleY = Float(pxH) / Float(safeRect.height)
         let effectiveScale = min(scaleX, scaleY)
+        // Match the PDF rasterizer's 1190-point page width. Clip empty canvas
+        // before choosing a single grid shared by the wait and draw passes.
+        var pdfRegion = CGRect.null
+        if includePDF && self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
+            let size = self.pdfRasterizer.pageSize(at: Int(pageIndex))
+            let height = 1190 * size.height / max(1, size.width)
+            pdfRegion = safeRect.intersection(CGRect(x: 0, y: 0, width: 1190, height: height))
+        }
+        let pdfLOD = pdfRegion.height > 8 * CGFloat(SF_SHADER_TILE_SIZE_PX) ? -1 : 0
+        let tileExtent = CGFloat(SF_SHADER_TILE_SIZE_PX) * (pdfLOD == -1 ? 2 : 1)
+        func pdfTiles() -> (ClosedRange<Int>, ClosedRange<Int>)? {
+            guard !pdfRegion.isEmpty else { return nil }
+            let x = Int(floor(pdfRegion.minX / tileExtent))
+            let y = Int(floor(pdfRegion.minY / tileExtent))
+            let lastX = max(x, Int(ceil(pdfRegion.maxX / tileExtent)) - 1)
+            let lastY = max(y, Int(ceil(pdfRegion.maxY / tileExtent)) - 1)
+            return (x...lastX, y...lastY)
+        }
+        let grid = pdfTiles()
+        if let (xs, ys) = grid, xs.count * ys.count > 128 { finish(nil); return }
         let deadline = Date().addingTimeInterval(maxWaitSec)
 
         let req = SFFrameRequest(
@@ -980,15 +1017,11 @@ public final class FrameCompositor {
             enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
             enc.setFragmentSamplerState(self.context.linearSampler, index: 0)
 
-            if includePDF && self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
-                let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
-                let tx0 = max(0, Int(floor(safeRect.minX / ext)))
-                let ty0 = max(0, Int(floor(safeRect.minY / ext)))
-                let tx1 = max(tx0, Int(floor(safeRect.maxX / ext)))
-                let ty1 = max(ty0, min(Int(floor(safeRect.maxY / ext)), ty0 + 8))
-                for ty in ty0...ty1 {
-                    for tx in tx0...min(tx1, tx0 + 8) {
-                        if let pdfTex = self.pdfRasterizer.requestTile(pageIndex: Int(pageIndex), lodLevel: 0, tileX: tx, tileY: ty, onReady: {}) {
+            if let (xs, ys) = grid {
+                let ext = tileExtent
+                for ty in ys {
+                    for tx in xs {
+                        if let pdfTex = self.pdfRasterizer.requestTile(pageIndex: Int(pageIndex), lodLevel: pdfLOD, tileX: tx, tileY: ty, onReady: {}) {
                             var q = SFGpuDrawQuad(
                                 world_rect: sf_float4_t(x: Float(CGFloat(tx) * ext), y: Float(CGFloat(ty) * ext), z: Float(ext), w: Float(ext)),
                                 uv_rect: sf_float4_t(x: 0, y: 0, z: 1, w: 1),
@@ -1141,16 +1174,10 @@ public final class FrameCompositor {
             }
             if !needsBake {
                 var waiting = false
-                if includePDF && self.hasPDF && self.pdfRasterizer.hasPage(at: Int(pageIndex)) {
-                    let ext = CGFloat(SF_SHADER_TILE_SIZE_PX)
-                    let x0 = max(0, Int(floor(safeRect.minX / ext)))
-                    let y0 = max(0, Int(floor(safeRect.minY / ext)))
-                    let x1 = max(x0, Int(floor(safeRect.maxX / ext)))
-                    let y1 = max(y0, Int(floor(safeRect.maxY / ext)))
-                    guard x1 - x0 <= 8, y1 - y0 <= 8 else { finish(nil); return }
-                    for y in y0...y1 {
-                        for x in x0...x1 {
-                            if self.pdfRasterizer.requestTile(pageIndex: Int(pageIndex), lodLevel: 0, tileX: x, tileY: y, onReady: {}) == nil {
+                if let (xs, ys) = grid {
+                    for y in ys {
+                        for x in xs {
+                            if self.pdfRasterizer.requestTile(pageIndex: Int(pageIndex), lodLevel: pdfLOD, tileX: x, tileY: y, onReady: {}) == nil {
                                 waiting = true
                             }
                         }

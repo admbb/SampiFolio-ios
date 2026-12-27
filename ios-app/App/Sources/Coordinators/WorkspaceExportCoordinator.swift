@@ -181,7 +181,16 @@ final class WorkspaceExportCoordinator {
                     alert.addAction(SFDialogAction(title: "仍导出不完整备份", style: .destructive) { _ in
                         writeAndShare(report.json)
                     })
-                    presenter.present(alert, animated: true)
+                    var target = presenter
+                    while let next = target.presentedViewController, !next.isBeingDismissed {
+                        target = next
+                    }
+                    guard target.viewIfLoaded?.window != nil, !target.isBeingDismissed,
+                          target.presentedViewController == nil, !(target is UIActivityViewController) else {
+                        onError("无法显示备份资源不完整提示，请稍后重试。")
+                        return
+                    }
+                    target.present(alert, animated: true)
                 }
                 return
             }

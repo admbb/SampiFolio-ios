@@ -1092,6 +1092,13 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.targetFrame?.isMainFrame != false {
+            guard let url = action.request.url,
+                  SFBrowserURLPolicy.isSafeHTTPURL(url) || url.absoluteString == "about:blank" else {
+                decisionHandler(.cancel)
+                return
+            }
+        }
         if webView === self.webView, action.targetFrame?.isMainFrame == true {
             recoverableURL = action.request.httpMethod == "GET" ? action.request.url : nil
         }

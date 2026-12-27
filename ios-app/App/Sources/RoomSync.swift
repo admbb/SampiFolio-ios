@@ -108,8 +108,8 @@ final class RoomSync {
     private var pendingWebSnapshots: [Int: PendingWebSnapshot] = [:]
     private let controlCodec = DispatchQueue(label: "org.sampifolio.room.control", qos: .userInitiated)
     private let codec = DispatchQueue(label: "org.sampifolio.room.bulk", qos: .utility)
-    private var session = UUID()
-    private var notebookEpoch: UInt64 = 1
+    private(set) var session = UUID()
+    private(set) var notebookEpoch: UInt64 = 1
     var snapshot: (() -> (UInt64, Data)?)?
     var revision: (() -> UInt64?)?
     var receive: ((Data) -> Void)?

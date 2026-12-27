@@ -525,7 +525,7 @@ impl SFEngine {
                                 .filter(|id| sf_protocol::mathnote_v2::is_safe_id(id))
                                 .map(str::to_owned)
                                 .collect();
-                            if !ids.is_empty() && ids.len() <= 2000 {
+                            if !ids.is_empty() && ids.len() <= MAX_ORDER_PAGES {
                                 page_order = Some(ids);
                             }
                         }
@@ -690,6 +690,10 @@ impl SFEngine {
     }
 
     fn record_page_order(&mut self) {
+        // Merged legacy documents may already exceed the wire limit. Never emit a partial order.
+        if self.doc.pages.len() > MAX_ORDER_PAGES {
+            return;
+        }
         let mut payload = encode_tombstone_payload("$order", 0);
         payload.extend_from_slice(
             self.doc
@@ -1554,6 +1558,9 @@ pub unsafe extern "C" fn sf_engine_add_page(
         existing_idx
     } else {
         let new_idx = eng.doc.pages.len();
+        if new_idx >= MAX_ORDER_PAGES {
+            return -1;
+        }
         let mut page = sf_protocol::model::NotePage::new(page_id_str);
         page.paper_style = PaperStyle::from_u8(paper_style);
         page.paper_options.opacity = clamped_opacity;
@@ -1568,6 +1575,21 @@ pub unsafe extern "C" fn sf_engine_add_page(
     idx as i32
 }
 
+const MAX_ORDER_PAGES: usize = 2000;
+
+fn copied_stroke_id(page: &str, suffix: &str) -> String {
+    // Safe page IDs are ASCII. Stroke identity is scoped to the page.
+    format!("{}-{suffix}", &page[..page.len().min(127 - suffix.len())])
+}
+
+#[test]
+fn copied_ids_fit_wire_format() {
+    let page = "a".repeat(128);
+    let id = copied_stroke_id(&page, &usize::MAX.to_string());
+    assert!(sf_protocol::mathnote_v2::is_safe_id(&id));
+    assert_ne!(id, copied_stroke_id(&page, "1"));
+}
+
 /// Duplicate a page with a caller-supplied unique page ID; returns its index or -1.
 #[no_mangle]
 pub unsafe extern "C" fn sf_engine_duplicate_page(
@@ -1579,7 +1601,10 @@ pub unsafe extern "C" fn sf_engine_duplicate_page(
         return -1;
     };
     eng.end_erase(true, 0);
-    if !sf_protocol::mathnote_v2::is_safe_id(id) || eng.page_index_by_id(id).is_some() {
+    if eng.doc.pages.len() >= MAX_ORDER_PAGES
+        || !sf_protocol::mathnote_v2::is_safe_id(id)
+        || eng.page_index_by_id(id).is_some()
+    {
         return -1;
     }
     let Some(mut page) = eng.doc.pages.get(source as usize).cloned() else {
@@ -1594,7 +1619,7 @@ pub unsafe extern "C" fn sf_engine_duplicate_page(
         .filter(|s| !s.is_deleted)
         .enumerate()
     {
-        stroke.id = format!("{}-{}", id, i);
+        stroke.id = copied_stroke_id(id, &i.to_string());
         eng.record_stroke_op(id, stroke, 0);
     }
     page.strokes.retain(|s| !s.is_deleted);
@@ -1916,6 +1941,9 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
         .and_then(|v| v.as_str())
         .unwrap_or("{}");
 
+    if eng.doc.pages.len() >= MAX_ORDER_PAGES {
+        return -1;
+    }
     let needs_new_id = force_new_page_id
         || !sf_protocol::mathnote_v2::is_safe_id(orig_id)
         || eng.page_index_by_id(orig_id).is_some();
@@ -1971,7 +1999,7 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
             let Some(so) = sv.as_object() else { continue };
             let raw_sid = so.get("id").and_then(|v| v.as_str()).unwrap_or("s");
             let sid = if needs_new_id || !sf_protocol::mathnote_v2::is_safe_id(raw_sid) {
-                format!("{target_id}-s{i}")
+                copied_stroke_id(&target_id, &format!("s{i}"))
             } else {
                 raw_sid.to_string()
             };
@@ -4387,6 +4415,37 @@ pub unsafe extern "C" fn sf_wal_open(
             }
             None
         };
+    // Reap only old, numeric worker files, never another live writer's current job.
+    if let (Some(parent), Some(name)) = (
+        wal_path.parent(),
+        wal_path.file_name().and_then(|s| s.to_str()),
+    ) {
+        let prefix = format!("{name}.compact-");
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let file = entry.file_name();
+                let Some((pid, job)) = file
+                    .to_str()
+                    .and_then(|s| s.strip_prefix(&prefix))
+                    .and_then(|s| s.split_once('-'))
+                else {
+                    continue;
+                };
+                if pid.parse::<u32>().is_ok()
+                    && job.parse::<u64>().is_ok()
+                    && entry.metadata().is_ok_and(|m| {
+                        m.is_file()
+                            && m.modified()
+                                .ok()
+                                .and_then(|t| t.elapsed().ok())
+                                .is_some_and(|age| age.as_secs() > 86400)
+                    })
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
     // Primary WAL is verified (or absent/empty); clean up any interrupted compaction temp file.
     let mut compact_tmp = wal_path.as_os_str().to_os_string();
     compact_tmp.push(".compact-tmp");
@@ -4614,9 +4673,9 @@ fn validate_incoming_wal_record(rec: &WalRecord) -> Option<String> {
         OP_KIND_REORDER_PAGES => {
             element == "$order"
                 && rec.payload.get(16..).is_some_and(|bytes| {
-                    bytes.len() <= 129 * 2000
+                    bytes.len() <= 129 * MAX_ORDER_PAGES
                         && core::str::from_utf8(bytes).is_ok_and(|ids| {
-                            ids.lines().count() <= 2000
+                            ids.lines().count() <= MAX_ORDER_PAGES
                                 && ids.lines().all(sf_protocol::mathnote_v2::is_safe_id)
                         })
                 })
@@ -5626,6 +5685,39 @@ mod tests {
         e.rebuild_pages_from_crdt();
         assert!(!e.doc.pages.is_empty());
         assert!(e.current_page_index < e.doc.pages.len());
+    }
+
+    #[test]
+    fn page_limit_preserves_updates_and_rejects_insertions() {
+        unsafe {
+            let e = sf_engine_create(SFEngineConfig {
+                device_id: [31; 16],
+                tile_pool_capacity: 32,
+                max_live_vertices: 0,
+                max_compute_cubics: 0,
+                max_compute_styles: 0,
+            });
+            for i in 1..MAX_ORDER_PAGES {
+                let page = CString::new(format!("p{i}")).unwrap();
+                assert_eq!(sf_engine_add_page(e, page.as_ptr(), 0, 100), i as i32);
+            }
+            assert_eq!(sf_engine_add_page(e, c"p1".as_ptr(), 1, 80), 1);
+            assert_eq!(sf_engine_add_page(e, c"overflow".as_ptr(), 0, 100), -1);
+            assert_eq!(sf_engine_duplicate_page(e, 1, c"copy".as_ptr()), -1);
+            assert_eq!(
+                sf_engine_restore_page_snapshot(
+                    e,
+                    cr#"{"pageId":"restored"}"#.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    false
+                ),
+                -1
+            );
+            assert_eq!(sf_engine_page_count(e) as usize, MAX_ORDER_PAGES);
+            sf_engine_destroy(e);
+        }
     }
 
     #[test]

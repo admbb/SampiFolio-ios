@@ -1816,8 +1816,8 @@ public final class ProblemBankViewController: UIViewController {
         let preview = HandoutPreviewSheetViewController(
             problems: ordered,
             defaultTitle: "\(nbTitle)讲义",
-            imageLoader: { [weak self] fileName in
-                self?.library.loadProblemImage(fileName: fileName).flatMap { UIImage(data: $0) }
+            imageLoader: { [library] fileName in
+                library.loadProblemImage(fileName: fileName).flatMap { UIImage(data: $0) }
             },
             maskedRegionsProvider: maskedRegionsProvider
         )
@@ -2464,20 +2464,40 @@ public final class HandoutPreviewSheetViewController: UIViewController {
         )
     }
 
-    private func regeneratePDF() {
+    private func regeneratePDF(then completion: (() -> Void)? = nil) {
         let options = currentOptions()
         securityBanner.text = options.isTeacherEdition
             ? (options.includeSolutions ? "教师版包含参考答案、提示与解析。" : "教师版包含参考答案与提示。")
             : "学生版已省略答案、提示和解析字段。请检查题图中的答案是否已遮盖。"
         securityBanner.textColor = options.isTeacherEdition ? .secondaryLabel : SFDesignTokens.brandText
 
-        currentPDFData = HandoutPDFGenerator.generatePDF(
-            problems: orderedProblems,
-            imageLoader: imageLoader,
-            maskedRegionsProvider: maskedRegionsProvider,
-            options: options
-        )
-        renderCurrentPreviewPage()
+        previewWork?.cancel()
+        let request = UUID()
+        previewID = request
+        currentPDFData = Data()
+        previewImageView.image = nil
+        prevPageBtn.isEnabled = false
+        nextPageBtn.isEnabled = false
+        pageLabel.text = "正在生成讲义…"
+        let problems = orderedProblems
+        let loader = imageLoader
+        let masks = problems.reduce(into: [String: [CGRect]]()) { result, problem in
+            result[problem.id] = maskedRegionsProvider?(problem) ?? []
+        }
+        let work = DispatchWorkItem { [weak self] in
+            let pdf = HandoutPDFGenerator.generatePDF(
+                problems: problems, imageLoader: loader,
+                maskedRegionsProvider: { masks[$0.id] ?? [] }, options: options
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.previewID == request else { return }
+                self.currentPDFData = pdf
+                self.renderCurrentPreviewPage()
+                if !pdf.isEmpty { completion?() }
+            }
+        }
+        previewWork = work
+        previewQueue.async(execute: work)
     }
 
     private func renderCurrentPreviewPage() {
@@ -2607,7 +2627,13 @@ public final class HandoutPreviewSheetViewController: UIViewController {
     }
 
     private func sharePDF(from anchor: UIView) {
-        regeneratePDF()
+        regeneratePDF { [weak self, weak anchor] in
+            guard let self, let anchor else { return }
+            self.shareGeneratedPDF(from: anchor)
+        }
+    }
+
+    private func shareGeneratedPDF(from anchor: UIView) {
         let options = currentOptions()
         let edition = options.isTeacherEdition ? "教师版" : "学生版"
         let safeTitle = options.title

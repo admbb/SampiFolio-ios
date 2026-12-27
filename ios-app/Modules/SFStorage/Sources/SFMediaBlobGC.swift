@@ -15,7 +15,7 @@ public struct SFMediaBlobGCReport: Equatable, Sendable {
 ///
 /// Safety rules:
 /// - NEVER invoke during card delete, page delete, or Undo/Redo.
-/// - Trigger ONLY after emptying trash or explicit cache cleanup in the background.
+/// - Run in the background at startup after recovery, after emptying trash or during explicit cache cleanup.
 /// - If any `.sfwal`, trash snapshot, or sync cursor fails to scan, abort and delete nothing.
 /// - Preserve every unreferenced blob whose modification time is newer than `gracePeriod` (default 24h).
 public final class SFMediaBlobGC {
@@ -144,7 +144,7 @@ public final class SFMediaBlobGC {
         guard let blobEntries = try? fm.contentsOfDirectory(
             at: blobStore.blobsDir,
             includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else {
             report.abortedDueToScanError = true
             return report
@@ -152,7 +152,10 @@ public final class SFMediaBlobGC {
 
         for url in blobEntries {
             let name = url.lastPathComponent
-            guard SFMediaBlobStore.isValidHash(name) else { continue }
+            let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+            let temporary = parts.count == 4 && parts[0].isEmpty && parts[3] == "tmp"
+                && SFMediaBlobStore.isValidHash(String(parts[1])) && UUID(uuidString: String(parts[2])) != nil
+            guard temporary || SFMediaBlobStore.isValidHash(name) else { continue }
             guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
                   vals.isRegularFile == true else {
                 continue
@@ -165,7 +168,7 @@ public final class SFMediaBlobGC {
                 report.skippedGracePeriodCount += 1
                 continue
             }
-            if now.timeIntervalSince(mtime) < gracePeriod {
+            if now.timeIntervalSince(mtime) < (temporary ? max(86400, gracePeriod) : gracePeriod) {
                 report.skippedGracePeriodCount += 1
                 continue
             }

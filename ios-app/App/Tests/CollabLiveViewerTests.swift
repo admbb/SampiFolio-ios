@@ -321,6 +321,8 @@ final class CollabLiveViewerTests: XCTestCase {
 
     func testP204ViewerHTMLIncludesEpochResetAndOutOfOrderImageGuard() {
         let html = CollabWebViewerHTML.content
+        XCTAssertFalse(html.contains("query.get('ws')"))
+        XCTAssertTrue(html.contains("__SF_WS_PORT__"))
         XCTAssertTrue(html.contains("web_notebook_reset"))
         XCTAssertTrue(html.contains("latestRequestedRevByPage"))
         XCTAssertTrue(html.contains("reqEpoch !== currentEpoch"))
