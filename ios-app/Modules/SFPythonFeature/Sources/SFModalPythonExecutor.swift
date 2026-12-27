@@ -22,7 +22,7 @@ public final class SFModalPythonExecutor: SFPythonExecutor {
     private let lock = NSLock()
     private var sessionID = UUID().uuidString
     private var requestToken: UInt64 = 0
-    private var currentTask: URLSessionDataTask?
+    private var currentTask: Task<Void, Never>?
 
     public init(config: SFModalPythonConfig = .shared, urlSession: URLSession? = nil) {
         self.config = config
@@ -31,61 +31,50 @@ public final class SFModalPythonExecutor: SFPythonExecutor {
         } else {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = Self.requestTimeoutSeconds
-            configuration.timeoutIntervalForResource = 30
+            configuration.timeoutIntervalForResource = Self.requestTimeoutSeconds
             configuration.urlCache = nil
             configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             self.urlSession = URLSession(configuration: configuration)
         }
     }
 
-    deinit {
-        cancelInternal(bumpToken: true)
-    }
+    deinit { currentTask?.cancel() }
 
     public func execute(_ code: String, completion: @escaping (SFPythonResult) -> Void) {
-        guard let endpoint = config.validEndpointURL else {
-            deliver(Self.errorResult("请先配置 Modal 地址与 Proxy Token"), to: completion)
-            return
+        let destination = config.validEndpointURL
+        // Register before validation. Reset and replacement must also invalidate
+        // results that fail locally or are waiting for the main queue.
+        lock.lock()
+        requestToken &+= 1
+        let token = requestToken
+        let session = sessionID
+        let previous = currentTask
+        currentTask = Task { [weak self, config, urlSession] in
+            let result = await Self.run(code, session: session, destination: destination,
+                                        config: config, transport: urlSession)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                guard token == self.requestToken, let task = self.currentTask else {
+                    self.lock.unlock()
+                    return
+                }
+                self.currentTask = nil
+                self.lock.unlock()
+                completion(task.isCancelled ? Self.errorResult("已取消云端运行") : result)
+            }
         }
-        let modalKey = config.modalKey
-        let modalSecret = config.modalSecret
-        guard !modalKey.isEmpty, !modalSecret.isEmpty else {
-            deliver(Self.errorResult("请先配置 Modal 地址与 Proxy Token"), to: completion)
-            return
-        }
-        guard code.utf8.count <= Self.maxSourceBytes else {
-            deliver(Self.errorResult("源码超过 16 KB 上限，请精简后重试"), to: completion)
-            return
-        }
-
-        let (token, activeSession, previousTask) = beginRequest()
-        previousTask?.cancel()
-
-        guard let request = buildRequest(
-            endpoint: endpoint,
-            key: modalKey,
-            secret: modalSecret,
-            source: code,
-            session: activeSession
-        ) else {
-            deliverIfCurrent(token: token, result: Self.errorResult("无法构建云端请求，请检查源码内容"), to: completion)
-            return
-        }
-
-        let task = urlSession.dataTask(with: request) { [weak self] data, response, error in
-            guard let self else { return }
-            self.clearCurrentTaskIfMatching(token: token)
-            let result = self.mapResponse(data: data, response: response, error: error)
-            self.deliverIfCurrent(token: token, result: result, to: completion)
-        }
-        storeCurrentTask(task, token: token)
-        task.resume()
+        lock.unlock()
+        previous?.cancel()
     }
 
-    /// Cancels the active cloud request while preserving its `requestToken` so the caller receives a single `"已取消云端运行"` result.
     public func cancelCurrentRequest() {
-        cancelInternal(bumpToken: false)
+        lock.lock()
+        let task = currentTask
+        lock.unlock()
+        task?.cancel()
     }
 
     public func reset() {
@@ -98,59 +87,81 @@ public final class SFModalPythonExecutor: SFPythonExecutor {
         task?.cancel()
     }
 
-    /// Probes the given endpoint and proxy credentials using `"1+1"` and returns round-trip latency in milliseconds.
+    private static func run(_ code: String, session: String, destination: URL?,
+                            config: SFModalPythonConfig, transport: URLSession) async -> SFPythonResult {
+        guard code.utf8.count <= maxSourceBytes else {
+            return errorResult("源码超过 16 KB 上限，请精简后重试")
+        }
+        guard let settings = config.requestConfiguration(), settings.endpoint == destination else {
+            return errorResult("请先配置 Modal 地址与 Proxy Token")
+        }
+        guard let request = buildRequest(endpoint: settings.endpoint, key: settings.key,
+                                         secret: settings.secret, source: code, session: session) else {
+            return errorResult("无法构建云端请求，请检查源码内容")
+        }
+        return await send(request, using: transport)
+    }
+
+    @discardableResult
     public func testConnection(
         endpoint: String,
         key: String,
         secret: String,
         completion: @escaping (Result<Int, Error>) -> Void
-    ) {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = SFModalPythonConfig.validatedEndpointURL(endpoint) else {
-            DispatchQueue.main.async {
-                completion(.failure(SFModalPythonError.message("请输入有效的 HTTPS 地址（例如 https://...modal.run）")))
+    ) -> Task<Void, Never> {
+        Task { [urlSession] in
+            let start = ProcessInfo.processInfo.systemUptime
+            let keyValue = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secretValue = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            let result: Result<Int, Error>
+            if let url = SFModalPythonConfig.validatedEndpointURL(endpoint),
+               SFModalPythonConfig.validToken(keyValue), SFModalPythonConfig.validToken(secretValue),
+               let request = Self.buildRequest(endpoint: url, key: keyValue, secret: secretValue,
+                                               source: "1+1", session: "connection-test-\(UUID().uuidString)") {
+                let output = await Self.send(request, using: urlSession)
+                let ms = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+                result = output.stderr.isEmpty ? .success(max(1, ms)) : .failure(SFModalPythonError.message(output.stderr))
+            } else {
+                result = .failure(SFModalPythonError.message("请检查 HTTPS 地址与 Proxy Token"))
             }
-            return
-        }
-        guard !trimmedKey.isEmpty, !trimmedSecret.isEmpty else {
-            DispatchQueue.main.async {
-                completion(.failure(SFModalPythonError.message("请先配置 Modal 地址与 Proxy Token")))
-            }
-            return
-        }
-        guard let request = buildRequest(
-            endpoint: url,
-            key: trimmedKey,
-            secret: trimmedSecret,
-            source: "1+1",
-            session: "connection-test-\(UUID().uuidString)"
-        ) else {
-            DispatchQueue.main.async {
-                completion(.failure(SFModalPythonError.message("无法构建测试请求")))
-            }
-            return
-        }
-
-        let start = ProcessInfo.processInfo.systemUptime
-        let task = urlSession.dataTask(with: request) { [weak self] data, response, error in
-            let elapsedMs = max(1, Int(((ProcessInfo.processInfo.systemUptime - start) * 1000.0).rounded()))
-            guard let self else { return }
-            let mapped = self.mapResponse(data: data, response: response, error: error)
-            DispatchQueue.main.async {
-                if !mapped.stderr.isEmpty {
-                    completion(.failure(SFModalPythonError.message(mapped.stderr)))
-                } else {
-                    completion(.success(elapsedMs))
-                }
+            await MainActor.run {
+                if !Task.isCancelled { completion(result) }
             }
         }
-        task.resume()
     }
 
-    // MARK: - Private helpers
+    private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
 
-    private func buildRequest(
+    private static func send(_ request: URLRequest, using transport: URLSession) async -> SFPythonResult {
+        do {
+            try Task.checkCancellation()
+            let (bytes, response) = try await transport.bytes(for: request, delegate: RejectRedirects())
+            defer { bytes.task.cancel() }
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return mapResponse(data: nil, response: response, error: nil)
+            }
+            let tooLarge = errorResult("Modal 返回结果过大，请减少采样点或输出")
+            guard response.expectedContentLength <= Int64(maxResponseBytes) else { return tooLarge }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < maxResponseBytes else { return tooLarge }
+                if data.count % 4096 == 0 { try Task.checkCancellation() }
+                data.append(byte)
+            }
+            return mapResponse(data: data, response: response, error: nil)
+        } catch {
+            return mapResponse(data: nil, response: nil, error: error)
+        }
+    }
+
+    private static func buildRequest(
         endpoint: URL,
         key: String,
         secret: String,
@@ -174,7 +185,8 @@ public final class SFModalPythonExecutor: SFPythonExecutor {
         return request
     }
 
-    private func mapResponse(data: Data?, response: URLResponse?, error: Error?) -> SFPythonResult {
+    private static func mapResponse(data: Data?, response: URLResponse?, error: Error?) -> SFPythonResult {
+        if error is CancellationError { return errorResult("已取消云端运行") }
         if let urlError = error as? URLError {
             switch urlError.code {
             case .cancelled:
@@ -205,7 +217,13 @@ public final class SFModalPythonExecutor: SFPythonExecutor {
             guard let decoded = try? JSONDecoder().decode(SFPythonResult.self, from: data) else {
                 return Self.errorResult("无法解析 Modal 云端返回数据")
             }
-            return decoded
+            guard decoded.latex.utf8.count <= 65536,
+                  decoded.svgs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 2_000_000 }) else {
+                return errorResult("图形或公式过大，请简化输出")
+            }
+            return decoded.limitingTerminalOutput()
+        case 300...399:
+            return errorResult("已拒绝云端重定向，请填写最终 HTTPS 地址")
         case 401, 403:
             return Self.errorResult("Modal 鉴权失败（\(http.statusCode)），请检查 Modal-Key 与 Modal-Secret")
         case 404:
@@ -219,68 +237,5 @@ public final class SFModalPythonExecutor: SFPythonExecutor {
 
     private static func errorResult(_ message: String) -> SFPythonResult {
         SFPythonResult(stdout: "", stderr: message, latex: "", svgs: [])
-    }
-
-    private func beginRequest() -> (UInt64, String, URLSessionDataTask?) {
-        lock.lock()
-        requestToken &+= 1
-        let token = requestToken
-        let activeSession = sessionID
-        let previous = currentTask
-        currentTask = nil
-        lock.unlock()
-        return (token, activeSession, previous)
-    }
-
-    private func storeCurrentTask(_ task: URLSessionDataTask, token: UInt64) {
-        lock.lock()
-        let matches = (token == requestToken)
-        if matches {
-            currentTask = task
-        }
-        lock.unlock()
-        if !matches {
-            task.cancel()
-        }
-    }
-
-    private func clearCurrentTaskIfMatching(token: UInt64) {
-        lock.lock()
-        if token == requestToken {
-            currentTask = nil
-        }
-        lock.unlock()
-    }
-
-    private func cancelInternal(bumpToken: Bool) {
-        lock.lock()
-        if bumpToken {
-            requestToken &+= 1
-        }
-        let task = currentTask
-        currentTask = nil
-        lock.unlock()
-        task?.cancel()
-    }
-
-    private func deliver(_ result: SFPythonResult, to completion: @escaping (SFPythonResult) -> Void) {
-        DispatchQueue.main.async {
-            completion(result)
-        }
-    }
-
-    private func deliverIfCurrent(token: UInt64, result: SFPythonResult, to completion: @escaping (SFPythonResult) -> Void) {
-        lock.lock()
-        let isCurrent = (token == requestToken)
-        lock.unlock()
-        guard isCurrent else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let stillCurrent = (token == self.requestToken)
-            self.lock.unlock()
-            guard stillCurrent else { return }
-            completion(result)
-        }
     }
 }

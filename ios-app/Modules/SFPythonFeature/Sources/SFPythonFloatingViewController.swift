@@ -70,9 +70,11 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private var terminalStderr = ""
     private var terminalStatusNote = ""
     private var ready = false
+    private var previewNavigation: WKNavigation?
+    private var updateOnRender = false
     private var pending: (() -> Void)?
     private var lastRenderableResult: SFPythonResult?
-    private var lastWebCrashTime: CFTimeInterval = 0
+    private var lastWebCrashTime: CFTimeInterval?
 
     private let offlineExamples: [(String, String)] = [
         ("化简", "sp.simplify((x**2 - 1) / (x - 1))"),
@@ -184,8 +186,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
-                (self: Self, _) in
-                self.applyThemeColors()
+                (controller: Self, _) in
+                controller.applyThemeColors()
             }
         }
 
@@ -196,10 +198,10 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             forName: .sfModalPythonConfigDidChange,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
+        ) { [weak self] notification in
+            guard let self, let config = notification.object as? SFModalPythonConfig, config === self.config else { return }
             if self.mode == .modalCloud && !self.config.isConfigured {
-                self.applyMode(.offline, cancelInFlight: true)
+                self.applyMode(.offline)
             } else {
                 self.refreshEngineButton()
             }
@@ -216,7 +218,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     public func switchModeForTesting(_ target: SFPythonExecutionMode) {
         loadViewIfNeeded()
-        applyMode(target, cancelInFlight: true)
+        applyMode(target)
     }
 
     // MARK: - Appearance & Tokens
@@ -410,6 +412,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             editorTopBar.heightAnchor.constraint(equalToConstant: 44),
 
             editorTopLabel.leadingAnchor.constraint(equalTo: editorTopBar.leadingAnchor, constant: 12),
+            editorTopLabel.trailingAnchor.constraint(lessThanOrEqualTo: editorCopyButton.leadingAnchor, constant: -6),
             editorTopLabel.centerYAnchor.constraint(equalTo: editorTopBar.centerYAnchor),
 
             editorClearButton.trailingAnchor.constraint(equalTo: editorTopBar.trailingAnchor, constant: -10),
@@ -493,7 +496,9 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         ])
 
         terminalDivider.translatesAutoresizingMaskIntoConstraints = false
-        terminalDivider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        let dividerHeight = terminalDivider.heightAnchor.constraint(equalToConstant: 0.5)
+        dividerHeight.priority = UILayoutPriority(999)
+        dividerHeight.isActive = true
 
         terminal.isEditable = false
         terminal.backgroundColor = .clear
@@ -568,8 +573,9 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         row.alignment = .center
         row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.heightAnchor.constraint(equalToConstant: 38).isActive = true
-        return row
+        let scroll = strip(row, 38)
+        row.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor).isActive = true
+        return scroll
     }
 
     // MARK: - Control Styling Helpers
@@ -605,7 +611,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
                 image: UIImage(systemName: "cpu"),
                 state: mode == .offline ? .on : .off
             ) { [weak self] _ in
-                self?.applyMode(.offline, cancelInFlight: true)
+                self?.applyMode(.offline)
             },
             UIAction(
                 title: "云端 Modal（SciPy / pandas / sklearn）",
@@ -614,7 +620,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             ) { [weak self] _ in
                 guard let self else { return }
                 if self.config.isConfigured {
-                    self.applyMode(.modalCloud, cancelInFlight: true)
+                    self.applyMode(.modalCloud)
                 } else {
                     self.presentModalSettings(switchToCloudOnSave: true)
                 }
@@ -641,23 +647,15 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         }
 
         if isExecuting {
-            if mode == .modalCloud {
-                cfg.title = "停止"
-                cfg.image = UIImage(
-                    systemName: "stop.fill",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
-                )
-                cfg.baseBackgroundColor = UIColor.systemRed.withAlphaComponent(0.12)
-                cfg.baseForegroundColor = .systemRed
-                runButton.isEnabled = true
-                runButton.accessibilityLabel = "停止云端运行"
-            } else {
-                cfg.title = "运行中"
-                cfg.showsActivityIndicator = true
-                cfg.baseBackgroundColor = SFDesignTokens.actionFill.withAlphaComponent(0.75)
-                runButton.isEnabled = false
-                runButton.accessibilityLabel = "运行中"
-            }
+            cfg.title = "停止"
+            cfg.image = UIImage(
+                systemName: "stop.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
+            )
+            cfg.baseBackgroundColor = UIColor.systemRed.withAlphaComponent(0.12)
+            cfg.baseForegroundColor = .systemRed
+            runButton.isEnabled = true
+            runButton.accessibilityLabel = mode == .modalCloud ? "停止云端运行" : "停止离线运行"
         } else {
             cfg.title = "运行"
             cfg.image = UIImage(
@@ -728,7 +726,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         }
         console.configuration = consoleCfg
 
-        let hasTerminalText = !terminal.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasTerminalText = !isExecuting && (!terminalStdout.isEmpty || !terminalStderr.isEmpty)
         var textCfg = UIButton.Configuration.filled()
         textCfg.title = "存文本"
         textCfg.image = UIImage(
@@ -813,23 +811,20 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     // MARK: - Mode & Settings
 
-    private func applyMode(_ target: SFPythonExecutionMode, cancelInFlight: Bool) {
-        if target == .modalCloud && !config.isConfigured {
+    private func applyMode(_ target: SFPythonExecutionMode) {
+        guard mode != target else { return }
+        if target == .modalCloud && !config.selectMode(target) {
             presentModalSettings(switchToCloudOnSave: true)
             return
         }
-        let changed = (mode != target)
-        if cancelInFlight && isExecuting {
-            modalExecutor.cancelCurrentRequest()
-            finishExecutingState()
-        }
+        clearOutput()
         mode = target
-        _ = config.selectMode(target)
+        // Selecting offline can synchronously notify us after credential removal.
+        if target == .offline && config.executionMode != target { config.selectMode(target) }
         refreshEngineButton()
         refreshRunButton()
-        if changed {
-            rebuildSnippets()
-        }
+        selectedSnippetTitle = visibleExamples.first(where: { $0.code == editor.text })?.title
+        rebuildSnippets()
     }
 
     private func presentModalSettings(switchToCloudOnSave: Bool) {
@@ -837,7 +832,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         vc.onSaved = { [weak self] in
             guard let self else { return }
             if switchToCloudOnSave && self.config.isConfigured {
-                self.applyMode(.modalCloud, cancelInFlight: true)
+                self.applyMode(.modalCloud)
             } else {
                 self.refreshEngineButton()
             }
@@ -845,7 +840,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         vc.onConfigChanged = { [weak self] in
             guard let self else { return }
             if self.mode == .modalCloud && !self.config.isConfigured {
-                self.applyMode(.offline, cancelInFlight: true)
+                self.applyMode(.offline)
             } else {
                 self.refreshEngineButton()
             }
@@ -912,18 +907,16 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     public func loadSource(_ code: String) {
         loadViewIfNeeded()
-        if isExecuting {
-            modalExecutor.cancelCurrentRequest()
-            finishExecutingState()
-        }
+        clearOutput()
         editor.text = code
         selectedSnippetTitle = visibleExamples.first(where: { $0.code == code })?.title
         refreshSnippetStyles()
-        activeExecutor.reset()
-        clearOutput()
+        offlineExecutor.reset()
+        modalExecutor.reset()
     }
 
     public func textViewDidChange(_ textView: UITextView) {
+        guard textView === editor else { return }
         let match = visibleExamples.first(where: { $0.code == textView.text })?.title
         if match != selectedSnippetTitle {
             selectedSnippetTitle = match
@@ -935,11 +928,22 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     // MARK: - Output & Execution
 
     private func clearOutput() {
-        revision += 1
+        revision &+= 1
+        if isExecuting {
+            if mode == .modalCloud {
+                modalExecutor.cancelCurrentRequest()
+            } else if let offline = offlineExecutor as? SFOfflinePythonExecutor {
+                offline.cancelCurrentRequest()
+            } else {
+                offlineExecutor.reset()
+            }
+            finishExecutingState()
+        }
         pending = nil
         output = nil
         currentInsertTitle = "插入图像"
         lastRenderableResult = nil
+        updateOnRender = false
         terminalStdout = ""
         terminalStderr = ""
         terminalStatusNote = ""
@@ -969,9 +973,8 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     @objc private func handleRunOrStop() {
         if isExecuting {
-            if mode == .modalCloud {
-                modalExecutor.cancelCurrentRequest()
-            }
+            clearOutput()
+            log(statusNote: mode == .modalCloud ? "已取消云端运行" : "已取消离线运行")
             return
         }
         execute(updating: false)
@@ -1011,28 +1014,49 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
                 return
             }
             self.lastRenderableResult = result
+            self.updateOnRender = updating
             self.preview.isHidden = false
             self.emptyPreviewView.isHidden = true
             self.view.layoutIfNeeded()
             let render = { [weak self] in
                 self?.render(result, updating: updating, token: token)
             }
-            if self.ready { render() } else { self.pending = { render() } }
+            if self.ready {
+                render()
+            } else {
+                self.pending = { render() }
+                if self.previewNavigation == nil { self.loadPreviewHTML() }
+            }
         }
     }
 
     private func loadPreviewHTML() {
+        ready = false
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") {
-            preview.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            previewNavigation = preview.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
+        if previewNavigation == nil { previewLoadFailed() }
+    }
+
+    private func previewLoadFailed() {
+        ready = false
+        previewNavigation = nil
+        guard pending != nil else { return }
+        pending = nil
+        log(stdout: terminalStdout, stderr: "无法加载离线预览资源")
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        pending = nil
-        log(stderr: "无法加载离线预览资源")
+        if navigation === previewNavigation { previewLoadFailed() }
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if navigation === previewNavigation { previewLoadFailed() }
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === previewNavigation else { return }
+        previewNavigation = nil
         ready = true
         pending?()
         pending = nil
@@ -1040,18 +1064,20 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         ready = false
+        previewNavigation = nil
         pending = nil
+        guard let saved = lastRenderableResult else { return }
+        revision &+= 1
         let now = CACurrentMediaTime()
-        guard now - lastWebCrashTime > 15 else {
+        if let lastWebCrashTime, now - lastWebCrashTime <= 15 {
             log(stderr: "预览渲染进程重复停止，请重新点击运行")
             return
         }
         lastWebCrashTime = now
-        if let saved = lastRenderableResult {
-            let token = revision
-            pending = { [weak self] in
-                self?.render(saved, updating: false, token: token)
-            }
+        let token = revision
+        let updating = updateOnRender
+        pending = { [weak self] in
+            self?.render(saved, updating: updating, token: token)
         }
         loadPreviewHTML()
     }
@@ -1059,6 +1085,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     private func render(_ result: SFPythonResult, updating: Bool, token: Int) {
         // Keep generated SVG in an image context. Never inject it as markup.
         let script = """
+        window.__sfPreviewToken = token;
         document.querySelector('img')?.remove();
         document.body.classList.add('preview');
         document.getElementById('formula').style.display = svg ? 'none' : 'inline-block';
@@ -1069,6 +1096,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         const url = value => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(value);
         img.src = url(dark ? themed : svg);
         await img.decode();
+        if (window.__sfPreviewToken !== token) return {};
         document.body.appendChild(img);
         const c = document.createElement('canvas');
         c.width = 1728; c.height = 1152;
@@ -1080,7 +1108,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
         """
         let dark = traitCollection.userInterfaceStyle == .dark
         let svg = result.svgs.first ?? ""
-        preview.callAsyncJavaScript(script, arguments: ["latex": result.latex, "svg": svg,
+        preview.callAsyncJavaScript(script, arguments: ["latex": result.latex, "svg": svg, "token": token,
             "dark": dark, "paperDark": usesDarkPaper?() ?? dark,
             "color": dark ? "#f8fafc" : "#0f172a"], in: nil, in: .page) { [weak self] response in
             guard let self, token == self.revision else { return }
@@ -1105,6 +1133,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
     }
 
     private func publish(_ value: SFPythonInsertion, title: String, updating: Bool) {
+        updateOnRender = false
         output = value
         currentInsertTitle = title
         refreshFooterActions()

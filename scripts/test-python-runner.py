@@ -5,6 +5,7 @@ import sys
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ios-app/App/Resources/Bundled/python_app"))
 import sf_runner
@@ -12,6 +13,56 @@ import sf_runner
 
 def execute(code, session="test"):
     return json.loads(sf_runner.run(code, session))
+
+
+class EmbeddedGuardTests(unittest.TestCase):
+    """Run the bridge's exact Python prelude with a controllable monotonic clock."""
+
+    def setUp(self):
+        bridge = Path(__file__).resolve().parents[1] / "ios-app/Modules/SFPythonFeature/Sources/SFPythonRuntime.mm"
+        prelude = bridge.read_text(encoding="utf-8").split('R"PY(', 1)[1].split(')PY"', 1)[0]
+        self.cancel_after = None
+
+        def clock():
+            if self.cancel_after is not None:
+                self.cancel_after -= 1
+                if self.cancel_after <= 0:
+                    raise InterruptedError("Execution cancelled")
+            return time.monotonic()
+
+        original = patch.dict(vars(sf_runner))
+        original.start()
+        self.addCleanup(original.stop)
+        exec(prelude, {"checked_clock": clock})
+        sf_runner.run("", "test", reset=True)
+
+    def test_cancel_rolls_back_and_restores_trace(self):
+        self.assertFalse(execute("a=17")["stderr"])
+        previous = sys.gettrace()
+        self.cancel_after = 100
+        result = execute("a=18\nwhile True: pass")
+        self.assertIn("InterruptedError", result["stderr"])
+        self.assertIs(sys.gettrace(), previous)
+        self.cancel_after = None
+        self.assertEqual(execute("a")["latex"], "17")
+
+    def test_byte_budget_preserves_complete_unicode(self):
+        result = execute("for i in range(2000): print('数学课堂演算')")
+        self.assertIn("已截断", result["stderr"])
+        self.assertLessEqual(len(result["stdout"].encode()), 32768)
+        self.assertGreater(len(result["stdout"].encode()), 32764)
+        self.assertNotIn("\ufffd", result["stdout"])
+        self.assertEqual(execute("print('你好')")["stdout"], "你好\n")
+
+    def test_capabilities_cannot_escape_into_session(self):
+        for code in ["f=sp.solve", "a=plt", "abs=print", "a=[np.sin]", "for sum in range(1): pass"]:
+            self.assertIn("PermissionError", execute(code)["stderr"], code)
+        self.assertEqual(execute("print(sum([abs(-1),len([0])]))")["stdout"], "2\n")
+        self.assertEqual(execute("sp.sin(sp.pi)")["latex"], "0")
+
+    def test_precision_and_session_recovery(self):
+        self.assertIn("精度", execute("sp.N(sp.pi, 4097)")["stderr"])
+        self.assertIn("3.14159", execute("sp.N(sp.pi, 10)")["latex"])
 
 
 class RunnerTests(unittest.TestCase):
