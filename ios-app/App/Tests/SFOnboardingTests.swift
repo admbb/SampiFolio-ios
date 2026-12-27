@@ -1,0 +1,168 @@
+import XCTest
+import UIKit
+import SFUIKitDesign
+@testable import SampiFolioApp
+
+@MainActor
+final class SFOnboardingTests: XCTestCase {
+    private func isolated(_ body: (UserDefaults) -> Void) {
+        let key = "sf.onboarding.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: key)!
+        defer { defaults.removePersistentDomain(forName: key) }
+        body(defaults)
+    }
+    func testStoreInitialTourMiniToursAndResetAll() {
+        isolated { defaults in
+            let store = SFOnboardingStore(defaults: defaults, testing: false)
+            XCTAssertFalse(SFOnboardingStore(defaults: defaults, testing: true).shouldShowInitialTour())
+            XCTAssertTrue(store.shouldShowInitialTour())
+            store.markTourCompleted()
+            XCTAssertFalse(store.shouldShowInitialTour())
+            XCTAssertEqual(SFMiniTourID.allCases.count, 16)
+            for id in SFMiniTourID.allCases {
+                XCTAssertTrue(store.shouldShowMiniTour(id))
+                store.markMiniTourCompleted(id)
+                XCTAssertFalse(store.shouldShowMiniTour(id))
+                XCTAssertTrue((1...2).contains(id.guide.pages.count))
+            }
+            for id in SFContextualTipID.allCases {
+                store.record(id, .mastered)
+                XCTAssertFalse(store.shouldShowTip(id))
+            }
+            store.practiceStep = 4
+            store[.quiet] = false
+            store.resetAll()
+            XCTAssertTrue(store.shouldShowInitialTour())
+            XCTAssertEqual(store.practiceStep, 0)
+            XCTAssertFalse(store[.quiet])
+            XCTAssertTrue(SFMiniTourID.allCases.allSatisfy { store.shouldShowMiniTour($0) })
+            XCTAssertTrue(SFContextualTipID.allCases.allSatisfy { store.shouldShowTip($0) })
+        }
+    }
+    func testContextualTipCategoriesAndCooldown() {
+        XCTAssertEqual(SFContextualTipID.Category.allCases.map { category in
+            SFContextualTipID.allCases.filter { $0.category == category }.count
+        }, [6, 6, 8, 6, 4])
+        XCTAssertEqual(SFContextualTipID.allCases.filter { $0.priority == 0 }.count, 8)
+        isolated { defaults in
+            var date = Date(timeIntervalSince1970: 10000)
+            let store = SFOnboardingStore(defaults: defaults, now: { date }, testing: false)
+            store.markTipShown(.dockDragEdge, as: .interrupted)
+            date.addTimeInterval(89)
+            XCTAssertFalse(store.shouldShowTip(.twoFingerUndoGesture))
+            date.addTimeInterval(1)
+            XCTAssertTrue(store.shouldShowTip(.dockDragEdge))
+            store.markTipShown(.dockDragEdge, as: .interrupted)
+            date.addTimeInterval(90)
+            XCTAssertFalse(store.shouldShowTip(.dockDragEdge))
+            store.finishedGuide()
+            date.addTimeInterval(119)
+            XCTAssertFalse(store.shouldShowTip(.twoFingerUndoGesture))
+            date.addTimeInterval(1)
+            XCTAssertTrue(store.shouldShowTip(.twoFingerUndoGesture))
+            store.markTipShown(.twoFingerUndoGesture)
+            date.addTimeInterval(100)
+            XCTAssertFalse(store.shouldShowTip(.maskTapeReveal))
+        }
+    }
+    func testExistingUserAndDailyLimit() {
+        isolated { defaults in
+            var now = Date()
+            let make = { SFOnboardingStore(defaults: defaults, now: { now }, testing: false) }
+            let store = make()
+            store.migrate(existing: true)
+            XCTAssertFalse(store.shouldShowInitialTour())
+            XCTAssertFalse(store.shouldShowMiniTour(.floatingShell))
+            for id in SFContextualTipID.allCases.prefix(5) { make().markTipShown(id) }
+            now.addTimeInterval(90)
+            if Calendar.current.isDateInToday(now) { XCTAssertFalse(make().shouldShowTip(.webDavSyncBackup)) }
+            now.addTimeInterval(86400 * 2)
+            XCTAssertTrue(make().shouldShowTip(.webDavSyncBackup))
+            store[.tips] = false
+            XCTAssertFalse(make().shouldShowTip(.webDavSyncBackup))
+        }
+    }
+    func testSpotlightCutoutPassThroughAndOutOfBoundsFallback() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 700))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let anchor = UIView(frame: CGRect(x: 120, y: 60, width: 48, height: 48))
+        window.addSubview(anchor)
+        let view = SFSpotlightTourOverlayView(frame: window.bounds)
+        window.addSubview(view)
+        view.start([.init(page: SFGuidePage("标题", "说明"), anchor: { anchor }, shape: .circle, allowsCutoutPassThrough: true)])
+        XCTAssertNotNil(view.cutout)
+        XCTAssertNil(view.hitTest(anchor.center, with: nil))
+        XCTAssertTrue(view.hitTest(CGPoint(x: 8, y: 8), with: nil) === view)
+        for frame in [anchor.frame, .zero, CGRect(x: 900, y: 0, width: 50, height: 50)] {
+            anchor.isHidden = frame.minX == 120
+            anchor.frame = frame
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            XCTAssertNil(view.cutout)
+            XCTAssertTrue(view.card.center.x.isFinite)
+            XCTAssertEqual(view.card.center.x, view.bounds.midX, accuracy: 1)
+        }
+    }
+    func testTooltipAutoArrowDirectionAndNonBlockingHitTest() {
+        let area = CGRect(x: 0, y: 0, width: 500, height: 300)
+        func arrow(_ x: CGFloat, _ y: CGFloat) -> SFGuideLayout.Arrow {
+            SFGuideLayout.place(CGSize(width: 120, height: 140), in: area, near: CGRect(x: x, y: y, width: 40, height: 40)).1
+        }
+        XCTAssertEqual(arrow(200, 5), .up)
+        XCTAssertEqual(arrow(200, 250), .down)
+        XCTAssertEqual(arrow(10, 130), .left)
+        XCTAssertEqual(arrow(420, 130), .right)
+        let bubble = SFContextualTooltipView(frame: area)
+        bubble.configure("双指撤销")
+        bubble.layoutIfNeeded()
+        XCTAssertNil(bubble.hitTest(.zero, with: nil))
+        XCTAssertNotNil(bubble.hitTest(bubble.card.center, with: nil))
+    }
+    func testFloatingWindowCollapseDismissesMiniTour() throws {
+        let host = UIViewController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 1100, height: 800)
+        let registry = FloatingWindowCoordinator(workspaceId: UUID().uuidString, host: host, containerView: host.view)
+        var surface: SFSpotlightTourOverlayView?
+        registry.onWindowExpanded = { _, window in
+            surface = SFSpotlightTourOverlayView(frame: window.bounds)
+            window.addSubview(surface!)
+        }
+        registry.onWindowCollapsedOrClosed = { _, window in
+            XCTAssertTrue(surface?.superview === window)
+            surface?.removeFromSuperview()
+        }
+        let id = registry.openOrRecall(kind: .scratchpad) { UIViewController() }
+        defer { UserDefaults.standard.removeObject(forKey: "sf.floating.v2." + id.storageKey) }
+        XCTAssertNotNil(surface?.superview)
+        registry.minimize(id)
+        XCTAssertNil(surface?.superview)
+        registry.expand(id)
+        XCTAssertNotNil(surface?.superview)
+        registry.collapseToTab(id)
+        XCTAssertNil(surface?.superview)
+        registry.expand(id)
+        XCTAssertNotNil(surface?.superview)
+        registry.forceClose(id)
+        XCTAssertNil(surface?.superview)
+    }
+    func testSettingsExposesReplayOnboardingRow() throws {
+        let vc = AppSettingsViewController(state: .init(brushWheelPinned: false, quickWheelPinned: false,
+            quickWheelLabels: false, pencilOnlyMode: false, showPerfHUD: false))
+        let called = expectation(description: "Replay after settings closes")
+        vc.onReplayOnboarding = { called.fulfill() }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 700))
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.present(vc, animated: false)
+        func find(_ root: UIView) -> UIButton? {
+            if root.accessibilityLabel == "重新查看新手指引" { return root as? UIButton }
+            for sub in root.subviews { if let button = find(sub) { return button } }
+            return nil
+        }
+        try XCTUnwrap(find(vc.view)).sendActions(for: .touchUpInside)
+        wait(for: [called], timeout: 3)
+    }
+}

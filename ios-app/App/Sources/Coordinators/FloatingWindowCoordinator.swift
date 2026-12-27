@@ -57,6 +57,9 @@ final class FloatingWindowCoordinator {
     nonisolated(unsafe) private var keyboardObservers: [NSObjectProtocol] = []
     private let layoutPrefix = "sf.floating.v2."
 
+    var onWindowExpanded: ((SFFloatingWindowKind, SFFloatingToolWindow) -> Void)?
+    var onWindowCollapsedOrClosed: ((SFFloatingWindowKind, SFFloatingToolWindow) -> Void)?
+    var onWindowGeometryChanged: ((UIView) -> Void)?
     var usableBoundsProvider: (() -> CGRect)?
     var onRegistryChanged: (() -> Void)?
 
@@ -243,6 +246,7 @@ final class FloatingWindowCoordinator {
             entry.record = updated
             self.keyboardOffsets[wid] = nil
             self.entries[wid] = entry
+            self.onWindowGeometryChanged?(entry.windowView)
             if persist { self.saveRecord(updated, for: wid) }
             self.layoutTabs()
         }
@@ -289,6 +293,7 @@ final class FloatingWindowCoordinator {
         order.append(id)
         saveRecord(rec, for: id)
         onVisibilityChanged?(true)
+        onWindowExpanded?(kind, windowView)
         onRegistryChanged?()
         return id
     }
@@ -387,6 +392,7 @@ final class FloatingWindowCoordinator {
         entry.isExternallyDocked = docked
         if docked {
             entry.record.mode = .expanded
+            onWindowCollapsedOrClosed?(id.kind, entry.windowView)
             entry.windowView.isHidden = true
             entry.bubbleView?.removeFromSuperview()
             entry.bubbleView = nil
@@ -440,6 +446,7 @@ final class FloatingWindowCoordinator {
     func forceClose(_ id: SFFloatingWindowID) {
         guard let entry = entries.removeValue(forKey: id) else { return }
         pendingClose[id] = nil
+        onWindowCollapsedOrClosed?(id.kind, entry.windowView)
         entry.windowView.endEditing(true)
         if draggingTabID == id {
             draggingTabID = nil
@@ -610,6 +617,7 @@ final class FloatingWindowCoordinator {
     private func syncViews(for id: SFFloatingWindowID) {
         guard var entry = entries[id], let containerView else { return }
         if entry.isExternallyDocked {
+            onWindowCollapsedOrClosed?(id.kind, entry.windowView)
             entry.windowView.isHidden = true
             entry.bubbleView?.removeFromSuperview()
             entry.bubbleView = nil
@@ -627,9 +635,11 @@ final class FloatingWindowCoordinator {
             entry.tabView = nil
             entry.windowView.isHidden = false
             entry.windowView.updateRecord(entry.record, animated: true)
+            onWindowExpanded?(id.kind, entry.windowView)
             containerView.bringSubviewToFront(entry.windowView)
 
         case .bubble:
+            onWindowCollapsedOrClosed?(id.kind, entry.windowView)
             entry.windowView.isHidden = true
             entry.tabView?.removeFromSuperview()
             entry.tabView = nil
@@ -640,6 +650,7 @@ final class FloatingWindowCoordinator {
             entry.bubbleView = bubble
 
         case .tab:
+            onWindowCollapsedOrClosed?(id.kind, entry.windowView)
             entry.windowView.isHidden = true
             entry.bubbleView?.removeFromSuperview()
             entry.bubbleView = nil

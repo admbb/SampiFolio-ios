@@ -125,6 +125,9 @@ public final class SFFloatingToolWindow: UIView {
     public let windowID: SFFloatingWindowID
     public let contentContainer = UIView()
     private let glass = SFGlassMaterialView(shape: .rounded(SFDesignTokens.cornerPanel), fallbackColor: .systemGroupedBackground)
+    public var windowControlsAnchor: UIView { controls.isHidden ? titleBar : controls }
+    public var windowResizeAnchor: UIView { resizeHandle }
+    public var windowHeaderAnchor: UIView { titleBar }
     private let titleBar = UIView()
     private let grabber = UIView()
     private let iconView = UIImageView()

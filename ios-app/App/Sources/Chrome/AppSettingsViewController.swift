@@ -51,6 +51,10 @@ final class AppSettingsViewController: UIViewController {
     var onPencilOnlyChanged: ((Bool) -> Void)?
     var onPerfHUDChanged: ((Bool) -> Void)?
 
+    var onReplayOnboarding: (() -> Void)?
+    var onOpenGuide: (() -> Void)?
+    var onPractice: (() -> Void)?
+    var onResetGuide: (() -> Void)?
     var onOpenPaperSettings: (() -> Void)?
     var onRenameNotebook: (() -> Void)?
     var onOpenFormulaModels: ((Bool) -> Void)?
@@ -381,6 +385,21 @@ final class AppSettingsViewController: UIViewController {
             }
         ]))
         right.setCustomSpacing(20, after: right.arrangedSubviews.last!)
+        right.addArrangedSubview(section("新手指引与帮助", icon: "questionmark.circle"))
+        let guideStore = SFOnboardingStore.shared
+        var rows: [UIView] = [
+            navigation("使用指南", icon: "questionmark.circle", onOpenGuide),
+            navigation("重新查看新手指引", icon: "arrow.counterclockwise", onReplayOnboarding),
+            navigation(guideStore.practiceStep == 0 ? "动手练习" : "继续动手练习", icon: "sparkles", onPractice)
+        ]
+        for preference in SFOnboardingStore.Preference.allCases {
+            rows.append(toggle(preference.rawValue, icon: "slider.horizontal.3", value: guideStore[preference],
+                               hint: "仅影响自动提示，仍可从使用指南主动查看") { enabled in
+                guideStore[preference] = enabled
+            })
+        }
+        rows.append(navigation("重置全部指引进度", icon: "arrow.counterclockwise", onResetGuide))
+        right.addArrangedSubview(card(rows))
         right.addArrangedSubview(section("书写与显示", icon: "slider.horizontal.3"))
 
         let geoQualitySeg = UISegmentedControl(items: SFGeoGebraExportQuality.allCases.map(\.displayName))

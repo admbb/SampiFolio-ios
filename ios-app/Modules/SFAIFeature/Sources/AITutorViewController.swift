@@ -360,6 +360,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private var promptRowHeightConstraint: NSLayoutConstraint!
 
     // Bottom-docked Input Card
+    public var guideTargets: [UIView] { [inputCard, answerBodyContainer] }
+    public var onFirstResponse: ((UIView) -> Void)?
     private let inputCard = UIView()
     private let attachChip = UIView()
     private let attachThumb = UIImageView()
@@ -1299,6 +1301,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     func receiveDelta(_ text: String, id: UUID) {
         guard isStreaming, requestID == id, !text.isEmpty else { return }
+        if answerText.isEmpty { onFirstResponse?(inputCard) }
         answerText.append(text)
         let now = CACurrentMediaTime()
         if lastStreamRenderTime == 0 || now - lastStreamRenderTime >= 0.08 {

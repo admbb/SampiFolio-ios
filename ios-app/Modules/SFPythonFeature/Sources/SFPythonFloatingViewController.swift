@@ -9,6 +9,8 @@ public enum SFPythonInsertion {
 }
 
 public final class SFPythonFloatingViewController: UIViewController, UITextViewDelegate, WKNavigationDelegate {
+    public var guideTargets: [UIView] { [runButton, resultCard] }
+    public var onExecutionResult: ((UIView) -> Void)?
     public let headerView = UIStackView()
     public var usesDarkPaper: (() -> Bool)?
     public var onInsert: ((SFPythonInsertion, String) -> Void)?
@@ -995,6 +997,7 @@ public final class SFPythonFloatingViewController: UIViewController, UITextViewD
             guard let self else { return }
             guard token == self.revision else { return }
             self.finishExecutingState()
+            self.onExecutionResult?(self.resultCard)
             let hasText = !result.stdout.isEmpty || !result.stderr.isEmpty
             if hasText {
                 self.log(stdout: result.stdout, stderr: result.stderr)

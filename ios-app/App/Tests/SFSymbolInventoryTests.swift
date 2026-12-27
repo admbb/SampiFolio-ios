@@ -83,6 +83,7 @@ final class SFSymbolInventoryTests: XCTestCase {
         "rectangle.stack",
         "scope",
         "slider.horizontal.3",
+        "questionmark.circle",
         "sparkles",
         "square.and.arrow.down",
         "square.and.arrow.up",

@@ -68,6 +68,13 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private let glassHost: UIView
     private let glassContent: UIView
     private let mainGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
+    public var insertAnchorView: UIView { insertGlass }
+    public var undoAnchorView: UIView? { undoBtn }
+    public var toolsAnchorView: UIView { mainGlass }
+    public func toolAnchorView(for tool: SFToolType) -> UIView? { toolButtons[tool] }
+    public var onOptionsBubblePresented: ((SFToolType, UIView) -> Void)?
+    public var onDockMoved: (() -> Void)?
+
     private let insertGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
     private let insertBtn = SFDesignTokens.floatingButton()
     private let pageNavBtn = SFDesignTokens.floatingButton()
@@ -99,6 +106,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private(set) var activePlacement: SFDockEdge = .top
     private var currentIsVertical = false
     private var lastFitArea: CGRect = .zero
+    var guideDragging: Bool { isDragging }
     private var isDragging = false
     private var dragGrabOffset: CGPoint = .zero
     private var preDragCenter: CGPoint = .zero
@@ -811,6 +819,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             )
             let target = nearestEdge(for: projected, in: zone, preferring: activePlacement)
             edge = target
+            onDockMoved?()
             UserDefaults.standard.set(target.rawValue, forKey: SFDockPreferences.edgeKey)
             let finish = {
                 self.glassHost.transform = .identity
@@ -932,7 +941,9 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         optionsBubble = bubble
         optionsController = controller
         optionsAnchorTool = tool
-        presenter.present(controller, animated: true)
+        presenter.present(controller, animated: true) { [weak self, weak bubble] in
+            if let bubble { self?.onOptionsBubblePresented?(tool, bubble) }
+        }
     }
 
     private func makeNibMenu() -> UIMenu {

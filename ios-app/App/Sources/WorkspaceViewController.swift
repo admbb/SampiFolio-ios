@@ -132,12 +132,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var editingGeoGebraOrigin: GeoGebraCardOrigin?
 
     @objc private func syncExternalDisplay(_ notification: Notification? = nil) {
+        onboardingCoordinator.relayoutIfVisible()
         topLeftPill.updateProjectionActive(PresentationSceneDelegate.hasConnectedExternalDisplay)
     }
 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        DispatchQueue.main.async { [weak self] in self?.onboardingCoordinator.presentInitialTourIfNeeded() }
         Self.presentationSource = self
         syncExternalDisplay()
         syncBrushControls()
@@ -236,6 +238,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private let sidePanel = SideDockedPanelHostView()
     private let bookshelfDrawer = BookshelfDrawerView()
     private let dock = MovableToolDockView()
+    private lazy var onboardingCoordinator = SFOnboardingCoordinator(workspace: self)
+    private var observedAlignments = 0
+
+    override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool,
+                          completion: (() -> Void)? = nil) {
+        onboardingCoordinator.dismissActiveTip()
+        super.present(viewControllerToPresent, animated: flag, completion: completion)
+    }
 
     private let walStore = WALNotebookStore()
     private let library = NotebookLibraryStore()
@@ -343,6 +353,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         topLeftPill.projectionMenuProvider = { [weak self] in self?.makeProjectionMenu() ?? UIMenu() }
         view.backgroundColor = SFDesignTokens.workspace
         let books = library.loadNotebooks().filter { !trashStore.isNotebookTrashed($0.id) }
+        SFOnboardingStore.shared.migrate(existing: !books.isEmpty)
         let last = UserDefaults.standard.string(forKey: "sf.lastNotebook")
         let available = books.filter { !Self.isOpen($0.id) }
         activeNotebookId = (available.first { $0.id == last } ?? available.first
@@ -362,6 +373,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         setupEngineAndCanvas()
         view.addInteraction(canvasEditMenu)
         view.addGestureRecognizer(canvasLongPress)
+        bindGuides()
         setupFloatingChrome()
         configureAutoBackupTimer()
         bookshelfDrawer.trashCount = trashStore.activeCount()
@@ -496,6 +508,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
 
         floatingWindows.relayoutAll()
+        onboardingCoordinator.relayoutIfVisible()
         layoutSplitPanes()
         syncOverlayCards()
     }
@@ -666,10 +679,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.overlayView.cancelLassoTransform()
             self.selectionGeneration &+= 1
             self.overlayView.lassoScreenRect = rect
+            if let rect, !rect.isEmpty {
+                self.onboardingCoordinator.offer(.lassoSelectionActions, near: self.overlayView.selectionAnchor) { [weak self] in
+                    self?.overlayView.lassoScreenRect != nil
+                }
+            }
             self.syncUndoRedoState()
         }
         canvas.onStrokeBegan = { [weak self] touchType, tool in
             guard let self else { return }
+            self.onboardingCoordinator.strokeBegan()
             self.dismissCanvasMenu()
             self.webSnapshotWork?.cancel()
             self.webSnapshotWork = nil
@@ -678,6 +697,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onStrokeCommitted = { [weak self] in
             guard let self else { return }
+            if let canvas = self.canvasView {
+                if canvas.activeTool == .pen || canvas.activeTool == .pencil || canvas.activeTool == .highlighter {
+                    self.onboardingCoordinator.committed()
+                }
+                if canvas.equalsGuide.alignmentCount != self.observedAlignments {
+                    self.observedAlignments = canvas.equalsGuide.alignmentCount
+                    self.onboardingCoordinator.offer(.equalsAlignGuide, near: self.topLeftPill)
+                }
+            }
             if self.pendingWritingAutoCollapse {
                 self.pendingWritingAutoCollapse = false
                 self.topLeftPill.handleCanvasWritingStarted()
@@ -702,6 +730,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             gesture.addTarget(self, action: #selector(canvasNavigationBegan(_:)))
         }
         canvas.onRequestUndoRedo = { [weak self] undo in
+            if undo { self?.onboardingCoordinator.mastered(.twoFingerUndoGesture) }
             self?.handleDockAction(undo ? .undo : .redo)
         }
         canvas.onTextTapRequested = { [weak self] worldPt in
@@ -718,6 +747,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case 6: name = "正方形"
             default: return
             }
+            self?.onboardingCoordinator.mastered(.smartShapeHold)
             self?.showToast("一笔成型：已规整为\(name)")
         }
 
@@ -791,6 +821,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.maskSelectedInkWithTape()
         }
         overlayView.onChange = { [weak self] i, card in
+            if let self, self.pageOverlay.cards.indices.contains(i) {
+                let old = self.pageOverlay.cards[i]
+                if old.rect.size != card.rect.size || old.radians != card.radians {
+                    self.onboardingCoordinator.mastered(.cardResizeAndRotate)
+                }
+                if case .tape = card { self.onboardingCoordinator.mastered(.maskTapeReveal) }
+            }
             guard let self, self.pageOverlay.cards.indices.contains(i), self.pageOverlay.cards[i].cardID == card.cardID else { return }
             var next = self.pageOverlay
             next.cards[i] = card
@@ -849,6 +886,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         splitCompare.blobStore = blobStore
         splitCompare.attach(to: view) { [weak self] in self?.layoutSplitPanes() }
         splitCompare.onStateChanged = { [weak self] in
+            if let self, !self.splitCompare.isOpen { self.onboardingCoordinator.remove(from: self.splitCompare.compareContainer) }
             self?.layoutSplitPanes()
             self?.syncTopChrome()
         }
@@ -963,6 +1001,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         var next = pageOverlay
         next.cards.append(card)
         store(next) { [weak self] success in
+            if success, let self {
+                let target = self.overlayView.cardAnchor(at: next.cards.count - 1)
+                switch card {
+                case .geogebra: self.onboardingCoordinator.offer(.geoGebraReopenEdit, near: target)
+                case .image: self.onboardingCoordinator.offer(.imageCropAndMark, near: target)
+                case .tape: self.onboardingCoordinator.offer(.maskTapeReveal, near: target)
+                default: break
+                }
+            }
             if success, let successMessage { self?.showToast(successMessage) }
             completion?(success)
         }
@@ -977,6 +1024,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         ) { SFPythonFloatingViewController() }
         guard let python = floatingWindows.entries[id]?.controller as? SFPythonFloatingViewController else { return }
+        python.onExecutionResult = { [weak self, weak python] target in
+            self?.onboardingCoordinator.offer(.pythonRunnerTip, near: target, host: python?.view)
+        }
         python.usesDarkPaper = { [weak self] in self?.paperTheme.isDark ?? false }
         python.onInsert = { [weak self] result, code in
             guard let self else { return }
@@ -1152,6 +1202,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.bookshelfDrawer.currentPaperStyle = self.paperStyle
             self.bookshelfDrawer.isOpenInWorkspace = Self.isOpen
             self.bookshelfDrawer.presentDrawer()
+            self.offerBackup(in: self.view, near: self.topRightPill)
         }
         topLeftPill.onRenameNotebook = { [weak self] in
             guard let self = self,
@@ -1381,6 +1432,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         view.addSubview(quickWheel)
 
         quickBar.onAction = { [weak self] tool in
+            if let self { self.onboardingCoordinator.offer(.quickToolsCustomize, near: self.quickBar) }
             self?.handleQuickToolAction(tool)
         }
         quickBar.onCollapseRequested = { [weak self] in
@@ -1389,6 +1441,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.view.setNeedsLayout()
         }
         quickBar.onOpenSettings = { [weak self] in
+            self?.onboardingCoordinator.mastered(.quickToolsCustomize)
             self?.presentQuickToolsSettings()
         }
         quickBar.onOpenPalette = { [weak self] in
@@ -1420,6 +1473,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         // Draggable slimmed-down tool dock matching Android CanvasToolDock
         dock.onSelectTool = { [weak self] tool in
+            if let self, self.brush.tool != tool { self.onboardingCoordinator.toolChanged(self.dock.toolsAnchorView) }
             self?.brush.tool = tool
             if tool != .lasso {
                 if let eng = self?.engine { sf_engine_clear_selection(eng) }
@@ -1436,6 +1490,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.view.setNeedsLayout()
         }
         dock.onAction = { [weak self] action in
+            if case .undo = action, let self { self.onboardingCoordinator.undoButton(self.dock.undoAnchorView) }
             self?.handleDockAction(action)
         }
         dock.onLassoModeChanged = { [weak self] mode in
@@ -1669,7 +1724,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func syncTopChrome() {
-        collaboration.onSessionStateChanged = { [weak self] _ in self?.syncTopChrome() }
+        collaboration.onSessionStateChanged = { [weak self] _ in
+            self?.onboardingCoordinator.relayoutIfVisible()
+            self?.syncTopChrome()
+        }
         topLeftPill.updateCollabActive(collaboration.sessionState.isActive)
         if bookshelfDrawer.isOpen && bookshelfDrawer.activeNotebookId != activeNotebookId {
             bookshelfDrawer.activeNotebookId = activeNotebookId
@@ -2252,6 +2310,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         } else {
             presentSheet(vc)
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak vc] in
+            guard let self, let vc else { return }
+            self.onboardingCoordinator.panel(.mathToolboxHub, host: vc.view, targets: [vc.guideAnchor])
+        }
     }
 
     private func presentMoreHub() {
@@ -2326,6 +2388,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         } else {
             presentSheet(vc)
         }
+        panelHint(.handoutPdfExport, vc)
     }
 
     private func makeProjectionMenu() -> UIMenu {
@@ -2728,6 +2791,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         ) { [weak self] in
             let vc = AITutorViewController()
+            vc.onFirstResponse = { [weak self, weak vc] target in
+                self?.onboardingCoordinator.offer(.aiTutorStreamActions, near: target, host: vc?.view)
+            }
             vc.isEmbedded = true
             vc.workspaceID = self?.floatingWindows.workspaceId ?? "default"
             vc.onInsertAnswerCard = { [weak self] card in
@@ -2842,7 +2908,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         nav.view.tintColor = SFDesignTokens.brandText
         nav.sheetPresentationController?.prefersGrabberVisible = false
         nav.sheetPresentationController?.preferredCornerRadius = SFDesignTokens.cornerPanel
-        present(nav, animated: true)
+        present(nav, animated: true) { [weak self, weak root] in
+            guard let self, let root else { return }
+            if root is AppSettingsViewController {
+                self.offerBackup(in: root.view, near: root.navigationController?.navigationBar)
+            } else if root is CollabRoomViewController {
+                self.panelHint(.collabRoomQR, root)
+            } else if root is TrashViewController {
+                self.panelHint(.trashRecoveryTip, root)
+            }
+        }
     }
 
     private func presentSummarySheet(_ suggestion: PageSummarySuggestion) {
@@ -2853,6 +2928,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.insertSummaryText(text)
         }
         present(SFGlassPanelController(root: sheet, width: 540), animated: true)
+        panelHint(.pageSummaryAndTagging, sheet)
     }
 
     private func insertSummaryText(_ text: String) {
@@ -2868,6 +2944,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.executeCanvasCommand(suggestion)
         }
         present(SFGlassPanelController(root: sheet, width: 540), animated: true)
+        panelHint(.commandSheetShortcut, sheet)
     }
 
     private func executeCanvasCommand(_ suggestion: CanvasCommandSuggestion) {
@@ -3041,6 +3118,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             vc.isEmbedded = false
             presentSheet(vc)
         }
+        panelHint(.referenceShelfDrag, vc)
     }
 
     private func duplicatePage(at source: Int) {
@@ -3703,6 +3781,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         sidePanel.hide()
         topLeftPill.cancelTimersForLifecycle()
         focusMode.toggle()
+        onboardingCoordinator.relayoutIfVisible()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         topLeftPill.isHidden = focusMode
         topRightPill.isHidden = focusMode
@@ -3907,6 +3986,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             onError: { [weak self] msg in self?.report(msg) },
             onToast: { [weak self] msg in self?.showToast(msg) }
         )
+        if splitCompare.isOpen {
+            let host = splitCompare.compareContainer
+            onboardingCoordinator.panel(.splitCompareView, host: host, targets: [splitCompare.compareHeader, splitCompare.compareHeader])
+            onboardingCoordinator.offer(.splitCompareMode, near: splitCompare.compareHeader)
+        }
     }
 
     private func bringChromeToFront() {
@@ -4578,6 +4662,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var geoReadToken = UUID()
 
     private func openGeoGebraCardForEditing(_ item: SFGeoGebraCard) {
+        onboardingCoordinator.mastered(.geoGebraReopenEdit)
         let token = UUID()
         geoReadToken = token
         guard item.ggbBase64.isEmpty else {
@@ -4989,6 +5074,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             )
         )
         vc.workspaceId = floatingWindows.workspaceId
+        vc.onReplayOnboarding = { [weak self] in self?.onboardingCoordinator.replayTourFromSettings() }
+        vc.onOpenGuide = { [weak self] in self?.showGuide() }
+        vc.onPractice = { [weak self] in self?.startGuidePractice() }
+        vc.onResetGuide = { [weak self] in self?.confirmGuideReset() }
         vc.onQuickToolsChanged = { [weak self] in
             self?.quickWheel.reloadPreferences()
             self?.quickBar.reloadPreferences()
@@ -5353,6 +5442,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.launchOnlineMediaURL(url, mode: mode)
         }
         presentSheet(vc)
+        panelHint(.videoLauncher, vc)
     }
 
     private func launchOnlineMediaURL(_ url: URL, mode: VideoLauncherViewController.LaunchMode) {
@@ -5622,6 +5712,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         slidevHeaderBar.update(state: state)
         slidevStageView.updateDrawingState(state.drauu)
         lastSlidevState = state
+        onboardingCoordinator.relayoutIfVisible()
         if state.currentURL == nil && presentationContentSource == .splitClean {
             selectProjection(.source(.splitClean))
         }
@@ -5895,6 +5986,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     guard let self, self.ggbImportRequest == request, self.activeNotebookId == book else { return }
                     self.openOfflineGeoGebraWindow(initialCommands: nil)
                     self.geoWindowView?.loadGgbBase64(b64)
+                    self.onboardingCoordinator.offer(.importGgbFile, near: self.geoWindowView?.headerView)
                     self.showToast("正在加载：\(url.lastPathComponent)")
                 }
             }
@@ -6344,6 +6436,7 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
     }
 
     private func selectionDidTransform(label: String) {
+        onboardingCoordinator.mastered(.lassoSelectionActions)
         selectionGeneration &+= 1
         undoCoordinator.syncInkMutationIfCommitted(label: label)
         overlayView.lassoScreenRect = canvasView?.querySelectionScreenRect()
@@ -6412,4 +6505,149 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
     var quickBarForTesting: QuickToolsBarView { quickBar }
     func triggerBrushQuickActionForTesting(_ action: SFBrushQuickAction) { handleBrushQuickAction(action) }
     func triggerQuickToolActionForTesting(_ tool: SFQuickToolID) { handleQuickToolAction(tool) }
+}
+
+// MARK: - Onboarding adapter (feature modules only publish UIKit anchors)
+extension WorkspaceViewController {
+    var guideReady: Bool { engine != nil && canvasView != nil }
+    var guideClassroom: Bool {
+        focusMode || collaboration.sessionState.isActive || PresentationSceneDelegate.hasConnectedExternalDisplay ||
+            (slidevExpanded && slidevSession.state.currentURL != nil)
+    }
+    var guideBusy: Bool {
+        guard let window = viewIfLoaded?.window else { return true }
+        return canvasView?.isStrokeActive == true || splitCompare.compareCanvasView?.isStrokeActive == true ||
+            Self.hasEditingResponder(in: window) || dock.guideDragging || overlayView.guideTransforming ||
+            (canvasView?.gestureRecognizers?.contains { $0.state == .began || $0.state == .changed } ?? false)
+    }
+    var guideSteps: [SFSpotlightTourOverlayView.Step] {
+        [
+            .init(page: SFGuidePage("从这里开始书写", "再次轻点画笔调整笔锋和粗细。长按工具栏边缘可以移动。"),
+                  anchor: { [weak self] in self?.dock.toolsAnchorView }, shape: .pill, allowsCutoutPassThrough: true),
+            .init(page: SFGuidePage("圈选笔迹", "套索圈选后可以移动、缩放、识别公式，或交给 AI 助教。"),
+                  anchor: { [weak self] in self?.dock.toolAnchorView(for: .lasso) }, shape: .circle, allowsCutoutPassThrough: true),
+            .init(page: SFGuidePage("丰富数学笔记", "轻点加号，插入图片、公式、文本或互动课件。"),
+                  anchor: { [weak self] in self?.dock.insertAnchorView }, shape: .circle, allowsCutoutPassThrough: true),
+            .init(page: SFGuidePage("打开数学工作台", "从工具箱进入绘图与演算。在应用设置里随时查看使用指南。"),
+                  anchor: { [weak self] in self?.topRightPill }, shape: .pill, allowsCutoutPassThrough: true)
+        ]
+    }
+    func guideTargets(_ window: SFFloatingToolWindow) -> [UIView] {
+        let controller = floatingWindows.entries[window.windowID]?.controller
+        if let python = controller as? SFPythonFloatingViewController { return python.guideTargets }
+        if let tutor = controller as? AITutorViewController { return tutor.guideTargets }
+        if window.windowID.kind == .geogebra, let geoWindowView { return geoWindowView.guideTargets }
+        if window.windowID.kind == .slidev { return [slidevHeaderBar, slidevStageView] }
+        return [window.windowHeaderAnchor, window.contentContainer]
+    }
+    private func bindGuides() {
+        floatingWindows.onWindowExpanded = { [weak self] kind, host in
+            self?.onboardingCoordinator.expanded(kind, host)
+        }
+        floatingWindows.onWindowCollapsedOrClosed = { [weak self] _, host in
+            self?.onboardingCoordinator.remove(from: host)
+        }
+        floatingWindows.onWindowGeometryChanged = { [weak self] _ in self?.onboardingCoordinator.relayoutIfVisible() }
+        dock.onDockMoved = { [weak self] in self?.onboardingCoordinator.mastered(.dockDragEdge) }
+        dock.onOptionsBubblePresented = { [weak self] tool, anchor in
+            guard tool == .eraser else { return }
+            self?.onboardingCoordinator.offer(.eraserClearPage, near: anchor, host: self?.presentedViewController?.view)
+        }
+        overlayView.onCardSelected = { [weak self] card in
+            self?.onboardingCoordinator.offer(.cardResizeAndRotate, near: card) { [weak self, weak card] in
+                guard let self, let i = self.overlayView.selectedCardIndex else { return false }
+                return self.overlayView.cardAnchor(at: i) === card
+            }
+        }
+    }
+    private func offerBackup(in host: UIView, near anchor: UIView?) {
+        guard !SFOnboardingStore.shared.testing,
+              (UserDefaults.standard.string(forKey: "sf.webdav.url") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              library.loadNotebooks().filter({ !trashStore.isNotebookTrashed($0.id) }).count >= 2 else { return }
+        onboardingCoordinator.offer(.webDavSyncBackup, near: anchor, host: host)
+    }
+    private func panelHint(_ id: SFContextualTipID, _ controller: UIViewController) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self, weak controller] in
+            guard let host = controller?.viewIfLoaded, host.window != nil else { return }
+            self?.onboardingCoordinator.offer(id, near: host.subviews.first ?? host, host: host)
+        }
+    }
+    func startGuidePractice() {
+        guard let metalContext,
+              let practice = SFOnboardingPracticeController(configuration: engineConfiguration(), context: metalContext) else {
+            report("练习画布无法启动，请稍后重试。")
+            return
+        }
+        present(practice, animated: true)
+    }
+    private func confirmGuideReset() {
+        let alert = SFGlassDialog(title: "重置全部指引进度？", message: "清除导览、操作技巧和练习进度，保留显示偏好和所有笔记。", preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        alert.addAction(SFDialogAction(title: "重置", style: .destructive) { [weak self] _ in
+            SFOnboardingStore.shared.resetAll()
+            self?.onboardingCoordinator.presentInitialTourIfNeeded()
+        })
+        present(alert, animated: true)
+    }
+    private func showGuide() {
+        let help = SFOnboardingHelpViewController(style: .insetGrouped)
+        help.open = { [weak self] in self?.locateGuide($0) }
+        help.replay = { [weak self] in self?.onboardingCoordinator.replayTourFromSettings() }
+        help.practice = { [weak self] in self?.startGuidePractice() }
+        presentWorkspaceForm(help)
+    }
+    private func locateGuide(_ destination: SFGuideDestination) {
+        switch destination {
+        case .手势, .工具栏: onboardingCoordinator.replayTourFromSettings()
+        case .画笔, .套索:
+            if focusMode { toggleFocusMode() }
+            dock.setToolPage(.primary, animated: false)
+            let tool: SFToolType = destination == .套索 ? .lasso : .pen
+            var next = brush
+            next.tool = tool
+            dock.onSelectTool?(tool)
+            dock.syncBrush(next)
+            dock.onBrushChanged?(next)
+        case .快捷: presentQuickToolsSettings()
+        case .插入: presentInsertHub()
+        case .更多: presentMoreHub()
+        case .参考: presentReferenceShelf()
+        case .指令: presentCanvasCommand()
+        case .协作: presentCollaboration()
+        case .回收: presentTrash()
+        case .设置: presentAppSettings()
+        case .mini(let id):
+            onboardingCoordinator.request(id)
+            if let entry = floatingWindows.entries.values.first(where: {
+                !$0.isExternallyDocked && (id == .floatingShell || SFMiniTourID.window($0.id.kind) == id)
+            }) {
+                floatingWindows.expand(entry.id)
+                if entry.record.mode == .expanded { onboardingCoordinator.expanded(entry.id.kind, entry.windowView) }
+                return
+            }
+            switch id {
+            case .floatingShell, .scratchpadWindow: openHandwritingScratchpad()
+            case .mathToolboxHub: presentMathToolboxHub()
+            case .aiTutorDrawer: presentAITutor(attachCanvas: false)
+            case .geoGebraEditor: openOfflineGeoGebraWindow(initialCommands: nil)
+            case .scientificCalcPanel: openFloatingScientificCalculator()
+            case .excalidrawLibrary: presentExcalidrawLibrary()
+            case .floatingBrowser: openFloatingBrowser(initialURL: nil)
+            case .slidevPresentation: openSlidev(initialURL: nil)
+            case .pythonWorkbench: openPython()
+            case .splitCompareView:
+                if splitCompare.isOpen {
+                    onboardingCoordinator.panel(id, host: splitCompare.compareContainer, targets: [splitCompare.compareHeader])
+                } else { toggleSplitCompare() }
+            case .videoWindow: presentVideoLauncher()
+            case .refPdfWindow:
+                picking = .refPDF
+                openFilePicker(types: [.pdf])
+            case .formulaWindow: presentFormulaLibrary()
+            case .problemWindow: presentProblemBank()
+            case .modelOcrWindow:
+                floatingWindows.openOrRecall(kind: .modelManager, title: "公式识别模型") { FormulaModelManagerViewController() }
+            }
+        }
+    }
 }

@@ -460,6 +460,8 @@ final class CanvasOverlayLayerView: UIView {
     private var cardCornerHandles: [LassoCorner: CornerArcHandleView] = [:]
 
     private let lassoBox = UIView()
+    var guideTransforming: Bool { lassoTransform != nil || cardResize != nil || bodyTransform != nil }
+    var selectionAnchor: UIView { lassoBar }
     private let lassoBar = SFFloatingPillView(axis: .horizontal)
     private let lassoRow = UIStackView()
     private var lassoCornerHandles: [LassoCorner: CornerArcHandleView] = [:]
@@ -475,9 +477,12 @@ final class CanvasOverlayLayerView: UIView {
     private var cCrop: UIButton!
     private let cEdit = SFDesignTokens.button()
     private let cTapeToggle = SFDesignTokens.button()
+    var onCardSelected: ((UIView) -> Void)?
+    func cardAnchor(at index: Int) -> UIView? { cardViews.indices.contains(index) ? cardViews[index] : nil }
     private(set) var selectedCardIndex: Int? {
         didSet {
             if selectedCardIndex != oldValue {
+                if let i = selectedCardIndex, let card = cardAnchor(at: i) { onCardSelected?(card) }
                 cancelCardTransforms()
                 updateInteractions()
             }

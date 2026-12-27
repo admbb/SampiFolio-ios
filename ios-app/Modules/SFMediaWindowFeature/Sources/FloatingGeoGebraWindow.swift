@@ -704,6 +704,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private let customHeaderView = HeaderLayoutView()
     public var headerView: UIView { customHeaderView }
     private let headerTitle = UILabel()
+    public var guideTargets: [UIView] { [modeMenuBtn, insertBtn] }
     private let modeMenuBtn = SFDesignTokens.compactButton()
     private let tplBtn = SFDesignTokens.compactButton()
     private let saveTplBtn = SFDesignTokens.compactButton()

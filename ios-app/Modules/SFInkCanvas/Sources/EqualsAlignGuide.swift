@@ -34,6 +34,7 @@ public final class EqualsAlignGuideView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public private(set) var alignmentCount = 0
     public func reset() {
         lastDash = nil
         anchorWorldX = .nan
@@ -76,6 +77,7 @@ public final class EqualsAlignGuideView: UIView {
                     let eqX = (cx + prev.cx) * 0.5
                     let eqY = (cy + prev.cy) * 0.5
                     let follow = isAlive(now: now) && abs(eqX - anchorWorldX) <= 28 && eqY > anchorWorldY
+                    if follow { alignmentCount &+= 1 }
                     if !follow {
                         anchorWorldX = eqX
                     }

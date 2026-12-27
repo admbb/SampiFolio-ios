@@ -1824,6 +1824,7 @@ final class MoreHubViewController: UIViewController, SFPanelActionProviding {
 /// Shares identical concentric `20 pt` / `14 pt` geometry, single-layer glass, no Pin,
 /// no header divider, and zero overlap with `MoreHubViewController`.
 final class MathToolboxHubViewController: UIViewController {
+    var guideAnchor: UIView { contentStack.arrangedSubviews.first ?? scrollView }
     enum Action: Equatable {
         case openReference
         case toggleBookmark
