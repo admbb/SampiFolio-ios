@@ -331,6 +331,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     private weak var hostShell: SFFloatingToolWindow?
     private var isCropping = false
+    private var captureRevision: UInt64 = 0
+    private var editingOrigin: BrowserDisplayMode = .home
     private var hasLoadedAnyPage = false
     private var committedURLString: String?
     private var editingDraft: String = ""
@@ -468,6 +470,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     public func loadURL(_ url: URL) {
         guard SFBrowserURLPolicy.isSafeHTTPURL(url) else { return }
+        closePopupWebView()
+        setCropMode(false)
         hasLoadedAnyPage = true
         editingDraft = ""
         urlField.resignFirstResponder()
@@ -490,6 +494,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func showHomePage() {
+        closePopupWebView()
+        webView.pauseAllMediaPlayback(completionHandler: nil)
         urlField.resignFirstResponder()
         homeView.searchField.resignFirstResponder()
         setCropMode(false)
@@ -562,7 +568,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         urlField.resignFirstResponder()
         if restore {
             editingDraft = ""
-            displayMode = hasLoadedAnyPage ? .browsing : .home
+            displayMode = editingOrigin
         }
     }
 
@@ -578,7 +584,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     private func refreshStarButton() {
         guard let urlStr = committedURLString ?? webView.url?.absoluteString,
-              SFBrowserURLPolicy.canonicalKey(for: urlStr) != nil else {
+              SFBrowserURLPolicy.canonicalKey(for: urlStr) != nil,
+              !SFBrowserURLPolicy.isSensitiveURL(urlStr) else {
             starBtn.setImage(UIImage(systemName: "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
             starBtn.tintColor = .tertiaryLabel
             starBtn.isEnabled = false
@@ -869,6 +876,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     // MARK: - Menus & Actions
 
     private func setCropMode(_ enabled: Bool) {
+        captureRevision &+= 1
         isCropping = enabled
         cropOverlay.isHidden = !enabled
         if enabled {
@@ -887,9 +895,17 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         let cfg = WKSnapshotConfiguration()
         cfg.rect = clamped
         cfg.afterScreenUpdates = true
+        captureRevision &+= 1
+        let revision = captureRevision
+        let url = webView.url
+        let bounds = webView.bounds
         webView.takeSnapshot(with: cfg) { [weak self] image, error in
-            guard let self else { return }
+            guard let self, self.isCropping, self.captureRevision == revision else { return }
             self.setCropMode(false)
+            guard self.webView.url == url, self.webView.bounds == bounds else {
+                self.showToast("网页已变化，请重新截图")
+                return
+            }
             guard let image, let pngData = image.pngData(), error == nil else {
                 self.showToast("截图失败，请稍后重试")
                 return
@@ -980,7 +996,6 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     private func confirmClearHistory() {
         guard let presenter = onRequestPresenter?() ?? findViewController() else {
-            store.clearHistory()
             return
         }
         let dialog = SFGlassDialog(title: "清空最近访问？", message: "仅清空最近访问记录，不影响收藏和网站登录状态。", preferredStyle: .alert)
@@ -1006,6 +1021,9 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     private func closePopupWebView() {
+        popupWebView?.navigationDelegate = nil
+        popupWebView?.uiDelegate = nil
+        popupWebView?.pauseAllMediaPlayback(completionHandler: nil)
         popupWebView?.stopLoading()
         popupWebView?.removeFromSuperview()
         popupWebView = nil
@@ -1025,6 +1043,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     public func textFieldDidBeginEditing(_ textField: UITextField) {
         guard textField === urlField else { return }
+        editingOrigin = displayMode == .home ? .home : .browsing
         if displayMode == .home {
             displayMode = .editingAddress
             editingDraft = urlField.text ?? ""
@@ -1046,7 +1065,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         // Delay slightly so dropdown button taps fire before hiding the dropdown overlay.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self, !self.urlField.isFirstResponder, self.displayMode == .editingAddress else { return }
-            self.displayMode = self.hasLoadedAnyPage ? .browsing : .home
+            self.displayMode = self.editingOrigin
         }
     }
 
@@ -1064,6 +1083,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     @objc private func trimHiddenPage() {
         guard displayMode == .home, hasLoadedAnyPage, popupWebView == nil else { return }
         hasLoadedAnyPage = false
+        committedURLString = nil
+        recoverableURL = nil
         webView.stopLoading()
         webView.loadHTMLString("", baseURL: nil)
         refreshNavEnabledState()
@@ -1097,6 +1118,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         loadURL(url)
     }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === self.webView { setCropMode(false) }
         if webView === popupWebView {
             popupTitleLabel.text = webView.url?.host ?? "安全登录"
         }
@@ -1134,6 +1156,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        guard displayMode != .home, webView === self.webView || webView === popupWebView else { return nil }
         if navigationAction.targetFrame?.isMainFrame == true {
             webView.load(navigationAction.request)
             return nil
@@ -1162,13 +1185,21 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         }
     }
 
+    private func dialogPresenter(for source: WKWebView) -> UIViewController? {
+        guard displayMode != .home, window != nil, source === (popupWebView ?? webView),
+              let presenter = onRequestPresenter?() ?? findViewController(),
+              presenter.presentedViewController == nil, !presenter.isBeingDismissed,
+              presenter.viewIfLoaded?.window != nil else { return nil }
+        return presenter
+    }
+
     public func webView(
         _ webView: WKWebView,
         runJavaScriptAlertPanelWithMessage message: String,
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        guard let presenter = onRequestPresenter?() ?? findViewController() else {
+        guard let presenter = dialogPresenter(for: webView) else {
             completionHandler()
             return
         }
@@ -1183,7 +1214,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        guard let presenter = onRequestPresenter?() ?? findViewController() else {
+        guard let presenter = dialogPresenter(for: webView) else {
             completionHandler(false)
             return
         }
@@ -1200,7 +1231,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
-        guard let presenter = onRequestPresenter?() ?? findViewController() else {
+        guard let presenter = dialogPresenter(for: webView) else {
             completionHandler(nil)
             return
         }

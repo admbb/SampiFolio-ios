@@ -427,8 +427,8 @@ public final class SFSlidevDrawingPillView: UIView {
 
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
-                (self: Self, _) in
-                self.applyThemeColors()
+                (view: SFSlidevDrawingPillView, _) in
+                view.applyThemeColors()
             }
         }
         applyThemeColors()
@@ -685,8 +685,8 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
-                (self: Self, _) in
-                self.applyThemeColors()
+                (view: SFSlidevStageView, _) in
+                view.applyThemeColors()
             }
         }
         applyThemeColors()
@@ -717,7 +717,9 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     }
 
     public func reparentWebView(_ webView: WKWebView?) {
-        guard webView !== mountedWebView else { return }
+        if mountedWebView !== webView, mountedWebView?.superview === webContainer {
+            mountedWebView?.removeFromSuperview()
+        }
         mountedWebView = webView
         guard let webView else { return }
         if webView.superview !== webContainer {
@@ -762,6 +764,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
         currentURL: URL?,
         focusInput: Bool
     ) {
+        cropOverlay.isHidden = true
         self.historyStore = historyStore
         self.bookmarkStore = bookmarkStore
         self.currentURLForOverlay = currentURL
@@ -803,7 +806,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
             self.drawingPillView.transform = targetTransform
         }
         let finish: (Bool) -> Void = { _ in
-            if !shouldShow {
+            if !shouldShow && self.drawingPillView.alpha == 0 {
                 self.drawingPillView.isHidden = true
             }
         }
@@ -1050,6 +1053,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
     }
 
     private func submitCurrentField() {
+        guard urlField.markedTextRange == nil else { return }
         let raw = urlField.text ?? ""
         guard let url = SFSlidevURLResolver.resolve(raw) else {
             hintLabel.text = "地址无效：请输入 HTTPS 链接，或局域网 HTTP 地址（localhost / *.local / 10.* / 172.16-31.* / 192.168.*）。"
@@ -1195,8 +1199,8 @@ public final class SFSlidevHeaderBar: UIView {
 
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
-                (self: Self, _) in
-                self.applyThemeColors()
+                (view: SFSlidevHeaderBar, _) in
+                view.applyThemeColors()
             }
         }
         applyThemeColors()

@@ -49,11 +49,12 @@ public enum SFSlidevCanvasIngestion {
     public static func captureFullSlide(
         session: SFSlidevSession
     ) async -> UIImage? {
-        guard let webView = session.webView,
+        guard !Task.isCancelled, let webView = session.webView, !webView.isLoading,
               webView.bounds.width >= 1,
               webView.bounds.height >= 1 else {
             return nil
         }
+        let revision = session.contentRevision
         let bounds = webView.bounds
         let config = makeSnapshotConfiguration(for: bounds)
         let snapshot: UIImage? = await withCheckedContinuation { continuation in
@@ -61,6 +62,8 @@ public enum SFSlidevCanvasIngestion {
                 continuation.resume(returning: image)
             }
         }
+        guard !Task.isCancelled, session.webView === webView, !webView.isLoading,
+              session.contentRevision == revision, webView.bounds == bounds else { return nil }
         return snapshot
     }
 
@@ -81,9 +84,11 @@ public enum SFSlidevCanvasIngestion {
         maxPixelDimension: CGFloat = 2048,
         jpegQuality: CGFloat = 0.85
     ) -> PreparedPayload? {
-        let pxW = CGFloat(image.cgImage?.width ?? Int(image.size.width * image.scale))
-        let pxH = CGFloat(image.cgImage?.height ?? Int(image.size.height * image.scale))
-        guard pxW >= 1, pxH >= 1 else { return nil }
+        let pxW = image.size.width * image.scale
+        let pxH = image.size.height * image.scale
+        guard pxW.isFinite, pxH.isFinite, pxW >= 1, pxH >= 1,
+              maxPixelDimension.isFinite, maxPixelDimension >= 1,
+              (0...1).contains(jpegQuality) else { return nil }
 
         let maxPx = max(pxW, pxH)
         let encodeScale = maxPx > maxPixelDimension ? (maxPixelDimension / maxPx) : 1.0

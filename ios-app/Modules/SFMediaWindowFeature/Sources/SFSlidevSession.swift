@@ -231,7 +231,17 @@ public final class SFSlidevURLHistoryStore {
 
     public func loadURLs() -> [URL] {
         guard let list = defaults.stringArray(forKey: Self.defaultsKey) else { return [] }
-        return list.compactMap { SFSlidevURLResolver.resolve($0) }
+        var seen = Set<String>()
+        var urls: [URL] = []
+        for raw in list {
+            guard let url = SFSlidevURLResolver.resolve(raw),
+                  !SFBrowserURLPolicy.isSensitiveURL(url.absoluteString),
+                  let key = SFBrowserURLPolicy.canonicalKey(for: url.absoluteString),
+                  seen.insert(key).inserted else { continue }
+            urls.append(url)
+            if urls.count == Self.maxItems { break }
+        }
+        return urls
     }
 
     public func record(_ url: URL) {
@@ -302,7 +312,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     public let bookmarkStore: SFSlidevBookmarkStore
     nonisolated(unsafe) private var urlObserver: NSKeyValueObservation?
     nonisolated(unsafe) private var progressObserver: NSKeyValueObservation?
-    private var scriptHandler: WeakSlidevScriptHandler?
+    private var lastRecovery = -Double.infinity
 
     public var onStateChanged: ((SFSlidevSessionState) -> Void)?
     public var onProgressChanged: ((_ progress: Double, _ isLoading: Bool) -> Void)?
@@ -410,14 +420,14 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         guard SFSlidevURLResolver.isAllowedURL(url) else { return }
         let wv = ensureWebView()
         let parsedIndex = Self.parseSlideIndex(from: url)
-        let shouldResetTotal = state.currentURL?.host != url.host || state.currentURL?.port != url.port
+        contentRevision &+= 1
         var next = state
         next.currentURL = url
         next.isCurrentURLBookmarked = bookmarkStore.contains(url)
         next.currentBookmarkTitle = bookmarkStore.title(for: url)
         next.drauu = SFSlidevDrauuState()
         next.currentSlideIndex = parsedIndex
-        if shouldResetTotal { next.totalSlides = nil }
+        next.totalSlides = nil
         state = next
         historyStore.record(url)
         wv.load(URLRequest(url: url))
@@ -441,7 +451,7 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         urlObserver = nil
         progressObserver?.invalidate()
         progressObserver = nil
-        scriptHandler = nil
+        lastRecovery = -Double.infinity
         webView = nil
 
         state = SFSlidevSessionState(
@@ -510,16 +520,17 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     fileprivate func handleNavigationMessage(_ body: Any) {
-        guard let dict = body as? [String: Any] else { return }
+        guard let dict = body as? [String: Any],
+              let href = dict["url"] as? String, let parsedURL = URL(string: href),
+              parsedURL == webView?.url else { return }
         if dict["type"] as? String == "drauuState" {
             let next = SFSlidevDrauuState(message: dict)
             if next != state.drauu { state.drauu = next }
             return
         }
         var updated = state
-        if let href = dict["url"] as? String, let parsedURL = URL(string: href) {
-            updated.currentSlideIndex = Self.parseSlideIndex(from: parsedURL)
-        }
+        guard parsedURL == state.currentURL else { return }
+        updated.currentSlideIndex = Self.parseSlideIndex(from: parsedURL)
         if let totalNum = dict["total"] as? NSNumber {
             let total = totalNum.intValue
             updated.totalSlides = total > 0 ? total : nil
@@ -542,8 +553,8 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
           return { url: location.href, total: t };
         })();
         """
-        wv.evaluateJavaScript(js) { [weak self] result, _ in
-            guard let self, let result else { return }
+        wv.evaluateJavaScript(js) { [weak self, weak wv] result, _ in
+            guard let self, let wv, self.webView === wv, let result else { return }
             self.handleNavigationMessage(result)
         }
     }
@@ -560,7 +571,6 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         config.defaultWebpagePreferences.preferredContentMode = .desktop
 
         let handler = WeakSlidevScriptHandler(owner: self)
-        self.scriptHandler = handler
         config.userContentController.add(handler, name: Self.scriptChannelName)
 
         // Block Netlify edge-injected HUD badges via WKContentRuleList + DOM fallback.
@@ -608,10 +618,10 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         self.webView = wv
 
-        urlObserver = wv.observe(\.url, options: [.new]) { [weak self] _, change in
-            guard let self, let newURL = change.newValue ?? nil else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.webView?.url == newURL, SFSlidevURLResolver.isAllowedURL(newURL) else { return }
+        urlObserver = wv.observe(\.url, options: [.new]) { [weak self] view, change in
+            guard let newURL = change.newValue ?? nil else { return }
+            Task { @MainActor [weak self, weak view] in
+                guard let self, let view, self.webView === view, view.url == newURL, SFSlidevURLResolver.isAllowedURL(newURL) else { return }
                 var next = self.state
                 next.currentURL = newURL
                 next.isCurrentURLBookmarked = self.bookmarkStore.contains(newURL)
@@ -622,8 +632,9 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
             }
         }
         progressObserver = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-            Task { @MainActor [weak self] in
-                self?.onProgressChanged?(view.estimatedProgress, view.isLoading)
+            Task { @MainActor [weak self, weak view] in
+                guard let self, let view, self.webView === view else { return }
+                self.onProgressChanged?(view.estimatedProgress, view.isLoading)
             }
         }
         return wv
@@ -632,12 +643,19 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     // MARK: - WKNavigationDelegate
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        state.drauu = SFSlidevDrauuState()
+        guard self.webView === webView else { return }
+        contentRevision &+= 1
+        var next = state
+        next.totalSlides = nil
+        next.drauu = SFSlidevDrauuState()
+        state = next
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard self.webView === webView else { return }
         onProgressChanged?(1.0, false)
         webView.evaluateJavaScript("window.__sfDrauuPencilOnly = \(pencilOnly)", completionHandler: nil)
+        if state.displayMode == .edgeTab { suspendForBackgroundTab() }
         if let url = webView.url {
             let idx = Self.parseSlideIndex(from: url)
             if idx != state.currentSlideIndex {
@@ -649,13 +667,26 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView, (error as NSError).code != NSURLErrorCancelled else { return }
         onProgressChanged?(1.0, false)
     }
 
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        self.webView(webView, didFail: navigation, withError: error)
+    }
+
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if let url = state.currentURL ?? webView.url {
-            webView.load(URLRequest(url: url))
+        guard self.webView === webView else { return }
+        contentRevision &+= 1
+        state.drauu = SFSlidevDrauuState()
+        let now = CACurrentMediaTime()
+        guard now - lastRecovery > 15, let url = state.currentURL ?? webView.url,
+              SFSlidevURLResolver.isAllowedURL(url) else {
+            onProgressChanged?(1.0, false)
+            return
         }
+        lastRecovery = now
+        webView.load(URLRequest(url: url))
     }
 
     public func webView(
@@ -687,10 +718,10 @@ public final class SFSlidevSession: NSObject, WKNavigationDelegate, WKUIDelegate
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if navigationAction.targetFrame == nil,
+        if self.webView === webView, navigationAction.targetFrame == nil,
            let url = navigationAction.request.url,
            SFSlidevURLResolver.isAllowedURL(url) {
-            webView.load(URLRequest(url: url))
+            webView.load(navigationAction.request)
         }
         return nil
     }
@@ -731,7 +762,7 @@ private extension SFSlidevSession {
           if (selected >= 0) colorIndex = selected
         }
         const can = title => !!(enabled && usable(button(title, bar)))
-        const state = {type:'drauuState', available, enabled, mode, colorIndex,
+        const state = {type:'drauuState', url:location.href, available, enabled, mode, colorIndex,
           canUndo:can('Undo'), canRedo:can('Redo'), canClear:can('Delete')}
         const json = JSON.stringify(state)
         if (previous !== json) {
