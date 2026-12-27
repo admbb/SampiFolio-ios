@@ -4,7 +4,7 @@ import SFUIKitDesign
 
 /// Per-model vision capability metadata (V9 §14.7).
 /// Unknown defaults to blocking image attachment until the user confirms support.
-public enum SFAIVisionCapability: String, CaseIterable, Codable {
+public enum SFAIVisionCapability: String, CaseIterable, Codable, Sendable {
     case supported
     case textOnly
     case unknown
@@ -18,7 +18,7 @@ public enum SFAIVisionCapability: String, CaseIterable, Codable {
     }
 }
 
-public struct SFAIModelEntry: Identifiable, Codable, Equatable {
+public struct SFAIModelEntry: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public var modelID: String
     public var displayName: String
@@ -32,12 +32,12 @@ public struct SFAIModelEntry: Identifiable, Codable, Equatable {
     ) {
         self.id = id
         self.modelID = modelID
-        self.displayName = displayName?.isEmpty == false ? displayName! : modelID
+        self.displayName = displayName.flatMap { $0.isEmpty ? nil : $0 } ?? modelID
         self.vision = vision
     }
 }
 
-public struct SFAIServiceProfile: Identifiable, Codable, Equatable {
+public struct SFAIServiceProfile: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public var alias: String
     public var endpoint: String
@@ -56,24 +56,26 @@ public struct SFAIServiceProfile: Identifiable, Codable, Equatable {
     }
 
     public var hasValidEndpoint: Bool {
-        guard let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
+        Self.validatedURL(endpoint) != nil
+    }
+
+    static func validatedURL(_ endpoint: String) -> URL? {
+        let text = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains("\\"),
+              text.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              let url = URL(string: text),
               let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased(),
-              url.user == nil,
-              url.password == nil,
-              url.query == nil,
-              url.fragment == nil else {
-            return false
+              let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              scheme == "https" || (scheme == "http" && CollabSecurityPolicy.isTrustedLocalHost(host)) else {
+            return nil
         }
-        if scheme == "https" { return true }
-        if scheme == "http" {
-            return CollabSecurityPolicy.isTrustedLocalHost(host)
-        }
-        return false
+        if let port = url.port, !(1...65535).contains(port) { return nil }
+        return url
     }
 }
 
-public struct SFAISelection: Codable, Equatable {
+public struct SFAISelection: Codable, Equatable, Sendable {
     public var profileID: String
     public var modelEntryID: String
 
@@ -90,12 +92,14 @@ public enum SFAIModelCatalogStore {
     public static let selectionKey = "sf.ai.selection.v1"
 
     public static func loadProfiles(defaults: UserDefaults = .standard) -> [SFAIServiceProfile] {
-        if let data = defaults.data(forKey: profilesKey),
-           let decoded = try? JSONDecoder().decode([SFAIServiceProfile].self, from: data),
-           !decoded.isEmpty {
-            return decoded
+        if defaults.object(forKey: profilesKey) != nil {
+            guard let data = defaults.data(forKey: profilesKey) else { return [] }
+            return (try? JSONDecoder().decode([SFAIServiceProfile].self, from: data)) ?? []
         }
-        return migrateLegacyProfiles(defaults: defaults)
+        let profiles = migrateLegacyProfiles(defaults: defaults)
+        // Persist generated IDs so a later lookup resolves the same custom model.
+        saveProfiles(profiles, defaults: defaults)
+        return profiles
     }
 
     public static func saveProfiles(_ profiles: [SFAIServiceProfile], defaults: UserDefaults = .standard) {
@@ -122,38 +126,78 @@ public enum SFAIModelCatalogStore {
 
     public static func resolveCurrent(defaults: UserDefaults = .standard) -> (profile: SFAIServiceProfile, model: SFAIModelEntry)? {
         let profiles = loadProfiles(defaults: defaults)
-        if let sel = loadSelection(defaults: defaults),
-           let p = profiles.first(where: { $0.id == sel.profileID }),
-           let m = p.models.first(where: { $0.id == sel.modelEntryID }) {
+        if let sel = loadSelection(defaults: defaults) {
+            guard let p = profiles.first(where: { $0.id == sel.profileID }),
+                  let m = p.models.first(where: { $0.id == sel.modelEntryID }),
+                  !m.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return (p, m)
         }
-        for p in profiles where !p.models.isEmpty {
-            return (p, p.models[0])
+        // A corrupt selection must not silently redirect a question to a different service.
+        guard defaults.object(forKey: selectionKey) == nil else { return nil }
+        if let legacy = defaults.string(forKey: "sf.ai.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !legacy.isEmpty {
+            guard let profile = profiles.first(where: { $0.endpoint == legacy }) else { return nil }
+            let modelID = (defaults.string(forKey: "sf.ai.model." + legacy) ?? defaults.string(forKey: "sf.ai.model") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let model = profile.models.first(where: { modelID.isEmpty || $0.modelID == modelID }) else { return nil }
+            return (profile, model)
+        }
+        for profile in profiles {
+            if let model = profile.models.first(where: { !$0.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                return (profile, model)
+            }
         }
         return nil
     }
 
+    static func normalizedKey(_ key: String) -> String? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        return trimmed
+    }
+
     public static func apiKey(for endpoint: String, defaults: UserDefaults = .standard) -> String {
         let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        guard SFAIServiceProfile.validatedURL(trimmed) != nil else { return "" }
         if let scoped = KeychainStore.read(key: "ai-api-key." + trimmed) {
             return scoped
         }
-        if defaults.string(forKey: "sf.ai.endpoint") == trimmed && !defaults.bool(forKey: "sf.ai.endpoint.scoped") {
+        if defaults.string(forKey: "sf.ai.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed && !defaults.bool(forKey: "sf.ai.endpoint.scoped") {
             return KeychainStore.read(key: "ai-api-key") ?? ""
         }
         return ""
     }
 
-    public static func saveAPIKey(_ key: String, for endpoint: String, defaults: UserDefaults = .standard) {
-        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        defaults.set(true, forKey: "sf.ai.endpoint.scoped")
-        if key.isEmpty {
-            KeychainStore.delete(key: "ai-api-key." + trimmed)
-        } else {
-            KeychainStore.save(key: "ai-api-key." + trimmed, value: key)
+    /// Avoid uploading a screenshot to the first cloud preset on an unconfigured installation.
+    /// Self-hosted services may intentionally accept requests without credentials.
+    static func requestKey(_ key: String, endpoint: String) throws -> String {
+        guard let clean = normalizedKey(key) else {
+            throw AITutorError.serverErrorEvent("密钥格式无效，请检查服务设置")
         }
+        if clean.isEmpty {
+            let presets = [openAIPreset(), geminiPreset(), deepSeekPreset(), doubaoPreset()]
+            let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            if presets.contains(where: { $0.endpoint == address }) {
+                throw AITutorError.serverErrorEvent("请先在 AI 服务与模型设置中填写此服务的密钥")
+            }
+        }
+        return clean
+    }
+
+    @discardableResult
+    public static func saveAPIKey(_ key: String, for endpoint: String, defaults: UserDefaults = .standard) -> Bool {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard SFAIServiceProfile.validatedURL(trimmed) != nil, let clean = normalizedKey(key) else { return false }
+        let account = "ai-api-key." + trimmed
+        let legacy = defaults.string(forKey: "sf.ai.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        if clean.isEmpty {
+            if legacy, !KeychainStore.delete(key: "ai-api-key") { return false }
+            guard KeychainStore.delete(key: account) else { return false }
+        } else {
+            guard KeychainStore.save(key: account, value: clean) else { return false }
+        }
+        if legacy { defaults.set(true, forKey: "sf.ai.endpoint.scoped") }
+        return true
     }
 
     public static func deepSeekPreset() -> SFAIServiceProfile {
@@ -230,7 +274,7 @@ public enum SFAIModelCatalogStore {
         ]
 
         if let savedEndpoint = defaults.string(forKey: "sf.ai.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !savedEndpoint.isEmpty {
+           SFAIServiceProfile.validatedURL(savedEndpoint) != nil {
             let savedModel = defaults.string(forKey: "sf.ai.model." + savedEndpoint)
                 ?? defaults.string(forKey: "sf.ai.model")
                 ?? ""
@@ -263,6 +307,8 @@ public enum SFAIModelCatalogStore {
         vision: SFAIVisionCapability,
         jpegBase64: String?
     ) throws -> Data {
+        let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty else { throw AITutorError.serverErrorEvent("请先填写模型标识") }
         let userContent: Any
         if attachImage, vision == .supported, let jpegBase64, !jpegBase64.isEmpty {
             userContent = [
@@ -278,7 +324,7 @@ public enum SFAIModelCatalogStore {
         }
         messages.append(["role": "user", "content": userContent])
         let payload: [String: Any] = [
-            "model": modelID,
+            "model": cleanModel,
             "stream": true,
             "messages": messages
         ]
@@ -478,8 +524,14 @@ public final class AIServiceSettingsViewController: UIViewController {
         onChanged?()
     }
 
+    private func showSettingsError(_ message: String) {
+        let alert = SFGlassDialog(title: "设置未保存", message: message, preferredStyle: .alert)
+        alert.addAction(SFDialogAction(title: "确定", style: .default))
+        present(alert, animated: true)
+    }
+
     private func promptEditProfile(_ existing: SFAIServiceProfile?) {
-        let alert = SFGlassDialog(title: existing == nil ? "新增服务档案" : "编辑服务档案", message: "仅支持 HTTPS 端点", preferredStyle: .alert)
+        let alert = SFGlassDialog(title: existing == nil ? "新增服务档案" : "编辑服务档案", message: "支持 HTTPS 或可信局域网 HTTP。更换端点时需单独配置密钥。", preferredStyle: .alert)
         alert.addTextField {
             $0.placeholder = "服务别名（如：OpenAI / 校内模型）"
             $0.text = existing?.alias
@@ -490,11 +542,22 @@ public final class AIServiceSettingsViewController: UIViewController {
             $0.autocapitalizationType = .none
         }
         alert.addTextField {
-            $0.placeholder = "API Key（留空保持或清除）"
+            $0.placeholder = "新 API Key（留空沿用该地址已有密钥）"
             $0.isSecureTextEntry = true
-            $0.text = existing.map { SFAIModelCatalogStore.apiKey(for: $0.endpoint) }
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
         }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
+        if let existing, !SFAIModelCatalogStore.apiKey(for: existing.endpoint).isEmpty {
+            alert.addAction(SFDialogAction(title: "清除原地址密钥", style: .destructive) { [weak self] _ in
+                guard SFAIModelCatalogStore.saveAPIKey("", for: existing.endpoint) else {
+                    self?.showSettingsError("无法清除密钥，请解锁设备后重试")
+                    return
+                }
+                self?.reload()
+                self?.onChanged?()
+            })
+        }
         if let existing, !existing.id.hasPrefix("preset-") {
             alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
                 guard let self else { return }
@@ -511,6 +574,11 @@ public final class AIServiceSettingsViewController: UIViewController {
             let key = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let candidate = SFAIServiceProfile(alias: alias, endpoint: endpoint)
             guard !alias.isEmpty, candidate.hasValidEndpoint else {
+                self.showSettingsError("请填写别名和有效的服务地址，不要在地址中包含密钥或查询参数")
+                return
+            }
+            if !key.isEmpty, !SFAIModelCatalogStore.saveAPIKey(key, for: endpoint) {
+                self.showSettingsError("请检查密钥格式并确认设备已解锁")
                 return
             }
             if let existing, let idx = self.profiles.firstIndex(where: { $0.id == existing.id }) {
@@ -519,7 +587,6 @@ public final class AIServiceSettingsViewController: UIViewController {
             } else {
                 self.profiles.append(SFAIServiceProfile(alias: alias, endpoint: endpoint))
             }
-            SFAIModelCatalogStore.saveAPIKey(key, for: endpoint)
             SFAIModelCatalogStore.saveProfiles(self.profiles)
             self.reload()
             self.onChanged?()

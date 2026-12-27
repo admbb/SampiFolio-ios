@@ -1,7 +1,7 @@
 import XCTest
 import UIKit
 import SFModel
-import SFAIFeature
+@testable import SFAIFeature
 
 /// Unit tests for the V31 on-device assistant foundation: output validation, the unsupported
 /// fallback, and the injectable fake. These run on the CI SDK (no FoundationModels required).
@@ -81,6 +81,48 @@ final class SFLocalAssistantTests: XCTestCase {
         )
         let out = SFLocalAssistantValidator.validate(raw)
         XCTAssertEqual(out.ggbCommands, ["f(x)=x^2", "Circle((0,0),1)"])
+    }
+
+    func testLocalSummaryUsesAvailableTextButRejectsImageOnly() throws {
+        let mixed = PageAssistantInput(notebookID: "n", pageID: "p", textCards: ["三角形"],
+                                       formulaLatex: ["a+b"], imageData: Data([1]), scope: .visibleArea)
+        let prompt = try SFLocalAssistantText.summaryPrompt(for: mixed)
+        XCTAssertTrue(prompt.contains("三角形"))
+        XCTAssertTrue(prompt.contains("a+b"))
+        XCTAssertTrue(prompt.contains("可见区域"))
+        let imageOnly = PageAssistantInput(notebookID: "n", pageID: "p", textCards: [" "], imageData: Data([1]))
+        XCTAssertThrowsError(try SFLocalAssistantText.summaryPrompt(for: imageOnly)) { error in
+            XCTAssertEqual(error as? LocalAssistantError, .imageInputUnavailable)
+        }
+    }
+
+    func testLocalJSONRecognizesCamelCaseCommandsAndStillAppliesWhitelist() throws {
+        for kind in CanvasCommandKind.allCases {
+            let response = "输出\n{\"kind\":\"\(kind.rawValue)\",\"ggbCommands\":[\"A=(1,2)\",\"Delete(f)\"]}"
+            let command = try SFLocalAssistantResponse.parseCommandResponse(response)
+            XCTAssertEqual(command.kind, kind)
+            if kind == .plotGeoGebra {
+                XCTAssertEqual(SFLocalAssistantValidator.validate(command).ggbCommands, ["A=(1,2)"])
+            }
+        }
+        let unknown = try SFLocalAssistantResponse.parseCommandResponse(#"{"kind":"unrecognized"}"#)
+        XCTAssertEqual(unknown.kind, .unknown)
+        XCTAssertThrowsError(try SFLocalAssistantResponse.parseCommandResponse("{"))
+    }
+
+    func testLocalJSONIgnoresNullBooleanAndNonStringSuggestions() throws {
+        let tag = try SFLocalAssistantResponse.parseTagResponse(
+            #"{"difficulty":true,"title":null,"topics":[" 代数 ",false,42,null,"null"]}"#
+        )
+        XCTAssertNil(tag.difficulty)
+        XCTAssertNil(tag.title)
+        XCTAssertEqual(tag.topics, ["代数"])
+        let summary = try SFLocalAssistantResponse.parseSummaryResponse(
+            #"{"keyPoints":["结论",null,3],"title":"  复习  "}"#
+        )
+        XCTAssertEqual(summary.keyPoints, ["结论"])
+        XCTAssertEqual(summary.title, "复习")
+        XCTAssertThrowsError(try SFLocalAssistantResponse.parseSummaryResponse("无法解析"))
     }
 
     // MARK: - Unsupported fallback

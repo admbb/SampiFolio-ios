@@ -32,9 +32,9 @@ public struct SFAIChatMessage: Identifiable, Equatable {
 
 /// Process-lifetime conversation holder isolated per workspace while keeping `shared` as the
 /// `"default"` workspace session for backwards compatibility.
+@MainActor
 public final class AssistantConversation {
     public static let shared = AssistantConversation()
-    private static let lock = NSLock()
     private static var sessions: [String: AssistantConversation] = ["default": shared]
 
     public static func normalizedWorkspaceKey(_ workspaceID: String) -> String {
@@ -44,8 +44,6 @@ public final class AssistantConversation {
 
     public static func session(for workspaceID: String) -> AssistantConversation {
         let key = normalizedWorkspaceKey(workspaceID)
-        lock.lock()
-        defer { lock.unlock() }
         if key == "default" {
             sessions["default"] = shared
             return shared
@@ -60,8 +58,6 @@ public final class AssistantConversation {
 
     public static func removeSession(for workspaceID: String) {
         let key = normalizedWorkspaceKey(workspaceID)
-        lock.lock()
-        defer { lock.unlock() }
         if key == "default" {
             shared.clear()
         } else {
@@ -70,10 +66,8 @@ public final class AssistantConversation {
     }
 
     public static func resetAllSessions() {
-        lock.lock()
         let existing = Array(sessions.values)
         sessions = ["default": shared]
-        lock.unlock()
         for session in existing where session !== shared {
             session.clear()
         }
@@ -91,14 +85,14 @@ public final class AssistantConversation {
         while i + 1 < messages.count {
             let u = messages[i]
             let a = messages[i + 1]
-            if u.isUser && !a.isUser && a.complete && a.provider == provider {
+            if u.isUser && u.complete && u.provider == provider && !a.isUser && a.complete && a.provider == provider {
                 completePairs.append((u.text, a.text))
                 i += 2
             } else {
                 i += 1
             }
         }
-        for (u, a) in completePairs.suffix(maxTurns) {
+        for (u, a) in completePairs.suffix(max(0, maxTurns)) {
             pairs.append(["role": "user", "content": u])
             pairs.append(["role": "assistant", "content": a])
         }
@@ -499,7 +493,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             quickStack.addArrangedSubview(l)
             return
         }
-        for (idx, item) in items.enumerated() {
+        for item in items {
             let row = UIStackView()
             row.spacing = 8
             row.alignment = .center
@@ -516,7 +510,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             del.heightAnchor.constraint(equalToConstant: 44).isActive = true
             del.addAction(UIAction { [weak self] _ in
                 var list = SFAIPromptSettingsStore.loadQuickPrompts()
-                guard list.indices.contains(idx) else { return }
+                guard let idx = list.firstIndex(where: { $0.id == item.id }) else { return }
                 list.remove(at: idx)
                 SFAIPromptSettingsStore.saveQuickPrompts(list)
                 self?.reloadTemplates()

@@ -379,9 +379,15 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     // State
     public var workspaceID: String = "default" {
         didSet {
-            guard oldValue != workspaceID, isViewLoaded, !isStreaming else { return }
-            answerText = ""
-            responseView.text = ""
+            guard AssistantConversation.normalizedWorkspaceKey(oldValue) !=
+                    AssistantConversation.normalizedWorkspaceKey(workspaceID) else { return }
+            cancelPendingRequest()
+            userWantsAttachment = true
+            guard isViewLoaded else {
+                attachedSnapshot = nil
+                return
+            }
+            resetPanel()
             restoreLatestConversation()
             applyResponseDisplayMode()
             updateAnswerActions()
@@ -393,9 +399,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     public var isEmbedded: Bool = false
     public var attachedSnapshot: UIImage? {
         didSet {
-            if attachedSourceLabel == nil && attachedSnapshot != nil {
-                attachedSourceLabel = "当前画布"
-            }
+            attachedSourceLabel = attachedSnapshot == nil ? nil : "当前画布"
             refreshAttachmentUI()
         }
     }
@@ -410,7 +414,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private var isStreaming = false
     private var lastStreamRenderTime: CFTimeInterval = 0
     private var lastSubmittedPrompt = ""
-    private var lastProviderKey = ""
+    private var displayedService: (profile: SFAIServiceProfile, model: SFAIModelEntry)?
+    private var hasService: Bool { displayedService?.profile.hasValidEndpoint == true }
     private var hideBannerWorkItem: DispatchWorkItem?
     private var shellWidthProvider: (() -> CGFloat)?
     private var userScrolledUp = false
@@ -447,7 +452,6 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     deinit {
         hideBannerWorkItem?.cancel()
         streamTask?.cancel()
-        katexPreviewView.releaseWebContent()
     }
 
     /// Installs the single 52pt custom header into the shared B1 floating shell (keeps maximize button!).
@@ -476,13 +480,17 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     /// Cancels any active streaming request cleanly on window close.
     public func cancelPendingRequest() {
+        requestID = UUID()
         streamTask?.cancel()
         streamTask = nil
-        requestID = UUID()
+        guard isStreaming else { return }
         isStreaming = false
+        guard isViewLoaded else { return }
+        hideBanner()
+        renderStreamingText()
+        restoreUnansweredPrompt()
         updateSendStopButton()
         updateAnswerActions()
-        refreshModelMenu()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -678,11 +686,11 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
         emptyStateView.translatesAutoresizingMaskIntoConstraints = false
         emptyStateView.onSelectScene = { [weak self] scene in
-            guard let self else { return }
+            guard let self, !self.isStreaming else { return }
             self.promptField.text = scene.prompt
             self.lastAutoFilledPrompt = scene.prompt
             self.textViewDidChange(self.promptField)
-            if SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true {
+            if self.hasService {
                 self.sendPrompt()
             }
         }
@@ -907,7 +915,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             quickPromptStack.bottomAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.bottomAnchor),
             quickPromptStack.leadingAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.leadingAnchor),
             quickPromptStack.trailingAnchor.constraint(equalTo: quickPromptScroll.contentLayoutGuide.trailingAnchor),
-            quickPromptStack.heightAnchor.constraint(equalTo: quickPromptScroll.frameLayoutGuide.heightAnchor),
+            quickPromptStack.heightAnchor.constraint(equalToConstant: 32),
 
             inputCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 8),
             inputCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -8),
@@ -1042,7 +1050,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             return
         } else {
             let range = promptField.selectedRange
-            if let ns = promptField.text as NSString?, range.location <= ns.length {
+            if let ns = promptField.text as NSString?, range.location <= ns.length, range.length <= ns.length - range.location {
                 let inserted = (range.length == 0 && !current.hasSuffix(" ") && !current.hasSuffix("\n")) ? "\n" + prompt : prompt
                 promptField.text = ns.replacingCharacters(in: range, with: inserted)
                 promptField.selectedRange = NSRange(location: range.location + inserted.utf16.count, length: 0)
@@ -1056,6 +1064,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func refreshModelMenu() {
         let profiles = SFAIModelCatalogStore.loadProfiles()
         let current = SFAIModelCatalogStore.resolveCurrent()
+        displayedService = current
         var cfg = UIButton.Configuration.filled()
         cfg.cornerStyle = .capsule
         cfg.image = UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
@@ -1103,12 +1112,13 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func refreshAttachmentUI() {
-        let vision = SFAIModelCatalogStore.resolveCurrent()?.model.vision ?? .unknown
+        guard attachChipHeightConstraint != nil else { return }
+        let vision = displayedService?.model.vision ?? .unknown
         let showChip = (attachedSnapshot != nil && userWantsAttachment && vision == .supported)
         attachChip.isHidden = !showChip
         attachChipHeightConstraint.constant = showChip ? 36 : 0
+        attachThumb.image = showChip ? attachedSnapshot : nil
         if showChip {
-            attachThumb.image = attachedSnapshot
             attachChipLabel.text = attachedSourceLabel ?? "当前画布"
         }
         cameraBtn.isHidden = showChip
@@ -1120,7 +1130,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
             showTransientBanner("生成中不可变更附件，请先停止", isError: true)
             return
         }
-        let vision = SFAIModelCatalogStore.resolveCurrent()?.model.vision ?? .unknown
+        let vision = displayedService?.model.vision ?? .unknown
         if vision == .textOnly {
             showTransientBanner("当前模型不支持识图，可切换豆包 Vision 等模型")
             return
@@ -1141,7 +1151,6 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func updateSendStopButton() {
         let hasText = !(promptField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasService = SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true
         let setup = !isStreaming && !hasService
         let active = isStreaming || (hasText && hasService)
         sendStopBtn.isEnabled = active || setup
@@ -1155,11 +1164,10 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     private func handleSendOrStop() {
         if isStreaming {
             cancelPendingRequest()
-            restoreUnansweredPrompt()
             showTransientBanner(answerText.isEmpty ? "已停止生成" : "已停止生成，可复制或插入已输出内容")
             return
         }
-        guard SFAIModelCatalogStore.resolveCurrent()?.profile.hasValidEndpoint == true else {
+        guard hasService else {
             presentServiceSettings()
             return
         }
@@ -1189,11 +1197,25 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         sendPrompt()
     }
 
-    func beginPromptSubmission(_ text: String) {
+    @discardableResult
+    func beginPromptSubmission(_ text: String) -> UUID {
+        loadViewIfNeeded()
+        streamTask?.cancel()
+        requestID = UUID()
         lastSubmittedPrompt = text
         isStreaming = true
+        answerText = ""
+        responseView.text = ""
+        responseView.setContentOffset(.zero, animated: false)
+        userScrolledUp = false
+        lastStreamRenderTime = 0
+        responseModeSeg.selectedSegmentIndex = 1
+        applyResponseDisplayMode()
+        updateAnswerActions()
         promptField.text = ""
         textViewDidChange(promptField)
+        showTransientBanner("正在思考…", autoHide: false)
+        return requestID
     }
 
     func restoreUnansweredPrompt() {
@@ -1204,121 +1226,121 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     private func sendPrompt() {
-        guard !isStreaming else { return }
+        guard !isStreaming, promptField.markedTextRange == nil else { return }
         let userText = (promptField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !userText.isEmpty else {
             showTransientBanner("请输入问题后再发送")
             return
         }
-        guard let current = SFAIModelCatalogStore.resolveCurrent(), current.profile.hasValidEndpoint,
-              let url = URL(string: current.profile.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        guard let current = SFAIModelCatalogStore.resolveCurrent(),
+              let url = SFAIServiceProfile.validatedURL(current.profile.endpoint) else {
             showTransientBanner("请先配置有效的 AI 服务与密钥", isError: true)
             presentServiceSettings()
             return
         }
 
-        let vision = current.model.vision
-        let wantsImage = userWantsAttachment && vision == .supported && attachedSnapshot != nil
-        var jpegB64: String?
-        if wantsImage, let img = attachedSnapshot {
-            guard img.size.width * img.size.height * img.scale * img.scale <= 16_000_000,
-                  let jpeg = img.jpegData(compressionQuality: 0.8), jpeg.count <= 6 * 1024 * 1024 else {
-                showTransientBanner("无法处理截图，请关闭附图或重试", isError: true)
-                return
-            }
-            jpegB64 = jpeg.base64EncodedString()
+        // A second workspace may have changed the global selection since this menu was built.
+        guard displayedService?.profile.id == current.profile.id,
+              displayedService?.profile.endpoint == current.profile.endpoint,
+              displayedService?.model == current.model else {
+            refreshModelMenu()
+            refreshAttachmentUI()
+            updateSendStopButton()
+            showTransientBanner("服务或模型已变更，请确认附件后重新发送")
+            return
         }
+        let image = userWantsAttachment && current.model.vision == .supported ? attachedSnapshot : nil
+        let provider = "\(AssistantConversation.normalizedWorkspaceKey(workspaceID))|\(current.profile.endpoint)|\(current.model.modelID)"
+        let history = conversation.historyPayload(for: provider, maxTurns: 3)
+        let system = SFAIPromptSettingsStore.effectiveSystemPrompt(for: selectedStage)
+        let id = beginPromptSubmission(userText)
+        let client = sseClient
+        streamTask = Task { @MainActor [weak self] in
+            do {
+                let (body, key) = try await Self.prepareRequest(
+                    endpoint: current.profile.endpoint, model: current.model, system: system,
+                    history: history, prompt: userText, image: image
+                )
+                try Task.checkCancellation()
+                try await client.streamPrompt(endpoint: url, apiKey: key, bodyJSON: body, validateChat: true) { [weak self] text in
+                    await self?.receiveDelta(text, id: id)
+                }
+                try Task.checkCancellation()
+                self?.finishSubmission(id: id, provider: provider, error: nil)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.finishSubmission(id: id, provider: provider, error: error)
+            }
+        }
+    }
 
-        let providerKey = "\(workspaceID)|\(current.profile.endpoint)|\(current.model.modelID)"
-        let history = conversation.historyPayload(for: providerKey, maxTurns: 3)
-        let systemPrompt = SFAIPromptSettingsStore.effectiveSystemPrompt(for: selectedStage)
-        guard let body = try? SFAIModelCatalogStore.buildChatRequestBody(
-            modelID: current.model.modelID,
-            systemPrompt: systemPrompt,
-            history: history,
-            userText: userText,
-            attachImage: wantsImage,
-            vision: vision,
-            jpegBase64: jpegB64
-        ) else {
-            showTransientBanner("无法构建请求", isError: true)
+    // Never hold the controller across image compression, Keychain access or the network wait.
+    private nonisolated static func prepareRequest(
+        endpoint: String, model: SFAIModelEntry, system: String, history: [[String: String]],
+        prompt: String, image: UIImage?
+    ) async throws -> (Data, String) {
+        try Task.checkCancellation()
+        let key = try SFAIModelCatalogStore.requestKey(SFAIModelCatalogStore.apiKey(for: endpoint), endpoint: endpoint)
+        var jpegBase64: String?
+        if let image {
+            guard image.size.width * image.size.height * image.scale * image.scale <= 16_000_000,
+                  let jpeg = image.jpegData(compressionQuality: 0.8), jpeg.count <= 6 * 1024 * 1024 else {
+                throw AITutorError.serverErrorEvent("无法处理截图，请关闭附图或重试")
+            }
+            jpegBase64 = jpeg.base64EncodedString()
+        }
+        try Task.checkCancellation()
+        let body = try SFAIModelCatalogStore.buildChatRequestBody(
+            modelID: model.modelID, systemPrompt: system, history: history, userText: prompt,
+            attachImage: image != nil, vision: model.vision, jpegBase64: jpegBase64
+        )
+        return (body, key)
+    }
+
+    func receiveDelta(_ text: String, id: UUID) {
+        guard isStreaming, requestID == id, !text.isEmpty else { return }
+        answerText.append(text)
+        let now = CACurrentMediaTime()
+        if lastStreamRenderTime == 0 || now - lastStreamRenderTime >= 0.08 {
+            lastStreamRenderTime = now
+            renderStreamingText()
+            updateAnswerActions()
+        }
+    }
+
+    func finishSubmission(id: UUID, provider: String, error: Error?) {
+        guard isStreaming, requestID == id else { return }
+        streamTask = nil
+        isStreaming = false
+        renderStreamingText()
+        updateAnswerActions()
+        updateSendStopButton()
+        if let error {
+            let message: String
+            switch (error as? URLError)?.code {
+            case .timedOut: message = "等待回答超时，请重试"
+            case .networkConnectionLost, .notConnectedToInternet: message = "网络已断开，回答可能不完整"
+            default: message = error.localizedDescription
+            }
+            restoreUnansweredPrompt()
+            showTransientBanner("请求未完成：\(message)", isError: true)
+            return
+        }
+        guard !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            restoreUnansweredPrompt()
+            showTransientBanner("未收到有效回答，请检查服务配置", isError: true)
             return
         }
 
-        let apiKey = SFAIModelCatalogStore.apiKey(for: current.profile.endpoint)
-        let id = UUID()
-        requestID = id
-        lastProviderKey = providerKey
-        answerText = ""
-        responseView.text = ""
-        userScrolledUp = false
-        responseModeSeg.selectedSegmentIndex = 1 // stream smoothly in plain text
+        let session = conversation
+        session.latestAnswer = answerText
+        session.messages.append(SFAIChatMessage(isUser: true, text: lastSubmittedPrompt, provider: provider, complete: true))
+        session.messages.append(SFAIChatMessage(isUser: false, text: answerText, provider: provider, complete: true))
+        if session.messages.count > 60 { session.messages.removeFirst(session.messages.count - 60) }
+        hideBanner()
+        if !userScrolledUp { responseModeSeg.selectedSegmentIndex = 0 }
         applyResponseDisplayMode()
-        beginPromptSubmission(userText)
-        lastStreamRenderTime = 0
-        updateAnswerActions()
-        refreshModelMenu()
-        showTransientBanner("正在思考…", autoHide: false)
-
-        streamTask = Task { @MainActor [weak self] in
-            guard let client = self?.sseClient else { return }
-            do {
-                try await client.streamPrompt(endpoint: url, apiKey: apiKey, bodyJSON: body, validateChat: true) { @MainActor [weak self] content in
-                    guard let self, self.requestID == id else { return }
-                    self.answerText.append(content)
-                    let now = CACurrentMediaTime()
-                    if now - self.lastStreamRenderTime >= 0.08 {
-                        self.lastStreamRenderTime = now
-                        self.renderStreamingText()
-                        self.updateAnswerActions()
-                    }
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.requestID == id else { return }
-                    self.isStreaming = false
-                    self.renderStreamingText()
-                    let hasText = !self.answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    if hasText {
-                        let session = self.conversation
-                        session.latestAnswer = self.answerText
-                        session.messages.append(SFAIChatMessage(isUser: true, text: self.lastSubmittedPrompt, provider: self.lastProviderKey, complete: true))
-                        session.messages.append(SFAIChatMessage(isUser: false, text: self.answerText, provider: self.lastProviderKey, complete: true))
-                        if session.messages.count > 60 {
-                            session.messages = Array(session.messages.suffix(60))
-                        }
-                        session.onUpdated?()
-                        self.hideBanner()
-                        self.responseModeSeg.selectedSegmentIndex = 0 // switch to 公式排版 after completion
-                        self.applyResponseDisplayMode()
-                    } else {
-                        self.restoreUnansweredPrompt()
-                        self.showTransientBanner("未收到有效回答，请检查服务配置", isError: true)
-                    }
-                    self.updateSendStopButton()
-                    self.updateAnswerActions()
-                    self.refreshModelMenu()
-                }
-            } catch {
-                let message: String
-                if let network = error as? URLError {
-                    switch network.code {
-                    case .timedOut: message = "等待回答超时，请重试"
-                    case .networkConnectionLost, .notConnectedToInternet: message = "网络已断开，回答可能不完整"
-                    default: message = network.localizedDescription
-                    }
-                } else { message = error.localizedDescription }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.requestID == id else { return }
-                    self.isStreaming = false
-                    self.renderStreamingText()
-                    self.restoreUnansweredPrompt()
-                    self.showTransientBanner("请求未完成：\(message)", isError: true)
-                    self.updateSendStopButton()
-                    self.updateAnswerActions()
-                    self.refreshModelMenu()
-                }
-            }
-        }
+        session.onUpdated?()
     }
 
     private func renderStreamingText() {
@@ -1331,10 +1353,15 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                 .foregroundColor: responseView.textColor ?? UIColor.label
             ]))
         }
+        if responseView.isHidden && !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            hideBanner()
+            responseModeSeg.selectedSegmentIndex = 1
+            applyResponseDisplayMode()
+        }
         if !userScrolledUp {
-            let len = responseView.text.utf16.count
+            let len = responseView.textStorage.length
             if len > 0 {
-                responseView.scrollRangeToVisible(NSRange(location: len - 1, length: 1))
+                responseView.scrollRangeToVisible(NSRange(location: len, length: 0))
             }
         }
     }
@@ -1384,17 +1411,25 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func clearConversationState() {
         cancelPendingRequest()
+        resetPanel()
         conversation.clear()
+    }
+
+    private func resetPanel() {
+        hideBanner()
+        lastSubmittedPrompt = ""
+        userScrolledUp = false
+        userWantsAttachment = true
         answerText = ""
         responseView.text = ""
         promptField.text = ""
         lastAutoFilledPrompt = nil
         promptPlaceholder.isHidden = false
         attachedSnapshot = nil
-        attachedSourceLabel = nil
         responseModeSeg.selectedSegmentIndex = 0
         applyResponseDisplayMode()
-        refreshAttachmentUI()
+        katexPreviewView.releaseWebContent()
+        markdownView.render(markdown: "")
         updateAnswerActions()
         updateSendStopButton()
         updatePromptInputHeight()
@@ -1458,7 +1493,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func updateAnswerActions() {
         let hasAnswer = !answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        emptyStateView.isHidden = hasAnswer
+        emptyStateView.isHidden = hasAnswer || isStreaming
+        responseModeSeg.isEnabled = !isStreaming
         answerToolbarHeightConstraint.constant = hasAnswer ? 42 : 0
         answerToolbar.isHidden = !hasAnswer
         promptRowHeightConstraint.constant = hasAnswer ? 32 : 0
@@ -1508,7 +1544,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView === responseView else { return }
+        guard scrollView === responseView, scrollView.isDragging || scrollView.isDecelerating else { return }
         let distFromBottom = scrollView.contentSize.height - (scrollView.contentOffset.y + scrollView.bounds.height)
         userScrolledUp = distFromBottom > 24
     }
