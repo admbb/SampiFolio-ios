@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -9,7 +9,7 @@ use dashmap::DashMap;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, RwLock, Semaphore};
 
 pub const MAX_ROOMS: usize = 512;
 pub const MAX_PAGES_PER_ROOM: usize = 30;
@@ -19,7 +19,58 @@ pub const MAX_LIVE_STROKES_PER_ROOM: usize = 64;
 pub const MAX_POINTS_PER_STROKE: usize = 4096;
 pub const MAX_CONNS_PER_IP: usize = 64;
 pub const MAX_ROOMS_PER_IP_PER_MIN: usize = 20;
-pub const VIEWER_CHANNEL_CAP: usize = 64;
+// joined, members, active page, every cached stroke and viewport must fit together.
+pub const VIEWER_CHANNEL_CAP: usize = MAX_LIVE_STROKES_PER_ROOM + 16;
+const QUEUE_BYTES: usize = 2 * MAX_WS_FRAME_BYTES;
+const CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+pub struct Pending {
+    pub text: Arc<str>,
+    _bytes: OwnedSemaphorePermit,
+}
+
+#[derive(Clone, Debug)]
+pub struct Outbox {
+    tx: mpsc::Sender<Pending>,
+    capacity: Arc<Semaphore>,
+    pub stop: Arc<Notify>,
+}
+
+impl Outbox {
+    pub fn new() -> (Self, mpsc::Receiver<Pending>) {
+        let (tx, rx) = mpsc::channel(VIEWER_CHANNEL_CAP);
+        (
+            Self {
+                tx,
+                capacity: Arc::new(Semaphore::new(QUEUE_BYTES)),
+                stop: Arc::default(),
+            },
+            rx,
+        )
+    }
+
+    pub fn send(&self, text: Arc<str>) {
+        // A missing delta cannot be recovered by dropping subsequent frames.
+        if let Ok(permit) = self
+            .capacity
+            .clone()
+            .try_acquire_many_owned(text.len() as u32)
+        {
+            if self
+                .tx
+                .try_send(Pending {
+                    text,
+                    _bytes: permit,
+                })
+                .is_ok()
+            {
+                return;
+            }
+        }
+        self.stop.notify_one();
+    }
+}
+
 pub const EMPTY_ROOM_TTL: Duration = Duration::from_secs(600); // 10 min
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,8 +81,9 @@ pub struct PageMeta {
     pub height: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CachedPage {
+    _bytes: OwnedSemaphorePermit,
     pub meta: PageMeta,
     pub jpeg: Bytes,
 }
@@ -42,11 +94,17 @@ pub struct ClientInfo {
     pub name: String,
     pub is_host: bool,
     pub is_web_viewer: bool,
-    pub tx: mpsc::Sender<String>,
+    pub tx: Outbox,
+}
+
+pub struct CachedStroke {
+    pub data: Value,
+    budget: OwnedSemaphorePermit,
 }
 
 pub struct Room {
     pub code: String,
+    cache: Arc<Semaphore>,
     pub host_secret: String,
     pub view_token: String,
     pub allow_edits: bool,
@@ -55,16 +113,17 @@ pub struct Room {
     pub pages: HashMap<u32, CachedPage>,
     pub page_lru: VecDeque<u32>,
     pub active_page: Option<u32>,
-    pub live_strokes: HashMap<u64, Value>,
+    pub live_strokes: HashMap<u64, CachedStroke>,
     pub live_stroke_order: VecDeque<u64>,
-    pub last_viewport: Option<String>,
+    pub last_viewport: Option<(Arc<str>, OwnedSemaphorePermit)>,
     pub last_empty_at: Option<Instant>,
 }
 
 impl Room {
-    pub fn new(code: String) -> Self {
+    pub fn new(code: String, cache: Arc<Semaphore>) -> Self {
         Self {
             code,
+            cache,
             host_secret: generate_host_secret(),
             view_token: generate_view_token(),
             allow_edits: false,
@@ -93,10 +152,34 @@ impl Room {
                 return Err("stale revision");
             }
         }
-        let meta = PageMeta { page, rev, width, height };
+        // Reuse the replaced snapshot's reservation even when the cache is full.
+        let replace = if !self.pages.contains_key(&page) && self.pages.len() >= MAX_PAGES_PER_ROOM {
+            self.page_lru.front().copied().unwrap_or(page)
+        } else {
+            page
+        };
+        let previous = self.pages.get_mut(&replace);
+        let reuse = previous
+            .as_ref()
+            .map_or(0, |old| old.jpeg.len().min(jpeg.len()));
+        let mut permit = self
+            .cache
+            .clone()
+            .try_acquire_many_owned((jpeg.len() - reuse) as u32)
+            .map_err(|_| "cache full")?;
+        if let Some(old) = previous {
+            permit.merge(old._bytes.split(reuse).unwrap());
+        }
+        let meta = PageMeta {
+            page,
+            rev,
+            width,
+            height,
+        };
         self.pages.insert(
             page,
             CachedPage {
+                _bytes: permit,
                 meta: meta.clone(),
                 jpeg,
             },
@@ -110,23 +193,59 @@ impl Room {
         }
         self.active_page = Some(page);
         // Prune ended live strokes already baked into this snapshot revision.
-        self.live_strokes.retain(|seq, v| {
+        self.live_strokes.retain(|_, stroke| {
+            let v = &stroke.data;
             let st_page = v.get("page").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let st_rev = v.get("rev").and_then(|x| x.as_u64()).unwrap_or(0);
             let ended = v.get("_ended").and_then(|x| x.as_bool()).unwrap_or(false);
-            let keep = !(st_page == page && ended && st_rev <= rev);
-            if !keep {
-                let _ = seq;
-            }
-            keep
+            !(st_page == page && ended && st_rev <= rev)
         });
         let live = &self.live_strokes;
         self.live_stroke_order.retain(|seq| live.contains_key(seq));
         Ok(meta)
     }
 
-    pub fn record_live_stroke(&mut self, seq: u64, mut obj: Value) {
-        if let Some(entry) = self.live_strokes.get_mut(&seq) {
+    pub fn record_viewport(&mut self, msg: &str) {
+        self.last_viewport = None;
+        if let Ok(permit) = self.cache.clone().try_acquire_many_owned(msg.len() as u32) {
+            self.last_viewport = Some((msg.into(), permit));
+        }
+    }
+
+    pub fn record_live_stroke(&mut self, seq: u64, mut obj: Value, size: usize) {
+        // Charge the expanded point arrays as well as the wire data. Leave room for
+        // a maximum-size viewport and membership in a viewer's initial queue.
+        let points = obj["points"]
+            .as_array()
+            .map_or(0, Vec::len)
+            .min(MAX_POINTS_PER_STROKE);
+        let charge = size + points * 128;
+        let mut used: usize = self
+            .live_strokes
+            .values()
+            .map(|s| s.budget.num_permits())
+            .sum();
+        if charge > MAX_WS_FRAME_BYTES / 2 {
+            return;
+        }
+
+        while used + charge > MAX_WS_FRAME_BYTES / 2
+            || (self.live_strokes.len() >= MAX_LIVE_STROKES_PER_ROOM
+                && !self.live_strokes.contains_key(&seq))
+        {
+            let Some(first) = self.live_stroke_order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.live_strokes.remove(&first) {
+                used -= old.budget.num_permits();
+            }
+        }
+        let Ok(budget) = self.cache.clone().try_acquire_many_owned(charge as u32) else {
+            return;
+        };
+        if let Some(stroke) = self.live_strokes.get_mut(&seq) {
+            stroke.budget.merge(budget);
+            let entry = &mut stroke.data;
             if let Some(pts) = obj.get("points").and_then(|v| v.as_array()) {
                 if let Some(dst) = entry.get_mut("points").and_then(|v| v.as_array_mut()) {
                     let remaining = MAX_POINTS_PER_STROKE.saturating_sub(dst.len());
@@ -140,17 +259,11 @@ impl Room {
             }
             return;
         }
-        while self.live_strokes.len() >= MAX_LIVE_STROKES_PER_ROOM {
-            if let Some(oldest) = self.live_stroke_order.pop_front() {
-                self.live_strokes.remove(&oldest);
-            } else {
-                break;
-            }
-        }
         if let Some(pts) = obj.get_mut("points").and_then(|v| v.as_array_mut()) {
             pts.truncate(MAX_POINTS_PER_STROKE);
         }
-        self.live_strokes.insert(seq, obj);
+        self.live_strokes
+            .insert(seq, CachedStroke { data: obj, budget });
         self.live_stroke_order.push_back(seq);
     }
 
@@ -201,26 +314,27 @@ impl Room {
     }
 
     pub fn broadcast_all(&self, msg: &str, exclude: Option<&str>) {
+        let msg: Arc<str> = msg.into();
         for (id, c) in &self.clients {
             if exclude == Some(id.as_str()) {
                 continue;
             }
-            let _ = c.tx.try_send(msg.to_string());
+            c.tx.send(msg.clone());
         }
     }
 
     pub fn broadcast_web_viewers(&self, msg: &str) {
+        let msg: Arc<str> = msg.into();
         for c in self.clients.values() {
             if c.is_web_viewer {
-                // Slow browser clients drop oldest real-time frames without stalling host/peers.
-                let _ = c.tx.try_send(msg.to_string());
+                c.tx.send(msg.clone());
             }
         }
     }
 
     pub fn send_to(&self, target_id: &str, msg: &str) {
         if let Some(c) = self.clients.get(target_id) {
-            let _ = c.tx.try_send(msg.to_string());
+            c.tx.send(msg.into());
         }
     }
 
@@ -241,16 +355,28 @@ impl Room {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AppState {
-    pub rooms: Arc<DashMap<String, Arc<RwLock<Room>>>>,
+    creation: Arc<Mutex<()>>,
+    cache: Arc<Semaphore>,
+    pub uploads: Arc<Semaphore>,
+    pub connections: Arc<Semaphore>,
+    rooms: Arc<DashMap<String, Arc<RwLock<Room>>>>,
     pub ip_connections: Arc<DashMap<IpAddr, usize>>,
     pub ip_room_creations: Arc<DashMap<IpAddr, VecDeque<Instant>>>,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            creation: Arc::default(),
+            cache: Arc::new(Semaphore::new(CACHE_BYTES)),
+            uploads: Arc::new(Semaphore::new(4)),
+            connections: Arc::new(Semaphore::new(1024)),
+            rooms: Arc::default(),
+            ip_connections: Arc::default(),
+            ip_room_creations: Arc::default(),
+        }
     }
 
     pub fn try_acquire_ip_conn(&self, ip: IpAddr) -> bool {
@@ -272,7 +398,7 @@ impl AppState {
         }
     }
 
-    pub fn try_record_room_creation(&self, ip: IpAddr) -> bool {
+    fn try_record_room_creation(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
         let window = Duration::from_secs(60);
         let mut entry = self.ip_room_creations.entry(ip).or_default();
@@ -290,7 +416,7 @@ impl AppState {
         true
     }
 
-    pub fn generate_room_code(&self) -> Result<String, &'static str> {
+    fn generate_room_code(&self) -> Result<String, &'static str> {
         let mut rng = rand::thread_rng();
         for _ in 0..100 {
             let code = format!("{:06}", rng.gen_range(0..1_000_000u32));
@@ -304,14 +430,23 @@ impl AppState {
     pub fn create_or_get_room(
         &self,
         code: Option<&str>,
+        ip: IpAddr,
     ) -> Result<(Arc<RwLock<Room>>, bool), &'static str> {
         if let Some(c) = code {
             if let Some(r) = self.rooms.get(c) {
                 return Ok((r.clone(), false));
             }
         }
+        // Serialize only insertion. Recheck after waiting so a racing join costs no quota.
+        let _creation = self.creation.lock().unwrap();
+        if let Some(existing) = code.and_then(|c| self.get_room(c)) {
+            return Ok((existing, false));
+        }
         if self.rooms.len() >= MAX_ROOMS {
-            return Err("too many rooms");
+            return Err("服务器房间已满");
+        }
+        if !self.try_record_room_creation(ip) {
+            return Err("建房过于频繁，请稍后再试");
         }
         let room_code = match code.filter(|c| is_valid_room_code(c)) {
             Some(c) => c.to_string(),
@@ -320,7 +455,7 @@ impl AppState {
         match self.rooms.entry(room_code.clone()) {
             Entry::Occupied(occ) => Ok((occ.get().clone(), false)),
             Entry::Vacant(vac) => {
-                let room = Arc::new(RwLock::new(Room::new(room_code)));
+                let room = Arc::new(RwLock::new(Room::new(room_code, self.cache.clone())));
                 vac.insert(room.clone());
                 Ok((room, true))
             }
@@ -333,21 +468,23 @@ impl AppState {
 
     pub async fn gc_empty_rooms(&self, ttl: Duration) -> usize {
         let now = Instant::now();
-        let mut to_remove = Vec::new();
-        for entry in self.rooms.iter() {
-            let room = entry.value().read().await;
-            if room.clients.is_empty() {
-                if let Some(since) = room.last_empty_at {
-                    if now.duration_since(since) >= ttl {
-                        to_remove.push(entry.key().clone());
-                    }
-                }
-            }
-        }
-        let count = to_remove.len();
-        for code in to_remove {
-            self.rooms.remove(&code);
-        }
+        self.ip_room_creations.retain(|_, times| {
+            times
+                .back()
+                .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(60))
+        });
+        let mut count = 0;
+        // The shard excludes new lookups. An outstanding Arc pins an in-flight join/PUT.
+        self.rooms.retain(|_, room| {
+            let expired = Arc::strong_count(room) == 1
+                && room.try_read().is_ok_and(|r| {
+                    r.clients.is_empty()
+                        && r.last_empty_at
+                            .is_some_and(|t| now.duration_since(t) >= ttl)
+                });
+            count += usize::from(expired);
+            !expired
+        });
         count
     }
 }
@@ -379,4 +516,116 @@ pub fn generate_view_token() -> String {
 
 pub fn is_valid_room_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+    const IP: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    #[tokio::test]
+    async fn creation_quota_and_gc_respect_inflight_joins() {
+        let state = AppState::new();
+        let (pin, _) = state.create_or_get_room(Some("000000"), IP).unwrap();
+        for n in 1..MAX_ROOMS_PER_IP_PER_MIN {
+            state
+                .create_or_get_room(Some(&format!("{n:06}")), IP)
+                .unwrap();
+        }
+        assert!(state.create_or_get_room(None, IP).is_err());
+        assert!(!state.create_or_get_room(Some("000000"), IP).unwrap().1);
+        state.ip_room_creations.insert(
+            IP,
+            VecDeque::from([Instant::now() - Duration::from_secs(61)]),
+        );
+        assert_eq!(
+            state.gc_empty_rooms(Duration::ZERO).await,
+            MAX_ROOMS_PER_IP_PER_MIN - 1
+        );
+        assert!(state.ip_room_creations.is_empty());
+        assert!(Arc::ptr_eq(&pin, &state.get_room("000000").unwrap()));
+        drop(pin);
+        assert_eq!(state.gc_empty_rooms(Duration::ZERO).await, 1);
+    }
+
+    #[test]
+    fn concurrent_creation_has_one_owner() {
+        let state = AppState::new();
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        state.create_or_get_room(Some("123456"), IP).unwrap().1
+                    })
+                })
+                .collect();
+            assert_eq!(
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap())
+                    .filter(|new| *new)
+                    .count(),
+                1
+            );
+        });
+        assert_eq!(state.ip_room_creations.get(&IP).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn page_replacement_and_failed_growth_preserve_budget() {
+        let cache = Arc::new(Semaphore::new(4));
+        let mut room = Room::new("123456".into(), cache.clone());
+        for rev in [1, 2] {
+            room.upsert_page(0, rev, 1, 1, Bytes::from_static(b"1234"))
+                .unwrap();
+        }
+        assert!(room
+            .upsert_page(0, 3, 1, 1, Bytes::from_static(b"12345"))
+            .is_err());
+        assert_eq!(room.pages[&0].meta.rev, 2);
+        room.upsert_page(0, 3, 1, 1, Bytes::from_static(b"1"))
+            .unwrap();
+        assert_eq!(cache.available_permits(), 3);
+        drop(room);
+        assert_eq!(cache.available_permits(), 4);
+    }
+
+    #[tokio::test]
+    async fn slow_writer_signals_disconnect_and_returns_budget() {
+        let (tx, rx) = Outbox::new();
+        for _ in 0..=VIEWER_CHANNEL_CAP {
+            tx.send("x".into());
+        }
+        tokio::time::timeout(Duration::from_secs(1), tx.stop.notified())
+            .await
+            .unwrap();
+        drop(rx);
+        assert_eq!(tx.capacity.available_permits(), QUEUE_BYTES);
+    }
+
+    #[test]
+    fn stroke_replay_order_and_snapshot_pruning() {
+        let mut room = Room::new("123456".into(), Arc::new(Semaphore::new(CACHE_BYTES)));
+        for seq in 0..=64 {
+            room.record_live_stroke(
+                seq,
+                json!({"seq":seq,"page":1,"rev":3,"points":[[1,2]]}),
+                64,
+            );
+        }
+        assert_eq!(room.live_stroke_order.front(), Some(&1));
+        room.record_live_stroke(1, json!({"points":[[3,4]]}), 32);
+        assert_eq!(
+            room.live_strokes[&1].data["points"],
+            json!([[1, 2], [3, 4]])
+        );
+        room.live_strokes.get_mut(&1).unwrap().data["_ended"] = json!(true);
+        for (page, rev) in [(0, 3), (1, 2), (1, 3)] {
+            room.upsert_page(page, rev, 1, 1, Bytes::new()).unwrap();
+            assert_eq!(room.live_strokes.contains_key(&1), (page, rev) != (1, 3));
+        }
+        assert_eq!(room.live_stroke_order.front(), Some(&2));
+    }
 }

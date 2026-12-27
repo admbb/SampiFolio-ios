@@ -1,9 +1,10 @@
-use axum::body::Bytes;
+use axum::body::{to_bytes, Body};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::{timeout, Duration};
 
 use crate::state::{constant_time_eq, is_valid_room_code, AppState, Room, MAX_PAGE_BYTES};
 
@@ -36,6 +37,7 @@ pub async fn serve_viewer(Path(room): Path<String>) -> Response {
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
         ],
         Html(VIEWER_HTML),
     )
@@ -104,6 +106,7 @@ pub async fn get_page(
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, mime),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                     (header::CACHE_CONTROL, "private, no-store"),
                 ],
                 cached.jpeg.clone(),
@@ -135,11 +138,8 @@ pub async fn put_page(
     Path((room_code, page)): Path<(String, u32)>,
     Query(q): Query<PutPageQuery>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
-    if body.len() > MAX_PAGE_BYTES {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "page snapshot exceeds 8 MiB").into_response();
-    }
     let Some(room_arc) = state.get_room(&room_code) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
@@ -147,13 +147,25 @@ pub async fn put_page(
         .get("x-host-secret")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    if !constant_time_eq(supplied_secret, &room_arc.read().await.host_secret) {
+        return (StatusCode::FORBIDDEN, "invalid host secret").into_response();
+    }
+    let Ok(_upload) = state.uploads.try_acquire() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    // Authenticate before buffering and never hold the room lock across network I/O.
+    let body = match timeout(Duration::from_secs(30), to_bytes(body, MAX_PAGE_BYTES)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "page snapshot exceeds 8 MiB").into_response()
+        }
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
     let meta_msg = {
         let mut room = room_arc.write().await;
-        if supplied_secret.is_empty() || !constant_time_eq(supplied_secret, &room.host_secret) {
-            return (StatusCode::FORBIDDEN, "invalid host secret").into_response();
-        }
         let meta = match room.upsert_page(page, q.rev, q.w.max(1), q.h.max(1), body) {
             Ok(m) => m,
+            Err("cache full") => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Err(_) => return (StatusCode::CONFLICT, "stale revision").into_response(),
         };
         let msg = room.page_meta_message(&meta);
@@ -162,7 +174,10 @@ pub async fn put_page(
     };
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
         meta_msg,
     )
         .into_response()

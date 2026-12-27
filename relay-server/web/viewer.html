@@ -144,7 +144,8 @@
   const query = new URLSearchParams(location.search);
   const viewToken = query.get('t') || '';
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsPort = query.get('ws') || location.port;
+  const port = query.get('ws');
+  const wsPort = /^[0-9]{1,5}$/.test(port) && +port > 0 && +port <= 65535 ? port : location.port;
   const hostWithPort = wsPort ? `${location.hostname}:${wsPort}` : location.hostname;
   const wsURL = `${wsProto}//${hostWithPort}/ws`;
   const clientId = 'web-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -185,7 +186,7 @@
   const liveStrokes = new Map();
   // Laser trail: Array<{x, y, color, t}>
   let laserTrail = [];
-  let laserEndedAt = 0;
+  let session = 0;
   let lastImg = null;
 
   // Camera state (screen transform from world coordinates)
@@ -193,7 +194,7 @@
   let targetCam = { cx: pageW / 2, cy: pageH / 2, scale: 0.5 };
 
   function resizeCanvases() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3, 16384 / Math.max(pageW, pageH), Math.sqrt(16000000 / (pageW * pageH)));
     if (baseCanvas.width !== pageW || baseCanvas.height !== pageH) {
       baseCanvas.width = pageW;
       baseCanvas.height = pageH;
@@ -292,6 +293,7 @@
     const rev = meta.rev ?? 0;
     const knownLoaded = loadedRevByPage.get(meta.page) ?? -1;
     if (rev < knownLoaded) return;
+    const reqSession = session;
     const reqEpoch = currentEpoch;
     const reqSeq = ++imageLoadSeq;
     latestReqSeqByPage.set(meta.page, reqSeq);
@@ -307,15 +309,16 @@
       const alreadyLoaded = loadedRevByPage.get(meta.page) ?? -1;
       const newestRequested = latestRequestedRevByPage.get(meta.page) ?? -1;
       const activeSeq = latestReqSeqByPage.get(meta.page) ?? -1;
-      if (reqEpoch !== currentEpoch || meta.page !== currentPage || rev < alreadyLoaded || rev < newestRequested) return;
+      if (reqSession !== session || reqEpoch !== currentEpoch || meta.page !== currentPage || rev < alreadyLoaded || rev < newestRequested) return;
       if (rev === newestRequested && reqSeq < activeSeq) return;
-      pageW = Math.max(1, Math.round(meta.width || img.naturalWidth || 1190));
-      pageH = Math.max(1, Math.round(meta.height || img.naturalHeight || 1684));
+      const w = Math.round(meta.width || img.naturalWidth || 1190);
+      const h = Math.round(meta.height || img.naturalHeight || 1684);
+      if (!(w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 16000000)) return;
+      pageW = w;
+      pageH = h;
       lastImg = img;
       emptyHint.style.display = 'none';
       resizeCanvases();
-      baseCtx.clearRect(0, 0, pageW, pageH);
-      baseCtx.drawImage(img, 0, 0, pageW, pageH);
 
       loadedRevByPage.set(meta.page, rev);
 
@@ -346,15 +349,16 @@
 
   function fetchPagesList() {
     if (!room) return;
+    const reqSession = session;
     fetch(withToken(`/api/rooms/${encodeURIComponent(room)}/pages`), { cache: 'no-store' })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
-        if (!data || !Array.isArray(data.pages)) return;
+        if (reqSession !== session || !data || !Array.isArray(data.pages)) return;
         if (typeof data.epoch === 'number' && data.epoch !== currentEpoch) {
           resetNotebookSession(data.epoch);
         }
         for (const p of data.pages) {
-          pageMetas.set(p.page, p);
+          if ((pageMetas.get(p.page)?.rev ?? -1) <= p.rev) pageMetas.set(p.page, p);
         }
         updatePageButtons();
         if (followTeacher && pageMetas.has(currentPage) && !lastImg) {
@@ -520,7 +524,7 @@
     out.width = pageW; out.height = pageH;
     const octx = out.getContext('2d');
     octx.drawImage(baseCanvas, 0, 0);
-    octx.drawImage(liveCanvas, 0, 0);
+    octx.drawImage(liveCanvas, 0, 0, pageW, pageH);
     out.toBlob(blob => {
       if (!blob) return;
       const a = document.createElement('a');
@@ -554,8 +558,6 @@
       return;
     }
     ws.onopen = () => {
-      retryMs = 1000;
-      connDot.className = 'dot ok';
       ws.send(JSON.stringify({
         type: 'join',
         room,
@@ -565,7 +567,6 @@
         client: 'web',
         viewToken
       }));
-      fetchPagesList();
     };
     ws.onmessage = ev => {
       let msg;
@@ -586,9 +587,20 @@
 
   function handleMessage(msg) {
     switch (msg.type) {
+      case 'joined':
+        session++;
+        liveStrokes.clear();
+        laserTrail = [];
+        latestRequestedRevByPage.clear();
+        retryMs = 1000;
+        connDot.className = 'dot ok';
+        fetchPagesList();
+        break;
       case 'error':
         emptySub.textContent = msg.message || '连接被拒绝';
         connDot.className = 'dot err';
+        ws.onclose = null;
+        ws.close();
         break;
       case 'members':
         viewerCountEl.textContent = `观看 ${msg.webViewers ?? 0}`;
@@ -605,7 +617,7 @@
           resetNotebookSession(msg.epoch);
         }
         const meta = {
-          page: msg.page | 0,
+          page: Number(msg.page ?? 0),
           rev: Number(msg.rev ?? 0),
           epoch: typeof msg.epoch === 'number' ? msg.epoch : currentEpoch,
           width: msg.width || 1190,
@@ -614,7 +626,6 @@
         };
         pageMetas.set(meta.page, meta);
         hostPage = meta.page;
-        updatePageButtons();
         if (followTeacher || !lastImg) {
           if (currentPage !== meta.page) {
             currentPage = meta.page;
@@ -624,6 +635,7 @@
         } else if (meta.page === currentPage) {
           loadPageSnapshot(meta);
         }
+        updatePageButtons();
         break;
       }
       case 'web_stroke_live': {
@@ -632,42 +644,43 @@
         let st = liveStrokes.get(seq);
         if (!st) {
           st = {
-            page: msg.page | 0,
+            page: Number(msg.page ?? 0),
             seq,
-            rev: msg.rev | 0,
+            rev: Number(msg.rev ?? 0),
             tool: msg.tool || 'pen',
             color: msg.color || '#1f2937',
             alpha: msg.alpha ?? 1.0,
             width: msg.width || 3.0,
             points: [],
-            ended: false
+            ended: msg._ended === true
           };
+          if (liveStrokes.size >= 64) liveStrokes.delete(liveStrokes.keys().next().value);
           liveStrokes.set(seq, st);
         }
         for (const p of msg.points) {
-          if (Array.isArray(p) && p.length >= 2) st.points.push([p[0], p[1]]);
+          if (st.points.length >= 4096) break;
+          if (Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])) st.points.push([p[0], p[1]]);
         }
-        if (msg.rev != null) st.rev = msg.rev | 0;
+        if (msg.rev != null) st.rev = Number(msg.rev);
+        if (st.ended && st.rev <= (loadedRevByPage.get(st.page) ?? -1)) liveStrokes.delete(seq);
         break;
       }
       case 'web_stroke_end': {
         const st = liveStrokes.get(msg.seq);
         if (st) {
           st.ended = true;
-          if (msg.rev != null) st.rev = msg.rev | 0;
+          if (msg.rev != null) st.rev = Number(msg.rev);
         }
         break;
       }
       case 'web_laser': {
         const now = performance.now();
-        if (msg.ended) {
-          laserEndedAt = now;
-          break;
-        }
-        if (Array.isArray(msg.points) && (msg.page | 0) === currentPage) {
+        if (msg.ended) break;
+        if (Array.isArray(msg.points) && Number(msg.page ?? 0) === currentPage) {
           const color = msg.color || '#ef4444';
           for (const p of msg.points) {
-            if (Array.isArray(p) && p.length >= 2) {
+            if (laserTrail.length >= 4096) break;
+            if (Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
               laserTrail.push({ x: p[0], y: p[1], color, t: now });
             }
           }
@@ -679,7 +692,7 @@
         let pkt;
         try { pkt = JSON.parse(msg.body); } catch { break; }
         const vp = pkt && pkt.viewport;
-        if (!vp || !isFinite(vp.scale) || vp.scale < 0.1 || vp.scale > 8.0) break;
+        if (!vp || ![vp.scale, vp.centerX, vp.centerY].every(Number.isFinite) || vp.scale < 0.1 || vp.scale > 8.0) break;
         hostViewport = vp;
         if (typeof vp.pageIndex === 'number') hostPage = vp.pageIndex;
         if (followTeacher) {
