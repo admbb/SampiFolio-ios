@@ -66,6 +66,9 @@ public final class NotebookLibraryStore {
         self.problemsURL = self.rootURL.appendingPathComponent("problems.json")
     }
 
+    /// Check before loadNotebooks creates the starter catalog on first launch.
+    public var hasSavedCatalog: Bool { FileManager.default.fileExists(atPath: catalogURL.path) }
+
     public func loadNotebooks() -> [SFNotebookMeta] {
         transactions.lock.lock()
         defer { transactions.lock.unlock() }

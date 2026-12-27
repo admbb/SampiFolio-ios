@@ -2210,6 +2210,7 @@ public final class ReferencePDFWindowView: UIView {
 public final class VideoPlayerWindowView: UIView {
     private let player: AVPlayer
     private let playerLayer: AVPlayerLayer
+    public var guideTargets: [UIView] { [playButton, muteButton] }
     private let playButton = SFDesignTokens.button()
     private let muteButton = SFDesignTokens.button()
     private let seekSlider = UISlider()

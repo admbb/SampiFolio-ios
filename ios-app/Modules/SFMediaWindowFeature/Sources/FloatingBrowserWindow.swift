@@ -303,6 +303,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     private let backBtn = SFDesignTokens.compactButton()
     private let forwardBtn = SFDesignTokens.compactButton()
     private let homeBtn = SFDesignTokens.compactButton()
+    public var guideTargets: [UIView] { [addressPill, customHeaderView] }
     private let addressPill = UIView()
     private let urlField = UITextField()
     private let starBtn = SFDesignTokens.compactButton()

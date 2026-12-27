@@ -121,6 +121,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     public var onModelChanged: (() -> Void)?
     public var opensDownloadSources = false
 
+    public var guideTargets: [UIView] { [comparisonStack, dlCard] }
     private let scroll = UIScrollView()
     private let contentStack = UIStackView()
     private let comparisonStack = UIStackView()

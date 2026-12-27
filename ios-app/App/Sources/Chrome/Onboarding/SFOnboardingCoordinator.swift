@@ -17,7 +17,8 @@ final class SFOnboardingCoordinator {
     private var buttonUndos = 0
     private var switches = 0
     private var automatic = false
-    private var lesson: SFMiniTourID?
+    var aligned = false
+    private var interrupted = false
     private var requested: SFMiniTourID?
     private var occupied: Bool { tour?.window != nil || welcome?.window != nil || tip?.window != nil }
     private var available: Bool {
@@ -58,6 +59,7 @@ final class SFOnboardingCoordinator {
     func replayTourFromSettings() {
         guard let workspace else { return }
         store.markTourCompleted()
+        workspace.prepareQuickTour()
         let steps = workspace.guideSteps.filter { SFGuideLayout.visible($0.anchor(), in: workspace.view) != nil }
         show(steps.isEmpty ? workspace.guideSteps : steps, in: workspace.view, manual: true, id: nil)
     }
@@ -70,7 +72,6 @@ final class SFOnboardingCoordinator {
         tour = overlay
         Self.active = self
         automatic = !manual
-        lesson = id
         overlay.allowsInteraction = { _ in id == nil }
         overlay.finish = { [weak self, weak overlay] in
             guard let self, let overlay, self.tour === overlay else { return }
@@ -131,8 +132,20 @@ final class SFOnboardingCoordinator {
     }
     func strokeBegan() {
         lastStroke = CACurrentMediaTime()
-        if tip != nil || pending != nil { dismissActiveTip() }
-        if automatic { tour?.removeFromSuperview() }
+        // No preference writes, layer removal or animations inside touchesBegan.
+        interrupted = true
+    }
+    func flushStrokeEvents() {
+        guard interrupted || aligned else { return }
+        if interrupted {
+            interrupted = false
+            if tip != nil || pending != nil { dismissActiveTip() }
+            if automatic { tour?.removeFromSuperview() }
+        }
+        if aligned {
+            aligned = false
+            offer(.equalsAlignGuide, near: workspace?.guideAlignmentAnchor)
+        }
     }
     func committed() { strokes = min(strokes + 1, 4) }
     func undoButton(_ button: UIView?) {

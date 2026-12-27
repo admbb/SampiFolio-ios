@@ -84,6 +84,7 @@ final class CompareDividerView: UIView {
 final class CompareHeaderBar: UIView {
     private let pill = SFFloatingPillView(axis: .horizontal)
     private let titleLabel = UILabel()
+    var guideTargets: [UIView] { [pageLabel, pill.contentStack.arrangedSubviews.last ?? pill] }
     private let pageLabel = UILabel()
 
     var onPrevPage: (() -> Void)?

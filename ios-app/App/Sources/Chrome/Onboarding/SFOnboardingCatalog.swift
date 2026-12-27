@@ -90,13 +90,13 @@ extension SFMiniTourID {
                 SFGuidePage("使用结果", "检查计算结果，按需插入笔记。")])
         case .excalidrawLibrary:
             return ("图元库", [SFGuidePage("查找图元", "按分类浏览，或输入关键词搜索。"),
-                SFGuidePage("插入图元", "选择图元加入画布，再调整位置和大小。")])
+                SFGuidePage("扩展图元", "从市场导入图元，选中后插入画布。")])
         case .floatingBrowser:
             return ("浏览器", [SFGuidePage("查找资料", "在地址栏输入网址或打开书签。"),
                 SFGuidePage("边看边写", "拖动顶栏，将网页移到板书旁边。")])
         case .slidevPresentation:
-            return ("Slidev课件", [SFGuidePage("切换页面", "用翻页控件切换当前幻灯片。"),
-                SFGuidePage("演示课件", "连接外接屏，通过投影菜单选择演示内容。")])
+            return ("Slidev课件", [SFGuidePage("打开课件", "轻点地址栏，输入课件网址或从历史记录选择。"),
+                SFGuidePage("截取课件", "截取重点内容插入画布，连接外接屏后可从投影菜单演示。")])
         case .pythonWorkbench:
             return ("Python演算", [SFGuidePage("编辑和运行", "输入代码，检查运行环境后执行。"),
                 SFGuidePage("查看输出", "检查输出，选择可用的公式或图表插入笔记。")])
@@ -105,7 +105,7 @@ extension SFMiniTourID {
                 SFGuidePage("恢复单页", "通过对照栏关闭右侧笔记，回到完整画布。")])
         case .videoWindow:
             return ("视频", [SFGuidePage("播放教学片段", "使用播放控制条定位讲解片段。"),
-                SFGuidePage("留出板书区", "移动窗口，暂停视频后在旁边书写。")])
+                SFGuidePage("调整声音", "按需静音，暂停视频后在旁边书写。")])
         case .refPdfWindow:
             return ("参考PDF", [SFGuidePage("打开参考资料", "通过插入菜单选择参考PDF和本地文件。"),
                 SFGuidePage("独立阅读", "在参考窗口翻页，主画布保持原位。")])
@@ -114,10 +114,10 @@ extension SFMiniTourID {
                 SFGuidePage("确认插入", "校对预览后插入，拖动角点调整大小。")])
         case .problemWindow:
             return ("题库与资源", [SFGuidePage("浏览素材", "选择题目或资源，查看内容。"),
-                SFGuidePage("引用到笔记", "选择需要的素材，按面板操作引用。")])
+                SFGuidePage("筛选题目", "展开筛选条件，找到对应专题，再选择引用。")])
         case .modelOcrWindow:
             return ("公式识别", [SFGuidePage("准备识别", "先在画布圈选笔迹，再启动识别。"),
-                SFGuidePage("校对结果", "核对上下标和符号后再插入或替换。")])
+                SFGuidePage("准备模型", "在模型管理中按需下载，识别后核对上下标和符号。")])
         }
     }
 }

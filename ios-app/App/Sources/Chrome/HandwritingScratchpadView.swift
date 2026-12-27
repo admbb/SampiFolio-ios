@@ -12,6 +12,7 @@ final class HandwritingScratchpadViewController: UIViewController, PKCanvasViewD
     private let currentCanvasPaperStyleProvider: (() -> SFPaperStyle)?
 
     private let paperBackdrop = SFPaperPatternView()
+    var guideTargets: [UIView] { [canvasView, clearBtn] }
     private let canvasView = PKCanvasView()
     private let paperBtn = SFDesignTokens.button()
     private let paperBtnPreview = SFPaperPatternView()

@@ -419,6 +419,7 @@ public final class ScientificCalculatorView: UIView {
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
     public var onOpenWorkbench: ((String) -> Void)?
 
+    public var guideTargets: [UIView] { [tabSeg, calcFooterBar] }
     private let tabSeg = UISegmentedControl(items: ["计算", "方程", "取值表", "矩阵", "专项"])
     private let calcContainer = UIStackView()
     private let eqPanel = CalcEquationSolverPanelView()

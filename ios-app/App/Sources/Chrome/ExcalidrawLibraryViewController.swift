@@ -99,6 +99,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
     // MARK: - UI Controls
 
     private let tabSeg = UISegmentedControl(items: ["本地内置", "我的元件", "官方市场"])
+    var guideTargets: [UIView] { [searchField, marketToolbar] }
     private let searchField = UITextField()
 
     private let marketToolbar = UIStackView()

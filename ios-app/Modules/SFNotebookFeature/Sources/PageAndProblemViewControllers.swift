@@ -460,6 +460,7 @@ public final class ProblemBankViewController: UIViewController {
     private let modeSeg = UISegmentedControl(items: ["题库", "错题本", "知识点"])
     private let scopeMenuBtn = SFDesignTokens.button()
     private let searchField = UITextField()
+    public var guideTargets: [UIView] { [searchField, filterToggleBtn] }
     private let filterToggleBtn = SFDesignTokens.button()
     private let stageWrap = UIView()
     private let stageScroll = UIScrollView()

@@ -352,8 +352,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                                                name: .sfExternalDisplayConnectionChanged, object: nil)
         topLeftPill.projectionMenuProvider = { [weak self] in self?.makeProjectionMenu() ?? UIMenu() }
         view.backgroundColor = SFDesignTokens.workspace
+        SFOnboardingStore.shared.migrate(existing: library.hasSavedCatalog)
         let books = library.loadNotebooks().filter { !trashStore.isNotebookTrashed($0.id) }
-        SFOnboardingStore.shared.migrate(existing: !books.isEmpty)
         let last = UserDefaults.standard.string(forKey: "sf.lastNotebook")
         let available = books.filter { !Self.isOpen($0.id) }
         activeNotebookId = (available.first { $0.id == last } ?? available.first
@@ -630,6 +630,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         // Zero-thrash zoom label update (only updates when integer percentage changes)
         canvas.onFrameRendered = { [weak self] in
             guard let self else { return }
+            self.onboardingCoordinator.flushStrokeEvents()
             self.undoCoordinator.syncInkMutationIfCommitted()
             self.perfHUD.recordRenderedFrame()
             if !self.spotlight.isHidden, self.spotlight.isFollowingPencil, !self.spotlight.isPinnedState,
@@ -703,7 +704,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
                 if canvas.equalsGuide.alignmentCount != self.observedAlignments {
                     self.observedAlignments = canvas.equalsGuide.alignmentCount
-                    self.onboardingCoordinator.offer(.equalsAlignGuide, near: self.topLeftPill)
+                    self.onboardingCoordinator.aligned = true
                 }
             }
             if self.pendingWritingAutoCollapse {
@@ -3988,7 +3989,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         )
         if splitCompare.isOpen {
             let host = splitCompare.compareContainer
-            onboardingCoordinator.panel(.splitCompareView, host: host, targets: [splitCompare.compareHeader, splitCompare.compareHeader])
+            splitCompare.compareCanvasView?.onStrokeBegan = { [weak self] _, _ in
+                self?.onboardingCoordinator.strokeBegan()
+            }
+            let render = splitCompare.compareCanvasView?.onFrameRendered
+            splitCompare.compareCanvasView?.onFrameRendered = { [weak self] in
+                render?()
+                self?.onboardingCoordinator.flushStrokeEvents()
+            }
+            onboardingCoordinator.panel(.splitCompareView, host: host, targets: splitCompare.compareHeader.guideTargets)
             onboardingCoordinator.offer(.splitCompareMode, near: splitCompare.compareHeader)
         }
     }
@@ -6509,6 +6518,15 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
 
 // MARK: - Onboarding adapter (feature modules only publish UIKit anchors)
 extension WorkspaceViewController {
+    var guideAlignmentAnchor: UIView { topLeftPill }
+    func prepareQuickTour() {
+        if focusMode { toggleFocusMode() }
+        if sidePanel.isShowing { sidePanel.hide() }
+        if bookshelfDrawer.isOpen { bookshelfDrawer.dismissDrawer() }
+        dock.setToolPage(.primary, animated: false)
+        view.layoutIfNeeded()
+        dock.revealGuideTool(.lasso)
+    }
     var guideReady: Bool { engine != nil && canvasView != nil }
     var guideClassroom: Bool {
         focusMode || collaboration.sessionState.isActive || PresentationSceneDelegate.hasConnectedExternalDisplay ||
@@ -6537,7 +6555,17 @@ extension WorkspaceViewController {
         if let python = controller as? SFPythonFloatingViewController { return python.guideTargets }
         if let tutor = controller as? AITutorViewController { return tutor.guideTargets }
         if window.windowID.kind == .geogebra, let geoWindowView { return geoWindowView.guideTargets }
-        if window.windowID.kind == .slidev { return [slidevHeaderBar, slidevStageView] }
+        if window.windowID.kind == .slidev { return slidevHeaderBar.guideTargets }
+        if window.windowID.kind == .browser, let browserWindowView { return browserWindowView.guideTargets }
+        if let scratch = controller as? HandwritingScratchpadViewController { return scratch.guideTargets }
+        if let library = controller as? ExcalidrawLibraryViewController { return library.guideTargets }
+        if let formulas = controller as? FormulaLibraryViewController { return formulas.guideTargets }
+        if let models = controller as? FormulaModelManagerViewController { return models.guideTargets }
+        if let problems = controller as? ProblemBankViewController { return problems.guideTargets }
+        if let video = controller?.viewIfLoaded as? VideoPlayerWindowView { return video.guideTargets }
+        if let calc = controller?.viewIfLoaded?.subviews.first(where: { $0 is ScientificCalculatorView }) as? ScientificCalculatorView {
+            return calc.guideTargets
+        }
         return [window.windowHeaderAnchor, window.contentContainer]
     }
     private func bindGuides() {
@@ -6637,7 +6665,7 @@ extension WorkspaceViewController {
             case .pythonWorkbench: openPython()
             case .splitCompareView:
                 if splitCompare.isOpen {
-                    onboardingCoordinator.panel(id, host: splitCompare.compareContainer, targets: [splitCompare.compareHeader])
+                    onboardingCoordinator.panel(id, host: splitCompare.compareContainer, targets: splitCompare.compareHeader.guideTargets)
                 } else { toggleSplitCompare() }
             case .videoWindow: presentVideoLauncher()
             case .refPdfWindow:

@@ -26,6 +26,8 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
     private var index = 0
     private var finishText = ""
     private var transitioning = false
+    private weak var footer: UIStackView?
+    private weak var dots: UIPageControl?
     var finish: (() -> Void)?
     var allowsInteraction: ((UIView) -> Bool)?
     override var canBecomeFirstResponder: Bool { true }
@@ -67,6 +69,7 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
     }
     override func accessibilityPerformEscape() -> Bool { stop(); return true }
     private func render() {
+        resetScroll()
         let step = steps[index]
         anchor = step.anchor
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -95,6 +98,8 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
         let footer = UIStackView(arrangedSubviews: [prev, dots, advance])
         footer.axis = bounds.width < 290 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
         dots.isHidden = footer.axis == .vertical
+        self.footer = footer
+        self.dots = dots
         stack.addArrangedSubview(footer)
         transitioning = !UIAccessibility.isReduceMotionEnabled
         setNeedsLayout()
@@ -102,6 +107,10 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
         UIAccessibility.post(notification: .screenChanged, argument: title)
     }
     override func layoutSubviews() {
+        let compact = bounds.width < 290 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let axis: NSLayoutConstraint.Axis = compact ? .vertical : .horizontal
+        if footer?.axis != axis { footer?.axis = axis }
+        if dots?.isHidden != compact { dots?.isHidden = compact }
         super.layoutSubviews()
         guard steps.indices.contains(index) else { return }
         let step = steps[index]

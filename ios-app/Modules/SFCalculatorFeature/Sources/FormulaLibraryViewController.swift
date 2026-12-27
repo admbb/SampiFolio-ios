@@ -24,6 +24,7 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
     public let renderer = SFFormulaThumbnailRenderer()
 
     // Top chrome (compact 3 layers)
+    public var guideTargets: [UIView] { [searchField, moduleChipBar] }
     private let searchField = UITextField()
     private let importBtn = SFDesignTokens.button()
     private let stageSeg = UISegmentedControl(items: ["全部", "小学", "初中", "高中", "大学", "公式表(20)"])

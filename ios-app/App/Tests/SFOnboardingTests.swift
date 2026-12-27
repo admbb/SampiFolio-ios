@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import SFUIKitDesign
+import SFStorage
 @testable import SampiFolioApp
 
 @MainActor
@@ -63,6 +64,20 @@ final class SFOnboardingTests: XCTestCase {
             store.markTipShown(.twoFingerUndoGesture)
             date.addTimeInterval(100)
             XCTAssertFalse(store.shouldShowTip(.maskTapeReveal))
+        }
+    }
+    func testFirstLaunchBeforeStarterNotebookCreation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = NotebookLibraryStore(rootURL: root)
+        isolated { defaults in
+            let store = SFOnboardingStore(defaults: defaults, testing: false)
+            XCTAssertFalse(library.hasSavedCatalog)
+            store.migrate(existing: library.hasSavedCatalog)
+            XCTAssertFalse(library.loadNotebooks().isEmpty)
+            XCTAssertTrue(library.hasSavedCatalog)
+            store.migrate(existing: library.hasSavedCatalog)
+            XCTAssertTrue(store.shouldShowInitialTour())
         }
     }
     func testExistingUserAndDailyLimit() {
@@ -145,6 +160,37 @@ final class SFOnboardingTests: XCTestCase {
         XCTAssertNotNil(surface?.superview)
         registry.forceClose(id)
         XCTAssertNil(surface?.superview)
+    }
+    func testNarrowAndWideTourCards() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 780, height: 640))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for width: CGFloat in [280, 375, 760] {
+            let host = UIView(frame: CGRect(x: 0, y: 0, width: width, height: width < 300 ? 225 : 460))
+            host.overrideUserInterfaceStyle = width == 375 ? .dark : .light
+            host.backgroundColor = .systemGroupedBackground
+            window.addSubview(host)
+            let button = SFGuideSurface.action("工具箱", filled: true) {}
+            button.frame = CGRect(x: width - 104, y: 16, width: 88, height: 40)
+            host.addSubview(button)
+            let overlay = SFSpotlightTourOverlayView(frame: host.bounds)
+            host.addSubview(overlay)
+            overlay.start(SFMiniTourID.geoGebraEditor.guide.pages.map {
+                .init(page: $0, anchor: { button }, shape: .pill)
+            })
+            host.layoutIfNeeded()
+            XCTAssertTrue(host.bounds.contains(overlay.card.frame))
+            XCTAssertEqual(overlay.card.bounds.width, min(width - 32, 320), accuracy: 1)
+            XCTAssertGreaterThan(overlay.card.bounds.height, 100)
+            let image = UIGraphicsImageRenderer(bounds: host.bounds).image { _ in
+                host.drawHierarchy(in: host.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Onboarding-\(Int(width))"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            host.removeFromSuperview()
+        }
     }
     func testSettingsExposesReplayOnboardingRow() throws {
         let vc = AppSettingsViewController(state: .init(brushWheelPinned: false, quickWheelPinned: false,

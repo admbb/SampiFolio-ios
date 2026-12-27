@@ -39,6 +39,7 @@ class SFGuideSurface: UIView {
     let arrow = CAShapeLayer()
     let stack = UIStackView()
     private let scroll = UIScrollView()
+    private var contentWidth: NSLayoutConstraint!
     var anchor: () -> UIView? = { nil }
     var widthLimit: CGFloat = 320
     var target: CGRect?
@@ -54,12 +55,13 @@ class SFGuideSurface: UIView {
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
+        contentWidth = stack.widthAnchor.constraint(equalToConstant: 1)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            contentWidth
         ])
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
@@ -86,17 +88,21 @@ class SFGuideSurface: UIView {
         config.cornerStyle = .capsule
         config.baseBackgroundColor = SFDesignTokens.brandAccent
         config.buttonSize = .small
-        let b = SFDesignTokens.button(configuration: config, primaryAction: UIAction { _ in block() })
+        let b = SFDesignTokens.button(configuration: config)
+        b.addAction(UIAction { _ in block() }, for: .touchUpInside)
         b.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
         return b
     }
+    func resetScroll() { scroll.setContentOffset(.zero, animated: false) }
     override func layoutSubviews() {
         super.layoutSubviews()
+        target = nil
         layer.cornerRadius = superview?.layer.cornerRadius ?? 0
         let area = bounds.inset(by: safeAreaInsets).insetBy(dx: 16, dy: 12)
         guard area.width > 40, area.height > 32 else { card.isHidden = true; arrow.path = nil; return }
         card.isHidden = false
         let w = min(widthLimit, area.width)
+        contentWidth.constant = w - 28
         let h = stack.systemLayoutSizeFitting(CGSize(width: w - 28, height: 0),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
         let r = SFGuideLayout.visible(anchor(), in: self)?.insetBy(dx: -6, dy: -6)
@@ -162,7 +168,8 @@ final class SFContextualTooltipView: SFGuideSurface {
         super.willMove(toSuperview: newSuperview)
     }
     override func layoutSubviews() {
-        stack.axis = bounds.width < 270 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        let axis: NSLayoutConstraint.Axis = bounds.width < 270 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        if stack.axis != axis { stack.axis = axis }
         super.layoutSubviews()
     }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

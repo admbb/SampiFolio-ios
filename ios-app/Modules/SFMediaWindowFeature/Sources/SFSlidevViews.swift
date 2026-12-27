@@ -1076,6 +1076,7 @@ public final class SFSlidevStageView: UIView, UITextFieldDelegate {
 
 @MainActor
 public final class SFSlidevHeaderBar: UIView {
+    public var guideTargets: [UIView] { [urlPillBtn, cropBtn] }
     private let urlPillBtn = SFDesignTokens.button()
     private let cropBtn = SFDesignTokens.compactButton()
     private let annotateBtn = SFDesignTokens.compactButton()

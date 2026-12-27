@@ -143,6 +143,12 @@ final class SFOnboardingPracticeController: UIViewController {
         prompt.text = "\(step + 1) / 6  " + instructions[step].0
         detail.text = instructions[step].1
         overlay.lassoScreenRect = nil
+        if step != 4 && overlay.editingCards {
+            overlay.display([])
+            overlay.editingCards = false
+            canvas.compositor.formulas = []
+            canvas.wakeDisplayLink()
+        }
         sf_engine_clear_selection(canvas.engine)
         select(.pen)
         if step == 2 {
@@ -154,10 +160,15 @@ final class SFOnboardingPracticeController: UIViewController {
             tools.addArrangedSubview(SFGuideSurface.action("打开计算器", filled: true) { [weak self] in
                 guard let self else { return }
                 let vc = UIViewController()
+                vc.title = "科学计算器"
+                vc.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak vc] _ in
+                    vc?.dismiss(animated: true)
+                })
                 vc.view = ScientificCalculatorView(frame: .zero)
                 vc.view.backgroundColor = .systemBackground
-                vc.modalPresentationStyle = .formSheet
-                self.present(vc, animated: true) { [weak self] in self?.advance() }
+                let nav = UINavigationController(rootViewController: vc)
+                nav.modalPresentationStyle = .formSheet
+                self.present(nav, animated: true) { [weak self] in self?.advance() }
             })
         }
         UIAccessibility.post(notification: .announcement, argument: detail.text)
@@ -179,8 +190,6 @@ final class SFOnboardingPracticeController: UIViewController {
         }
         overlay.onChange = { [weak self] _, card in
             guard let self, self.step == 4, card.rect.size != size else { return }
-            self.overlay.display([])
-            self.canvas.compositor.formulas = []
             self.advance()
         }
         canvas.wakeDisplayLink()
