@@ -22,6 +22,11 @@ final class SFWebBadgeBlockerTests: XCTestCase {
         XCTAssertTrue(script.source.contains("nl-badge"))
         XCTAssertTrue(script.source.contains("/.netlify/scripts/hud"))
         XCTAssertTrue(script.source.contains("netlify\\.com"))
+        // A lesson can embed another Netlify-hosted lesson or use Netlify Identity.
+        XCTAssertFalse(script.source.contains("iframe[src*=\"netlify\""))
+        XCTAssertFalse(script.source.contains("src.indexOf('netlify')"))
+        XCTAssertFalse(script.source.contains("a[href*=\"netlify.com\"]"))
+        XCTAssertFalse(script.source.contains("#netlify-identity-widget"))
     }
 
     func testContentRuleJSONIsValidAndTargetsHudScript() throws {
