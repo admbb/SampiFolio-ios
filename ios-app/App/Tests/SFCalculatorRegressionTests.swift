@@ -120,19 +120,38 @@ final class SFCalculatorRegressionTests: XCTestCase {
 @MainActor
 final class SFCalculatorPanelRegressionTests: XCTestCase {
     func testSwitchingPanelsReclaimsFooterHeight() throws {
-        let calculator = ScientificCalculatorView(frame: CGRect(x: 0, y: 0, width: 360, height: 520))
-        calculator.layoutIfNeeded()
+        // Both bottom constraints depend on the keyboard guide of a window-hosted view.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        let host = UIViewController()
+        window.rootViewController = host
+        let calculator = ScientificCalculatorView(frame: .zero)
+        calculator.translatesAutoresizingMaskIntoConstraints = false
+        host.view.addSubview(calculator)
+        NSLayoutConstraint.activate([
+            calculator.centerXAnchor.constraint(equalTo: host.view.centerXAnchor),
+            calculator.centerYAnchor.constraint(equalTo: host.view.centerYAnchor),
+            calculator.widthAnchor.constraint(equalToConstant: 360),
+            calculator.heightAnchor.constraint(equalToConstant: 520)
+        ])
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+        XCTAssertEqual(calculator.bounds.height, 520, accuracy: 1)
         let tabs = try XCTUnwrap(calculator.subviews.compactMap { $0 as? UISegmentedControl }.first)
         let content = try XCTUnwrap(calculator.subviews.compactMap { $0 as? UIStackView }.first)
         let initialHeight = content.bounds.height
         XCTAssertGreaterThan(initialHeight, 0)
         tabs.selectedSegmentIndex = 1
         tabs.sendActions(for: .valueChanged)
-        calculator.layoutIfNeeded()
+        window.layoutIfNeeded()
         XCTAssertGreaterThan(content.bounds.height, initialHeight)
+        XCTAssertEqual(content.frame.maxY, calculator.keyboardLayoutGuide.layoutFrame.minY, accuracy: 1)
         tabs.selectedSegmentIndex = 0
         tabs.sendActions(for: .valueChanged)
-        calculator.layoutIfNeeded()
+        window.layoutIfNeeded()
         XCTAssertEqual(content.bounds.height, initialHeight, accuracy: 1)
     }
 
