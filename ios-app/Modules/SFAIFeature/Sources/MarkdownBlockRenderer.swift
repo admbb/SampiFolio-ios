@@ -65,65 +65,30 @@ public enum SFMarkdownParser {
                 continue
             }
 
-            // Display math $$...$$ or \[...\]
-            if trimmed.hasPrefix("$$") {
+            // Keep prose after a closing delimiter and preserve unfinished math verbatim.
+            if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") {
                 flushParagraph()
-                let afterOpen = String(trimmed.dropFirst(2))
-                if afterOpen.hasSuffix("$$") && afterOpen.count >= 2 {
-                    let latex = String(afterOpen.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    blocks.append(.displayMath(latex))
-                    i += 1
-                } else {
-                    var mathLines: [String] = []
-                    if !afterOpen.trimmingCharacters(in: .whitespaces).isEmpty {
-                        mathLines.append(afterOpen)
-                    }
-                    i += 1
-                    while i < lines.count {
-                        let cur = lines[i]
-                        if let closeRange = cur.range(of: "$$") {
-                            let before = String(cur[..<closeRange.lowerBound])
-                            if !before.trimmingCharacters(in: .whitespaces).isEmpty {
-                                mathLines.append(before)
-                            }
-                            i += 1
-                            break
-                        }
-                        mathLines.append(cur)
+                let close = trimmed.hasPrefix("$$") ? "$$" : "\\]"
+                let start = i
+                var pieces: [String] = []
+                var part = String(trimmed.dropFirst(2))
+                while true {
+                    if let range = part.range(of: close) {
+                        pieces.append(String(part[..<range.lowerBound]))
+                        let latex = pieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        blocks.append(.displayMath(latex))
+                        let tail = part[range.upperBound...].trimmingCharacters(in: .whitespaces)
+                        if !tail.isEmpty { paragraphBuffer.append(tail) }
                         i += 1
+                        break
                     }
-                    blocks.append(.displayMath(mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))
-                }
-                continue
-            }
-
-            if trimmed.hasPrefix("\\[") {
-                flushParagraph()
-                let afterOpen = String(trimmed.dropFirst(2))
-                if afterOpen.hasSuffix("\\]") && afterOpen.count >= 2 {
-                    let latex = String(afterOpen.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    blocks.append(.displayMath(latex))
+                    pieces.append(part)
                     i += 1
-                } else {
-                    var mathLines: [String] = []
-                    if !afterOpen.trimmingCharacters(in: .whitespaces).isEmpty {
-                        mathLines.append(afterOpen)
+                    guard i < lines.count else {
+                        blocks.append(.paragraph(lines[start...].joined(separator: "\n")))
+                        break
                     }
-                    i += 1
-                    while i < lines.count {
-                        let cur = lines[i]
-                        if let closeRange = cur.range(of: "\\]") {
-                            let before = String(cur[..<closeRange.lowerBound])
-                            if !before.trimmingCharacters(in: .whitespaces).isEmpty {
-                                mathLines.append(before)
-                            }
-                            i += 1
-                            break
-                        }
-                        mathLines.append(cur)
-                        i += 1
-                    }
-                    blocks.append(.displayMath(mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))
+                    part = lines[i]
                 }
                 continue
             }
@@ -198,6 +163,7 @@ public enum SFMarkdownParser {
         var result: [SFMarkdownInlineSegment] = []
         var buffer = ""
         var idx = input.startIndex
+        var canCloseParenthesis = true
 
         func flushText() {
             if !buffer.isEmpty {
@@ -219,7 +185,7 @@ public enum SFMarkdownParser {
             }
 
             // Inline math \(...\)
-            if input[idx] == "\\", input.index(after: idx) < input.endIndex, input[input.index(after: idx)] == "(" {
+            if canCloseParenthesis, input[idx] == "\\", input.index(after: idx) < input.endIndex, input[input.index(after: idx)] == "(" {
                 let start = input.index(idx, offsetBy: 2)
                 if let endRange = input[start...].range(of: "\\)") {
                     flushText()
@@ -227,6 +193,7 @@ public enum SFMarkdownParser {
                     idx = endRange.upperBound
                     continue
                 }
+                canCloseParenthesis = false
             }
 
             // Inline math $...$ (skip $$ and unclosed $)
@@ -265,6 +232,7 @@ public enum SFMarkdownParser {
         return result
     }
 
+    @MainActor
     static func toAttributedString(_ raw: String, baseSize: CGFloat, textColor: UIColor = .label) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let regularFont = UIFont.systemFont(ofSize: baseSize, weight: .regular)
@@ -302,6 +270,7 @@ public final class MarkdownBlockStackView: UIView {
     public var onInsertFormula: ((String) -> Void)?
 
     private let stack = UIStackView()
+    private let scroll = UIScrollView()
     private var separatorBorderViews: [UIView] = []
     private var accentBorderViews: [UIView] = []
 
@@ -311,12 +280,21 @@ public final class MarkdownBlockStackView: UIView {
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        scroll.accessibilityIdentifier = "ai.markdownScroll"
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        scroll.addSubview(stack)
+        let content = scroll.contentLayoutGuide
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12)
         ])
     }
 
@@ -332,6 +310,7 @@ public final class MarkdownBlockStackView: UIView {
     }
 
     public func render(markdown: String) {
+        scroll.setContentOffset(.zero, animated: false)
         separatorBorderViews.removeAll()
         accentBorderViews.removeAll()
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -342,6 +321,15 @@ public final class MarkdownBlockStackView: UIView {
             empty.font = .preferredFont(forTextStyle: .footnote)
             empty.textColor = .secondaryLabel
             stack.addArrangedSubview(empty)
+            return
+        }
+        // Bound Auto Layout work for pathological responses with thousands of tiny blocks.
+        if blocks.count > 256 {
+            let text = UILabel()
+            text.numberOfLines = 0
+            text.font = .preferredFont(forTextStyle: .body)
+            text.text = markdown
+            stack.addArrangedSubview(text)
             return
         }
         for block in blocks {
@@ -386,7 +374,7 @@ public final class MarkdownBlockStackView: UIView {
             let box = UIView()
             box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.06)
             box.layer.cornerRadius = 8
-        box.layer.cornerCurve = .continuous
+            box.layer.cornerCurve = .continuous
             let bar = UIView()
             bar.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.75)
             bar.layer.cornerRadius = 1.5
@@ -413,7 +401,7 @@ public final class MarkdownBlockStackView: UIView {
             let box = UIView()
             box.backgroundColor = .tertiarySystemBackground
             box.layer.cornerRadius = 10
-        box.layer.cornerCurve = .continuous
+            box.layer.cornerCurve = .continuous
             box.layer.borderWidth = 0.5
             SFDesignTokens.setBorder(box, color: .separator)
             separatorBorderViews.append(box)
@@ -443,7 +431,7 @@ public final class MarkdownBlockStackView: UIView {
             let box = UIView()
             box.backgroundColor = SFDesignTokens.accent.withAlphaComponent(0.07)
             box.layer.cornerRadius = 10
-        box.layer.cornerCurve = .continuous
+            box.layer.cornerCurve = .continuous
             box.layer.borderWidth = 0.5
             SFDesignTokens.setBorder(box, color: SFDesignTokens.accent.withAlphaComponent(0.25))
             accentBorderViews.append(box)
@@ -503,15 +491,14 @@ public final class MarkdownBlockStackView: UIView {
     }
 }
 
+@MainActor
 private final class WeakMarkdownScriptHandler: NSObject, WKScriptMessageHandler {
     weak var target: MarkdownKaTeXPreviewView?
     init(target: MarkdownKaTeXPreviewView) { self.target = target }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "sfInsertFormula", let latex = message.body as? String, !latex.isEmpty {
-            DispatchQueue.main.async { [weak target = self.target] in
-                target?.onInsertFormula?(latex)
-            }
-        }
+        guard message.frameInfo.isMainFrame, message.name == "sfInsertFormula",
+              let target, !target.isHidden, let latex = message.body as? String, !latex.isEmpty else { return }
+        target.onInsertFormula?(latex)
     }
 }
 
@@ -558,12 +545,15 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    deinit {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfInsertFormula")
-        webView.navigationDelegate = nil
-    }
+    // WKWebView owns only the weak proxy. Its navigation delegate is weak as well.
+    private var renderID = UUID()
 
     public func render(markdown: String) {
+        if pendingMarkdown != markdown {
+            renderID = UUID()
+            webView.isHidden = true
+            webView.scrollView.setContentOffset(.zero, animated: false)
+        }
         pendingMarkdown = markdown
         if ready {
             pushBlocks(markdown)
@@ -579,6 +569,7 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
     public func releaseWebContent() {
         guard isHidden || window == nil else { return }
         ready = false
+        renderID = UUID()
         pendingMarkdown = nil
         webView.stopLoading()
         webView.loadHTMLString("", baseURL: nil)
@@ -610,10 +601,16 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        onFallbackNeeded?()
+        handleNavigationError(error)
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleNavigationError(error)
+    }
+
+    private func handleNavigationError(_ error: Error) {
+        guard pendingMarkdown != nil, (error as? URLError)?.code != .cancelled else { return }
+        ready = false
         onFallbackNeeded?()
     }
 
@@ -654,13 +651,9 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
                 return ["t": "hr"]
             }
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: ["dark": isDark, "accent": accentHex, "blocks": payloadBlocks]),
-              let json = String(data: data, encoding: .utf8) else {
-            onFallbackNeeded?()
-            return
-        }
+        let payload: [String: Any] = ["dark": isDark, "accent": accentHex, "blocks": payloadBlocks]
+        let id = renderID
         let js = """
-        (function(payload) {
           if (typeof katex === 'undefined') { return -1; }
           var dark = !!payload.dark;
           var fg = dark ? '#f8fafc' : '#0f172a';
@@ -758,23 +751,15 @@ public final class MarkdownKaTeXPreviewView: UIView, WKNavigationDelegate {
           });
           document.body.appendChild(root);
           return Math.ceil(document.body.scrollHeight);
-        })(\(json));
         """
-        webView.evaluateJavaScript(js) { [weak self] result, error in
-            guard let self = self else { return }
-            if error != nil {
+        webView.callAsyncJavaScript(js, arguments: ["payload": payload], in: nil, in: .page) { [weak self] result in
+            guard let self, self.renderID == id else { return }
+            guard case .success(let value) = result, let h = value as? NSNumber, h.doubleValue >= 0 else {
                 self.onFallbackNeeded?()
                 return
             }
-            if let height = result as? CGFloat, height < 0 {
-                self.onFallbackNeeded?()
-                return
-            }
-            if let h = result as? NSNumber {
-                let target = max(180, min(520, CGFloat(truncating: h) + 8))
-                self.heightConstraint?.constant = target
-                self.superview?.layoutIfNeeded()
-            }
+            self.webView.isHidden = false
+            self.heightConstraint?.constant = max(180, min(520, CGFloat(truncating: h) + 8))
         }
     }
 

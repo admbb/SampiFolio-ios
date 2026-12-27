@@ -1,28 +1,9 @@
-// -----------------------------------------------------------------------------
-// SystemModelLocalAssistantService
-// -----------------------------------------------------------------------------
-// The REAL on-device implementation backed by Apple `SystemLanguageModel`.
-//
-// This entire file is guarded by `#if canImport(FoundationModels)`:
-//   - Xcode 16 (SDK iOS 18)  -> canImport == false -> NOT compiled (CI falls back).
-//   - Xcode 17+ (SDK iPadOS 26+) -> compiled, guarded at runtime by `@available(iOS 26.0, *)`.
-//
-// API spellings below are transcribed from the Apple FoundationModels documentation
-// (SystemLanguageModel / LanguageModelSession / Attachment) and MUST be re-verified against the
-// actual SDK at first Xcode 17+ compile. Anything not yet provable is marked with `[SDK-CHECK]`.
-//
-// Structured output intentionally uses text-generation + JSON parsing in this first version
-// (verifiable end-to-end once the SDK lands) instead of `@Generable` guided generation. Switching
-// to `respond(generating: Content.Type)` is the planned follow-up — see `[GENERABLE]` notes.
-// -----------------------------------------------------------------------------
+import Foundation
+import CoreFoundation
+import SFModel
 
 #if canImport(FoundationModels)
-
-import Foundation
 import FoundationModels
-import CoreGraphics
-import ImageIO
-import SFModel
 
 @available(iOS 26.0, *)
 public final class SystemModelLocalAssistantService: LocalAssistantService {
@@ -81,7 +62,6 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
     }
 
     private func supportsCurrentLanguage() -> Bool {
-        // [SDK-CHECK] `supportsLocale(_:)` takes `Locale`; verify signature on the target SDK.
         model.supportsLocale(Locale.current)
     }
 
@@ -93,15 +73,14 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         guard !input.isEmpty else {
             throw LocalAssistantError.invalidInput("题干与图片均为空，无法生成分类。")
         }
-        // Never silently claim to have analyzed an image when the SDK cannot accept it.
-        if input.hasImage && !supportsImageInput && !input.hasText {
+        // Text and OCR remain useful even when a screenshot is also attached.
+        if !input.hasText {
             throw LocalAssistantError.imageInputUnavailable
         }
 
         let prompt = Self.tagPrompt(for: input)
-        let cgImage = input.hasImage ? try decodeImage(input.imageData) : nil
-        let raw = try await generate(prompt: prompt, cgImage: cgImage)
-        let parsed = try Self.parseTagResponse(raw)
+        let raw = try await generate(prompt: prompt)
+        let parsed = try SFLocalAssistantResponse.parseTagResponse(raw)
         return SFLocalAssistantValidator.validate(parsed)
     }
 
@@ -114,10 +93,9 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
             throw LocalAssistantError.invalidInput("本页没有可总结的文字、公式或图片内容。")
         }
 
-        let prompt = Self.summaryPrompt(for: input)
-        let cgImage = (input.imageData != nil) ? try decodeImage(input.imageData) : nil
-        let raw = try await generate(prompt: prompt, cgImage: cgImage)
-        var parsed = try Self.parseSummaryResponse(raw)
+        let prompt = try SFLocalAssistantText.summaryPrompt(for: input)
+        let raw = try await generate(prompt: prompt)
+        var parsed = try SFLocalAssistantResponse.parseSummaryResponse(raw)
         parsed.basedOnVisibleOnly = input.basedOnVisibleOnly
         return SFLocalAssistantValidator.validate(parsed)
     }
@@ -133,8 +111,8 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         }
 
         let prompt = Self.commandPrompt(for: trimmed)
-        let raw = try await generate(prompt: prompt, cgImage: nil)
-        let parsed = try Self.parseCommandResponse(raw)
+        let raw = try await generate(prompt: prompt)
+        let parsed = try SFLocalAssistantResponse.parseCommandResponse(raw)
         return SFLocalAssistantValidator.validate(parsed)
     }
 
@@ -162,15 +140,19 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
 
     // MARK: - Generation
 
-    private func generate(prompt: String, cgImage: CGImage?) async throws -> String {
-        guard cgImage == nil else { throw LocalAssistantError.imageInputUnavailable }
-        let session = LanguageModelSession()
+    private func generate(prompt: String) async throws -> String {
+        try Task.checkCancellation()
+        let session = LanguageModelSession(model: model) {
+            "仅根据提供的文字和公式作答，按指定格式返回 JSON。"
+        }
         do {
             let response = try await session.respond(to: prompt)
+            try Task.checkCancellation()
             return response.content
         } catch is CancellationError {
             throw LocalAssistantError.cancelled
         } catch {
+            if Task.isCancelled { throw LocalAssistantError.cancelled }
             throw mapGenerationError(error)
         }
     }
@@ -191,22 +173,10 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         return .generationFailed(error.localizedDescription)
     }
 
-    // MARK: - Image decoding
-
-    private func decodeImage(_ data: Data?) throws -> CGImage? {
-        guard let data, !data.isEmpty else { return nil }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw LocalAssistantError.invalidInput("图片无法解码。")
-        }
-        return image
-    }
-
     // MARK: - Prompt templates
 
     private static func tagPrompt(for input: ProblemAssistantInput) -> String {
-        let text = input.combinedText
-        let body = text.isEmpty ? "（仅图片，请结合图片内容）" : text
+        let body = input.combinedText
         return """
         你是数学错题整理助手。根据题目内容给出分类建议。
         只输出一个 JSON 对象，不要输出任何解释、代码块标记或多余文字。格式：
@@ -215,25 +185,6 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
 
         题目内容：
         \(body)
-        """
-    }
-
-    private static func summaryPrompt(for input: PageAssistantInput) -> String {
-        let texts = input.textCards.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let formulas = input.formulaLatex.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let scopeNote = input.basedOnVisibleOnly ? "注意：以下内容仅来自页面可见区域，非完整页。" : ""
-        var content = ""
-        if !texts.isEmpty { content += "文字内容：\n" + texts.joined(separator: "\n") + "\n" }
-        if !formulas.isEmpty { content += "公式（LaTeX）：\n" + formulas.joined(separator: "\n") + "\n" }
-        if content.isEmpty { content = "（仅图片，请结合图片内容）" }
-        return """
-        你是数学课堂助手。根据下面的页面内容生成课堂总结。
-        只输出一个 JSON 对象，不要输出任何解释、代码块标记或多余文字。格式：
-        {"title":"页面标题或null","keyPoints":["要点1","要点2","要点3"],"focusHint":"重点提示或null"}
-        给出 3 到 5 条要点。\(scopeNote)
-
-        页面内容：
-        \(content)
         """
     }
 
@@ -248,8 +199,32 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         \(text)
         """
     }
+}
+#endif
 
-    // MARK: - Response parsing
+enum SFLocalAssistantText {
+    static func summaryPrompt(for input: PageAssistantInput) throws -> String {
+        let texts = input.textCards.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let formulas = input.formulaLatex.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let scopeNote = input.basedOnVisibleOnly ? "注意：以下内容仅来自页面可见区域，非完整页。" : ""
+        var content = ""
+        if !texts.isEmpty { content += "文字内容：\n" + texts.joined(separator: "\n") + "\n" }
+        if !formulas.isEmpty { content += "公式（LaTeX）：\n" + formulas.joined(separator: "\n") + "\n" }
+        guard !content.isEmpty else { throw LocalAssistantError.imageInputUnavailable }
+        return """
+        你是数学课堂助手。根据下面的页面内容生成课堂总结。
+        只输出一个 JSON 对象，不要输出任何解释、代码块标记或多余文字。格式：
+        {"title":"页面标题或null","keyPoints":["要点1","要点2","要点3"],"focusHint":"重点提示或null"}
+        给出 3 到 5 条要点。\(scopeNote)
+
+        页面内容：
+        \(content)
+        """
+    }
+}
+
+/// Parsing is independent of the OS and can be exercised without an on-device model.
+enum SFLocalAssistantResponse {
 
     private static func extractJSONObject(from raw: String) throws -> [String: Any] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,7 +241,7 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         return object
     }
 
-    private static func parseTagResponse(_ raw: String) throws -> ProblemTagSuggestion {
+    static func parseTagResponse(_ raw: String) throws -> ProblemTagSuggestion {
         let object = try extractJSONObject(from: raw)
         var suggestion = ProblemTagSuggestion()
         suggestion.title = optionalString(object["title"])
@@ -278,7 +253,7 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         return suggestion
     }
 
-    private static func parseSummaryResponse(_ raw: String) throws -> PageSummarySuggestion {
+    static func parseSummaryResponse(_ raw: String) throws -> PageSummarySuggestion {
         let object = try extractJSONObject(from: raw)
         var suggestion = PageSummarySuggestion()
         suggestion.title = optionalString(object["title"])
@@ -287,10 +262,10 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         return suggestion
     }
 
-    private static func parseCommandResponse(_ raw: String) throws -> CanvasCommandSuggestion {
+    static func parseCommandResponse(_ raw: String) throws -> CanvasCommandSuggestion {
         let object = try extractJSONObject(from: raw)
-        let kindRaw = optionalString(object["kind"])?.lowercased() ?? "unknown"
-        let kind = CanvasCommandKind(rawValue: kindRaw) ?? .unknown
+        let kindRaw = optionalString(object["kind"]) ?? "unknown"
+        let kind = CanvasCommandKind.allCases.first { $0.rawValue.caseInsensitiveCompare(kindRaw) == .orderedSame } ?? .unknown
         return CanvasCommandSuggestion(
             kind: kind,
             title: optionalString(object["title"]),
@@ -309,14 +284,11 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty || t == "null" ? nil : t
         }
-        if let n = value as? NSNumber {
-            return n.stringValue
-        }
         return nil
     }
 
     private static func intValue(_ value: Any?) -> Int? {
-        if let n = value as? NSNumber { return n.intValue }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return Int(n.stringValue) }
         if let s = value as? String, let n = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return n
         }
@@ -328,5 +300,3 @@ public final class SystemModelLocalAssistantService: LocalAssistantService {
         return array.compactMap(optionalString)
     }
 }
-
-#endif // canImport(FoundationModels)
