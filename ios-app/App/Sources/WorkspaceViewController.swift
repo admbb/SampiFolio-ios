@@ -346,8 +346,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private var isAutoBackupRunning = false
     private var didWireRoomSync = false
 
+    @objc private func refreshNoteFonts() {
+        thumbnailService.clearAll()
+        overlayView.refreshTextFonts()
+        splitCompare.compareOverlayView.refreshTextFonts()
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshNoteFonts), name: .sfFontAvailabilityChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(syncExternalDisplay(_:)),
                                                name: .sfExternalDisplayConnectionChanged, object: nil)
         topLeftPill.projectionMenuProvider = { [weak self] in self?.makeProjectionMenu() ?? UIMenu() }
@@ -978,6 +985,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func insert(_ item: OverlayCard, at point: CGPoint? = nil, centeredAt target: CGPoint? = nil, preserveStyle: Bool = false, successMessage: String? = nil, completion: ((Bool) -> Void)? = nil) {
         guard let canvas = canvasView else { completion?(false); return }
         var card = item
+        if !preserveStyle, case .text(var text) = card, text.fontName == nil {
+            text.fontName = SFFontCatalogStore.shared.defaultFontPostScriptName
+            card = .text(text)
+        }
         // Auto-adapt default dark ink only when the card has a transparent background on dark themes.
         if !preserveStyle, case .formula(var f) = card, paperTheme.isDark, ((f.bgColorARGB >> 24) & 0xFF) == 0, f.tintARGB == 0xFF0F172A {
             f.tintARGB = 0xFFF8FAFC
@@ -1175,7 +1186,25 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             return
         }
         let alert = SFGlassDialog(title: "编辑卡片", message: "拖动可移动，双指捏合可缩放。多条函数用英文分号分隔。", preferredStyle: .alert)
-        alert.addTextField { $0.text = card.content }
+        var editedFont: String?
+        alert.addTextField { field in
+            field.text = card.content
+            guard case .text(let text) = card else { return }
+            editedFont = text.fontName
+            field.font = SFFontCatalogStore.resolveFont(postScriptName: editedFont, size: 16)
+            let picker = SFDesignTokens.button()
+            picker.frame = CGRect(x: 0, y: 0, width: 60, height: 36)
+            picker.setTitle("字体", for: .normal)
+            picker.showsMenuAsPrimaryAction = true
+            picker.menu = UIMenu(options: .singleSelection, children: SFFontCatalogStore.shared.ready.map { item in
+                UIAction(title: item.displayName, state: item.id == editedFont ? .on : .off) { [weak field] _ in
+                    editedFont = item.id
+                    field?.font = SFFontCatalogStore.resolveFont(postScriptName: item.id, size: 16)
+                }
+            })
+            field.rightView = picker
+            field.rightViewMode = .always
+        }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self, self.presentationRevision == revision, self.pageOverlay.cards.indices.contains(index),
@@ -1189,6 +1218,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                   self.pageOverlay.cards[index] == card, let value = alert?.textFields?.first?.text else { return }
             var page = self.pageOverlay
             page.cards[index].content = value
+            if case .text(var text) = page.cards[index] {
+                text.fontName = editedFont
+                page.cards[index] = .text(text)
+            }
             self.store(page)
         })
         present(alert, animated: true)
@@ -2209,7 +2242,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.view.setNeedsLayout()
                 self.showToast("轻点画布插入文本卡片")
             case .excalidraw:
-                self.presentExcalidrawLibrary()
+                self.presentAssetHub()
             case .formula:
                 self.presentFormulaEditor()
             case .formulaLibrary:
@@ -2292,7 +2325,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             case .openScientificCalc:
                 self.openFloatingScientificCalculator()
             case .openExcalidraw:
-                self.presentExcalidrawLibrary()
+                self.presentAssetHub()
             case .toggleBrowser:
                 if self.browserExpanded {
                     self.floatingWindows.minimize(self.browserWindowID)
@@ -3891,16 +3924,26 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         store(next)
     }
 
-    private func presentExcalidrawLibrary() {
-        floatingWindows.openOrRecall(kind: .excalidraw, title: "数学元件库") { [weak self] in
-            let vc = ExcalidrawLibraryViewController()
-            vc.isEmbedded = true
-            vc.onInsertStencil = { [weak self] name, size, png in
-                guard let self = self else { return }
-                let card = SFImageCard(worldRect: CGRect(origin: .zero, size: size), fileName: "\(name).png", caption: name)
-                self.insert(.image(card, png), successMessage: "已插入元件：\(name)")
-            }
-            return vc
+    private func presentExcalidrawLibrary() { presentAssetHub(.excalidraw) }
+
+    private func presentAssetHub(_ tab: SFAssetHubTab = .recent) {
+        let id = floatingWindows.openOrRecall(kind: .excalidraw, title: "贴纸与元件", onShellCreated: { window, vc in
+            (vc as? StickerAndAssetHubViewController)?.attach(window)
+        }) { [weak self] in
+            let hub = StickerAndAssetHubViewController()
+            hub.select(tab)
+            hub.onInsertAsset = { [weak self] payload in self?.insertAsset(payload) }
+            return hub
+        }
+        (floatingWindows.entries[id]?.controller as? StickerAndAssetHubViewController)?.select(tab)
+    }
+
+    private func insertAsset(_ payload: SFDraggedAssetPayload, at point: CGPoint? = nil) {
+        let name = payload.record.item.zh
+        let card = SFImageCard(worldRect: CGRect(origin: .zero, size: payload.record.size),
+                               fileName: name + ".png", caption: name)
+        insert(.image(card, payload.png), centeredAt: point, successMessage: "已插入：" + name) { success in
+            if success { StickerAssetStore.shared.recordRecent(payload) }
         }
     }
 
@@ -5065,7 +5108,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         case .calculator: openFloatingScientificCalculator()
         case .aiTutor: presentAITutor(attachCanvas: true)
         case .scratchpad: openHandwritingScratchpad()
-        case .excalidraw: presentExcalidrawLibrary()
+        case .excalidraw: presentAssetHub()
         }
     }
 
@@ -6228,6 +6271,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let worldPt = canvas.physics.screenToWorld(session.location(in: canvas))
         let revision = overlayRevision
 
+        if let payload = session.items.first?.localObject as? SFDraggedAssetPayload {
+            insertAsset(payload, at: worldPt)
+            return
+        }
+        if let stencil = session.items.first?.localObject as? ExcalidrawLibraryViewController.DraggedStencilPayload,
+           let png = stencil.image.pngData() {
+            let size = CGSize(width: max(80, stencil.image.size.width), height: max(80, stencil.image.size.height))
+            insertAsset(.stencil(stencil.name, size, png), at: worldPt)
+            return
+        }
+
         if session.canLoadObjects(ofClass: UIImage.self) {
             session.loadObjects(ofClass: UIImage.self) { [weak self] objects in
                 guard let self = self, let images = objects as? [UIImage], !images.isEmpty else { return }
@@ -6567,6 +6621,7 @@ extension WorkspaceViewController {
         if window.windowID.kind == .slidev { return slidevHeaderBar.guideTargets }
         if window.windowID.kind == .browser, let browserWindowView { return browserWindowView.guideTargets }
         if let scratch = controller as? HandwritingScratchpadViewController { return scratch.guideTargets }
+        if let hub = controller as? StickerAndAssetHubViewController { return hub.guideTargets }
         if let library = controller as? ExcalidrawLibraryViewController { return library.guideTargets }
         if let formulas = controller as? FormulaLibraryViewController { return formulas.guideTargets }
         if let models = controller as? FormulaModelManagerViewController { return models.guideTargets }

@@ -364,7 +364,7 @@ final class PageThumbnailService {
                     UIBezierPath(roundedRect: rect, cornerRadius: 10).fill()
                 }
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: max(12, t.fontSize)),
+                    .font: SFFontCatalogStore.resolveFont(postScriptName: t.fontName, size: t.fontSize),
                     .foregroundColor: SFDesignTokens.uiColor(argb: t.colorARGB)
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)

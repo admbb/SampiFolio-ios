@@ -307,6 +307,7 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
     }
     public var worldRect: CGRect
     public var text: String
+    public var fontName: String? = nil
     public var colorARGB: UInt32
     public var fontSize: CGFloat
     public var bgColorARGB: UInt32
@@ -317,11 +318,13 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
         text: String,
         colorARGB: UInt32 = 0xFF0F172A,
         fontSize: CGFloat = 20,
-        bgColorARGB: UInt32 = 0x00000000
+        bgColorARGB: UInt32 = 0x00000000,
+        fontName: String? = nil
     ) {
         self.id = id
         self.worldRect = worldRect
         self.text = text
+        self.fontName = fontName
         self.colorARGB = colorARGB
         self.fontSize = fontSize
         self.bgColorARGB = bgColorARGB
@@ -332,6 +335,7 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
         rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
         id = try c.decode(String.self, forKey: .id)
         worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName)
         text = try c.decode(String.self, forKey: .text)
         colorARGB = try c.decodeIfPresent(UInt32.self, forKey: .colorARGB) ?? 0xFF0F172A
         fontSize = try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 20

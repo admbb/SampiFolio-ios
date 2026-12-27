@@ -1077,6 +1077,13 @@ final class CanvasOverlayLayerView: UIView {
         }
     }
 
+    func refreshTextFonts() {
+        for (card, view) in zip(cards, cardViews) {
+            guard case .text(let text) = card, let label = view as? UILabel else { continue }
+            label.font = SFFontCatalogStore.resolveFont(postScriptName: text.fontName, size: text.fontSize)
+        }
+    }
+
     func display(_ items: [OverlayCard]) {
         // The compositor already contains the replacement page. Do not replay the old formula.
         finishRotation(restore: false)
@@ -1095,7 +1102,7 @@ final class CanvasOverlayLayerView: UIView {
                 let label = UILabel()
                 label.text = t.text
                 label.numberOfLines = 0
-                label.font = .systemFont(ofSize: t.fontSize, weight: .regular)
+                label.font = SFFontCatalogStore.resolveFont(postScriptName: t.fontName, size: t.fontSize)
                 let bgAlpha = (t.bgColorARGB >> 24) & 0xFF
                 if bgAlpha == 0 {
                     label.backgroundColor = .clear

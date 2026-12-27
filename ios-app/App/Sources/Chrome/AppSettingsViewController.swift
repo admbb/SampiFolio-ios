@@ -73,6 +73,39 @@ final class AppSettingsViewController: UIViewController {
     private let barOptionsStack = UIStackView()
     private let barPreviewView = BrushBarSettingsThumbnailView()
     private let quickToolsValueLabel = UILabel()
+    private let fontSummary = UILabel()
+
+    @objc private func updateFontSummary() {
+        let store = SFFontCatalogStore.shared
+        let name = store.ready.first { $0.id == store.defaultFontPostScriptName }?.displayName ?? "苹方"
+        fontSummary.text = "\(name) · 已就绪 \(store.ready.count) 款"
+    }
+
+    private func showAssetLicenses() {
+        let page = UIViewController()
+        page.title = "开源许可"
+        let text = UITextView()
+        text.isEditable = false
+        text.font = .preferredFont(forTextStyle: .body)
+        text.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
+        page.view = text
+        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak page] _ in
+            page?.dismiss(animated: true)
+        })
+        let nav = UINavigationController(rootViewController: page)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+        DispatchQueue.global(qos: .utility).async {
+            let notices = ["fluent_smileys/LICENSE", "phosphor/LICENSE", "OFL", "Unicode"].compactMap { name -> String? in
+                guard let url = Bundle.main.url(forResource: name, withExtension: "txt", subdirectory: "stickers") else { return nil }
+                return try? String(contentsOf: url, encoding: .utf8)
+            }.joined(separator: "\n\n")
+            DispatchQueue.main.async {
+                text.text = "Microsoft Fluent UI Emoji · MIT\nPhosphor Icons · MIT\n\n霞鹜文楷 Lite、Patrick Hand、Caveat、JetBrains Mono · SIL Open Font License 1.1\nhttps://openfontlicense.org/open-font-license-official-text/\n\n" + notices
+            }
+        }
+    }
+
     private let modalPythonValueLabel = UILabel()
     private let paletteDotsStack = UIStackView()
     private var paletteObserver: NSObjectProtocol?
@@ -420,6 +453,14 @@ final class AppSettingsViewController: UIViewController {
         geoQualityHead.spacing = 12
         let geoQualityBlock = padded(vertical([geoQualityHead, geoQualitySeg], gap: 10), inset: 10)
 
+        fontSummary.font = .preferredFont(forTextStyle: .caption1)
+        fontSummary.adjustsFontSizeToFitWidth = true
+        fontSummary.textColor = .secondaryLabel
+        updateFontSummary()
+        NotificationCenter.default.addObserver(self, selector: #selector(updateFontSummary), name: .sfFontCatalogDidChange, object: nil)
+        let fontRow = makeValueNavigationRow(title: "笔记字体与按需下载", icon: "textformat", trailingView: fontSummary, hint: "预览、下载和设置新建文本卡片的字体") { [weak self] in
+            self?.present(FontManagerViewController().makeFormSheetNavigationController(), animated: true)
+        }
         let modalPythonRow = makeValueNavigationRow(
             title: "Python 云端引擎（Modal）",
             icon: "cpu",
@@ -437,6 +478,7 @@ final class AppSettingsViewController: UIViewController {
         }
 
         right.addArrangedSubview(card([
+            fontRow,
             geoQualityBlock,
             toggle("关闭玻璃折射", icon: "rectangle.fill",
                    subtitle: "关闭液态玻璃边缘折射，改用简洁磨砂材质",
@@ -455,6 +497,7 @@ final class AppSettingsViewController: UIViewController {
             modalPythonRow,
             navigation("局域网课堂协作", icon: "person.2", onOpenCollab)
         ]))
+        right.addArrangedSubview(card([navigation("关于与开源许可", icon: "doc.richtext") { [weak self] in self?.showAssetLicenses() }]))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         let footer = label("SampiFolio  \(version) (\(build))", .caption1, color: .secondaryLabel)

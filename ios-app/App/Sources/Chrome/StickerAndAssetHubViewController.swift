@@ -1,0 +1,341 @@
+import UIKit
+import SFUIKitDesign
+
+final class StickerAndAssetHubViewController: UIViewController {
+    var onInsertAsset: ((SFDraggedAssetPayload) -> Void)?
+    private let tabs = UISegmentedControl(items: SFAssetHubTab.allCases.map(\.title))
+    private let host = UIView()
+    private let badge = UILabel()
+    private var pages: [SFAssetHubTab: UIViewController] = [:]
+    private var current: SFAssetHubTab = .recent
+    private weak var shell: SFFloatingToolWindow?
+    private weak var session: UIDragSession?
+    private var timer: Timer?
+    var guideTargets: [UIView] {
+        if let library = pages[current] as? ExcalidrawLibraryViewController { return library.guideTargets }
+        return [tabs, host]
+    }
+
+    func attach(_ window: SFFloatingToolWindow) {
+        shell = window
+        let title = UILabel()
+        title.text = "贴纸与元件"
+        title.font = .systemFont(ofSize: 16, weight: .semibold)
+        title.adjustsFontSizeToFitWidth = true
+        badge.textAlignment = .center
+        badge.text = current.title
+        badge.font = .systemFont(ofSize: 12, weight: .medium)
+        badge.textColor = SFDesignTokens.brandAccent
+        badge.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.13)
+        badge.layer.cornerRadius = 11
+        badge.clipsToBounds = true
+        badge.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        badge.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        let header = UIStackView(arrangedSubviews: [title, badge, UIView()])
+        header.alignment = .center
+        header.spacing = 6
+        header.isLayoutMarginsRelativeArrangement = true
+        header.directionalLayoutMargins.leading = 12
+        window.installCustomHeader(header, cornerMaskDisabled: false)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tabs.addAction(UIAction { [weak self] _ in
+            guard let self, let tab = SFAssetHubTab(rawValue: self.tabs.selectedSegmentIndex) else { return }
+            self.select(tab)
+        }, for: .valueChanged)
+        let stack = UIStackView(arrangedSubviews: [tabs, host])
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8)
+        ])
+        select(current)
+    }
+
+    func select(_ tab: SFAssetHubTab) {
+        current = tab
+        guard isViewLoaded else { return }
+        view.endEditing(true)
+        tabs.selectedSegmentIndex = tab.rawValue
+        badge.text = tab.title
+        for (key, page) in pages { page.view.isHidden = key != tab }
+        guard pages[tab] == nil else { return }
+        let child: UIViewController
+        if tab == .excalidraw {
+            let library = ExcalidrawLibraryViewController()
+            library.isEmbedded = true
+            library.onInsertStencil = { [weak self] in self?.onInsertAsset?(.stencil($0, $1, $2)) }
+            child = library
+        } else {
+            child = AssetGridController(tab)
+        }
+        pages[tab] = child
+        addChild(child)
+        child.view.frame = host.bounds
+        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(child.view)
+        child.didMove(toParent: self)
+    }
+
+    func track(_ drag: UIDragSession?) {
+        timer?.invalidate()
+        session = drag
+        shell?.alpha = 1
+        guard drag != nil else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, let session = self.session, let shell = self.shell else {
+                    self?.shell?.alpha = 1
+                    timer.invalidate()
+                    return
+                }
+                shell.alpha = shell.bounds.contains(session.location(in: shell)) ? 1 : 0.32
+            }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+}
+
+private final class AssetCell: UICollectionViewCell {
+    let art = UIImageView()
+    let name = UILabel()
+    let star = SFDesignTokens.button()
+    var record: SFRecentAssetRecord?
+    var favorite: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        art.contentMode = .scaleAspectFit
+        name.font = .systemFont(ofSize: 11)
+        name.textAlignment = .center
+        name.adjustsFontSizeToFitWidth = true
+        name.minimumScaleFactor = 0.75
+        star.addAction(UIAction { [weak self] _ in self?.favorite?() }, for: .touchUpInside)
+        contentView.layer.cornerRadius = 10
+        contentView.backgroundColor = .secondarySystemFill
+        [art, name, star].forEach { contentView.addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        var rect = contentView.bounds.insetBy(dx: 5, dy: 4)
+        if !name.isHidden {
+            name.frame = CGRect(x: 2, y: bounds.height - 20, width: bounds.width - 4, height: 17)
+            rect.size.height -= 18
+        }
+        if !star.isHidden { rect = rect.insetBy(dx: 6, dy: 5) }
+        art.frame = rect
+        star.frame = CGRect(x: bounds.width - 28, y: 0, width: 28, height: 28)
+    }
+
+    func payload() -> SFDraggedAssetPayload? {
+        guard let record, let source = art.image,
+              let png = PhosphorTTFRenderer.image(record, source: record.tab == .icon ? nil : source)?.pngData() else { return nil }
+        return .init(record: record, png: png)
+    }
+}
+
+private final class AssetGridController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDragDelegate {
+    private let tab: SFAssetHubTab
+    private let store = StickerAssetStore.shared
+    private let search = UISearchTextField()
+    private let grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+    private var style = SFPhosphorStyleConfig()
+    private var lastWidth: CGFloat = 0
+    private var filter = 0
+    private var records = [SFRecentAssetRecord]()
+    private var dots = [UIButton]()
+    private var hub: StickerAndAssetHubViewController? { parent as? StickerAndAssetHubViewController }
+    private let empty = UILabel()
+
+    init(_ tab: SFAssetHubTab) {
+        self.tab = tab
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        search.placeholder = ["搜索最近使用", "搜索官方贴纸", "搜索情绪或英文名", "搜索图标，如必考、数学、clock"][tab.rawValue]
+        search.clearButtonMode = .whileEditing
+        search.autocorrectionType = .no
+        search.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .editingChanged)
+        search.addAction(UIAction { [weak self] _ in self?.search.resignFirstResponder() }, for: .editingDidEndOnExit)
+        search.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        search.isHidden = tab == .official
+        let stack = UIStackView(arrangedSubviews: [search])
+        stack.axis = .vertical
+        stack.spacing = 5
+        if tab == .recent {
+            let label = UILabel()
+            label.text = "按使用时间倒序"
+            label.font = .preferredFont(forTextStyle: .caption1)
+            label.textColor = .secondaryLabel
+            let clear = SFDesignTokens.button()
+            clear.setTitle("清空记录", for: .normal)
+            clear.addAction(UIAction { [weak self] _ in self?.store.clear() }, for: .touchUpInside)
+            stack.addArrangedSubview(UIStackView(arrangedSubviews: [label, clear]))
+        }
+        if tab == .icon {
+            let weight = segments(["双色", "实心", "粗线", "常规"]) { [weak self] in self?.style.weight = $0 }
+            let shape = segments(["纯图", "徽章", "印章"]) { [weak self] in self?.style.shape = $0 }
+            let row = UIStackView(arrangedSubviews: [weight, shape])
+            row.spacing = 4
+            row.distribution = .fillProportionally
+            stack.addArrangedSubview(row)
+            let colors = UIStackView()
+            colors.distribution = .equalSpacing
+            for (i, color) in PhosphorTTFRenderer.colors.enumerated() {
+                let dot = SFDesignTokens.button()
+                dot.backgroundColor = color
+                dot.accessibilityLabel = ["蓝", "红", "橙", "黄", "绿", "紫", "黑", "白"][i]
+                dot.layer.cornerRadius = 12
+                dot.layer.borderColor = UIColor.systemGray.cgColor
+                dot.widthAnchor.constraint(equalToConstant: 24).isActive = true
+                dot.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                dot.addAction(UIAction { [weak self] _ in self?.style.color = i; self?.refresh() }, for: .touchUpInside)
+                colors.addArrangedSubview(dot)
+                dots.append(dot)
+            }
+            stack.addArrangedSubview(colors)
+        }
+        if tab == .icon || tab == .emoji {
+            let labels = tab == .icon ? ["全部", "高频学业", "理科符号", "批注箭头", "时间打卡", "收藏"] :
+                ["全部", "开心鼓励", "思考困惑", "疲惫崩溃", "爱心点赞"]
+            stack.addArrangedSubview(segments(labels) { [weak self] in self?.filter = $0 })
+        }
+        grid.backgroundColor = .clear
+        grid.keyboardDismissMode = .onDrag
+        grid.register(AssetCell.self, forCellWithReuseIdentifier: "asset")
+        grid.dataSource = self
+        grid.delegate = self
+        grid.dragDelegate = self
+        grid.dragInteractionEnabled = true
+        grid.alwaysBounceVertical = true
+        empty.textAlignment = .center
+        empty.numberOfLines = 0
+        empty.font = .preferredFont(forTextStyle: .footnote)
+        empty.textColor = .secondaryLabel
+        grid.backgroundView = empty
+        stack.addArrangedSubview(grid)
+        view.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: view.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: StickerAssetStore.changed, object: nil)
+        store.load { [weak self] in self?.refresh() }
+    }
+
+    private func segments(_ labels: [String], change: @escaping (Int) -> Void) -> UISegmentedControl {
+        let control = UISegmentedControl(items: labels)
+        control.selectedSegmentIndex = 0
+        control.apportionsSegmentWidthsByContent = true
+        control.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 11)], for: .normal)
+        control.addAction(UIAction { [weak self, weak control] _ in
+            change(control?.selectedSegmentIndex ?? 0)
+            self?.refresh()
+        }, for: .valueChanged)
+        return control
+    }
+
+    @objc private func refresh() {
+        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = store.catalogs[tab] ?? []
+        search.isHidden = tab == .official && items.isEmpty
+        if tab == .recent {
+            records = store.recent.filter { $0.item.matches(query) }
+        } else {
+            records = items.filter { item in
+                (filter == 0 || (filter == 5 ? store.favorites.contains(item.id) : item.cat == filter)) && item.matches(query)
+            }.map { SFRecentAssetRecord(tab: tab, item: $0, style: style) }
+        }
+        for (index, dot) in dots.enumerated() {
+            dot.layer.borderWidth = index == style.color ? 3 : 0.5
+            dot.accessibilityTraits = index == style.color ? [.button, .selected] : .button
+        }
+        empty.isHidden = !records.isEmpty
+        empty.layer.sublayers?.filter { $0.name == "placeholder" }.forEach { $0.removeFromSuperlayer() }
+        empty.text = search.isHidden ? "\n\n\nSampiFolio 官方贴纸预留位" :
+            (tab == .recent && query.isEmpty ? "插入的贴纸与元件会出现在这里" : "没有匹配的素材")
+        grid.reloadData()
+        view.setNeedsLayout()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if lastWidth != grid.bounds.width {
+            lastWidth = grid.bounds.width
+            grid.collectionViewLayout.invalidateLayout()
+        }
+        guard search.isHidden else { return }
+        empty.layer.sublayers?.filter { $0.name == "placeholder" }.forEach { $0.removeFromSuperlayer() }
+        for i in -1...1 {
+            let stamp = CAShapeLayer()
+            stamp.name = "placeholder"
+            stamp.path = UIBezierPath(ovalIn: CGRect(x: grid.bounds.midX + CGFloat(i)*60 - 22, y: grid.bounds.height/2 - 45, width: 44, height: 44)).cgPath
+            stamp.lineDashPattern = [4, 3]
+            stamp.strokeColor = UIColor.systemGray.cgColor
+            stamp.fillColor = nil
+            empty.layer.addSublayer(stamp)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { records.count }
+
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let count: CGFloat = tab == .emoji ? 5 : (tab == .official && grid.bounds.width < 340 ? 3 : 4)
+        let w = max(1, floor((grid.bounds.width - (count - 1) * 10) / count))
+        return CGSize(width: w, height: w + (tab == .icon || tab == .recent ? 18 : 0))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "asset", for: indexPath) as! AssetCell
+        let record = records[indexPath.item]
+        cell.record = record
+        cell.art.image = nil
+        cell.contentView.backgroundColor = record.tab == .icon && record.style.color == 7 ? .darkGray : .secondarySystemFill
+        cell.name.text = record.item.zh
+        cell.name.isHidden = tab != .icon && tab != .recent
+        cell.accessibilityLabel = record.item.zh
+        cell.star.isHidden = tab != .icon
+        cell.star.setTitle(store.favorites.contains(record.item.id) ? "★" : "☆", for: .normal)
+        cell.star.accessibilityLabel = "收藏" + record.item.zh
+        cell.favorite = { [weak self] in self?.store.toggle(record.item.id) }
+        store.thumbnail(record) { [weak cell] image in
+            if cell?.record == record { cell?.art.image = image }
+        }
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard let payload = (grid.cellForItem(at: indexPath) as? AssetCell)?.payload() else { return }
+        hub?.onInsertAsset?(payload)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession,
+                        at indexPath: IndexPath) -> [UIDragItem] {
+        guard let payload = (grid.cellForItem(at: indexPath) as? AssetCell)?.payload(),
+              let image = UIImage(data: payload.png) else { return [] }
+        let item = UIDragItem(itemProvider: NSItemProvider(object: image))
+        item.localObject = payload
+        return [item]
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) { hub?.track(session) }
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) { hub?.track(nil) }
+}

@@ -44,6 +44,7 @@ enum MemoryBudgetCoordinator {
     /// optionally formula textures under high pressure) before heavy operations such as opening
     /// Split Compare or running multi-page offscreen PDF export.
     static func prepareForHeavyOperation(canvas: CanvasMetalView?, keepPageIndex: Int) {
+        DispatchQueue.main.async { StickerAssetStore.shared.trim() }
         // 1. Always release the ~600 MB ONNX Runtime session if resident.
         FormulaRecognitionService.shared.releaseMemory()
 

@@ -105,6 +105,10 @@
     </array>
     <key>UIAppFonts</key>
     <array>
+        <string>Phosphor.ttf</string>
+        <string>Phosphor-Bold.ttf</string>
+        <string>Phosphor-Fill.ttf</string>
+        <string>Phosphor-Duotone.ttf</string>
         <string>KaTeX_AMS-Regular.ttf</string>
         <string>KaTeX_Caligraphic-Bold.ttf</string>
         <string>KaTeX_Caligraphic-Regular.ttf</string>

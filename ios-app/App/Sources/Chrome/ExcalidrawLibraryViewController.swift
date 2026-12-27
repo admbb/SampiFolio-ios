@@ -1572,6 +1572,14 @@ extension ExcalidrawLibraryViewController: UICollectionViewDataSource, UICollect
 // MARK: - UICollectionViewDragDelegate (B6a Image + B6b Vector JSON)
 
 extension ExcalidrawLibraryViewController: UICollectionViewDragDelegate {
+    func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
+        (parent as? StickerAndAssetHubViewController)?.track(session)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+        (parent as? StickerAndAssetHubViewController)?.track(nil)
+    }
+
     func collectionView(
         _ collectionView: UICollectionView,
         itemsForBeginning session: UIDragSession,

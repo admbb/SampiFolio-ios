@@ -9,6 +9,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ) -> Bool {
         // Register the 20 bundled KaTeX Computer Modern TTF fonts before any formula rendering.
         KaTeXFontLoader.registerBundledFonts()
+        _ = SFFontCatalogStore.shared
         return true
     }
 

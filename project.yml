@@ -291,6 +291,9 @@ targets:
       - path: ios-app/App/Sources
       - path: ios-app/App/Resources/LaunchScreen.storyboard
       - path: ios-app/App/Resources/Assets.xcassets
+      - path: ios-app/App/Resources/Bundled/stickers
+        buildPhase: resources
+        type: folder
       - path: ios-app/App/Resources/Bundled/Fonts
         buildPhase: resources
         type: group

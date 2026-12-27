@@ -324,7 +324,7 @@ final class WorkspaceOverlayStore {
     private static func copyWithNewID(_ card: OverlayCard, offsetBy delta: CGFloat) -> OverlayCard {
         switch card {
         case .text(let v):
-            return .text(SFTextCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), text: v.text, colorARGB: v.colorARGB, fontSize: v.fontSize, bgColorARGB: v.bgColorARGB))
+            return .text(SFTextCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), text: v.text, colorARGB: v.colorARGB, fontSize: v.fontSize, bgColorARGB: v.bgColorARGB, fontName: v.fontName))
         case .image(let v, let data):
             let payload = (v.assetHash != nil && data.isEmpty) ? Data() : data
             return .image(
