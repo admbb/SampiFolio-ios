@@ -137,6 +137,10 @@ final class CalcEquationSolverPanelView: UIView {
             f.textAlignment = .center
             f.accessibilityLabel = label
             f.inputAccessoryView = makeDismissToolbar()
+            f.addAction(UIAction { [weak self] _ in
+                self?.lastLatex = nil
+                self?.resultView.text = ""
+            }, for: .editingChanged)
             fields.append(f)
             row.addArrangedSubview(f)
         }
@@ -154,7 +158,8 @@ final class CalcEquationSolverPanelView: UIView {
     private func num(_ idx: Int) -> Double? {
         guard fields.indices.contains(idx) else { return nil }
         let raw = fields[idx].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return Double(raw)
+        guard let number = Double(raw), number.isFinite else { return nil }
+        return number
     }
 
     private func fmt(_ v: Double) -> String {
@@ -162,6 +167,7 @@ final class CalcEquationSolverPanelView: UIView {
     }
 
     private func solve() {
+        lastLatex = nil
         switch modeSeg.selectedSegmentIndex {
         case 0:
             guard let a = num(0), let b = num(1), let c = num(2) else {
@@ -169,32 +175,43 @@ final class CalcEquationSolverPanelView: UIView {
                 lastLatex = nil
                 return
             }
-            if abs(a) < 1e-12 {
+            if a == 0 {
                 solveLinear(a: b, b: c)
                 return
             }
             let delta = b * b - 4 * a * c
+            guard delta.isFinite, (2 * a).isFinite else {
+                resultView.text = "系数超出数值范围，请等比例缩小系数"
+                return
+            }
             var lines = [
                 "① 判别式 Δ = b² - 4ac",
                 "   = (\(fmt(b)))² - 4×(\(fmt(a)))×(\(fmt(c))) = \(fmt(delta))"
             ]
-            if delta > 1e-12 {
-                let s = sqrt(delta)
-                let x1 = (-b + s) / (2 * a)
-                let x2 = (-b - s) / (2 * a)
+            if delta > 0 {
+                // Choose the sign that avoids subtracting nearly equal numbers.
+                let q = -0.5 * b - copysign(0.5 * sqrt(delta), b)
+                let x1 = b.sign == .minus ? q / a : c / q
+                let x2 = b.sign == .minus ? c / q : q / a
+                guard x1.isFinite, x2.isFinite else {
+                    resultView.text = "方程解超出数值范围"
+                    return
+                }
                 lines.append("② Δ > 0，有两个不同实根：")
                 lines.append("   x₁ = \(fmt(x1))")
                 lines.append("   x₂ = \(fmt(x2))")
                 lines.append("   对称轴 x = \(fmt(-b / (2 * a)))")
                 lastLatex = "x_1 = \(fmt(x1)),\\; x_2 = \(fmt(x2))"
-            } else if abs(delta) <= 1e-12 {
+            } else if delta == 0 {
                 let x = -b / (2 * a)
+                guard x.isFinite else { resultView.text = "方程解超出数值范围"; return }
                 lines.append("② Δ = 0，有两个相等实根：")
                 lines.append("   x₁ = x₂ = \(fmt(x))")
                 lastLatex = "x_1 = x_2 = \(fmt(x))"
             } else {
                 let re = -b / (2 * a)
                 let im = sqrt(-delta) / abs(2 * a)
+                guard re.isFinite, im.isFinite else { resultView.text = "方程解超出数值范围"; return }
                 lines.append("② Δ < 0，无实根，有一对共轭复根：")
                 lines.append("   x₁ = \(fmt(re)) + \(fmt(im))i")
                 lines.append("   x₂ = \(fmt(re)) - \(fmt(im))i")
@@ -222,9 +239,15 @@ final class CalcEquationSolverPanelView: UIView {
                 "① 行列式 D = a₁b₂ - a₂b₁ = \(fmt(d))",
                 "   Dₓ = \(fmt(dx))，Dᵧ = \(fmt(dy))"
             ]
-            if abs(d) < 1e-12 {
-                if abs(dx) < 1e-12 && abs(dy) < 1e-12 {
-                    lines.append("② 方程组有无穷多组解（两直线重合）")
+            guard d.isFinite, dx.isFinite, dy.isFinite else {
+                resultView.text = "行列式超出数值范围"
+                return
+            }
+            if d == 0 {
+                if (a1 == 0 && b1 == 0 && c1 != 0) || (a2 == 0 && b2 == 0 && c2 != 0) {
+                    lines.append("② 方程组无解（常数方程不成立）")
+                } else if dx == 0 && dy == 0 {
+                    lines.append("② 方程组有无穷多组解")
                 } else {
                     lines.append("② 方程组无解（两直线平行）")
                 }
@@ -232,6 +255,7 @@ final class CalcEquationSolverPanelView: UIView {
             } else {
                 let x = dx / d
                 let y = dy / d
+                guard x.isFinite, y.isFinite else { resultView.text = "方程解超出数值范围"; return }
                 lines.append("② 克莱姆法则求解：")
                 lines.append("   x = Dₓ / D = \(fmt(x))")
                 lines.append("   y = Dᵧ / D = \(fmt(y))")
@@ -258,12 +282,13 @@ final class CalcEquationSolverPanelView: UIView {
     }
 
     private func solveLinear(a: Double, b: Double) {
-        if abs(a) < 1e-12 {
-            resultView.text = abs(b) < 1e-12 ? "无穷多解（0 = 0）" : "无解（常数方程不成立）"
+        if a == 0 {
+            resultView.text = b == 0 ? "无穷多解（0 = 0）" : "无解（常数方程不成立）"
             lastLatex = nil
             return
         }
         let x = -b / a
+        guard x.isFinite else { resultView.text = "方程解超出数值范围"; return }
         resultView.text = "① 移项：\(fmt(a))x = \(fmt(-b))\n② 求解：x = \(fmt(-b)) / \(fmt(a)) = \(fmt(x))"
         lastLatex = "x = \(fmt(x))"
     }
@@ -331,6 +356,13 @@ final class CalcTablePanelView: UIView {
         rangeRow.spacing = 6
         rangeRow.distribution = .fillEqually
 
+        for field in [exprField, startField, endField, stepField] {
+            field.addAction(UIAction { [weak self] _ in
+                self?.lastRows.removeAll()
+                self?.lastSummary = ""
+                self?.tableView.text = ""
+            }, for: .editingChanged)
+        }
         let genBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("生成取值表", role: .primary))
         genBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         genBtn.addAction(UIAction { [weak self] _ in self?.generate() }, for: .touchUpInside)
@@ -409,7 +441,7 @@ final class CalcTablePanelView: UIView {
               let start = Double(startField.text ?? ""),
               let end = Double(endField.text ?? ""),
               let step = Double(stepField.text ?? ""),
-              step > 0, end >= start else {
+              start.isFinite, end.isFinite, step.isFinite, step > 0, end >= start else {
             lastRows.removeAll()
             lastSummary = ""
             tableView.text = "请输入有效表达式与区间（终点 ≥ 起点，步长 > 0）"
@@ -417,34 +449,39 @@ final class CalcTablePanelView: UIView {
         }
         var lines = ["  x / n        |  f(x)", "---------------+----------------"]
         var rows: [(String, String)] = []
-        var x = start
-        var count = 0
-        while x <= end + step * 1e-6 && count < 100 {
-            let cleanX = abs(x) < 1e-12 ? 0.0 : x
-            let xStr = ScientificExpressionEvaluator.formatNumber(cleanX)
-            let substituted = Self.substituteVar(in: raw, value: "(\(xStr))")
+        guard let evaluate = try? ScientificExpressionEvaluator.compile(raw, angleUnit: .rad, ans: 0, allowN: true) else {
+            lastRows.removeAll()
+            tableView.text = "表达式格式错误"
+            return
+        }
+        for index in 0..<100 {
+            var x = start + Double(index) * step
+            guard x.isFinite else { break }
+            if x > end {
+                guard x - end <= min(step * 1e-6, end.ulp * 4) else { break }
+                x = end
+            }
+            let xStr = ScientificExpressionEvaluator.formatNumber(x)
             let yStr: String
-            switch ScientificExpressionEvaluator.evaluate(substituted, angleUnit: .rad, ans: 0) {
-            case .success(let y): yStr = ScientificExpressionEvaluator.formatNumber(y)
-            case .failure(let err): yStr = err.message
+            do {
+                yStr = ScientificExpressionEvaluator.formatNumber(try evaluate(x))
+            } catch {
+                yStr = "未定义"
             }
             rows.append((xStr, yStr))
-            let paddedX = xStr.padding(toLength: 12, withPad: " ", startingAt: 0)
+            let paddedX = xStr.padding(toLength: max(12, xStr.count), withPad: " ", startingAt: 0)
             lines.append("  \(paddedX) |  \(yStr)")
-            x += step
-            count += 1
+            if x == end { break }
+            if start + Double(index + 1) * step <= x {
+                lines.append("步长过小，无法区分相邻取值")
+                break
+            }
         }
         lastRows = rows
         lastSummary = lines.joined(separator: "\n")
         tableView.text = lastSummary
     }
 
-    private static func substituteVar(in expr: String, value: String) -> String {
-        guard let re = try? NSRegularExpression(pattern: #"(?<![A-Za-z])[xnXN](?![A-Za-z])"#) else {
-            return expr
-        }
-        return re.stringByReplacingMatches(in: expr, range: NSRange(expr.startIndex..., in: expr), withTemplate: value)
-    }
 }
 
 /// 2×2 / 3×3 / 4×4 exact rational Matrix panel matching Android `MatrixPanel` / `ExactMatrixEngine`.
@@ -488,6 +525,7 @@ final class CalcMatrixPanelView: UIView {
         dimSeg.accessibilityLabel = "矩阵维度"
         dimSeg.addAction(UIAction { [weak self] _ in self?.rebuildGrids() }, for: .valueChanged)
 
+        scalarField.addAction(UIAction { [weak self] _ in self?.invalidateMatrixResult() }, for: .editingChanged)
         scalarField.text = "2"
         scalarField.placeholder = "k"
         scalarField.accessibilityLabel = "标量系数 k"
@@ -584,7 +622,14 @@ final class CalcMatrixPanelView: UIView {
         return row
     }
 
+    private func invalidateMatrixResult() {
+        lastLatex = nil
+        insertBtn.isEnabled = false
+        resultView.text = "请选择矩阵运算"
+    }
+
     private func rebuildGrids() {
+        invalidateMatrixResult()
         gridAStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         gridBStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         fieldsA.removeAll()
@@ -606,6 +651,7 @@ final class CalcMatrixPanelView: UIView {
 
     private func makeCell(defaultText: String, label: String) -> UITextField {
         let f = UITextField()
+        f.addAction(UIAction { [weak self] _ in self?.invalidateMatrixResult() }, for: .editingChanged)
         f.text = defaultText
         f.accessibilityLabel = label
         SFDesignTokens.styleInput(f)
@@ -649,18 +695,25 @@ final class CalcMatrixPanelView: UIView {
             insertBtn.isEnabled = false
             return
         }
+        func overflow() {
+            invalidateMatrixResult()
+            resultView.text = "分数运算超出范围"
+        }
         let n = a.count
         switch op {
         case 0:
             let d = SFExactMatrixEngine.determinant(a)
+            guard d.den != 0 else { return overflow() }
             resultView.text = "det(A) = \(d.description)\n≈ \(String(format: "%.6g", d.decimal))"
             lastLatex = "\\det(A) = \(d.description)"
         case 1:
-            let (_, rk) = SFExactMatrixEngine.rrefAndRank(a)
+            let (rref, rk) = SFExactMatrixEngine.rrefAndRank(a)
+            guard !rref.isEmpty else { return overflow() }
             resultView.text = "rank(A) = \(rk)"
             lastLatex = "\\operatorname{rank}(A) = \(rk)"
         case 2:
             let (rref, rk) = SFExactMatrixEngine.rrefAndRank(a)
+            guard !rref.isEmpty else { return overflow() }
             resultView.text = "RREF(A) (rank=\(rk)):\n\(SFExactMatrixEngine.format(rref))"
             lastLatex = "\\operatorname{RREF}(A) = \(matrixToLatex(rref))"
         case 3:
@@ -669,7 +722,7 @@ final class CalcMatrixPanelView: UIView {
             lastLatex = "A^{\\mathsf{T}} = \(matrixToLatex(t))"
         case 4:
             guard let inv = SFExactMatrixEngine.inverse(a) else {
-                resultView.text = "det(A) = 0，矩阵不可逆"
+                resultView.text = "矩阵不可逆或分数运算超出范围"
                 lastLatex = nil
                 insertBtn.isEnabled = false
                 return
@@ -692,12 +745,13 @@ final class CalcMatrixPanelView: UIView {
                 return
             }
             let res = SFExactMatrixEngine.scalarMultiply(a, k: k)
+            guard SFExactMatrixEngine.isValid(res) else { return overflow() }
             resultView.text = "\(k.description)·A =\n\(SFExactMatrixEngine.format(res))"
             lastLatex = "\(k.description)A = \(matrixToLatex(res))"
         case 7:
             guard let exp = Int((scalarField.text ?? "").trimmingCharacters(in: .whitespaces)),
                   let p = SFExactMatrixEngine.power(a, exp: exp) else {
-                resultView.text = "请输入 0–12 的整数幂 k"
+                resultView.text = "幂须为 0–12 的整数，且结果不能超出分数范围"
                 lastLatex = nil
                 insertBtn.isEnabled = false
                 return
@@ -712,6 +766,7 @@ final class CalcMatrixPanelView: UIView {
                 return
             }
             let res = SFExactMatrixEngine.add(a, b)
+            guard SFExactMatrixEngine.isValid(res) else { return overflow() }
             resultView.text = "A + B =\n\(SFExactMatrixEngine.format(res))"
             lastLatex = "A + B = \(matrixToLatex(res))"
         case 9:
@@ -722,6 +777,7 @@ final class CalcMatrixPanelView: UIView {
                 return
             }
             let res = SFExactMatrixEngine.subtract(a, b)
+            guard SFExactMatrixEngine.isValid(res) else { return overflow() }
             resultView.text = "A − B =\n\(SFExactMatrixEngine.format(res))"
             lastLatex = "A - B = \(matrixToLatex(res))"
         case 10:
@@ -732,10 +788,12 @@ final class CalcMatrixPanelView: UIView {
                 return
             }
             let res = SFExactMatrixEngine.multiply(a, b)
+            guard SFExactMatrixEngine.isValid(res) else { return overflow() }
             resultView.text = "A × B =\n\(SFExactMatrixEngine.format(res))"
             lastLatex = "A B = \(matrixToLatex(res))"
         default:
             let tr = (0..<n).reduce(SFRational.zero) { $0 + a[$1][$1] }
+            guard tr.den != 0 else { return overflow() }
             resultView.text = "tr(A) = \(tr.description)"
             lastLatex = "\\operatorname{tr}(A) = \(tr.description)"
         }
@@ -755,6 +813,17 @@ final class CalcSpecialPanelView: UIView {
     private let plotBtn = SFDesignTokens.button()
     private var selectedOp = SFHighSchoolCalcEngine.operations[0]
     private var plottableExpr: String?
+    private var calculation: Task<Void, Never>?
+
+    deinit { calculation?.cancel() }
+
+    private func resetCalculation() {
+        calculation?.cancel()
+        calculation = nil
+        plottableExpr = nil
+        plotBtn.isHidden = true
+        resultView.text = ""
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -797,6 +866,7 @@ final class CalcSpecialPanelView: UIView {
         }
 
         SFDesignTokens.styleInput(inputField)
+        inputField.addAction(UIAction { [weak self] _ in self?.resetCalculation() }, for: .editingChanged)
         inputField.accessibilityLabel = "专项计算参数"
         inputField.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 13.5, weight: .medium))
         inputField.adjustsFontForContentSizeCategory = true
@@ -906,7 +976,26 @@ final class CalcSpecialPanelView: UIView {
     }
 
     private func execute() {
-        let out = SFHighSchoolCalcEngine.run(op: selectedOp.name, input: inputField.text ?? "")
+        resetCalculation()
+        let op = selectedOp.name
+        let input = inputField.text ?? ""
+        resultView.text = "计算中…"
+        calculation = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) {
+                SFHighSchoolCalcEngine.run(op: op, input: input)
+            }
+            let output = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            self?.display(output)
+        }
+    }
+
+    private func display(_ out: SFHighSchoolCalcEngine.Output) {
         resultView.text = out.detail.isEmpty ? out.result : "\(out.result)\n\n\(out.detail)"
         plottableExpr = out.plottableExpression
         plotBtn.isHidden = (plottableExpr == nil)

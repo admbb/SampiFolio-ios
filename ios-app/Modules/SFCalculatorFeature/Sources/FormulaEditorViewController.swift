@@ -830,8 +830,15 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
         }
         return null;
         """
-        thumbWebView.callAsyncJavaScript(script, arguments: ["latex": latex, "color": color], in: nil, in: .page) { [weak self] _ in
+        thumbWebView.callAsyncJavaScript(script, arguments: ["latex": latex, "color": color], in: nil, in: .page) { [weak self] result in
             guard let self, self.thumbTicket == ticket else { return }
+            guard case .success(let raw) = result,
+                  let dict = raw as? [String: Any], dict["ok"] as? Bool == true else {
+                self.inFlightThumb = nil
+                self.thumbRendering = false
+                self.drainThumbQueue()
+                return
+            }
             let cfg = WKSnapshotConfiguration()
             cfg.rect = CGRect(x: 0, y: 0, width: self.thumbWebView.bounds.width, height: self.thumbWebView.bounds.height)
             cfg.afterScreenUpdates = true
@@ -926,6 +933,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             if let key = inFlightThumb { enqueueThumbRender(cacheKey: key) }
             inFlightThumb = nil
         } else {
+            previewID = UUID()
             previewReady = false
         }
         let id = ObjectIdentifier(webView)
@@ -954,7 +962,10 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
     @objc private func dismissKeyboard() { view.endEditing(true) }
 
+    private var previewID = UUID()
+
     private func schedulePreviewUpdate(immediate: Bool = false) {
+        previewID = UUID()
         previewDebounce?.cancel()
         if immediate {
             updatePreview()
@@ -969,6 +980,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
 
     private func updatePreview() {
         guard previewReady else { return }
+        let requestID = previewID
         let sanitized = SFLatexSanitizer.sanitize(latexView.text ?? "")
         if sanitized.isEmpty {
             previewErrorLabel.isHidden = true
@@ -999,7 +1011,7 @@ public final class FormulaEditorViewController: UIViewController, WKNavigationDe
             "color": previewColor
         ]
         previewWebView.callAsyncJavaScript(script, arguments: args, in: nil, in: .page) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.previewID == requestID else { return }
             switch result {
             case .success(let raw):
                 if let dict = raw as? [String: Any] {

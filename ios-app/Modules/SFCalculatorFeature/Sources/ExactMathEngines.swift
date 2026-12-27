@@ -34,7 +34,7 @@ public struct SFRational: Equatable, CustomStringConvertible {
 
     public static func parse(_ raw: String) -> SFRational? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty { return .zero }
+        guard !s.isEmpty, s.utf8.count <= 128 else { return nil }
         if let slash = s.firstIndex(of: "/") {
             guard let a = Int64(s[..<slash].trimmingCharacters(in: .whitespaces)),
                   let b = Int64(s[s.index(after: slash)...].trimmingCharacters(in: .whitespaces)),
@@ -42,14 +42,33 @@ public struct SFRational: Equatable, CustomStringConvertible {
             return SFRational(a, b)
         }
         if let i = Int64(s) { return i == Int64.min ? nil : SFRational(i, 1) }
-        if let d = Double(s), d.isFinite {
-            let scale: Int64 = 10_000
-            let scaled = (d * Double(scale)).rounded()
-            if abs(scaled) < 1e14 {
-                return SFRational(Int64(scaled), scale)
-            }
+        // Parse decimal digits exactly. Reject values outside the Int64 fraction
+        // range instead of rounding them to a fixed number of decimal places.
+        let parts = s.lowercased().split(separator: "e", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let exponent = Int(parts.count == 2 ? String(parts[1]) : "0"),
+              (-128...128).contains(exponent) else { return nil }
+        var digits = String(parts[0])
+        let negative = digits.first == "-"
+        if negative || digits.first == "+" { digits.removeFirst() }
+        var scale = -exponent
+        if let dot = digits.firstIndex(of: ".") {
+            scale += digits.distance(from: dot, to: digits.endIndex) - 1
+            digits.remove(at: dot)
         }
-        return nil
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        while scale > 0 && digits.last == "0" {
+            digits.removeLast()
+            scale -= 1
+        }
+        if digits.isEmpty { return .zero }
+        guard let magnitude = Int64(digits) else { return nil }
+        var result = SFRational(negative ? -magnitude : magnitude)
+        let factor = scale > 0 ? SFRational(1, 10) : SFRational(10)
+        for _ in 0..<abs(scale) {
+            result = result * factor
+            if result.den == 0 { return nil }
+        }
+        return result
     }
 
     public var isZero: Bool { den != 0 && num == 0 }
@@ -61,10 +80,12 @@ public struct SFRational: Equatable, CustomStringConvertible {
     }
 
     public static func + (l: SFRational, r: SFRational) -> SFRational {
-        let (n1, o1) = l.num.multipliedReportingOverflow(by: r.den)
-        let (n2, o2) = r.num.multipliedReportingOverflow(by: l.den)
+        guard l.den != 0, r.den != 0 else { return SFRational(0, 0) }
+        let common = gcd(l.den, r.den)
+        let (n1, o1) = l.num.multipliedReportingOverflow(by: r.den / common)
+        let (n2, o2) = r.num.multipliedReportingOverflow(by: l.den / common)
         let (nn, o3) = n1.addingReportingOverflow(n2)
-        let (dd, o4) = l.den.multipliedReportingOverflow(by: r.den)
+        let (dd, o4) = l.den.multipliedReportingOverflow(by: r.den / common)
         if o1 || o2 || o3 || o4 || dd == 0 {
             return SFRational(0, 0)
         }
@@ -96,6 +117,16 @@ public struct SFRational: Equatable, CustomStringConvertible {
 public enum SFExactMatrixEngine {
     public typealias Matrix = [[SFRational]]
 
+    private static func width(_ a: Matrix) -> Int? {
+        guard let columns = a.first?.count, columns > 0,
+              a.allSatisfy({ $0.count == columns }) else { return nil }
+        return columns
+    }
+
+    static func isValid(_ a: Matrix) -> Bool {
+        width(a) != nil && a.allSatisfy { row in row.allSatisfy { $0.den != 0 } }
+    }
+
     public static func format(_ m: Matrix) -> String {
         m.map { row in
             "[ " + row.map(\.description).joined(separator: " ,  ") + " ]"
@@ -104,17 +135,18 @@ public enum SFExactMatrixEngine {
 
     public static func transpose(_ a: Matrix) -> Matrix {
         let n = a.count
-        guard n > 0 else { return [] }
-        let m = a[0].count
+        guard let m = width(a) else { return [] }
         return (0..<m).map { j in (0..<n).map { i in a[i][j] } }
     }
 
     public static func add(_ a: Matrix, _ b: Matrix) -> Matrix {
-        zip(a, b).map { zip($0, $1).map(+) }
+        guard let columns = width(a), width(b) == columns, a.count == b.count else { return [] }
+        return zip(a, b).map { zip($0, $1).map(+) }
     }
 
     public static func subtract(_ a: Matrix, _ b: Matrix) -> Matrix {
-        zip(a, b).map { zip($0, $1).map(-) }
+        guard let columns = width(a), width(b) == columns, a.count == b.count else { return [] }
+        return zip(a, b).map { zip($0, $1).map(-) }
     }
 
     public static func scalarMultiply(_ a: Matrix, k: SFRational) -> Matrix {
@@ -123,8 +155,7 @@ public enum SFExactMatrixEngine {
 
     public static func multiply(_ a: Matrix, _ b: Matrix) -> Matrix {
         let n = a.count
-        guard n > 0 else { return [] }
-        let m = b[0].count
+        guard let m = width(b), width(a) == b.count else { return [] }
         let p = b.count
         return (0..<n).map { i in
             (0..<m).map { j in
@@ -135,7 +166,7 @@ public enum SFExactMatrixEngine {
 
     public static func power(_ a: Matrix, exp: Int) -> Matrix? {
         let n = a.count
-        guard exp >= 0, exp <= 12 else { return nil }
+        guard width(a) == n, isValid(a), exp >= 0, exp <= 12 else { return nil }
         var result: Matrix = (0..<n).map { i in (0..<n).map { j in i == j ? .one : .zero } }
         var base = a
         var e = exp
@@ -144,14 +175,13 @@ public enum SFExactMatrixEngine {
             e >>= 1
             if e > 0 { base = multiply(base, base) }
         }
-        return result
+        return isValid(result) ? result : nil
     }
 
     public static func rrefAndRank(_ a: Matrix) -> (rref: Matrix, rank: Int) {
         var mat = a
         let rows = mat.count
-        guard rows > 0 else { return ([], 0) }
-        let cols = mat[0].count
+        guard let cols = width(a), isValid(a) else { return ([], 0) }
         var r = 0
         for c in 0..<cols where r < rows {
             guard let pivotRow = (r..<rows).first(where: { !mat[$0][c].isZero }) else { continue }
@@ -164,6 +194,7 @@ public enum SFExactMatrixEngine {
                     mat[i][j] = mat[i][j] - factor * mat[r][j]
                 }
             }
+            guard isValid(mat) else { return ([], 0) }
             r += 1
         }
         return (mat, r)
@@ -172,6 +203,7 @@ public enum SFExactMatrixEngine {
     public static func determinant(_ a: Matrix) -> SFRational {
         let n = a.count
         var mat = a
+        guard width(a) == n, isValid(a) else { return SFRational(0, 0) }
         var sign: SFRational = .one
         var det: SFRational = .one
         for i in 0..<n {
@@ -182,6 +214,7 @@ public enum SFExactMatrixEngine {
             }
             let pivot = mat[i][i]
             det = det * pivot
+            guard det.den != 0 else { return det }
             for r in (i + 1)..<n where !mat[r][i].isZero {
                 let factor = mat[r][i] / pivot
                 for c in i..<n {
@@ -194,23 +227,25 @@ public enum SFExactMatrixEngine {
 
     public static func inverse(_ a: Matrix) -> Matrix? {
         let n = a.count
-        var aug: Matrix = (0..<n).map { i in
+        guard width(a) == n, isValid(a) else { return nil }
+        let aug: Matrix = (0..<n).map { i in
             a[i] + (0..<n).map { j in i == j ? .one : .zero }
         }
         let (reduced, rank) = rrefAndRank(aug)
+        // The identity half gives [A | I] full row rank even when A is singular.
         guard rank == n else { return nil }
+        for i in 0..<n where reduced[i][i] != .one { return nil }
+        for i in 0..<n {
+            for j in 0..<n where i != j && !reduced[i][j].isZero { return nil }
+        }
         return reduced.map { Array($0[n..<(2 * n)]) }
     }
 
     public static func adjugate(_ a: Matrix) -> Matrix? {
         let n = a.count
-        guard n >= 2 else { return nil }
-        if let inv = inverse(a) {
-            let det = determinant(a)
-            return scalarMultiply(inv, k: det)
-        }
-        // Fallback cofactor expansion for singular matrices.
-        return (0..<n).map { i in
+        guard n >= 2, width(a) == n, isValid(a) else { return nil }
+        // Cofactors also work for singular matrices.
+        let cofactors: Matrix = (0..<n).map { i in
             (0..<n).map { j in
                 let minor: Matrix = (0..<n).compactMap { r in
                     r == i ? nil : (0..<n).compactMap { c in c == j ? nil : a[r][c] }
@@ -218,13 +253,8 @@ public enum SFExactMatrixEngine {
                 let s: SFRational = ((i + j) % 2 == 0) ? .one : SFRational(-1)
                 return s * determinant(minor)
             }
-        }.letTranspose()
-    }
-}
-
-private extension Array where Element == [SFRational] {
-    func letTranspose() -> [[SFRational]] {
-        SFExactMatrixEngine.transpose(self)
+        }
+        return isValid(cofactors) ? transpose(cofactors) : nil
     }
 }
 
@@ -252,28 +282,33 @@ public enum SFHighSchoolCalcEngine {
         ("统计", "2,4,4,4,5,5,7,9", "逗号分隔数据"),
     ]
 
-    public struct Output {
+    public struct Output: Sendable {
         public let result: String
         public let detail: String
         public let plottableExpression: String?
     }
 
     public static func run(op: String, input: String) -> Output {
+        guard input.utf8.count <= 16384 else { return Output(result: "输入过长", detail: "", plottableExpression: nil) }
         let raw = input
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "；", with: ";")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         func parseNums(_ s: String) -> [Double] {
-            s.split(separator: ",").compactMap {
-                try? ScientificExpressionEvaluator.evaluate(String($0), isDegrees: false, ans: 0)
+            var values: [Double] = []
+            for part in s.split(separator: ",", omittingEmptySubsequences: false) {
+                guard let value = try? ScientificExpressionEvaluator.evaluate(String(part), isDegrees: false, ans: 0) else { return [] }
+                values.append(value)
             }
+            return values
         }
         func parsePairs(_ s: String) -> [[Double]] {
-            s.split(separator: ";").map { parseNums(String($0)) }
+            s.split(separator: ";", omittingEmptySubsequences: false).map { parseNums(String($0)) }
         }
         func fmt(_ v: Double) -> String {
-            v.isFinite ? String(format: "%.6g", v) : "未定义"
+            if v == 0 { return "0" }
+            return v.isFinite ? String(format: "%.6g", v) : "未定义"
         }
 
         switch op {
@@ -287,9 +322,13 @@ public enum SFHighSchoolCalcEngine {
             case "复数−": (re, im) = (a - c, b - d)
             case "复数×": (re, im) = (a * c - b * d, a * d + b * c)
             default:
-                let denom = c * c + d * d
-                guard denom > 0 else { return Output(result: "除数不能为 0", detail: "", plottableExpression: nil) }
-                (re, im) = ((a * c + b * d) / denom, (b * c - a * d) / denom)
+                // Normalize before squaring to avoid overflow and underflow in |c + di|².
+                let scale = max(abs(c), abs(d))
+                guard scale > 0 else { return Output(result: "除数不能为 0", detail: "", plottableExpression: nil) }
+                let u = c / scale, v = d / scale
+                let denom = u * u + v * v
+                let x = a / scale, y = b / scale
+                (re, im) = ((x * u + y * v) / denom, (y * u - x * v) / denom)
             }
             let sign = im >= 0 ? "+" : ""
             return Output(result: "\(fmt(re))\(sign)\(fmt(im))i", detail: "模 = \(fmt(hypot(re, im)))", plottableExpression: nil)
@@ -317,7 +356,7 @@ public enum SFHighSchoolCalcEngine {
         case "向量模":
             let v = parseNums(raw)
             guard !v.isEmpty else { return Output(result: "输入向量分量", detail: "", plottableExpression: nil) }
-            let norm = sqrt(v.reduce(0) { $0 + $1 * $1 })
+            let norm = v.reduce(0.0) { hypot($0, $1) }
             return Output(result: "‖v‖ = \(fmt(norm))", detail: "维度 = \(v.count)", plottableExpression: nil)
 
         case "点积":
@@ -331,33 +370,50 @@ public enum SFHighSchoolCalcEngine {
             guard ps.count == 2, ps[0].count == 3, ps[1].count == 3 else { return Output(result: "输入格式: x1,y1,z1;x2,y2,z2", detail: "", plottableExpression: nil) }
             let (a, b) = (ps[0], ps[1])
             let c = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-            return Output(result: "(\(fmt(c[0])), \(fmt(c[1])), \(fmt(c[2])))", detail: "面积 = \(fmt(sqrt(c[0]*c[0]+c[1]*c[1]+c[2]*c[2])))", plottableExpression: nil)
+            return Output(result: "(\(fmt(c[0])), \(fmt(c[1])), \(fmt(c[2])))", detail: "面积 = \(fmt(hypot(hypot(c[0], c[1]), c[2])))", plottableExpression: nil)
 
         case "夹角余弦":
             let ps = parsePairs(raw)
             guard ps.count == 2, ps[0].count == ps[1].count, !ps[0].isEmpty else { return Output(result: "输入格式: v1;v2 (同维)", detail: "", plottableExpression: nil) }
-            let dot = zip(ps[0], ps[1]).reduce(0) { $0 + $1.0 * $1.1 }
-            let n1 = sqrt(ps[0].reduce(0) { $0 + $1 * $1 })
-            let n2 = sqrt(ps[1].reduce(0) { $0 + $1 * $1 })
-            guard n1 > 0, n2 > 0 else { return Output(result: "不能为零向量", detail: "", plottableExpression: nil) }
-            let cosT = max(-1, min(1, dot / (n1 * n2)))
+            func unit(_ v: [Double]) -> [Double]? {
+                guard let scale = v.map({ abs($0) }).max(), scale > 0 else { return nil }
+                let scaled = v.map { $0 / scale }
+                let length = sqrt(scaled.reduce(0.0) { $0 + $1 * $1 })
+                return scaled.map { $0 / length }
+            }
+            guard let a = unit(ps[0]), let b = unit(ps[1]) else { return Output(result: "不能为零向量", detail: "", plottableExpression: nil) }
+            let dot = zip(a, b).reduce(0.0) { $0 + $1.0 * $1.1 }
+            let cosT = max(-1.0, min(1.0, dot))
             return Output(result: "cosθ = \(fmt(cosT))", detail: "θ = \(fmt(acos(cosT) * 180 / .pi))°", plottableExpression: nil)
 
         case "∑", "∏":
-            let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let parts = raw.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 3, let lo = Int(parts[1]), let hi = Int(parts[2]), lo <= hi,
                   !hi.subtractingReportingOverflow(lo).overflow, hi - lo <= 10_000 else {
                 return Output(result: "输入格式: 表达式,起点,终点", detail: "", plottableExpression: nil)
             }
             let expr = parts[0]
+            guard let evaluate = try? ScientificExpressionEvaluator.compile(expr, angleUnit: .rad, ans: 0) else {
+                return Output(result: "表达式求值失败", detail: "", plottableExpression: nil)
+            }
             var acc: Double = (op == "∑") ? 0 : 1
+            var correction = 0.0
             for k in lo...hi {
-                guard let v = try? ScientificExpressionEvaluator.evaluate(expr, isDegrees: false, ans: 0, xValue: Double(k)) else {
+                guard !Task.isCancelled, let v = try? evaluate(Double(k)) else {
                     return Output(result: "表达式求值失败", detail: "", plottableExpression: nil)
                 }
-                if op == "∑" { acc += v } else { acc *= v }
+                if op == "∑" {
+                    let sum = acc + v
+                    correction += abs(acc) >= abs(v) ? (acc - sum) + v : (v - sum) + acc
+                    acc = sum
+                } else {
+                    acc *= v
+                }
+                guard acc.isFinite, correction.isFinite else {
+                    return Output(result: "计算超出数值范围", detail: "", plottableExpression: nil)
+                }
             }
-            return Output(result: fmt(acc), detail: "\(op)[\(lo)..\(hi)] \(expr)", plottableExpression: nil)
+            return Output(result: fmt(acc + correction), detail: "\(op)[\(lo)..\(hi)] \(expr)", plottableExpression: nil)
 
         case "二项概率":
             let v = parseNums(raw)
@@ -366,17 +422,23 @@ public enum SFHighSchoolCalcEngine {
             guard let n = Int(exactly: v[0]), let k = Int(exactly: v[2]),
                   n >= 0, n <= 1000, k >= 0, k <= n, (0...1).contains(p) else { return Output(result: "参数越界", detail: "", plottableExpression: nil) }
             let logC = lgamma(Double(n + 1)) - lgamma(Double(k + 1)) - lgamma(Double(n - k + 1))
-            let prob = exp(logC) * pow(p, Double(k)) * pow(1 - p, Double(n - k))
+            let prob: Double
+            if p == 0 || p == 1 {
+                prob = k == (p == 0 ? 0 : n) ? 1 : 0
+            } else {
+                prob = exp(logC + Double(k) * log(p) + Double(n - k) * log1p(-p))
+            }
             return Output(result: "P(X=\(k)) = \(fmt(prob))", detail: "E(X)=\(fmt(Double(n)*p)), D(X)=\(fmt(Double(n)*p*(1-p)))", plottableExpression: nil)
 
         case "Φ(z)":
             let v = parseNums(raw)
-            guard let z = v.first else { return Output(result: "输入标准分数 z", detail: "", plottableExpression: nil) }
-            let phi = 0.5 * (1.0 + erf(z / sqrt(2.0)))
-            return Output(result: "Φ(\(fmt(z))) = \(fmt(phi))", detail: "1 − Φ(z) = \(fmt(1 - phi))", plottableExpression: nil)
+            guard v.count == 1, let z = v.first else { return Output(result: "输入标准分数 z", detail: "", plottableExpression: nil) }
+            let phi = 0.5 * erfc(-z / sqrt(2.0))
+            let tail = 0.5 * erfc(z / sqrt(2.0))
+            return Output(result: "Φ(\(fmt(z))) = \(fmt(phi))", detail: "1 − Φ(z) = \(fmt(tail))", plottableExpression: nil)
 
         case "泰勒":
-            let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let parts = raw.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2, let n = Int(parts[1]), (1...12).contains(n) else {
                 return Output(result: "支持 sin/cos/exp/ln(1+x), 1–12项", detail: "", plottableExpression: nil)
             }
@@ -400,7 +462,7 @@ public enum SFHighSchoolCalcEngine {
                     terms.append("\(sign)\(xPart)/\(denom)")
                 }
             }
-            return Output(result: terms.joined(separator: " ") + " + …", detail: "\(fn) 在 x=0 的 \(n) 阶展开", plottableExpression: nil)
+            return Output(result: terms.joined(separator: " ") + " + …", detail: "\(fn) 在 x=0 的 \(n) 项展开", plottableExpression: nil)
 
         case "回归":
             let ps = parsePairs(raw)
@@ -416,10 +478,13 @@ public enum SFHighSchoolCalcEngine {
                 den += (p[0] - mx) * (p[0] - mx)
                 sy += (p[1] - my) * (p[1] - my)
             }
-            guard den > 1e-12 else { return Output(result: "x 方差为 0", detail: "", plottableExpression: nil) }
+            guard den > 0 else { return Output(result: "x 方差为 0", detail: "", plottableExpression: nil) }
             let slope = num / den
             let intercept = my - slope * mx
-            let r2 = sy > 1e-12 ? (num * num) / (den * sy) : 1.0
+            guard slope.isFinite, intercept.isFinite, den.isFinite, sy.isFinite else {
+                return Output(result: "计算超出数值范围", detail: "", plottableExpression: nil)
+            }
+            let r2 = sy > 0 ? min(1, pow(num / sqrt(den) / sqrt(sy), 2)) : 1.0
             let sign = intercept >= 0 ? "+" : ""
             return Output(
                 result: "y = \(fmt(slope))x \(sign) \(fmt(intercept))",
@@ -431,10 +496,18 @@ public enum SFHighSchoolCalcEngine {
             let vals = parseNums(raw).sorted()
             guard !vals.isEmpty else { return Output(result: "请输入逗号分隔数值", detail: "", plottableExpression: nil) }
             let n = Double(vals.count)
-            let mean = vals.reduce(0, +) / n
-            let variance = vals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / n
-            let std = sqrt(variance)
-            let med = vals.count % 2 == 1 ? vals[vals.count / 2] : 0.5 * (vals[vals.count / 2 - 1] + vals[vals.count / 2])
+            let scale = vals.reduce(0.0) { max($0, abs($1)) }
+            let mean = scale == 0 ? 0 : (vals.reduce(0.0) { $0 + $1 / scale } / n) * scale
+            let std = vals.reduce(0.0) { hypot($0, ($1 - mean) / sqrt(n)) }
+            let variance = std * std
+            let mid = vals.count / 2
+            let med: Double
+            if vals.count.isMultiple(of: 2) {
+                let a = vals[mid - 1], b = vals[mid]
+                med = a.sign == b.sign ? a + (b - a) / 2 : (a + b) / 2
+            } else {
+                med = vals[mid]
+            }
             let range = (vals.last ?? 0) - (vals.first ?? 0)
             return Output(
                 result: "均值 = \(fmt(mean)) · 中位数 = \(fmt(med))",
@@ -452,6 +525,7 @@ public enum SFHighSchoolCalcEngine {
         guard rows.count == 3, rows.allSatisfy({ $0.count == 4 }) else { return "需要 3×4 增广系数矩阵" }
         let a: SFExactMatrixEngine.Matrix = rows.map { Array($0[0..<3]) }
         let det = SFExactMatrixEngine.determinant(a)
+        guard det.den != 0 else { return "分数运算超出范围" }
         guard !det.isZero else { return "系数行列式 D = 0，无唯一解（可能无解或无穷多解）" }
         var ans: [String] = []
         let names = ["x", "y", "z"]
@@ -460,6 +534,7 @@ public enum SFHighSchoolCalcEngine {
             for r in 0..<3 { mat[r][col] = rows[r][3] }
             let dCol = SFExactMatrixEngine.determinant(mat)
             let v = dCol / det
+            guard v.den != 0 else { return "分数运算超出范围" }
             ans.append("\(names[col]) = \(v.description) (≈ \(String(format: "%.5g", v.decimal)))")
         }
         return "D = \(det.description)\n" + ans.joined(separator: "\n")

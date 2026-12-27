@@ -13,85 +13,50 @@ public enum ScientificExpressionEvaluator {
     }
 
     public static func evaluate(_ raw: String, angleUnit: AngleUnit, ans: Double) -> Result<Double, SFMathError> {
-        guard raw.utf8.count <= 16384 else { return .failure(SFMathError("表达式过长")) }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .failure(SFMathError("请输入表达式")) }
-
-        let normalized = trimmed
-            .replacingOccurrences(of: "×", with: "*")
-            .replacingOccurrences(of: "÷", with: "/")
-            .replacingOccurrences(of: "−", with: "-")
-            .replacingOccurrences(of: "–", with: "-")
-            .replacingOccurrences(of: "√", with: "sqrt")
-            .replacingOccurrences(of: "π", with: "pi")
-            .replacingOccurrences(of: "²", with: "^2")
-            .replacingOccurrences(of: "³", with: "^3")
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "\u{00A0}", with: "")
-
-        let tokens: [Token]
         do {
-            tokens = try tokenize(normalized)
-        } catch let err as SFMathError {
-            return .failure(err)
-        } catch {
-            return .failure(SFMathError("语法错误"))
-        }
-        guard !tokens.isEmpty else { return .failure(SFMathError("请输入表达式")) }
-
-        guard tokens.count <= 4096 else { return .failure(SFMathError("表达式过长")) }
-        var parser = Parser(tokens: insertImplicitMultiplication(tokens), angleUnit: angleUnit, ans: ans)
-        do {
-            let value = try parser.parseExpression()
-            guard parser.index == parser.tokens.count else {
-                return .failure(SFMathError("表达式格式错误"))
-            }
-            guard value.isFinite else {
-                return .failure(SFMathError("结果超出数值范围或未定义"))
-            }
-            return .success(value)
-        } catch let err as SFMathError {
-            return .failure(err)
+            return .success(try compile(raw, angleUnit: angleUnit, ans: ans)(nil))
+        } catch let error as SFMathError {
+            return .failure(error)
         } catch {
             return .failure(SFMathError("计算错误"))
         }
     }
 
-    /// Throwing convenience evaluator used by high-school/university special modules (`xValue` optional).
+    // Reuse immutable tokens across a table or series. Bind variables as numbers,
+    // without rounding through presentation strings or rewriting identifiers.
+    static func compile(_ raw: String, angleUnit: AngleUnit, ans: Double,
+                        allowN: Bool = false) throws -> (Double?) throws -> Double {
+        guard raw.utf8.count <= 16384 else { throw SFMathError("表达式过长") }
+        let normalized = raw
+            .replacingOccurrences(of: "×", with: "*")
+            .replacingOccurrences(of: "÷", with: "/")
+            .replacingOccurrences(of: "−", with: "-")
+            .replacingOccurrences(of: "–", with: "-")
+            .replacingOccurrences(of: "√", with: "sqrt")
+            .replacingOccurrences(of: "²", with: "^2")
+            .replacingOccurrences(of: "³", with: "^3")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let tokens = try tokenize(normalized)
+        guard !tokens.isEmpty else { throw SFMathError("请输入表达式") }
+        guard tokens.count <= 4096 else { throw SFMathError("表达式过长") }
+        let prepared = insertImplicitMultiplication(tokens)
+        return { x in
+            var parser = Parser(tokens: prepared, angleUnit: angleUnit, ans: ans, x: x, allowN: allowN)
+            let value = try parser.parseExpression()
+            guard parser.index == prepared.count else { throw SFMathError("表达式格式错误") }
+            return value
+        }
+    }
+
     public static func evaluate(_ raw: String, isDegrees: Bool, ans: Double, xValue: Double? = nil) throws -> Double {
-        let prepared: String
-        if let x = xValue {
-            let pattern = #"(?<![A-Za-z])x(?![A-Za-z])"#
-            if let re = try? NSRegularExpression(pattern: pattern) {
-                prepared = re.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "(\(x))")
-            } else {
-                prepared = raw
-            }
-        } else {
-            prepared = raw
-        }
-        switch evaluate(prepared, angleUnit: isDegrees ? .deg : .rad, ans: ans) {
-        case .success(let v): return v
-        case .failure(let e): throw e
-        }
+        try compile(raw, angleUnit: isDegrees ? .deg : .rad, ans: ans)(xValue)
     }
 
     public static func formatNumber(_ value: Double) -> String {
         if !value.isFinite { return "未定义" }
-        let cleaned = abs(value) < 1e-12 ? 0.0 : value
-        if abs(cleaned) >= 1e12 || (abs(cleaned) > 0 && abs(cleaned) < 1e-7) {
-            return String(format: "%.8g", cleaned)
-        }
-        let rounded = (cleaned * 1e10).rounded() / 1e10
-        if rounded.rounded() == rounded && abs(rounded) < 1e15 {
-            return String(format: "%.0f", rounded)
-        }
-        var str = String(format: "%.10f", rounded)
-        while str.contains(".") && (str.hasSuffix("0") || str.hasSuffix(".")) {
-            let last = str.removeLast()
-            if last == "." { break }
-        }
-        return str
+        if value == 0 { return "0" }
+        return String(format: "%.15g", value)
     }
 
     public static func toDisplayLatex(_ raw: String, result: String) -> String {
@@ -100,6 +65,7 @@ public enum ScientificExpressionEvaluator {
             .replacingOccurrences(of: "÷", with: "\\div ")
             .replacingOccurrences(of: "−", with: "-")
             .replacingOccurrences(of: "π", with: "\\pi ")
+            .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "√(", with: "\\sqrt{")
         let normalizedLHS = lhs.contains("\\sqrt{") ? closeUnmatchedSqrtBraces(lhs) : lhs
         return "\(normalizedLHS) = \(result)"
@@ -107,22 +73,21 @@ public enum ScientificExpressionEvaluator {
 
     private static func closeUnmatchedSqrtBraces(_ s: String) -> String {
         var out = ""
-        var depth = 0
+        var closing: [Character] = []
         var i = s.startIndex
         while i < s.endIndex {
             if s[i...].hasPrefix("\\sqrt{") {
                 out += "\\sqrt{"
-                depth += 1
+                closing.append("}")
                 i = s.index(i, offsetBy: 6)
                 continue
             }
             let ch = s[i]
-            if ch == "(" && depth > 0 {
+            if ch == "(" {
                 out.append(ch)
-                depth += 1
-            } else if ch == ")" && depth > 0 {
-                depth -= 1
-                out.append(depth == 0 ? "}" : ")")
+                closing.append(")")
+            } else if ch == ")" {
+                out.append(closing.popLast() ?? ")")
             } else {
                 out.append(ch)
             }
@@ -147,6 +112,7 @@ public enum ScientificExpressionEvaluator {
         var i = 0
         while i < chars.count {
             let c = chars[i]
+            if c.isWhitespace { i += 1; continue }
             if c.isNumber || c == "." {
                 var numStr = ""
                 var seenDot = false
@@ -177,13 +143,19 @@ public enum ScientificExpressionEvaluator {
                         i = expIdx
                     }
                 }
-                guard let val = Double(numStr) else { throw SFMathError("数字格式无效") }
+                guard let val = Double(numStr), val.isFinite else { throw SFMathError("数字格式无效") }
+                if case .number? = tokens.last { throw SFMathError("数字之间缺少运算符") }
                 tokens.append(.number(val))
+                continue
+            }
+            if c == "π" {
+                tokens.append(.ident("pi"))
+                i += 1
                 continue
             }
             if c.isLetter {
                 var ident = ""
-                while i < chars.count && chars[i].isLetter {
+                while i < chars.count && chars[i].isLetter && chars[i] != "π" {
                     ident.append(chars[i])
                     i += 1
                 }
@@ -247,6 +219,8 @@ public enum ScientificExpressionEvaluator {
         let tokens: [Token]
         let angleUnit: AngleUnit
         let ans: Double
+        let x: Double?
+        let allowN: Bool
         var index = 0
         var depth = 0
 
@@ -257,6 +231,7 @@ public enum ScientificExpressionEvaluator {
                     index += 1
                     let right = try parseTerm()
                     left = (c == "+") ? (left + right) : (left - right)
+                    guard left.isFinite else { throw SFMathError("结果超出数值范围") }
                 } else {
                     break
                 }
@@ -276,6 +251,7 @@ public enum ScientificExpressionEvaluator {
                     } else {
                         left *= right
                     }
+                    guard left.isFinite else { throw SFMathError("结果超出数值范围") }
                 } else {
                     break
                 }
@@ -309,6 +285,7 @@ public enum ScientificExpressionEvaluator {
 
         mutating func parsePostfix() throws -> Double {
             var val = try parsePrimary()
+            guard val.isFinite else { throw SFMathError("结果超出数值范围或未定义") }
             while index < tokens.count {
                 switch tokens[index] {
                 case .factorial:
@@ -348,9 +325,14 @@ public enum ScientificExpressionEvaluator {
                 case "pi": return .pi
                 case "e": return M_E
                 case "ans": return ans
+                case "x", "n":
+                    guard let x, name == "x" || allowN else {
+                        throw SFMathError(name == "x" ? "含未知数 x，请切至「工作台」" : "未知变量：" + name)
+                    }
+                    return x
                 default:
                     guard functions.contains(name) else {
-                        throw SFMathError(name == "x" ? "含未知数 x，请切至「工作台」" : "未知符号：\(name)")
+                        throw SFMathError("未知符号：\(name)")
                     }
                     let arg: Double
                     if index < tokens.count, case .lparen = tokens[index] {
@@ -364,6 +346,7 @@ public enum ScientificExpressionEvaluator {
                     } else {
                         arg = try parsePrimary()
                     }
+                    guard arg.isFinite else { throw SFMathError("函数参数超出数值范围") }
                     return try applyFunction(name, to: arg)
                 }
             default:
@@ -372,15 +355,25 @@ public enum ScientificExpressionEvaluator {
         }
 
         private func applyFunction(_ name: String, to arg: Double) throws -> Double {
-            let radScale: Double = (angleUnit == .deg) ? (.pi / 180.0) : 1.0
+            // Reduce degrees before conversion so exact quadrants stay exact even for large angles.
+            let degrees: Double? = angleUnit == .deg ? arg.remainder(dividingBy: 360) : nil
+            let radians = degrees.map { $0 * (.pi / 180) } ?? arg
             let invScale: Double = (angleUnit == .deg) ? (180.0 / .pi) : 1.0
             switch name {
-            case "sin": return sin(arg * radScale)
-            case "cos": return cos(arg * radScale)
+            case "sin":
+                if let degrees, abs(degrees) == 180 { return 0 }
+                return sin(radians)
+            case "cos":
+                if let degrees, abs(degrees) == 90 { return 0 }
+                return cos(radians)
             case "tan":
-                let r = arg * radScale
-                if abs(cos(r)) < 1e-12 { throw SFMathError("tan 在此处未定义") }
-                return tan(r)
+                if let degrees {
+                    if abs(degrees) == 90 { throw SFMathError("tan 在此处未定义") }
+                    if abs(degrees) == 180 { return 0 }
+                } else if abs(radians.remainder(dividingBy: .pi)) == .pi / 2 {
+                    throw SFMathError("tan 在此处未定义")
+                }
+                return tan(radians)
             case "asin":
                 guard arg >= -1 && arg <= 1 else { throw SFMathError("asin 定义域为 [-1, 1]") }
                 return asin(arg) * invScale
@@ -442,7 +435,7 @@ public final class ScientificCalculatorView: UIView {
     private var lastAnswer: Double = 0
     private var committed = false
     private var historySeq = 0
-    private var historyItems: [(id: Int, expr: String, result: String)] = []
+    private var historyItems: [(id: Int, expr: String, result: String, value: Double)] = []
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -458,6 +451,8 @@ public final class ScientificCalculatorView: UIView {
     private let historyWrap = UIView()
     private let historyFadeMask = CAGradientLayer()
     private let calcFooterBar = UIView()
+    private var calculatorBottom: NSLayoutConstraint?
+    private var panelBottom: NSLayoutConstraint?
     private let keyHaptic = UIImpactFeedbackGenerator(style: .light)
     private var sciCollapsed = false
 
@@ -468,6 +463,7 @@ public final class ScientificCalculatorView: UIView {
         angleSeg.heightAnchor.constraint(equalToConstant: 28).isActive = true
         angleSeg.widthAnchor.constraint(equalToConstant: 92).isActive = true
         angleSeg.addAction(UIAction { [weak self] _ in
+            self?.committed = false
             self?.refreshPreview()
         }, for: .valueChanged)
 
@@ -537,7 +533,9 @@ public final class ScientificCalculatorView: UIView {
         let displayCard = CalcMicroGridDisplayView()
 
         historyWrap.translatesAutoresizingMaskIntoConstraints = false
-        historyWrap.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let historyHeight = historyWrap.heightAnchor.constraint(equalToConstant: 28)
+        historyHeight.priority = UILayoutPriority(999)
+        historyHeight.isActive = true
         historyWrap.isHidden = true
         historyScroll.showsHorizontalScrollIndicator = true
         historyScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -581,7 +579,8 @@ public final class ScientificCalculatorView: UIView {
         resultLabel.textAlignment = .right
         resultLabel.adjustsFontSizeToFitWidth = true
         resultLabel.minimumScaleFactor = 0.55
-        resultLabel.accessibilityLabel = "计算结果，轻点复制"
+        resultLabel.accessibilityHint = "轻点两下复制计算结果"
+        resultLabel.accessibilityTraits.insert(.button)
         resultLabel.isUserInteractionEnabled = true
         resultLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(copyResultTap)))
 
@@ -610,7 +609,7 @@ public final class ScientificCalculatorView: UIView {
             resultLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 38)
         ])
 
-        // 3. Collapsible scientific function keypad (4×5, 34 pt, calm gray)
+        // 3. Collapsible scientific function keypad (4×5, 44 pt, calm gray)
         let sciRows: [[String]] = [
             ["sin(", "cos(", "tan(", "ln(", "log("],
             ["asin(", "acos(", "atan(", "√(", "x²"],
@@ -620,7 +619,7 @@ public final class ScientificCalculatorView: UIView {
         sciGridContainer.axis = .vertical
         sciGridContainer.spacing = 5
         for row in sciRows {
-            sciGridContainer.addArrangedSubview(makeKeyRow(row, height: 34, isScientific: true))
+            sciGridContainer.addArrangedSubview(makeKeyRow(row, height: 44, isScientific: true))
         }
         let sciSep = UIView()
         sciSep.backgroundColor = SFDesignTokens.hairlineBorder
@@ -705,6 +704,8 @@ public final class ScientificCalculatorView: UIView {
         addSubview(tabSeg)
         addSubview(contentStack)
         addSubview(calcFooterBar)
+        calculatorBottom = contentStack.bottomAnchor.constraint(equalTo: calcFooterBar.topAnchor)
+        panelBottom = contentStack.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
 
         NSLayoutConstraint.activate([
             tabSeg.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 10),
@@ -714,7 +715,6 @@ public final class ScientificCalculatorView: UIView {
             contentStack.topAnchor.constraint(equalTo: tabSeg.bottomAnchor, constant: 10),
             contentStack.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 12),
             contentStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            contentStack.bottomAnchor.constraint(equalTo: calcFooterBar.topAnchor),
 
             calcFooterBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             calcFooterBar.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -738,18 +738,14 @@ public final class ScientificCalculatorView: UIView {
 
     @objc private func copyResultTap() {
         let text = resultLabel.text ?? ""
-        guard !text.isEmpty else { return }
-        UIPasteboard.general.string = text
+        let number = text.hasPrefix("= ") ? String(text.dropFirst(2)) : text
+        guard let value = Double(number), value.isFinite else { return }
+        UIPasteboard.general.string = number
         keyHaptic.impactOccurred()
-        let orig = resultLabel.text
-        resultLabel.text = "已复制 ✓"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-            if self?.resultLabel.text == "已复制 ✓" { self?.resultLabel.text = orig }
-        }
+        UIAccessibility.post(notification: .announcement, argument: "已复制计算结果")
     }
 
     private func buildCalcFooterBar() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
         calcFooterBar.translatesAutoresizingMaskIntoConstraints = false
         let sep = UIView()
         sep.backgroundColor = SFDesignTokens.hairlineBorder
@@ -762,7 +758,9 @@ public final class ScientificCalculatorView: UIView {
         cCfg.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
         cCfg.imagePadding = 5
         cCfg.cornerStyle = .capsule
-        cCfg.baseBackgroundColor = isDark ? .tertiarySystemFill : UIColor(red: 0.925, green: 0.933, blue: 0.922, alpha: 1.0)
+        cCfg.baseBackgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .tertiarySystemFill : UIColor(red: 0.925, green: 0.933, blue: 0.922, alpha: 1)
+        }
         cCfg.baseForegroundColor = .label
         cCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
@@ -811,11 +809,16 @@ public final class ScientificCalculatorView: UIView {
     }
 
     private func switchTab() {
+        endEditing(true)
         let idx = tabSeg.selectedSegmentIndex
         if let calcScroll = calcContainer.superview {
             calcScroll.isHidden = (idx != 0)
         }
         calcFooterBar.isHidden = (idx != 0)
+        let inactive = idx == 0 ? panelBottom : calculatorBottom
+        let active = idx == 0 ? calculatorBottom : panelBottom
+        inactive?.isActive = false
+        active?.isActive = true
         eqPanel.isHidden = (idx != 1)
         tablePanel.isHidden = (idx != 2)
         matrixPanel.isHidden = (idx != 3)
@@ -928,6 +931,12 @@ public final class ScientificCalculatorView: UIView {
             resultLabel.textColor = SFDesignTokens.accent
             committed = false
         case "⌫":
+            if expressionField.isFirstResponder {
+                expressionField.deleteBackward()
+                committed = false
+                refreshPreview()
+                return
+            }
             var text = expressionField.text ?? ""
             if !text.isEmpty {
                 let funcs = ["asin(", "acos(", "atan(", "sqrt(", "abs(", "exp(", "sin(", "cos(", "tan(", "log(", "ln(", "Ans", "√("]
@@ -947,8 +956,11 @@ public final class ScientificCalculatorView: UIView {
             guard !expr.isEmpty else { return }
             let unit = ScientificExpressionEvaluator.AngleUnit(rawValue: angleSeg.selectedSegmentIndex) ?? .deg
             let latex: String
-            if case .success(let val) = ScientificExpressionEvaluator.evaluate(expr, angleUnit: unit, ans: lastAnswer) {
-                latex = ScientificExpressionEvaluator.toDisplayLatex(expr, result: ScientificExpressionEvaluator.formatNumber(val))
+            let expanded = expandHistoryRefs(in: expr)
+            if committed {
+                latex = ScientificExpressionEvaluator.toDisplayLatex(expanded, result: ScientificExpressionEvaluator.formatNumber(lastAnswer))
+            } else if case .success(let val) = ScientificExpressionEvaluator.evaluate(expanded, angleUnit: unit, ans: lastAnswer) {
+                latex = ScientificExpressionEvaluator.toDisplayLatex(expanded, result: ScientificExpressionEvaluator.formatNumber(val))
             } else {
                 latex = expr
             }
@@ -961,13 +973,16 @@ public final class ScientificCalculatorView: UIView {
     }
 
     private func appendToken(_ token: String) {
-        let isBinaryOp = ["+", "−", "×", "÷", "^", "!"].contains(token)
+        let isBinaryOp = ["+", "−", "×", "÷", "^", "!", "^2", "%"].contains(token)
         if committed {
             expressionField.text = isBinaryOp ? "Ans" : ""
             committed = false
         }
-        let current = expressionField.text ?? ""
-        expressionField.text = current + token
+        if expressionField.isFirstResponder, let range = expressionField.selectedTextRange {
+            expressionField.replace(range, withText: token)
+        } else {
+            expressionField.text = (expressionField.text ?? "") + token
+        }
         refreshPreview()
     }
 
@@ -977,11 +992,18 @@ public final class ScientificCalculatorView: UIView {
     }
 
     private func expandHistoryRefs(in raw: String) -> String {
-        var out = raw
-        for item in historyItems {
-            out = out.replacingOccurrences(of: "#\(item.id)", with: "(\(item.result))")
+        guard raw.contains("#"), raw.utf8.count <= 16384 else { return raw }
+        var output = ""
+        var rest = raw[...]
+        while let hash = rest.firstIndex(of: "#") {
+            output += rest[..<hash]
+            rest = rest[rest.index(after: hash)...]
+            let digits = rest.prefix(while: { $0.isNumber })
+            guard let id = Int(digits), let item = historyItems.first(where: { $0.id == id }) else { return raw }
+            output += "(\(item.value))"
+            rest = rest.dropFirst(digits.count)
         }
-        return out
+        return output + String(rest)
     }
 
     private func refreshPreview() {
@@ -1031,7 +1053,7 @@ public final class ScientificCalculatorView: UIView {
 
     private func pushHistory(expr: String, result: String) {
         historySeq += 1
-        historyItems.insert((historySeq, expr, result), at: 0)
+        historyItems.insert((historySeq, expr, result, lastAnswer), at: 0)
         if historyItems.count > 12 {
             historyItems = Array(historyItems.prefix(12))
         }

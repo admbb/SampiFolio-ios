@@ -38,14 +38,13 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
     private let cache = NSCache<NSString, UIImage>()
     private var isReady = false
     private var didStartLoading = false
-    private var didFailResourceMissing = false
+    private var isUnavailable = false
     private var isRendering = false
     private var renderTicket = UUID()
     private var inFlightKey: SFFormulaRenderKey?
     private var queue: [SFFormulaRenderKey] = []
     private var callbacks: [SFFormulaRenderKey: [(UIImage?) -> Void]] = [:]
     private var lastRecoveryTime: CFTimeInterval = -.greatestFiniteMagnitude
-    nonisolated(unsafe) private var memoryObserver: NSObjectProtocol?
 
     public override init() {
         let config = WKWebViewConfiguration()
@@ -68,24 +67,21 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
 
         cache.countLimit = 300
         webView.navigationDelegate = self
-        memoryObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.clearCache()
-            }
-        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleMemoryWarning(_:)),
+            name: UIApplication.didReceiveMemoryWarningNotification, object: nil
+        )
     }
 
-    deinit {
-        if let memoryObserver {
-            NotificationCenter.default.removeObserver(memoryObserver)
-        }
+    @objc nonisolated private func handleMemoryWarning(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.clearCache() }
     }
 
     public func invalidate() {
+        NotificationCenter.default.removeObserver(self)
+        clearCache()
+        isUnavailable = true
+        isReady = false
         failAllPending()
         webView.navigationDelegate = nil
         webView.stopLoading()
@@ -94,6 +90,7 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
 
     /// Attaches the offscreen WebView inside an active view hierarchy so WebKit runs fonts/rAF/snapshot.
     public func attach(to hostView: UIView) {
+        guard !isUnavailable else { return }
         if webView.superview !== hostView {
             webView.frame = CGRect(
                 x: -2000,
@@ -123,12 +120,12 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
     /// Renders `key` asynchronously, calling `completion` synchronously on cache hit.
     /// Identical keys coalesce callbacks and newly requested keys are prioritized for fast scrolling.
     public func render(key: SFFormulaRenderKey, completion: @escaping (UIImage?) -> Void) {
-        if let cached = cachedImage(for: key) {
-            completion(cached)
+        if isUnavailable {
+            completion(nil)
             return
         }
-        if didFailResourceMissing {
-            completion(nil)
+        if let cached = cachedImage(for: key) {
+            completion(cached)
             return
         }
         callbacks[key, default: []].append(completion)
@@ -146,11 +143,11 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
 
     private func loadKaTeXDocument() {
         guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
-            didFailResourceMissing = true
+            isUnavailable = true
             failAllPending()
             return
         }
-        didFailResourceMissing = false
+        isUnavailable = false
         webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     }
 
@@ -263,17 +260,22 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
+        isUnavailable = false
         isReady = true
         drainQueue()
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView else { return }
+        isUnavailable = true
+        isReady = false
         failAllPending()
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView else { return }
+        isUnavailable = true
+        isReady = false
         failAllPending()
     }
 
@@ -290,6 +292,7 @@ public final class SFFormulaThumbnailRenderer: NSObject, WKNavigationDelegate {
         }
         let now = CACurrentMediaTime()
         guard now - lastRecoveryTime > 10.0 else {
+            isUnavailable = true
             failAllPending()
             return
         }
