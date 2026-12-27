@@ -253,9 +253,14 @@ final class SFOnboardingTests: XCTestCase {
             XCTAssertTrue(host.bounds.contains(overlay.card.frame))
             XCTAssertEqual(overlay.card.bounds.width, min(width - 32, 320), accuracy: 1)
             XCTAssertGreaterThan(overlay.card.bounds.height, 100)
-            let image = UIGraphicsImageRenderer(bounds: host.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            // Render only the test panel. A non-key UIWindow can produce a blank snapshot.
+            overlay.layoutIfNeeded()
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.bounds, format: format).image { context in
+                host.layer.render(in: context.cgContext)
             }
+            XCTAssertGreaterThan(image.pngData()?.count ?? 0, 3000, "Empty onboarding preview")
             let attachment = XCTAttachment(image: image)
             attachment.name = "Onboarding-\(Int(width))"
             attachment.lifetime = .keepAlways
