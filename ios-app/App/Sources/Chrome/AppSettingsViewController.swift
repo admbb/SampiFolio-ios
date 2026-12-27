@@ -9,6 +9,30 @@ extension Notification.Name {
     static let sfStatusBarPreferenceDidChange = Notification.Name("sf.ui.statusBarPreferenceDidChange")
 }
 
+enum SFAppSettingsCategory: Int, CaseIterable {
+    case toolbarAndBrush, writingAndAppearance, aiAndEngines, syncBackupAndCollab, onboardingAndHelp, diagnosticsAndAbout
+
+    var title: String {
+        ["工具栏与画笔", "书写与外观", "AI 与学科引擎", "同步、备份与协作", "新手指引与帮助", "诊断与关于"][rawValue]
+    }
+
+    var symbol: String {
+        ["pencil.tip.crop.circle", "pencil", "sparkles", "icloud", "questionmark.circle", "gearshape.fill"][rawValue]
+    }
+
+    var subtitle: String {
+        ["调整画笔布局、色板和快捷工具", "设置手写输入、纸张和界面显示", "管理公式识别、助教和计算工具",
+         "管理课堂协作与笔记备份", "查看指南、练习和场景提示", "查看内存、性能和版本信息"][rawValue]
+    }
+}
+
+private struct SFSettingsSearchEntry {
+    let title: String
+    let category: SFAppSettingsCategory
+    weak var targetView: UIView?
+}
+
+
 /// Unified pure-UIKit App Settings center consolidating workspace wheels, Pencil input,
 /// paper settings, formula OCR model management, AI tutor, WebDAV sync, collaboration,
 /// and real-device performance/memory diagnostics.
@@ -56,7 +80,7 @@ final class AppSettingsViewController: UIViewController {
     var onPractice: (() -> Void)?
     var onResetGuide: (() -> Void)?
     var onOpenPaperSettings: (() -> Void)?
-    var onRenameNotebook: (() -> Void)?
+    var onOpenToolDockSettings: (() -> Void)?
     var onOpenFormulaModels: ((Bool) -> Void)?
     var onOpenAITutor: (() -> Void)?
     var onOpenWebDav: (() -> Void)?
@@ -69,7 +93,32 @@ final class AppSettingsViewController: UIViewController {
     var workspaceId: String = "default"
 
     private let memoryLabel = UILabel()
-    private let columns = UIStackView()
+    private let splitContainer = UIView()
+    private let sidebar = UIStackView()
+    private let divider = UIView()
+    private let sidebarScroll = UIScrollView()
+    private let sidebarStack = UIStackView()
+    private let searchField = UISearchTextField()
+    private let detail = UIStackView()
+    private let detailScroll = UIScrollView()
+    private let heading = UILabel()
+    private let subtitle = UILabel()
+    private let back = SFDesignTokens.button()
+    private let listClose = SFDesignTokens.button(type: .close)
+    private let results = UIStackView()
+    private var pages: [SFAppSettingsCategory: UIStackView] = [:]
+    private var selected: SFAppSettingsCategory = .toolbarAndBrush
+    private var compactDetail = false
+    private var wide = false
+    private var searching = false
+    private var targets: [(String, UIView)] = []
+    private var entries: [SFSettingsSearchEntry] = []
+    private var activeBottom: NSLayoutConstraint?
+    private let prefsButton = SFDesignTokens.button()
+    private let prefsStack = UIStackView()
+    private var wheelScaleCard = UIView()
+    private var wheelRows: [UIView] = []
+    private weak var inkSwitch: UISwitch?
     private let barOptionsStack = UIStackView()
     private let barPreviewView = BrushBarSettingsThumbnailView()
     private let quickToolsValueLabel = UILabel()
@@ -130,20 +179,8 @@ final class AppSettingsViewController: UIViewController {
         super.viewDidLoad()
         title = "应用设置"
         let isInNavSheet = (navigationController != nil)
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        columns.accessibilityIdentifier = "settings.columns"
-        columns.axis = .vertical
-        columns.spacing = 20
-        columns.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(columns)
-
-        var standaloneHeader: UIStackView?
-        var standaloneClose: UIButton?
         if isInNavSheet {
             SFDesignTokens.styleForm(view)
-            scroll.contentInsetAdjustmentBehavior = .automatic
-            view.addSubview(scroll)
         } else {
             view.accessibilityViewIsModal = true
             let backdrop = UIControl()
@@ -154,45 +191,32 @@ final class AppSettingsViewController: UIViewController {
             view.addSubview(backdrop)
             panel.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(panel)
-            let heading = label("应用设置", .title1, weight: .bold)
-            heading.accessibilityTraits = .header
-            heading.numberOfLines = 1
-            heading.adjustsFontSizeToFitWidth = true
-            heading.minimumScaleFactor = 0.5
-            let subtitle = label("App Settings · 系统配置", .subheadline, color: .secondaryLabel)
-            subtitle.numberOfLines = 1
-            let titles = vertical([heading, subtitle], gap: 3)
-            let close = SFDesignTokens.button(type: .close)
-            close.accessibilityLabel = "关闭设置"
-            close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
-            let header = UIStackView(arrangedSubviews: [titles, close])
-            header.alignment = .top
-            header.spacing = 12
-            header.translatesAutoresizingMaskIntoConstraints = false
-            panel.contentView.addSubview(header)
-            scroll.contentInsetAdjustmentBehavior = .never
-            panel.contentView.addSubview(scroll)
-            standaloneHeader = header
-            standaloneClose = close
         }
-        let left = vertical([], gap: 10)
-        let right = vertical([], gap: 10)
-        columns.addArrangedSubview(left)
-        columns.addArrangedSubview(right)
-
-        left.addArrangedSubview(section("界面与输入", icon: "slider.horizontal.3"))
-
+        for category in SFAppSettingsCategory.allCases {
+            let page = vertical([], gap: 12)
+            page.accessibilityIdentifier = "settings.page.\(category.rawValue)"
+            pages[category] = page
+        }
+        let toolbar = pages[.toolbarAndBrush]!
+        let writing = pages[.writingAndAppearance]!
+        let engines = pages[.aiAndEngines]!
+        let sync = pages[.syncBackupAndCollab]!
+        let help = pages[.onboardingAndHelp]!
+        let about = pages[.diagnosticsAndAbout]!
+        toolbar.addArrangedSubview(section("画笔控件", icon: "pencil.tip.crop.circle"))
         // 画笔控件（双布局 + 共享四槽）
         let layoutSeg = UISegmentedControl(items: SFBrushControlLayout.allCases.map(\.displayName))
         layoutSeg.selectedSegmentIndex = state.brushLayout == .quarterWheel ? 0 : 1
-        layoutSeg.selectedSegmentTintColor = SFDesignTokens.brandAccent
-        layoutSeg.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        layoutSeg.selectedSegmentTintColor = SFDesignTokens.actionFill
+        layoutSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.onActionFill], for: .selected)
         layoutSeg.accessibilityLabel = "画笔控件布局"
         layoutSeg.addAction(UIAction { [weak self, weak layoutSeg] _ in
             guard let self, let layoutSeg else { return }
             let next: SFBrushControlLayout = layoutSeg.selectedSegmentIndex == 0 ? .quarterWheel : .floatingBar
             self.state.brushLayout = next
             self.barOptionsStack.isHidden = (next != .floatingBar)
+            self.barOptionsStack.superview?.isHidden = self.barOptionsStack.isHidden
+            self.refreshWheelScaleVisibility()
             SFBrushControlPreferences.setLayout(next)
             self.onBrushLayoutChanged?(next)
         }, for: .valueChanged)
@@ -208,7 +232,7 @@ final class AppSettingsViewController: UIViewController {
         barPreviewView.showQuick = state.barShowQuickActions
         barPreviewView.showPinSettings = state.barShowPinAndSettings
         barPreviewView.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let previewHint = label("长按玻璃栏边缘，拖到顺手的位置", .caption1, color: .secondaryLabel)
+        let previewHint = label("双指旋转切换横竖，长按边缘拖动位置", .caption1, color: .secondaryLabel)
         previewHint.textAlignment = .center
         barOptionsStack.addArrangedSubview(padded(vertical([barPreviewView, previewHint], gap: 6), inset: 10))
         barOptionsStack.addArrangedSubview(hairline(leading: 16))
@@ -265,16 +289,10 @@ final class AppSettingsViewController: UIViewController {
                 self?.state.brushWheelPinned = on
                 self?.onBrushWheelPinnedChanged?(on)
             },
-            barOptionsStack,
-            quickSlotsRow
+            vertical([collapsible(barOptionsStack), quickSlotsRow], gap: 0)
         ])
-        left.addArrangedSubview(brushCard)
-        left.setCustomSpacing(16, after: brushCard)
-
-        let wheelScaleCard = makeWheelScaleCard()
-        left.addArrangedSubview(wheelScaleCard)
-        left.setCustomSpacing(16, after: wheelScaleCard)
-
+        toolbar.addArrangedSubview(brushCard)
+        toolbar.setCustomSpacing(16, after: brushCard)
         let quickToolsRow = makeValueNavigationRow(
             title: "右侧快捷工具",
             icon: "square.grid.2x2",
@@ -310,7 +328,7 @@ final class AppSettingsViewController: UIViewController {
             }
         }
 
-        let resetInsertBtn = navigation(
+        let resetInsertBtn = inlineNavigation(
             "插入面板 · 恢复默认排序",
             icon: "arrow.counterclockwise"
         ) { [weak self] in
@@ -320,22 +338,54 @@ final class AppSettingsViewController: UIViewController {
             self?.present(toast, animated: true)
         }
 
-        let inputs = card([
-            quickToolsRow,
-            paletteRow,
-            resetInsertBtn,
+        toolbar.addArrangedSubview(card([paletteRow]))
+        toolbar.addArrangedSubview(section("工具坞与右侧快捷工具", icon: "square.grid.2x2"))
+        let customize = inlineNavigation("工具坞自定义", icon: "eye", subtitle: "显示、隐藏、拖动排序与双页分配") { [weak self] in
+            guard let self else { return }
+            if let open = self.onOpenToolDockSettings { open() }
+            else { self.present(ToolDockSettingsViewController(), animated: true) }
+        }
+        toolbar.addArrangedSubview(card([
+            customize,
+            toggle("隐藏工具坞色点", icon: "circle", subtitle: "在主页分隔条上显示当前笔色",
+                   value: state.hideDockInkColors,
+                   hint: "隐藏中央工具坞三枚快捷色点", tracksDockColors: true) { [weak self] on in
+                self?.state.hideDockInkColors = on
+                SFDockPreferences.setHideInkColors(on)
+            },
+            quickToolsRow, resetInsertBtn
+        ]))
+        wheelScaleCard = makeWheelScaleCard()
+        wheelScaleCard.accessibilityIdentifier = "settings.wheelScaleCard"
+        toolbar.addArrangedSubview(wheelScaleCard)
+        refreshWheelScaleVisibility()
+        NotificationCenter.default.addObserver(self, selector: #selector(syncInkSwitch), name: .sfDockInkColorsVisibilityDidChange, object: nil)
+        writing.addArrangedSubview(section("手写输入", icon: "pencil"))
+        writing.addArrangedSubview(card([
+            toggle("仅 Apple Pencil 书写", icon: "pencil", value: state.pencilOnlyMode,
+                   hint: "手指仅用于平移和缩放") { [weak self] on in
+                self?.state.pencilOnlyMode = on
+                self?.onPencilOnlyChanged?(on)
+            },
+        ]))
+        writing.addArrangedSubview(section("纸张与画布", icon: "doc.richtext"))
+        writing.addArrangedSubview(card([
+            toggle("纸张随系统深色模式", icon: "doc.richtext",
+                   subtitle: "深色模式下浅色纸张自动适配为深炭灰底与柔和格线，不改变原笔记本主题",
+                   value: SFPaperAppearance.followSystemDark(),
+                   hint: "开启后浅色纸张随系统深色模式自动变暗") { on in
+                SFPaperAppearance.setFollowSystemDark(on)
+            },
+            navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
+        ]))
+        writing.addArrangedSubview(section("界面与视觉", icon: "slider.horizontal.3"))
+        writing.addArrangedSubview(card([
             toggle("隐藏系统状态栏", icon: "rectangle.fill", value: state.hideStatusBar,
                    hint: "在笔记工作区隐藏顶部状态栏并收紧边距") { [weak self] on in
                 self?.state.hideStatusBar = on
                 UserDefaults.standard.set(on, forKey: Self.hideStatusBarKey)
                 NotificationCenter.default.post(name: .sfStatusBarPreferenceDidChange, object: nil)
                 self?.onHideStatusBarChanged?(on)
-            },
-            toggle("隐藏工具坞色点", icon: "circle", subtitle: "用撤销、重做之后的分隔条显示当前笔色",
-                   value: state.hideDockInkColors,
-                   hint: "隐藏中央工具坞三枚快捷色点") { [weak self] on in
-                self?.state.hideDockInkColors = on
-                SFDockPreferences.setHideInkColors(on)
             },
             toggle("书写时自动收起左上角胶囊", icon: "books.vertical",
                    subtitle: "进入工作区、落笔、轻点空白处或展开后闲置 4 秒时收起。轻点圆形按钮可展开。",
@@ -344,15 +394,11 @@ final class AppSettingsViewController: UIViewController {
                 self?.state.autoCollapseTopLeftPill = on
                 SFTopLeftPillPreferences.setAutoCollapseEnabled(on)
             },
-            toggle("仅 Apple Pencil 书写", icon: "pencil", value: state.pencilOnlyMode,
-                   hint: "手指仅用于平移和缩放") { [weak self] on in
-                self?.state.pencilOnlyMode = on
-                self?.onPencilOnlyChanged?(on)
-            },
-            toggle("性能监控 HUD", icon: "chart.xyaxis.line", value: state.showPerfHUD,
-                   hint: "在画布显示帧率、内存与瓦片数量") { [weak self] on in
-                self?.state.showPerfHUD = on
-                self?.onPerfHUDChanged?(on)
+            toggle("关闭玻璃折射", icon: "rectangle.fill",
+                   subtitle: "关闭液态玻璃边缘折射，改用简洁磨砂材质",
+                   value: SFDesignTokens.isGlassRefractionDisabled,
+                   hint: "关闭原生液态玻璃折射，改用简洁磨砂材质") { on in
+                SFDesignTokens.isGlassRefractionDisabled = on
             },
             toggle("悬浮窗尺寸提示", icon: "ruler",
                    subtitle: "缩放悬浮窗或调整构图比例时显示实时宽高",
@@ -361,16 +407,15 @@ final class AppSettingsViewController: UIViewController {
                 self?.state.showResizeHUD = on
                 SFDesignTokens.isResizeHUDEnabled = on
             }
-        ])
-        refreshQuickToolsSummary()
+        ]))
+        refreshQuickToolsSummary(layout: state.quickToolsLayout)
         paletteObserver = NotificationCenter.default.addObserver(forName: .sfInkPaletteDidChange, object: nil, queue: .main) { [weak self] _ in
             self?.refreshPaletteDots()
         }
         quickToolsObserver = NotificationCenter.default.addObserver(forName: .sfQuickToolsConfigDidChange, object: nil, queue: .main) { [weak self] _ in
             self?.refreshQuickToolsSummary()
         }
-        left.addArrangedSubview(inputs)
-        left.setCustomSpacing(20, after: inputs)
+        about.addArrangedSubview(section("内存与推理会话", icon: "cpu"))
         style(memoryLabel, .subheadline, weight: .semibold)
         style(sessionStatus, .caption1, color: .secondaryLabel)
         let release = action("释放内存", icon: "arrow.counterclockwise") { [weak self] in
@@ -382,10 +427,16 @@ final class AppSettingsViewController: UIViewController {
         usage.minimumHorizontalWidth = 295
         usage.spacing = 8
         release.setContentCompressionResistancePriority(.required, for: .horizontal)
-        left.addArrangedSubview(card([padded(usage, inset: 14)]))
-        left.addArrangedSubview(card([navigation("重命名当前笔记", icon: "square.and.pencil", onRenameNotebook)]))
-
-        right.addArrangedSubview(section("公式 OCR 模型", icon: "text.viewfinder"))
+        about.addArrangedSubview(card([padded(usage, inset: 14)]))
+        about.addArrangedSubview(section("开发者诊断", icon: "chart.xyaxis.line"))
+        about.addArrangedSubview(card([
+            toggle("性能监控 HUD", icon: "chart.xyaxis.line", value: state.showPerfHUD,
+                   hint: "在画布显示帧率、内存与瓦片数量") { [weak self] on in
+                self?.state.showPerfHUD = on
+                self?.onPerfHUDChanged?(on)
+            },
+        ]))
+        engines.addArrangedSubview(section("公式 OCR 模型", icon: "text.viewfinder"))
         style(modelName, .headline)
         style(modelStatus, .subheadline, weight: .medium)
         let sources = action("镜像源") { [weak self] in self?.openModel(mirrors: true) }
@@ -395,12 +446,15 @@ final class AppSettingsViewController: UIViewController {
         tools.spacing = 10
         tools.distribution = .fillEqually
         let model = card([padded(vertical([modelName, modelStatus, tools], gap: 9), inset: 16)])
-        right.addArrangedSubview(model)
-        right.setCustomSpacing(22, after: model)
-        right.addArrangedSubview(section("数据与备份", icon: "icloud"))
-        let trashRowTitle = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
-        right.addArrangedSubview(card([
+        engines.addArrangedSubview(model)
+        sync.addArrangedSubview(section("同步与协作", icon: "icloud"))
+        sync.addArrangedSubview(card([
             navigation("WebDAV 同步", icon: "icloud", onOpenWebDav),
+            navigation("局域网课堂协作", icon: "person.2", onOpenCollab)
+        ]))
+        sync.addArrangedSubview(section("备份与恢复", icon: "arrow.counterclockwise"))
+        let trashRowTitle = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
+        sync.addArrangedSubview(card([
             navigation(trashRowTitle, icon: "trash", onOpenTrash),
             navigation("备份 .mathnote", icon: "square.and.arrow.up", onExportMathnote),
             navigation("恢复 .mathnote", icon: "square.and.arrow.down") { [weak self] in
@@ -417,28 +471,42 @@ final class AppSettingsViewController: UIViewController {
                 self.present(alert, animated: true)
             }
         ]))
-        right.setCustomSpacing(20, after: right.arrangedSubviews.last!)
-        right.addArrangedSubview(section("新手指引与帮助", icon: "questionmark.circle"))
+        help.addArrangedSubview(section("上手与练习", icon: "questionmark.circle"))
         let guideStore = SFOnboardingStore.shared
-        var rows: [UIView] = [
+        let links: [UIView] = [
             navigation("使用指南", icon: "questionmark.circle", onOpenGuide),
             navigation("重新查看新手指引", icon: "arrow.counterclockwise", onReplayOnboarding),
             navigation(guideStore.practiceStep == 0 ? "动手练习" : "继续动手练习", icon: "sparkles", onPractice)
         ]
+        help.addArrangedSubview(card(links))
+        prefsStack.axis = .vertical
+        prefsStack.isHidden = true
+        prefsStack.accessibilityIdentifier = "settings.preferences"
+        prefsButton.accessibilityIdentifier = "settings.managePreferences"
+        prefsButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.prefsStack.isHidden.toggle()
+            self.prefsStack.superview?.isHidden = self.prefsStack.isHidden
+            self.updatePreferenceCount()
+        }, for: .touchUpInside)
+        updatePreferenceCount()
+        help.addArrangedSubview(card([prefsButton]))
+        var rows: [UIView] = []
         for preference in SFOnboardingStore.Preference.allCases {
             rows.append(toggle(preference.rawValue, icon: "slider.horizontal.3", value: guideStore[preference],
-                               hint: "仅影响自动提示，仍可从使用指南主动查看") { enabled in
+                               hint: "仅影响自动提示，仍可从使用指南主动查看") { [weak self] enabled in
                 guideStore[preference] = enabled
+                self?.updatePreferenceCount()
             })
         }
         rows.append(navigation("重置全部指引进度", icon: "arrow.counterclockwise", onResetGuide))
-        right.addArrangedSubview(card(rows))
-        right.addArrangedSubview(section("书写与显示", icon: "slider.horizontal.3"))
-
+        prefsStack.addArrangedSubview(card(rows))
+        help.addArrangedSubview(collapsible(prefsStack))
+        engines.addArrangedSubview(section("AI 与计算引擎", icon: "sparkles"))
         let geoQualitySeg = UISegmentedControl(items: SFGeoGebraExportQuality.allCases.map(\.displayName))
         geoQualitySeg.selectedSegmentIndex = SFGeoGebraExportQuality.loadPreferred().rawValue
-        geoQualitySeg.selectedSegmentTintColor = SFDesignTokens.brandAccent
-        geoQualitySeg.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        geoQualitySeg.selectedSegmentTintColor = SFDesignTokens.actionFill
+        geoQualitySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.onActionFill], for: .selected)
         geoQualitySeg.accessibilityLabel = "GeoGebra 卡片清晰度"
         geoQualitySeg.accessibilityHint = "仅对新插入或重新编辑保存的卡片生效；超清模式会增加单页体积"
         geoQualitySeg.addAction(UIAction { [weak geoQualitySeg] _ in
@@ -477,86 +545,340 @@ final class AppSettingsViewController: UIViewController {
             self?.refreshModalPythonSummary()
         }
 
-        right.addArrangedSubview(card([
-            fontRow,
-            geoQualityBlock,
-            toggle("关闭玻璃折射", icon: "rectangle.fill",
-                   subtitle: "关闭液态玻璃边缘折射，改用简洁磨砂材质",
-                   value: SFDesignTokens.isGlassRefractionDisabled,
-                   hint: "关闭原生液态玻璃折射，改用简洁磨砂材质") { on in
-                SFDesignTokens.isGlassRefractionDisabled = on
-            },
-            toggle("纸张随系统深色模式", icon: "doc.richtext",
-                   subtitle: "深色模式下浅色纸张自动适配为深炭灰底与柔和格线，不改变原笔记本主题",
-                   value: SFPaperAppearance.followSystemDark(),
-                   hint: "开启后浅色纸张随系统深色模式自动变暗") { on in
-                SFPaperAppearance.setFollowSystemDark(on)
-            },
-            navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
+        engines.addArrangedSubview(card([
             navigation("AI 教学助教配置", icon: "sparkles", onOpenAITutor),
             modalPythonRow,
-            navigation("局域网课堂协作", icon: "person.2", onOpenCollab)
+            geoQualityBlock,
         ]))
-        right.addArrangedSubview(card([navigation("关于与开源许可", icon: "doc.richtext") { [weak self] in self?.showAssetLicenses() }]))
+        writing.addArrangedSubview(card([fontRow]))
+        about.addArrangedSubview(section("关于", icon: "gearshape.fill"))
+        about.addArrangedSubview(card([inlineNavigation("关于与开源许可", icon: "doc.richtext") { [weak self] in self?.showAssetLicenses() }]))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         let footer = label("SampiFolio  \(version) (\(build))", .caption1, color: .secondaryLabel)
         footer.textAlignment = .center
-        left.addArrangedSubview(footer)
+        about.addArrangedSubview(footer)
+        targets += [("画笔控件布局 · 悬浮玻璃栏 / 左下圆盘", layoutWrap), ("画笔快捷动作", quickSlotsRow),
+                    ("恢复玻璃栏位置", resetBarBtn), ("圆盘大小", wheelScaleCard), ("内存与推理会话 · 释放内存", usage),
+                    ("公式 OCR 模型 · 镜像源与管理模型", model), ("GeoGebra 卡片清晰度", geoQualityBlock),
+                    ("管理场景自动提示", prefsButton), ("版本与构建号", footer)]
+        buildSplit(version: footer.text ?? "")
+    }
 
+    // A hidden stack row has zero height. Let its content retain required control sizes.
+    private func collapsible(_ content: UIView) -> UIView {
+        let wrapper = UIView()
+        wrapper.clipsToBounds = true
+        wrapper.isHidden = content.isHidden
+        content.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(content)
+        let bottom = content.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor)
+        bottom.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            content.topAnchor.constraint(equalTo: wrapper.topAnchor), bottom
+        ])
+        return wrapper
+    }
+
+    private func buildSplit(version: String) {
         let safe = view.safeAreaLayoutGuide
-        if isInNavSheet {
-            NSLayoutConstraint.activate([
-                scroll.topAnchor.constraint(equalTo: safe.topAnchor),
-                scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
-                scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-                scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-                columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-                columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
-                columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-                columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
-                columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
-            ])
-        } else if let header = standaloneHeader, let close = standaloneClose {
-            let width = panel.widthAnchor.constraint(equalToConstant: 808)
-            let height = panel.heightAnchor.constraint(equalToConstant: 598)
+        if navigationController == nil {
+            let width = panel.widthAnchor.constraint(equalToConstant: 860)
+            let height = panel.heightAnchor.constraint(equalToConstant: 620)
             width.priority = UILayoutPriority(999)
             height.priority = UILayoutPriority(999)
-            let body = panel.contentView
             NSLayoutConstraint.activate([
-                width, height,
-                panel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+                width, height, panel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
                 panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
                 panel.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
-                panel.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -24),
-                close.widthAnchor.constraint(equalToConstant: 44),
-                close.heightAnchor.constraint(equalToConstant: 44),
-                header.topAnchor.constraint(equalTo: body.topAnchor, constant: 22),
-                header.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
-                header.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
-                scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
-                scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -16),
-                scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 16),
-                scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -16),
-                columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 10),
-                columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
-                columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
-                columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
-                columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -16)
+                panel.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, constant: -24)
             ])
+            panel.contentView.addSubview(splitContainer)
+        } else {
+            view.addSubview(splitContainer)
         }
+        splitContainer.accessibilityIdentifier = "settings.splitContainer"
+        sidebar.accessibilityIdentifier = "settings.sidebar"
+        detail.accessibilityIdentifier = "settings.detail"
+        sidebar.axis = .vertical
+        sidebar.spacing = 12
+        sidebar.backgroundColor = UIColor.secondarySystemFill.withAlphaComponent(0.08)
+        sidebar.isLayoutMarginsRelativeArrangement = true
+        sidebar.directionalLayoutMargins = .init(top: 16, leading: 10, bottom: 14, trailing: 10)
+        divider.backgroundColor = .separator
+        splitContainer.addSubview(sidebar)
+        splitContainer.addSubview(divider)
+        splitContainer.addSubview(detail)
+        if navigationController == nil {
+            listClose.addTarget(self, action: #selector(closeSettingsModal), for: .touchUpInside)
+            let titleRow = UIStackView(arrangedSubviews: [label("应用设置", .title2, weight: .bold), listClose])
+            titleRow.alignment = .center
+            sidebar.addArrangedSubview(titleRow)
+        }
+        searchField.placeholder = "搜索设置项…"
+        searchField.accessibilityIdentifier = "settings.searchField"
+        searchField.addTarget(self, action: #selector(searchChanged), for: .editingChanged)
+        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        sidebar.addArrangedSubview(searchField)
+        sidebar.addArrangedSubview(sidebarScroll)
+        sidebarScroll.keyboardDismissMode = .onDrag
+        sidebarStack.axis = .vertical
+        sidebarStack.spacing = 6
+        sidebarStack.translatesAutoresizingMaskIntoConstraints = false
+        sidebarScroll.addSubview(sidebarStack)
+        detailScroll.contentLayoutGuide.widthAnchor.constraint(equalTo: detailScroll.frameLayoutGuide.widthAnchor).isActive = true
+        let guide = sidebarScroll.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            sidebarStack.topAnchor.constraint(equalTo: guide.topAnchor),
+            sidebarStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            sidebarStack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            sidebarStack.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            sidebarStack.widthAnchor.constraint(equalTo: sidebarScroll.frameLayoutGuide.widthAnchor)
+        ])
+        sidebar.addArrangedSubview(label(version, .caption1, color: .secondaryLabel))
+        let colors: [UIColor] = [.systemBlue, .systemOrange, .systemPurple, .systemTeal, .systemGreen, .systemGray]
+        for category in SFAppSettingsCategory.allCases {
+            let button = SFDesignTokens.button()
+            button.accessibilityIdentifier = "settings.category.\(category.rawValue)"
+            button.accessibilityLabel = category.title
+            button.layer.cornerRadius = 10
+            let tint = colors[category.rawValue]
+            let badge = SFDesignTokens.makeIconBadge(symbol: category.symbol, tint: tint, size: 28)
+            let text = label(category.title, .subheadline, weight: .semibold)
+            let arrow = symbol("chevron.right")
+            let row = UIStackView(arrangedSubviews: [badge, text, arrow])
+            row.spacing = 6
+            row.alignment = .center
+            embed(row, in: button)
+            button.configurationUpdateHandler = { button in
+                let active = button.isSelected
+                button.backgroundColor = active ? SFDesignTokens.actionFill : (button.isHighlighted ? .tertiarySystemFill : .clear)
+                text.textColor = active ? SFDesignTokens.onActionFill : .label
+                arrow.tintColor = active ? SFDesignTokens.onActionFill : .secondaryLabel
+                badge.subviews.first?.tintColor = active ? SFDesignTokens.onActionFill : tint
+                badge.backgroundColor = active ? .clear : tint.withAlphaComponent(0.12)
+            }
+            button.addAction(UIAction { [weak self] _ in self?.select(category) }, for: .touchUpInside)
+            sidebarStack.addArrangedSubview(button)
+            guard let page = pages[category] else { continue }
+            for (title, target) in targets where target.isDescendant(of: page) {
+                entries.append(.init(title: title, category: category, targetView: target))
+            }
+            attachPage(page)
+        }
+        targets.removeAll()
+        results.axis = .vertical
+        results.spacing = 8
+        results.accessibilityIdentifier = "settings.results"
+        attachPage(results)
+        detail.axis = .vertical
+        detail.spacing = 6
+        detailScroll.alwaysBounceVertical = true
+        detailScroll.contentInsetAdjustmentBehavior = .never
+        detailScroll.contentInset = .init(top: 8, left: 0, bottom: 24, right: 0)
+        style(heading, .title2, weight: .bold)
+        style(subtitle, .footnote, color: .secondaryLabel)
+        heading.accessibilityTraits = .header
+        back.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        back.setTitle("设置", for: .normal)
+        back.accessibilityIdentifier = "settings.back"
+        back.addAction(UIAction { [weak self] _ in
+            self?.compactDetail = false
+            self?.view.setNeedsLayout()
+        }, for: .touchUpInside)
+        back.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [back, vertical([heading, subtitle], gap: 3)])
+        header.alignment = .center
+        header.spacing = 8
+        if navigationController == nil {
+            let close = SFDesignTokens.button(type: .close)
+            close.accessibilityLabel = "关闭设置"
+            close.addTarget(self, action: #selector(closeSettingsModal), for: .touchUpInside)
+            header.addArrangedSubview(close)
+        }
+        detail.addArrangedSubview(padded(header, inset: 14))
+        detail.addArrangedSubview(detailScroll)
+        displayPage()
+    }
+
+    private func embed(_ row: UIStackView, in button: UIButton) {
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 8),
+            row.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: button.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -8),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+    }
+
+    private func attachPage(_ page: UIView) {
+        page.translatesAutoresizingMaskIntoConstraints = false
+        detailScroll.addSubview(page)
+        let frame = detailScroll.frameLayoutGuide
+        let preferred = page.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48)
+        preferred.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            page.centerXAnchor.constraint(equalTo: frame.centerXAnchor),
+            page.topAnchor.constraint(equalTo: detailScroll.contentLayoutGuide.topAnchor),
+            page.widthAnchor.constraint(lessThanOrEqualToConstant: 600), preferred
+        ])
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let hostWidth = (navigationController != nil) ? view.bounds.width : panel.bounds.width
-        let wide = hostWidth >= 710 && traitCollection.preferredContentSizeCategory <= .extraLarge
-        let axis: NSLayoutConstraint.Axis = wide ? .horizontal : .vertical
-        if columns.axis != axis {
-            columns.axis = axis
-            columns.distribution = wide ? .fillEqually : .fill
-            columns.alignment = wide ? .top : .fill
+        splitContainer.frame = navigationController == nil ? panel.contentView.bounds : view.safeAreaLayoutGuide.layoutFrame
+        let box = splitContainer.bounds
+        let previous = wide
+        wide = box.width >= 680 && traitCollection.preferredContentSizeCategory <= .extraLarge
+        sidebar.isHidden = !wide && compactDetail
+        detail.isHidden = !wide && !compactDetail
+        divider.isHidden = !wide
+        listClose.isHidden = wide
+        back.isHidden = wide
+        let pixel = 1 / max(1, traitCollection.displayScale)
+        sidebar.frame = CGRect(x: 0, y: 0, width: wide ? 236 : box.width, height: box.height)
+        divider.frame = CGRect(x: 236, y: 0, width: pixel, height: box.height)
+        detail.frame = wide ? CGRect(x: 236 + pixel, y: 0, width: box.width - 236 - pixel, height: box.height) : box
+        if previous != wide && searching { searchChanged() }
+    }
+
+    @objc private func changeCategory(_ command: UIKeyCommand) {
+        guard !searchField.isFirstResponder else { return }
+        let delta = command.input == UIKeyCommand.inputUpArrow ? -1 : 1
+        if let category = SFAppSettingsCategory(rawValue: selected.rawValue + delta) {
+            select(category)
+            let row = sidebarStack.arrangedSubviews[category.rawValue]
+            sidebarScroll.scrollRectToVisible(row.convert(row.bounds, to: sidebarScroll), animated: false)
         }
+    }
+
+    private func select(_ category: SFAppSettingsCategory) {
+        searchField.resignFirstResponder()
+        searchField.text = ""
+        selected = category
+        compactDetail = !wide
+        searchChanged()
+        if category == .diagnosticsAndAbout { refreshMemory() }
+        view.setNeedsLayout()
+        UIAccessibility.post(notification: .screenChanged, argument: heading)
+    }
+
+    private func displayPage() {
+        heading.text = searching ? "搜索结果" : selected.title
+        subtitle.text = searching ? "选择设置项以跳转" : selected.subtitle
+        for (category, page) in pages {
+            page.isHidden = searching || selected != category
+            let button = sidebarStack.arrangedSubviews[category.rawValue] as? UIButton
+            button?.isSelected = !page.isHidden
+            button?.setNeedsUpdateConfiguration()
+            button?.isHidden = searching && !wide
+        }
+        results.isHidden = !searching || !wide
+        let active = searching ? results : pages[selected]!
+        activeBottom?.isActive = false
+        activeBottom = active.bottomAnchor.constraint(equalTo: detailScroll.contentLayoutGuide.bottomAnchor)
+        activeBottom?.isActive = true
+        detailScroll.setContentOffset(CGPoint(x: 0, y: -8), animated: false)
+    }
+
+    @objc private func searchChanged() {
+        let query = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        searching = !query.isEmpty
+        for view in sidebarStack.arrangedSubviews.dropFirst(SFAppSettingsCategory.allCases.count) { view.removeFromSuperview() }
+        results.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        displayPage()
+        guard searching else { return }
+        compactDetail = false
+        let list = wide ? results : sidebarStack
+        sidebarScroll.contentOffset = .zero
+        let matches = entries.filter { entry in
+            guard let target = entry.targetView else { return false }
+            if barOptionsStack.isHidden && target.isDescendant(of: barOptionsStack) { return false }
+            if target.isHidden || (wheelScaleCard.isHidden && target.isDescendant(of: wheelScaleCard)) { return false }
+            return entry.title.lowercased().contains(query) || entry.category.title.lowercased().contains(query)
+        }.sorted { lhs, rhs in
+            func rank(_ entry: SFSettingsSearchEntry) -> Int {
+                let title = entry.title.lowercased()
+                return title.hasPrefix(query) ? 0 : (title.contains(query) ? 1 : 2)
+            }
+            return rank(lhs) < rank(rhs)
+        }
+        if matches.isEmpty { list.addArrangedSubview(label("未找到匹配的设置项", .body, color: .secondaryLabel)) }
+        for entry in matches {
+            let result = SFDesignTokens.button()
+            result.accessibilityLabel = entry.title + "，" + entry.category.title
+            result.backgroundColor = .secondarySystemGroupedBackground
+            result.layer.cornerRadius = 12
+            let tag = label("  \(entry.category.title)  ", .caption1, color: SFDesignTokens.brandText)
+            tag.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.1)
+            tag.layer.cornerRadius = 8
+            tag.clipsToBounds = true
+            let row = UIStackView(arrangedSubviews: [label(entry.title, .body), tag])
+            row.axis = wide ? .horizontal : .vertical
+            row.alignment = wide ? .center : .leading
+            row.spacing = 6
+            embed(row, in: result)
+            result.addAction(UIAction { [weak self] _ in self?.jump(to: entry) }, for: .touchUpInside)
+            list.addArrangedSubview(result)
+        }
+    }
+
+    private func jump(to entry: SFSettingsSearchEntry) {
+        guard let target = entry.targetView else { return }
+        if target.isDescendant(of: prefsStack) {
+            prefsStack.isHidden = false
+            prefsStack.superview?.isHidden = false
+            updatePreferenceCount()
+        }
+        select(entry.category)
+        view.layoutIfNeeded()
+        detail.layoutIfNeeded()
+        detailScroll.layoutIfNeeded()
+        detailScroll.scrollRectToVisible(target.convert(target.bounds, to: detailScroll).insetBy(dx: 0, dy: -8), animated: false)
+        let pulse = UIView(frame: target.bounds)
+        pulse.isUserInteractionEnabled = false
+        pulse.layer.cornerRadius = 10
+        pulse.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.22)
+        target.addSubview(pulse)
+        UIView.animate(withDuration: 0.9, animations: { pulse.alpha = 0 }) { _ in pulse.removeFromSuperview() }
+    }
+
+    @objc private func syncInkSwitch() {
+        state.hideDockInkColors = SFDockPreferences.hideInkColors()
+        inkSwitch?.isOn = state.hideDockInkColors
+    }
+
+    private func refreshWheelScaleVisibility() {
+        guard wheelRows.count == 3 else { return }
+        let brush = state.brushLayout == .quarterWheel
+        let quick = state.quickToolsLayout == .wheel
+        wheelRows[0].isHidden = !brush
+        wheelRows[1].isHidden = !quick
+        wheelRows[2].isHidden = !(brush && quick)
+        wheelScaleCard.isHidden = !brush && !quick
+        if searching { searchChanged() }
+        if view.window != nil && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.2) { self.detail.layoutIfNeeded() }
+        }
+    }
+
+    private func updatePreferenceCount() {
+        let all = SFOnboardingStore.Preference.allCases
+        let count = all.filter { SFOnboardingStore.shared[$0] }.count
+        let title = "管理场景自动提示 · 已开启 \(count) / \(all.count)"
+        var config = UIButton.Configuration.plain()
+        config.title = title
+        config.image = UIImage(systemName: prefsStack.isHidden ? "chevron.right" : "chevron.down")
+        config.imagePlacement = .trailing
+        config.imagePadding = 8
+        config.contentInsets = .init(top: 14, leading: 10, bottom: 14, trailing: 10)
+        prefsButton.configuration = config
+        prefsButton.accessibilityLabel = title
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -565,7 +887,9 @@ final class AppSettingsViewController: UIViewController {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        [SFGlassComponents.escapeKeyCommand(action: #selector(handleEscapeKey))]
+        [SFGlassComponents.escapeKeyCommand(action: #selector(handleEscapeKey)),
+         UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(changeCategory(_:))),
+         UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(changeCategory(_:)))]
     }
 
     @objc private func handleEscapeKey() {
@@ -603,7 +927,8 @@ final class AppSettingsViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            self?.refreshMemory()
+            guard let self, self.selected == .diagnosticsAndAbout, !self.searching, !self.detail.isHidden else { return }
+            self.refreshMemory()
         }
     }
 
@@ -651,7 +976,10 @@ final class AppSettingsViewController: UIViewController {
         }, for: .touchUpInside)
         let resetWrap = padded(vertical([resetAllBtn], gap: 0), inset: 10)
 
-        return card([headingWrap, brushRow.view, quickRow.view, resetWrap])
+        wheelRows = [brushRow.view, quickRow.view, resetWrap].map { collapsible($0) }
+        targets += [("左下画笔圆盘大小", wheelRows[0]), ("右侧快捷圆盘大小", wheelRows[1]),
+                    ("恢复两个圆盘默认大小", wheelRows[2])]
+        return collapsible(card([vertical([headingWrap] + wheelRows, gap: 0)]))
     }
 
     private func makeWheelScaleRow(
@@ -742,9 +1070,9 @@ final class AppSettingsViewController: UIViewController {
         return (wrap, { applyUI(getPercent()) })
     }
 
-    private func refreshQuickToolsSummary() {
-        let layout = SFQuickToolsPreferences.layout()
+    private func refreshQuickToolsSummary(layout: SFQuickToolsLayout = SFQuickToolsPreferences.layout()) {
         state.quickToolsLayout = layout
+        refreshWheelScaleVisibility()
         quickToolsValueLabel.font = .preferredFont(forTextStyle: .subheadline)
         quickToolsValueLabel.adjustsFontForContentSizeCategory = true
         quickToolsValueLabel.textColor = .secondaryLabel
@@ -806,6 +1134,7 @@ final class AppSettingsViewController: UIViewController {
         ])
         button.configurationUpdateHandler = { btn in content.alpha = btn.isHighlighted ? 0.5 : 1 }
         button.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
+        targets.append((title, button))
         return button
     }
 
@@ -903,7 +1232,7 @@ final class AppSettingsViewController: UIViewController {
         return padded(stack, inset: 10)
     }
 
-    private func toggle(_ text: String, icon: String, subtitle: String? = nil, value: Bool, hint: String,
+    private func toggle(_ text: String, icon: String, subtitle: String? = nil, value: Bool, hint: String, tracksDockColors: Bool = false,
                         changed: @escaping (Bool) -> Void) -> UIView {
         let control = UISwitch()
         control.isOn = value
@@ -913,18 +1242,29 @@ final class AppSettingsViewController: UIViewController {
         control.addAction(UIAction { [weak control] _ in
             if let control { changed(control.isOn) }
         }, for: .valueChanged)
+        if tracksDockColors { inkSwitch = control }
+        let target: UIView
         if let subtitle, !subtitle.isEmpty {
-            return SFGlassComponents.row(text, icon: icon, subtitle: subtitle, accessory: control)
+            target = SFGlassComponents.row(text, icon: icon, subtitle: subtitle, accessory: control)
+        } else {
+            target = row(text, icon: icon, accessory: control)
         }
-        return row(text, icon: icon, accessory: control)
+        targets.append((text, target))
+        return target
     }
 
     private func navigation(_ text: String, icon: String, _ open: (() -> Void)?) -> UIButton {
+        inlineNavigation(text, icon: icon) { [weak self] in self?.dismiss(animated: true, completion: open) }
+    }
+
+    private func inlineNavigation(_ text: String, icon: String, subtitle: String? = nil, _ open: @escaping () -> Void) -> UIButton {
         let button = SFDesignTokens.button()
         button.accessibilityLabel = text
         let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
         arrow.tintColor = .tertiaryLabel
-        let content = row(text, icon: icon, accessory: arrow)
+        let content: UIView = subtitle.map { SFGlassComponents.row(text, icon: icon, subtitle: $0, accessory: arrow) }
+            ?? row(text, icon: icon, accessory: arrow)
+        targets.append((text, button))
         content.isUserInteractionEnabled = false
         content.translatesAutoresizingMaskIntoConstraints = false
         button.addSubview(content)
@@ -935,7 +1275,7 @@ final class AppSettingsViewController: UIViewController {
             content.trailingAnchor.constraint(equalTo: button.trailingAnchor)
         ])
         button.configurationUpdateHandler = { button in content.alpha = button.isHighlighted ? 0.5 : 1 }
-        button.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true, completion: open) }, for: .touchUpInside)
+        button.addAction(UIAction { _ in open() }, for: .touchUpInside)
         return button
     }
 

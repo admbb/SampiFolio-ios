@@ -41,7 +41,7 @@ enum SFDockPreferences {
 /// - Optional `hideInkColors` hides the 3 color dots & turns the post-redo divider into a 3pt ink color indicator.
 public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     public enum DockAction {
-        case undo, redo, paperSettings, insert, clearPage
+        case undo, redo, paperSettings, insert, clearPage, dockSettings
     }
 
     public enum ToolPage: Int {
@@ -69,16 +69,24 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private let glassContent: UIView
     private let mainGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
     public var insertAnchorView: UIView { insertGlass }
-    func revealUndo() {
-        if let undoBtn { scroll.scrollRectToVisible(undoBtn.convert(undoBtn.bounds, to: scroll), animated: false) }
-    }
-    func revealGuideTool(_ tool: SFToolType) {
-        guard let button = toolButtons[tool], button.isDescendant(of: scroll) else { return }
+    private func reveal(_ button: UIView?) {
+        guard let button else { return }
+        if page0Views.contains(button) { setToolPage(.primary, animated: false) }
+        else if page1Views.contains(button) { setToolPage(.secondary, animated: false) }
+        else { return }
+        superview?.layoutIfNeeded()
+        stack.layoutIfNeeded()
         scroll.scrollRectToVisible(button.convert(button.bounds, to: scroll), animated: false)
     }
-    public var undoAnchorView: UIView? { undoBtn }
+
+    func revealUndo() { reveal(undoBtn) }
+    func revealGuideTool(_ tool: SFToolType) { reveal(toolButtons[tool]) }
+    public var undoAnchorView: UIView? { undoBtn.isDescendant(of: scroll) ? undoBtn : nil }
     public var toolsAnchorView: UIView { mainGlass }
-    public func toolAnchorView(for tool: SFToolType) -> UIView? { toolButtons[tool] }
+    public func toolAnchorView(for tool: SFToolType) -> UIView? {
+        guard let button = toolButtons[tool], button.isDescendant(of: scroll) else { return nil }
+        return button
+    }
     public var onOptionsBubblePresented: ((SFToolType, UIView) -> Void)?
     public var onDockMoved: (() -> Void)?
 
@@ -106,6 +114,8 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private var secondaryDivW: NSLayoutConstraint!
     private var secondaryDivH: NSLayoutConstraint!
 
+    private let dockSettingsBtn = SFDesignTokens.floatingButton()
+    private var itemViews: [SFDockItemID: UIView] = [:]
     private var page0Views: [UIView] = []
     private var page1Views: [UIView] = []
 
@@ -182,6 +192,15 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             self?.toggleToolPage()
         }, for: .touchUpInside)
         mainGlass.contentView.addSubview(pageNavBtn)
+
+        dockSettingsBtn.setImage(UIImage(systemName: "gearshape.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)), for: .normal)
+        dockSettingsBtn.tintColor = .secondaryLabel
+        dockSettingsBtn.accessibilityIdentifier = "dock.settingsButton"
+        dockSettingsBtn.accessibilityLabel = "工具坞设置"
+        SFDesignTokens.applyIconInteraction(to: dockSettingsBtn, tooltip: "工具坞设置")
+        dockSettingsBtn.addAction(UIAction { [weak self] _ in self?.onAction?(.dockSettings) }, for: .touchUpInside)
+        mainGlass.contentView.addSubview(dockSettingsBtn)
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadLayoutConfig), name: .sfDockLayoutDidChange, object: nil)
 
         // Independent 50pt circular '+' insert button
         insertBtn.setImage(
@@ -295,14 +314,11 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         let next = SFDockPreferences.hideInkColors()
         guard hideInkColors != next else { return }
         hideInkColors = next
-        applyInkColorsVisibility()
-        updateActiveHighlight()
-        superview?.setNeedsLayout()
+        reloadLayoutConfig()
     }
 
     public func setToolPage(_ page: ToolPage, animated: Bool = true) {
         guard currentPage != page else { return }
-        if page == .secondary && page1Views.isEmpty { return }
         currentPage = page
         scroll.contentOffset = .zero
         rebuildStackForCurrentPage(animated: animated)
@@ -389,17 +405,17 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         updateDividerOrientation(vertical: vertical)
         updatePageArrowVisuals()
 
-        let hasArrow = !page1Views.isEmpty
-        let arrowPad: CGFloat = hasArrow ? Self.arrowExtent : Self.endPadding
-        let mainOverhead = Self.endPadding + arrowPad
-        let extent = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let unified = Self.arrowExtent + max(Self.endPadding + naturalContentExtent(.primary),
+                                             48 + naturalContentExtent(.secondary))
+        let length = naturalContentExtent(currentPage)
+        let extent = vertical ? CGSize(width: 44, height: length) : CGSize(width: length, height: 44)
 
         let mainLength: CGFloat
         let groupFrame: CGRect
         if vertical {
             let availH = max(114, zone.height - topOffset - (placement == .right ? avoidBottomRight : avoidBottomLeft))
             let maxMain = max(56, availH - Self.groupGap - Self.insertSize)
-            mainLength = min(extent.height + mainOverhead, maxMain)
+            mainLength = min(unified, maxMain)
             let groupH = mainLength + Self.groupGap + Self.insertSize
             let centerY = zone.minY + topOffset + availH * 0.5
             groupFrame = CGRect(
@@ -417,7 +433,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             let right = secondRow ? zone.maxX : end
             let availW = max(0, right - left)
             let maxMain = max(56, availW - Self.groupGap - Self.insertSize)
-            mainLength = min(extent.width + mainOverhead, maxMain)
+            mainLength = min(unified, maxMain)
             let groupW = min(availW, mainLength + Self.groupGap + Self.insertSize)
             let x = max(left, min(zone.midX - groupW * 0.5, right - groupW))
             let bottomInset = max(avoidBottomLeft, 66)
@@ -429,15 +445,19 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
 
         frame = groupFrame
         glassHost.frame = bounds
-        layoutInternalGlass(mainLength: mainLength, extent: extent, hasArrow: hasArrow, vertical: vertical)
+        layoutInternalGlass(mainLength: mainLength, extent: extent, vertical: vertical)
         if axisChanged {
             updateActiveHighlight()
         }
     }
 
-    private func layoutInternalGlass(mainLength: CGFloat, extent: CGSize, hasArrow: Bool, vertical: Bool) {
+    private func layoutInternalGlass(mainLength: CGFloat, extent: CGSize, vertical: Bool) {
         let onStartSide = (currentPage == .secondary)
-        let arrowPad = hasArrow ? Self.arrowExtent : Self.endPadding
+        let arrowPad = Self.arrowExtent
+        dockSettingsBtn.isHidden = !onStartSide
+        dockSettingsBtn.frame = vertical
+            ? CGRect(x: 6, y: mainLength - 48, width: 44, height: 44)
+            : CGRect(x: mainLength - 48, y: 3, width: 44, height: 44)
 
         if vertical {
             mainGlass.frame = CGRect(x: 0, y: 0, width: 56, height: mainLength)
@@ -447,13 +467,10 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
                 width: Self.insertSize,
                 height: Self.insertSize
             )
-            pageNavBtn.isHidden = !hasArrow
-            if hasArrow {
-                let arrowY = onStartSide ? 0 : mainLength - Self.arrowExtent
-                pageNavBtn.frame = CGRect(x: 6, y: arrowY, width: 44, height: Self.arrowExtent)
-            }
+            let arrowY = onStartSide ? 0 : mainLength - Self.arrowExtent
+            pageNavBtn.frame = CGRect(x: 6, y: arrowY, width: 44, height: Self.arrowExtent)
             let scrollStart = onStartSide ? arrowPad : Self.endPadding
-            let scrollEnd = onStartSide ? Self.endPadding : arrowPad
+            let scrollEnd = onStartSide ? 48 : arrowPad
             scroll.frame = CGRect(x: 6, y: scrollStart, width: 44, height: max(0, mainLength - scrollStart - scrollEnd))
         } else {
             mainGlass.frame = CGRect(x: 0, y: 0, width: mainLength, height: 50)
@@ -463,13 +480,10 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
                 width: Self.insertSize,
                 height: Self.insertSize
             )
-            pageNavBtn.isHidden = !hasArrow
-            if hasArrow {
-                let arrowX = onStartSide ? 0 : mainLength - Self.arrowExtent
-                pageNavBtn.frame = CGRect(x: arrowX, y: 3, width: Self.arrowExtent, height: 44)
-            }
+            let arrowX = onStartSide ? 0 : mainLength - Self.arrowExtent
+            pageNavBtn.frame = CGRect(x: arrowX, y: 3, width: Self.arrowExtent, height: 44)
             let scrollStart = onStartSide ? arrowPad : Self.endPadding
-            let scrollEnd = onStartSide ? Self.endPadding : arrowPad
+            let scrollEnd = onStartSide ? 48 : arrowPad
             scroll.frame = CGRect(x: scrollStart, y: 3, width: max(0, mainLength - scrollStart - scrollEnd), height: 44)
         }
 
@@ -510,8 +524,6 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         secondaryDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.6)
         NSLayoutConstraint.activate([secondaryDivW, secondaryDivH])
 
-        // Page 0: Undo/Redo | Indicator | Pen/Pencil/Highlighter/Eraser/Lasso | Divider | 3 Colors | More | Windows
-        var p0: [UIView] = [undoBtn, redoBtn, primaryDivider]
         for tool in [SFToolType.pen, .pencil, .highlighter, .eraser, .lasso] {
             let btn = makeIconBtn(symbol: tool.sfSymbolName, tint: .label, label: tool.displayName) { [weak self] in
                 self?.selectTool(tool)
@@ -522,18 +534,14 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
             else if tool == .lasso { btn.menu = makeLassoModeMenu() }
             if btn.menu != nil { btn.accessibilityHint = "长按选择选项" }
             toolButtons[tool] = btn
-            p0.append(btn)
         }
-        p0.append(secondaryDivider)
 
         for (name, argb) in [("黑色", UInt32(0xFF0F172A)), ("蓝色", UInt32(0xFF1D4ED8)), ("红色", UInt32(0xFFDC2626))] {
             let button = makeColorDotButton(name: name, argb: argb)
             colorButtons[argb] = button
             colorButtonList.append(button)
-            p0.append(button)
         }
 
-        // Page 1: Geometry | Laser | Pointer | Hand | Text | PaperSettings | (shared More & Windows)
         geometryBtn = makeIconBtn(symbol: "triangle", tint: .label, label: "几何图形") { [weak self] in
             self?.selectTool(.line)
         }
@@ -556,8 +564,45 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
         windowsBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         windowsBtn.isHidden = true
 
-        page0Views = p0
-        page1Views = [geometryBtn, laserBtn, pointerBtn, handBtn, textBtn, paperBtn]
+        let views: [SFDockItemID: UIView?] = [.undo: undoBtn, .redo: redoBtn, .pen: toolButtons[.pen], .pencil: toolButtons[.pencil],
+                     .highlighter: toolButtons[.highlighter], .eraser: toolButtons[.eraser], .lasso: toolButtons[.lasso],
+                     .geometry: geometryBtn, .laser: laserBtn, .pointer: pointerBtn, .hand: handBtn,
+                     .text: textBtn, .paperSettings: paperBtn]
+        itemViews = views.compactMapValues { $0 }
+        configurePages()
+    }
+
+    private func configurePages() {
+        let config = SFDockPreferences.layoutConfig()
+        page0Views = config.primaryItems.compactMap { itemViews[$0] }
+        if !page0Views.isEmpty {
+            let history = config.primaryItems.prefix { $0 == .undo || $0 == .redo }.count
+            if hideInkColors || (history > 0 && history < page0Views.count) {
+                page0Views.insert(primaryDivider, at: history > 0 ? history : page0Views.count)
+            }
+            if !hideInkColors { page0Views.append(secondaryDivider) }
+        }
+        if !hideInkColors { page0Views.append(contentsOf: colorButtonList) }
+        page1Views = config.secondaryItems.compactMap { itemViews[$0] }
+    }
+
+    @objc func reloadLayoutConfig() {
+        configurePages()
+        scroll.contentOffset = .zero
+        rebuildStackForCurrentPage(animated: false)
+        updateActiveHighlight()
+        superview?.setNeedsLayout()
+    }
+
+    private func naturalContentExtent(_ page: ToolPage) -> CGFloat {
+        let views = page == .primary ? page0Views : page1Views
+        var length: CGFloat = windowsBtn.isHidden ? 0 : 44
+        for view in views where !view.isHidden {
+            if length > 0 { length += stack.spacing }
+            if view === primaryDivider { length += hideInkColors ? 3 : 1 }
+            else { length += view === secondaryDivider ? 1 : 44 }
+        }
+        return length
     }
 
     private func makeToolBtn(_ tool: SFToolType) -> UIButton {
@@ -616,6 +661,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
                 self.stack.removeArrangedSubview($0)
                 $0.removeFromSuperview()
             }
+            self.dockSettingsBtn.isHidden = self.currentPage == .primary
             let base = self.currentPage == .primary ? self.page0Views : self.page1Views
             for v in base {
                 self.stack.addArrangedSubview(v)
@@ -758,7 +804,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
                 swipeBeganAtEndEdge = scroll.contentOffset.x >= maxX - 1
             }
             swipeConsumed = false
-            return !page1Views.isEmpty
+            return true
         }
         return true
     }
@@ -771,7 +817,7 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handlePageSwipePan(_ gr: UIPanGestureRecognizer) {
-        guard !isDragging, !swipeConsumed, !page1Views.isEmpty else { return }
+        guard !isDragging, !swipeConsumed else { return }
         switch gr.state {
         case .changed:
             let t = gr.translation(in: mainGlass)
@@ -915,9 +961,6 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private func toggleOptionsBubble(for tool: SFToolType) {
         var responder: UIResponder? = self
         while responder != nil && !(responder is UIViewController) { responder = responder?.next }
-        if tool.isGeometry && currentPage != .secondary {
-            setToolPage(.secondary, animated: false)
-        }
         guard let presenter = responder as? UIViewController,
               let anchor = tool.isGeometry ? geometryBtn : toolButtons[tool] else { return }
         if optionsAnchorTool == tool, optionsBubble != nil {

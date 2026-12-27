@@ -282,6 +282,92 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(visionStr.contains("image_url"))
     }
 
+    func testDockLayoutSanitizingAndPersistence() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var config = SFDockLayoutConfig()
+        config.primaryItems.append(.pen)
+        config.secondaryItems.removeAll { $0 == .text }
+        XCTAssertEqual(config.sanitized(), SFDockLayoutConfig())
+        config = config.sanitized()
+        XCTAssertTrue(config.move(.lasso, to: 2))
+        XCTAssertEqual(config.hiddenItems.first?.originPage, 0)
+        XCTAssertTrue(config.move(.lasso, to: 0))
+        XCTAssertEqual(config.primaryItems.last, .lasso)
+        XCTAssertTrue(config.move(.geometry, to: 0, at: 0))
+        SFDockPreferences.writeLayout(config, defaults: defaults)
+        XCTAssertEqual(SFDockPreferences.readLayout(defaults: defaults), config)
+        for item in SFDockItemID.allCases where item != .pen { XCTAssertTrue(config.move(item, to: 2)) }
+        XCTAssertFalse(config.move(.pen, to: 2))
+        SFDockPreferences.writeLayout(nil, defaults: defaults)
+        XCTAssertEqual(SFDockPreferences.readLayout(defaults: defaults), SFDockLayoutConfig())
+    }
+
+    func testDockEqualPagesWithFixedSettingsAndEmptySecondary() throws {
+        let defaults = UserDefaults.standard
+        let savedLayout = defaults.data(forKey: SFDockPreferences.layoutConfigKey).map { _ in
+            SFDockPreferences.readLayout(defaults: defaults)
+        }
+        defer { SFDockPreferences.saveLayoutConfig(savedLayout) }
+        let keys = [SFDockPreferences.edgeKey, SFDockPreferences.hideInkColorsKey]
+        let original = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, original) { defaults.set(value, forKey: key) } }
+        let safe = CGRect(x: 0, y: 0, width: 1024, height: 900)
+        for edge in [SFDockEdge.top, .left] {
+            defaults.set(edge.rawValue, forKey: SFDockPreferences.edgeKey)
+            for empty in [false, true] {
+                var config = SFDockLayoutConfig()
+                if empty {
+                    for id in config.secondaryItems { config.move(id, to: 0, at: 0) }
+                    config.move(.geometry, to: 0, at: 0)
+                }
+                SFDockPreferences.saveLayoutConfig(config)
+                defaults.set(empty, forKey: SFDockPreferences.hideInkColorsKey)
+                let dock = MovableToolDockView()
+                dock.fit(in: safe)
+                if empty { XCTAssertEqual(dock.stack.arrangedSubviews.first?.accessibilityLabel, "几何图形") }
+                let before = dock.frame
+                let gear = try XCTUnwrap(descendants(dock).first { $0.accessibilityIdentifier == "dock.settingsButton" })
+                XCTAssertTrue(gear.isHidden)
+                dock.setToolPage(.secondary, animated: false)
+                dock.fit(in: safe)
+                XCTAssertEqual(dock.currentPage, .secondary)
+                XCTAssertEqual(dock.frame, before)
+                XCTAssertFalse(gear.isHidden)
+                let host = try XCTUnwrap(gear.superview)
+                host.superview?.layoutIfNeeded()
+                XCTAssertEqual(edge == .top ? gear.frame.maxX : gear.frame.maxY,
+                               (edge == .top ? dock.toolsAnchorView.bounds.width : dock.toolsAnchorView.bounds.height) - 4, accuracy: 0.5)
+            }
+        }
+    }
+
+    func testFreeVerticalBrushAndLegacyPosition() throws {
+        let id = UUID().uuidString
+        defer { SFBrushControlPreferences.resetBarPosition(workspaceId: id) }
+        SFBrushControlPreferences.saveBarDockSide(.left, workspaceId: id)
+        XCTAssertEqual(SFBrushControlPreferences.loadBarOrientation(workspaceId: id), .vertical)
+        SFBrushControlPreferences.saveBarOrientation(.vertical, workspaceId: id)
+        SFBrushControlPreferences.saveBarNormalizedCenter(CGPoint(x: 0.5, y: 0.5), workspaceId: id)
+        let bar = BrushFloatingBarView(workspaceId: id)
+        bar.setExpanded(true)
+        let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        bar.fit(in: safe)
+        XCTAssertEqual(bar.center, CGPoint(x: 512, y: 384))
+        XCTAssertTrue(bar.isVertical)
+        SFBrushControlPreferences.saveBarNormalizedCenter(CGPoint(x: 1, y: 1), workspaceId: id)
+        for reserve: CGFloat in [0, 42, 114, 154] {
+            bar.fit(in: safe, avoidTop: 58, avoidRight: reserve, avoidBottomRight: CGSize(width: 200, height: 64))
+            XCTAssertLessThanOrEqual(bar.frame.maxX, 1024 - reserve - 12)
+            XCTAssertGreaterThanOrEqual(bar.frame.minY, 70)
+            XCTAssertLessThanOrEqual(bar.frame.maxY, 768 - 64 - 12)
+        }
+        SFBrushControlPreferences.resetBarPosition(workspaceId: id)
+        XCTAssertEqual(SFBrushControlPreferences.loadBarOrientation(workspaceId: id), .horizontal)
+        XCTAssertNil(SFBrushControlPreferences.loadBarNormalizedCenter(workspaceId: id))
+    }
+
     func testV13DockTwoPagesAndTopLeftAutoCollapse() throws {
         // 1. Two-page dock geometry, arrow side swap, independent 50pt '+' button, 8pt gap
         let dockKey = SFDockPreferences.edgeKey
@@ -831,16 +917,22 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let pinPt = pinBtn.convert(CGPoint(x: pinBtn.bounds.midX, y: pinBtn.bounds.midY), to: rightWheel)
         XCTAssertTrue(rightWheel.hitTest(pinPt, with: nil) === pinBtn)
 
-        // 3. Bar docking snap thresholds (71 / 72 / 73 pt, corners, ties, top/bottom)
+        // Offsets are measured from the capsule's permitted outer edge, independently per axis.
         let safe = CGRect(x: 0, y: 0, width: 1024, height: 768)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 71, y: 400), within: safe), .left)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 72, y: 400), within: safe), .left)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 73, y: 400), within: safe), .none)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 1024 - 72, y: 400), within: safe), .right)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 1024 - 73, y: 400), within: safe), .none)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 50, y: 50), within: safe), .left)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 50, y: 20), within: safe), .none)
-        XCTAssertEqual(SFBrushBarGeometry.snapDockSide(grabPoint: CGPoint(x: 50, y: 400), within: CGRect(x: 0, y: 0, width: 100, height: 500), previousSide: .right), .right)
+        func snap(_ x: CGFloat, _ y: CGFloat, enabled: Bool = true) -> SFBrushBarSnapResult {
+            SFBrushBarGeometry.magneticSnapCenter(CGPoint(x: x, y: y), barSize: CGSize(width: 100, height: 52),
+                                                 within: safe, edgeSnapEnabled: enabled)
+        }
+        XCTAssertEqual(snap(106, 82).snappedEdges, [.left, .top])
+        XCTAssertEqual(snap(106, 82).center, CGPoint(x: 62, y: 38))
+        XCTAssertEqual(snap(918, 686).snappedEdges, [.right, .bottom])
+        XCTAssertEqual(snap(918, 686).center, CGPoint(x: 962, y: 730))
+        XCTAssertTrue(snap(107, 83).snappedEdges.isEmpty)
+        XCTAssertTrue(snap(917, 685).snappedEdges.isEmpty)
+        XCTAssertEqual(snap(540, 82).center.x, 512)
+        XCTAssertEqual(snap(541, 82).center.x, 541)
+        XCTAssertEqual(snap(72, 48, enabled: false).center, CGPoint(x: 72, y: 48))
+        XCTAssertTrue(snap(72, 48, enabled: false).snappedEdges.isEmpty)
 
         // 4. Capsule border detection along both H & V spines + segment step mapping
         XCTAssertTrue(SFBrushBarGeometry.isPointOnCapsuleBorder(CGPoint(x: 374, y: 2), size: CGSize(width: 748, height: 52)))

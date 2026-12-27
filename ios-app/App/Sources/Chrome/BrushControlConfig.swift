@@ -355,6 +355,24 @@ enum SFBrushControlPreferences {
     static let customPaletteKey = "sf.custom.inkPalette"
     static let barCenterPrefix = "sf.brushBar.center."
     static let barDockSidePrefix = "sf.brushBar.dockSide."
+    static let barOrientationPrefix = "sf.brushBar.orientation."
+    static let barEdgeSnapEnabledKey = "sf.brushBar.edgeSnapEnabled"
+
+    static func loadBarOrientation(workspaceId: String, defaults: UserDefaults = .standard) -> SFBrushBarOrientation {
+        if let raw = defaults.string(forKey: barOrientationPrefix + workspaceId),
+           let value = SFBrushBarOrientation(rawValue: raw) { return value }
+        return loadBarDockSide(workspaceId: workspaceId, defaults: defaults).isVertical ? .vertical : .horizontal
+    }
+
+    static func saveBarOrientation(_ value: SFBrushBarOrientation, workspaceId: String, defaults: UserDefaults = .standard) {
+        defaults.set(value.rawValue, forKey: barOrientationPrefix + workspaceId)
+    }
+
+    static var edgeSnapEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: barEdgeSnapEnabledKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: barEdgeSnapEnabledKey) }
+    }
+
     static let barVerticalRatioPrefix = "sf.brushBar.verticalRatio."
     static let wheelScaleKey = "sf.brushWheel.scalePercent"
     static let minScalePercent = 80
@@ -508,6 +526,7 @@ enum SFBrushControlPreferences {
 
     static func resetBarPosition(workspaceId: String, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: barCenterPrefix + workspaceId)
+        defaults.removeObject(forKey: barOrientationPrefix + workspaceId)
         defaults.removeObject(forKey: barDockSidePrefix + workspaceId)
         defaults.removeObject(forKey: barVerticalRatioPrefix + workspaceId)
         NotificationCenter.default.post(name: .sfBrushControlConfigDidChange, object: nil)
@@ -663,7 +682,15 @@ enum SFBrushWheelGeometry {
     }
 }
 
-/// Dock state for `BrushFloatingBarView` (V10 §15.3).
+enum SFBrushBarOrientation: String, Codable { case horizontal, vertical }
+
+struct SFBrushBarSnapResult: Equatable {
+    enum Edge: Hashable { case left, right, top, bottom }
+    var center: CGPoint
+    var snappedEdges: Set<Edge> = []
+}
+
+/// Legacy position for workspaces saved before free rotation.
 enum SFBrushBarDockSide: String, Codable {
     case none
     case left
@@ -678,7 +705,35 @@ enum SFBrushBarGeometry {
     static let cornerRadius: CGFloat = 26
     static let defaultBottomMargin: CGFloat = 20
     static let edgeMargin: CGFloat = 12
-    static let sideSnapThreshold: CGFloat = 72
+    static let edgeSnapThreshold: CGFloat = 44
+    static let centerAlignThreshold: CGFloat = 28
+    static let twistSnapThresholdDegrees: CGFloat = 30
+    static let twistMaxPreviewDegrees: CGFloat = 65
+
+    static func magneticSnapCenter(_ point: CGPoint, barSize: CGSize, within safe: CGRect,
+                                   snapThreshold: CGFloat = edgeSnapThreshold,
+                                   edgeSnapEnabled: Bool = true) -> SFBrushBarSnapResult {
+        var result = SFBrushBarSnapResult(center: clampCenter(point, barSize: barSize, within: safe))
+        guard edgeSnapEnabled else { return result }
+        let lo = clampCenter(safe.origin, barSize: barSize, within: safe)
+        let hi = clampCenter(CGPoint(x: safe.maxX, y: safe.maxY), barSize: barSize, within: safe)
+        let left = result.center.x - lo.x, right = hi.x - result.center.x
+        let top = result.center.y - lo.y, bottom = hi.y - result.center.y
+        if min(left, right) <= snapThreshold {
+            result.center.x = left <= right ? lo.x : hi.x
+            result.snappedEdges.insert(left <= right ? .left : .right)
+        }
+        if min(top, bottom) <= snapThreshold {
+            if result.snappedEdges.isEmpty && barSize.width > barSize.height &&
+                abs(result.center.x - safe.midX) <= centerAlignThreshold {
+                result.center.x = safe.midX
+            }
+            result.center.y = top <= bottom ? lo.y : hi.y
+            result.snappedEdges.insert(top <= bottom ? .top : .bottom)
+        }
+        return result
+    }
+
     static let sidePadding: CGFloat = 12
     static let groupGap: CGFloat = 16
     static let separatorThickness: CGFloat = 1
@@ -732,28 +787,6 @@ enum SFBrushBarGeometry {
         return vertical ? CGSize(width: barHeight, height: len) : CGSize(width: len, height: barHeight)
     }
 
-    /// Evaluates drop-intent dock side using the actual grab point projected into `safe` (V10 §15.3).
-    static func snapDockSide(
-        grabPoint: CGPoint,
-        within safe: CGRect,
-        previousSide: SFBrushBarDockSide = .none
-    ) -> SFBrushBarDockSide {
-        guard safe.width > 0, safe.height > 0 else { return .none }
-        let px = max(safe.minX, min(safe.maxX, grabPoint.x.isFinite ? grabPoint.x : safe.midX))
-        let py = max(safe.minY, min(safe.maxY, grabPoint.y.isFinite ? grabPoint.y : safe.midY))
-        let dLeft = px - safe.minX
-        let dRight = safe.maxX - px
-        let dTop = py - safe.minY
-        let dBottom = safe.maxY - py
-        let side = min(dLeft, dRight)
-        let end = min(dTop, dBottom)
-        guard side <= sideSnapThreshold && side <= end else { return .none }
-        if abs(dLeft - dRight) < 0.001 {
-            return (previousSide == .left || previousSide == .right) ? previousSide : .left
-        }
-        return dLeft < dRight ? .left : .right
-    }
-
     /// Maps a local point inside the 5-segment view to index 0...4 along the active axis.
     static func stepIndex(forPoint point: CGPoint, size: CGSize, vertical: Bool) -> Int? {
         let axisLength = vertical ? size.height : size.width
@@ -785,7 +818,7 @@ enum SFBrushBarGeometry {
     }
 
     static func clampCenter(_ center: CGPoint, barSize: CGSize, within safe: CGRect) -> CGPoint {
-        let pad: CGFloat = 4
+        let pad = edgeMargin
         let halfW = min(barSize.width * 0.5, max(0, safe.width * 0.5 - pad))
         let halfH = min(barSize.height * 0.5, max(0, safe.height * 0.5 - pad))
         let minX = safe.minX + pad + halfW
@@ -801,7 +834,7 @@ enum SFBrushBarGeometry {
     }
 
     static func normalizeCenter(_ center: CGPoint, barSize: CGSize, within safe: CGRect) -> CGPoint {
-        let pad: CGFloat = 4
+        let pad = edgeMargin
         let halfW = min(barSize.width * 0.5, max(0, safe.width * 0.5 - pad))
         let halfH = min(barSize.height * 0.5, max(0, safe.height * 0.5 - pad))
         let minX = safe.minX + pad + halfW
@@ -816,7 +849,7 @@ enum SFBrushBarGeometry {
     }
 
     static func denormalizeCenter(_ normalized: CGPoint, barSize: CGSize, within safe: CGRect) -> CGPoint {
-        let pad: CGFloat = 4
+        let pad = edgeMargin
         let halfW = min(barSize.width * 0.5, max(0, safe.width * 0.5 - pad))
         let halfH = min(barSize.height * 0.5, max(0, safe.height * 0.5 - pad))
         let minX = safe.minX + pad + halfW

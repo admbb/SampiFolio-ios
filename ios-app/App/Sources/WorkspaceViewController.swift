@@ -479,10 +479,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         let topBarHidden = AppSettingsViewController.isStatusBarHiddenPreferred()
         let dockTopY = topBarHidden ? view.bounds.minY : safe.minY - 6
         let topClearance: CGFloat = 58
-        if showBar {
-            let barArea = CGRect(x: safe.minX, y: safe.minY, width: max(0, safe.width), height: safe.height)
-            brushBar.fit(in: barArea)
-        }
         let rightLayout = SFQuickToolsPreferences.layout()
         let temporarilySuppressed = focusMode || sidePanel.isShowing
         var effectiveRightClearance: CGFloat = 0
@@ -495,8 +491,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             quickBar.isHidden = !fits
             quickCollapsedTab.isHidden = fits
             effectiveRightClearance = fits ? (SFQuickWheelGeometry.barWidth + SFQuickWheelGeometry.barRightMargin) : 42
-        } else if !quickCollapsedTab.isHidden {
+        } else if !temporarilySuppressed && rightLayout == .wheel {
+            effectiveRightClearance = quickWheel.isExpanded && !quickToolsManuallyCollapsed ? quickWheel.effectiveRadius : 42
+        } else if !temporarilySuppressed && rightLayout == .bar {
             effectiveRightClearance = 42
+        }
+        if showBar {
+            brushBar.fit(in: safe, avoidTop: focusMode ? 0 : topClearance, avoidRight: effectiveRightClearance,
+                         avoidBottomRight: focusMode ? .zero : CGSize(width: pillWidth + 24, height: max(56, pillHeight + 24)))
         }
         dock.fit(
             in: CGRect(x: safe.minX, y: dockTopY, width: max(0, safe.width), height: max(0, view.bounds.maxY - dockTopY - view.safeAreaInsets.bottom)),
@@ -1941,6 +1943,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.showToast(record.map { "已重做\($0.label)" } ?? "没有可重做的操作")
                 self.scheduleWebPageSnapshot()
             }
+        case .dockSettings:
+            present(ToolDockSettingsViewController(), animated: true)
         case .paperSettings:
             presentNotebookShelf()
         case .insert:
@@ -2937,7 +2941,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func presentWorkspaceForm(_ root: UIViewController) {
         let nav = UINavigationController(rootViewController: root)
         nav.modalPresentationStyle = .formSheet
-        nav.preferredContentSize = CGSize(width: 760, height: 620)
+        nav.preferredContentSize = root is AppSettingsViewController
+            ? CGSize(width: 860, height: 640) : CGSize(width: 760, height: 620)
         nav.view.backgroundColor = SFDesignTokens.formBackground
         nav.view.tintColor = SFDesignTokens.brandText
         nav.sheetPresentationController?.prefersGrabberVisible = false
@@ -5196,11 +5201,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.view.bringSubviewToFront(self.perfHUD)
         }
         vc.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
-        vc.onRenameNotebook = { [weak self] in
-            guard let self = self,
-                  let meta = self.library.loadNotebooks().first(where: { $0.id == self.activeNotebookId }) else { return }
-            self.promptRenameNotebook(meta)
-        }
+        vc.onOpenToolDockSettings = { [weak vc] in vc?.present(ToolDockSettingsViewController(), animated: true) }
         vc.onOpenFormulaModels = { [weak self] mirrors in
             guard let self else { return }
             self.floatingWindows.openOrRecall(kind: .modelManager, title: "公式识别模型") {
@@ -6594,7 +6595,7 @@ extension WorkspaceViewController {
             .init(page: SFGuidePage("从这里开始书写", "再次轻点画笔调整笔锋和粗细。长按工具栏边缘可以移动。"),
                   anchor: { [weak self] in self?.dock.toolsAnchorView }, shape: .pill, allowsCutoutPassThrough: true),
             .init(page: SFGuidePage("圈选笔迹", "套索圈选后可以移动、缩放、识别公式，或交给 AI 助教。"),
-                  anchor: { [weak self] in self?.dock.toolAnchorView(for: .lasso) }, shape: .circle, allowsCutoutPassThrough: true),
+                  anchor: { [weak self] in self?.dock.toolAnchorView(for: .lasso) ?? self?.dock.toolsAnchorView }, shape: .circle, allowsCutoutPassThrough: true),
             .init(page: SFGuidePage("丰富数学笔记", "轻点加号，插入图片、公式、文本或互动课件。"),
                   anchor: { [weak self] in self?.dock.insertAnchorView }, shape: .circle, allowsCutoutPassThrough: true),
             .init(page: SFGuidePage("打开数学工作台", "从工具箱进入绘图与演算。在应用设置里随时查看使用指南。"),
@@ -6688,8 +6689,8 @@ extension WorkspaceViewController {
             onboardingCoordinator.locate(.dockDragEdge, anchor: dock.toolsAnchorView)
         case .画笔, .套索:
             if focusMode { toggleFocusMode() }
-            dock.setToolPage(.primary, animated: false)
             let tool: SFToolType = destination == .套索 ? .lasso : .pen
+            dock.revealGuideTool(tool)
             var next = brush
             next.tool = tool
             dock.onSelectTool?(tool)

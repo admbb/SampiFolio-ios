@@ -520,6 +520,14 @@ final class BriefV1Tests: XCTestCase {
         XCTAssertEqual(back.x, arbitrary.x, accuracy: 1.0)
         XCTAssertEqual(back.y, arbitrary.y, accuracy: 1.0)
 
+        let upright = SFBrushBarGeometry.naturalSize(vertical: true, isEraser: false, showQuick: true, showPinSettings: true)
+        for point in [CGPoint(x: 512, y: 396), CGPoint(x: 782, y: 396)] {
+            let stored = SFBrushBarGeometry.normalizeCenter(point, barSize: upright, within: safe)
+            let restored = SFBrushBarGeometry.denormalizeCenter(stored, barSize: upright, within: safe)
+            XCTAssertEqual(restored.x, point.x, accuracy: 0.01)
+            XCTAssertEqual(restored.y, point.y, accuracy: 0.01)
+        }
+
         // Zero-span fallback centers safely without NaN.
         let tiny = CGRect(x: 0, y: 0, width: 400, height: 50)
         let zNorm = SFBrushBarGeometry.normalizeCenter(CGPoint(x: CGFloat.nan, y: CGFloat.infinity), barSize: size, within: tiny)
