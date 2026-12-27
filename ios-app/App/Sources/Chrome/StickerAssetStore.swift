@@ -163,7 +163,7 @@ final class StickerAssetStore: NSObject {
                 image = PhosphorTTFRenderer.image(record, pixels: 128)
             }
             DispatchQueue.main.async {
-                if let image { self.cache.setObject(image, forKey: key, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)) }
+                if let image { self.cache.setObject(image, forKey: record.cacheKey, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)) }
                 completion(image)
             }
         }
