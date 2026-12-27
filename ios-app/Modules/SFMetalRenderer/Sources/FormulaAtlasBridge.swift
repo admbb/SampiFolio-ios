@@ -14,6 +14,34 @@ import SFModel
 /// - Async WebKit rasterization with lock-guarded `inFlightKeys` deduplication so
 ///   pinch-zoom LOD upgrades never stall the 120Hz render thread or duplicate work.
 public final class FormulaAtlasBridge {
+    // Structured keys avoid both delimiter collisions and repeated regex cleanup,
+    // number formatting and string concatenation on every display-link cache hit.
+    struct CacheKey: Hashable {
+        let id: String
+        let latex: String
+        let fontSize: CGFloat
+        let tint: UInt32
+        let background: UInt32
+
+        init(_ item: SFFormulaItem) {
+            id = item.id
+            latex = item.latex
+            fontSize = item.fontSize
+            tint = item.tintARGB
+            background = item.bgColorARGB
+        }
+    }
+
+    private struct FlightKey: Hashable {
+        let key: CacheKey
+        let bucket: Int
+    }
+
+    private struct TaskKey: Hashable {
+        let flight: FlightKey
+        let generation: UInt64
+    }
+
     private struct CacheEntry {
         let texture: MTLTexture
         let naturalSize: CGSize
@@ -27,21 +55,31 @@ public final class FormulaAtlasBridge {
 
     private let device: MTLDevice
     // WebKit must be created and used on the main thread.
-    private var renderTasks: [String: KaTeXRenderTask] = [:]
-    private var cache: [String: CacheEntry] = [:]
-    private var inFlightKeys: Set<String> = []
+    private var renderTasks: [TaskKey: KaTeXRenderTask] = [:]
+    private var cache: [CacheKey: CacheEntry] = [:]
+    private var inFlightKeys: Set<FlightKey> = []
     private var totalBytes: Int = 0
     private var tick: UInt64 = 0
     private var generation: UInt64 = 0
-    private var retryAfter: [String: CFTimeInterval] = [:]
-    private var attemptCounts: [String: Int] = [:]
-    private let lock = NSLock()
+    private var retryAfter: [FlightKey: CFTimeInterval] = [:]
+    private var attemptCounts: [FlightKey: Int] = [:]
+    private let access: RendererCacheAccess
 
-    public init(
+    public convenience init(
         device: MTLDevice,
         maxEntries: Int = 128,
         maxBytes: Int = 64 * 1024 * 1024
     ) {
+        self.init(device: device, maxEntries: maxEntries, maxBytes: maxBytes, access: .concurrent(NSLock()))
+    }
+
+    init(
+        device: MTLDevice,
+        maxEntries: Int = 128,
+        maxBytes: Int = 64 * 1024 * 1024,
+        access: RendererCacheAccess
+    ) {
+        self.access = access
         self.device = device
         self.maxEntries = max(16, maxEntries)
         self.maxBytes = max(4 * 1024 * 1024, maxBytes)
@@ -62,7 +100,8 @@ public final class FormulaAtlasBridge {
             let estNaturalH = max(24.0, CGFloat(item.fontSize) * 1.8)
             cardZoom = max(1.0, min(3.0, item.worldRect.height / estNaturalH))
         }
-        return max(2, min(6, Int(ceil(max(0.5, effectiveScale) * cardZoom))))
+        let requested = max(0.5, effectiveScale) * cardZoom
+        return Int(min(6, max(2, ceil(requested))))
     }
 
     /// Returns a cached texture and its natural KaTeX size immediately when available.
@@ -73,18 +112,17 @@ public final class FormulaAtlasBridge {
         effectiveScale: CGFloat,
         onReady: (() -> Void)? = nil
     ) -> (texture: MTLTexture, naturalSize: CGSize)? {
-        let normalizedLatex = SFLatexSanitizer.sanitize(item.latex)
-        let cacheKey = "v24|\(item.id)|\(normalizedLatex)|\(item.fontSize)|\(item.tintARGB)|\(item.bgColorARGB)"
+        guard item.fontSize.isFinite, item.worldRect.width.isFinite, item.worldRect.height.isFinite else { return nil }
+        let cacheKey = CacheKey(item)
 
-        lock.lock()
+        access.enter()
         tick &+= 1
         let existing = cache[cacheKey]
         let natForBucket = (existing?.scaleBucket ?? 0) > 0 ? existing?.naturalSize : nil
         let bucket = Self.targetBucket(for: item, effectiveScale: effectiveScale, cachedNaturalSize: natForBucket)
-        let flightKey = "\(cacheKey)@\(bucket)"
         if let hit = existing, hit.scaleBucket >= bucket {
             cache[cacheKey]?.lastUsedTick = tick
-            lock.unlock()
+            access.leave()
             return (hit.texture, hit.naturalSize)
         }
         if existing != nil {
@@ -92,19 +130,20 @@ public final class FormulaAtlasBridge {
         }
 
         if let onReady = onReady {
+            let flightKey = FlightKey(key: cacheKey, bucket: bucket)
             let now = CACurrentMediaTime()
             let cooledDown = (retryAfter[flightKey] ?? 0) <= now
             let attempts = attemptCounts[flightKey] ?? 0
             let shouldStart = cooledDown && attempts < 3 && inFlightKeys.count < 2 && inFlightKeys.insert(flightKey).inserted
             let requestGeneration = generation
-            let taskKey = "\(flightKey)#\(requestGeneration)"
-            lock.unlock()
+            let taskKey = TaskKey(flight: flightKey, generation: requestGeneration)
+            access.leave()
             if shouldStart {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
-                    self.lock.lock()
+                    self.access.enter()
                     let stillCurrent = (self.generation == requestGeneration)
-                    self.lock.unlock()
+                    self.access.leave()
                     guard stillCurrent else { return }
                     let task = KaTeXRenderTask(item: item, bucket: bucket) { [weak self] output in
                         guard let self = self else { return }
@@ -112,8 +151,8 @@ public final class FormulaAtlasBridge {
                         let rendered = output.flatMap { out in
                             self.makeTexture(from: out.image).map { ($0.0, $0.1, out.naturalSize) }
                         }
-                        self.lock.lock()
-                        guard self.generation == requestGeneration else { self.lock.unlock(); return }
+                        self.access.enter()
+                        guard self.generation == requestGeneration else { self.access.leave(); return }
                         self.inFlightKeys.remove(flightKey)
                         if let (tex, bytes, naturalSize) = rendered {
                             self.attemptCounts.removeValue(forKey: flightKey)
@@ -126,12 +165,12 @@ public final class FormulaAtlasBridge {
                             // Fall back to a crisp CoreText glyph texture so an inserted formula
                             // is ALWAYS visible on the canvas even if WebKit stalls or fails.
                             if self.cache[cacheKey] == nil,
-                               let fb = self.makeCoreTextFallback(latex: normalizedLatex, fontSize: item.fontSize, tintARGB: item.tintARGB, bgColorARGB: item.bgColorARGB, scale: CGFloat(bucket)),
+                               let fb = self.makeCoreTextFallback(latex: SFLatexSanitizer.sanitize(item.latex), fontSize: item.fontSize, tintARGB: item.tintARGB, bgColorARGB: item.bgColorARGB, scale: CGFloat(bucket)),
                                let (tex, bytes) = self.makeTexture(from: fb.image) {
                                 self.storeLocked(id: cacheKey, texture: tex, naturalSize: fb.naturalSize, bucket: 0, byteSize: bytes)
                             }
                         }
-                        self.lock.unlock()
+                        self.access.leave()
                         onReady()
                     }
                     self.renderTasks[taskKey] = task
@@ -141,7 +180,7 @@ public final class FormulaAtlasBridge {
             // Return existing lower-LOD texture if present (zero blank flash during zoom upgrade).
             return existing.map { ($0.texture, $0.naturalSize) }
         }
-        lock.unlock()
+        access.leave()
 
         // Formula rendering requires the asynchronous WebKit callback.
         return existing.map { ($0.texture, $0.naturalSize) }
@@ -166,22 +205,20 @@ public final class FormulaAtlasBridge {
     }
 
     public func clear() {
-        lock.lock()
+        access.enter()
+        let clearedGeneration = generation
         generation &+= 1
         cache.removeAll()
         inFlightKeys.removeAll()
         retryAfter.removeAll()
         attemptCounts.removeAll()
         totalBytes = 0
-        lock.unlock()
+        access.leave()
 
         let teardown = { [weak self] in
             guard let self = self else { return }
-            let tasks = Array(self.renderTasks.values)
-            self.renderTasks.removeAll()
-            for task in tasks {
-                task.cancel()
-            }
+            let keys = self.renderTasks.keys.filter { $0.generation == clearedGeneration }
+            for key in keys { self.renderTasks.removeValue(forKey: key)?.cancel() }
         }
         if Thread.isMainThread {
             teardown()
@@ -190,7 +227,7 @@ public final class FormulaAtlasBridge {
         }
     }
 
-    private func storeLocked(id: String, texture: MTLTexture, naturalSize: CGSize, bucket: Int, byteSize: Int) {
+    private func storeLocked(id: CacheKey, texture: MTLTexture, naturalSize: CGSize, bucket: Int, byteSize: Int) {
         if let old = cache[id] {
             if old.scaleBucket > bucket {
                 return

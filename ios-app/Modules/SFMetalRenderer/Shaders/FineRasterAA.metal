@@ -72,6 +72,7 @@ static inline float4 composite_coverage(
     if ((flags & SF_SHADER_FLAG_HIGHLIGHTER) != 0u) {
         src_a *= 0.45;
     }
+    src_a = saturate(src_a);
     float3 src_rgb = st_color.rgb * src_a;
     // Porter-Duff SrcOver in premultiplied space.
     return float4(src_rgb + accum.rgb * (1.0 - src_a), src_a + accum.a * (1.0 - src_a));

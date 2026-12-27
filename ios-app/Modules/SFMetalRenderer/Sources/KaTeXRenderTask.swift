@@ -26,14 +26,15 @@ final class KaTeXRenderTask: NSObject, WKNavigationDelegate {
     }
 
     func start() {
+        guard !finished, webView == nil else { return }
         guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "katex") else {
             finish(nil)
             return
         }
         // Start generously sized so KaTeX can lay out wide/tall expressions without initial clipping.
         let initialSize = CGSize(
-            width: max(320, item.worldRect.width * 2),
-            height: max(180, item.worldRect.height * 2)
+            width: min(4096, max(320, item.worldRect.width * 2)),
+            height: min(4096, max(180, item.worldRect.height * 2))
         )
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()

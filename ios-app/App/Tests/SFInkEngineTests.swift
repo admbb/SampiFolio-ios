@@ -1,4 +1,6 @@
 import XCTest
+import UIKit
+import QuartzCore
 import CSampiFolioCore
 @testable import SFMath
 @testable import SFStorage
@@ -6,6 +8,85 @@ import CSampiFolioCore
 @testable import SFInkCanvas
 
 final class SFInkEngineTests: XCTestCase {
+    @MainActor
+    func testPencilContactSuppressesOnlySingleFingerPan() throws {
+        let view = UIView()
+        let router = CanvasGestureRouter()
+        router.attach(to: view)
+        let gestures = try XCTUnwrap(view.gestureRecognizers)
+        let pans = gestures.compactMap { $0 as? UIPanGestureRecognizer }
+        let single = try XCTUnwrap(pans.first { $0.maximumNumberOfTouches == 1 })
+        let multi = try XCTUnwrap(pans.first { $0.minimumNumberOfTouches == 2 })
+        let pinch = try XCTUnwrap(gestures.first { $0 is UIPinchGestureRecognizer })
+        router.pencilContactActive = true
+        XCTAssertFalse(single.isEnabled)
+        XCTAssertTrue(multi.isEnabled)
+        XCTAssertTrue(pinch.isEnabled)
+        router.pencilContactActive = false
+        XCTAssertTrue(single.isEnabled)
+        XCTAssertTrue(router.gestureRecognizer(multi, shouldRecognizeSimultaneouslyWith: pinch))
+        router.isSuspended = true
+        XCTAssertTrue(gestures.allSatisfy { !$0.isEnabled })
+        router.pencilContactActive = true
+        router.isSuspended = false
+        XCTAssertFalse(single.isEnabled)
+        XCTAssertTrue(multi.isEnabled)
+        router.attach(to: view)
+        XCTAssertEqual(view.gestureRecognizers?.count, gestures.count)
+    }
+
+    @MainActor
+    func testInvalidLiftUsesLastRealPointWithoutSynthesizingMoves() {
+        let last = CGPoint(x: -200, y: 100)
+        let edge = CGPoint(x: -1_000_000, y: 1_000_000)
+        XCTAssertEqual(CanvasMetalView.inputPosition(edge, lastReal: last, terminal: false), edge)
+        for invalid in [CGPoint(x: CGFloat.nan, y: 1), CGPoint(x: 2, y: CGFloat.infinity),
+                        CGPoint(x: 1_000_001, y: 0), CGPoint(x: 0, y: -1_000_001)] {
+            XCTAssertNil(CanvasMetalView.inputPosition(invalid, lastReal: last, terminal: false))
+            XCTAssertNil(CanvasMetalView.inputPosition(invalid, lastReal: nil, terminal: true))
+            XCTAssertEqual(CanvasMetalView.inputPosition(invalid, lastReal: last, terminal: true), last)
+        }
+        XCTAssertEqual(CanvasMetalView.predictedTouchLimit(forScreenSpeedPtPerSec: 900, turnCos: .nan), 0)
+        XCTAssertEqual(CanvasMetalView.coalescedEndPhase(at: 0, count: 1).phase, UInt8(SF_SAMPLE_PHASE_ENDED))
+        XCTAssertTrue(CanvasMetalView.coalescedEndPhases(count: 0).isEmpty)
+    }
+
+    @MainActor
+    func testEqualsGuideExpiresOnDisplayTick() {
+        let guide = EqualsAlignGuideView(frame: .zero)
+        for y in [CGFloat(20), CGFloat(32)] {
+            guide.observeCommittedStroke(tool: .pen, start: CGPoint(x: 15, y: y),
+                                         end: CGPoint(x: 55, y: y), minY: y, maxY: y)
+        }
+        let now = CACurrentMediaTime()
+        XCTAssertTrue(guide.updateFade(at: now))
+        XCTAssertTrue(guide.updateFade(at: now + 5.6))
+        XCTAssertFalse(guide.updateFade(at: now + 6.1))
+        XCTAssertFalse(guide.updateFade(at: now + 7))
+    }
+
+    func testInvalidGestureCannotPoisonCameraAndFinalSpringFrameIsReported() {
+        let physics = ViewportPhysicsController()
+        physics.fitPageWidth(viewportSize: CGSize(width: 1180, height: 820))
+        let center = physics.offset
+        let scale = physics.scale
+        physics.pan(delta: CGPoint(x: CGFloat.infinity, y: 3))
+        physics.beginInertia(velocityPerSec: CGPoint(x: 2, y: CGFloat.nan))
+        XCTAssertFalse(physics.setScale(2, anchorScreen: CGPoint(x: CGFloat.nan, y: 1)))
+        XCTAssertFalse(physics.step(dt: .infinity))
+        XCTAssertFalse(physics.step(dt: 1.0 / 120))
+        XCTAssertEqual(physics.offset, center)
+        XCTAssertEqual(physics.scale, scale)
+        physics.offset.x += 0.125
+        XCTAssertTrue(physics.step(dt: 1.0 / 120))
+        XCTAssertEqual(physics.offset.x, center.x, accuracy: 0.0001)
+        XCTAssertFalse(physics.step(dt: 1.0 / 120))
+        XCTAssertEqual(A4SwipeDecision.evaluate(translation: CGPoint(x: -200, y: 0),
+            velocity: CGPoint(x: -900, y: CGFloat.nan), duration: 0.2, viewportWidth: 1024,
+            leftPageEdgeVisibleAtStart: true, rightPageEdgeVisibleAtStart: true,
+            canGoPrev: true, canGoNext: true), 0)
+    }
+
     func testRingBufferRoundTripAndMathBridge() {
         let dev: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                   UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)
@@ -42,6 +123,7 @@ final class SFInkEngineTests: XCTestCase {
         XCTAssertTrue(exported?.contains("\"sampifolioVersion\":2") ?? false)
     }
 
+    @MainActor
     func testA4ViewportBoundsAndInPaperConstraints() {
         let physics = ViewportPhysicsController()
         let viewport = CGSize(width: 1180, height: 820)
