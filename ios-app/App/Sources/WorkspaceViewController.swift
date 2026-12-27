@@ -5031,6 +5031,24 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func bindWebCapture(to browser: FloatingBrowserWindowView) {
+        browser.onCaptureToCanvas = { [weak self, weak browser] image, data, _ in
+            guard let self, let browser, image.size.width > 0, image.size.height > 0 else { return }
+            guard data.count <= SFMediaBlobStore.maxBlobBytes else {
+                self.showToast("截图过大，请缩小选区后重试")
+                return
+            }
+            let ratio = 460 / max(image.size.width, image.size.height)
+            let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+            let card = SFImageCard(worldRect: CGRect(origin: .zero, size: size),
+                                   fileName: "web-capture-\(UUID().uuidString.prefix(6)).png")
+            let copy = browser.copiesSnapshots
+            self.insert(.image(card, data), successMessage: copy ? "已插入画布并复制到剪贴板" : "已插入画布") { success in
+                if success && copy { UIPasteboard.general.image = image }
+            }
+        }
+    }
+
     private func openFloatingBrowser(initialURL: URL?) {
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let initial = CGRect(
@@ -5054,22 +5072,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let bv = FloatingBrowserWindowView(initialURL: initialURL, frame: .zero)
             self.browserWindowView = bv
             bv.onRequestPresenter = { [weak self] in self }
-            bv.onCaptureToCanvas = { [weak self] image, pngData, title in
-                guard let self else { return }
-                let payload = Self.optimizeGeoGebraPreviewData(image, pngData: pngData)
-                let w = max(1, image.size.width)
-                let h = max(1, image.size.height)
-                let longEdge: CGFloat = 460
-                let targetSize: CGSize = w >= h
-                    ? CGSize(width: longEdge, height: max(120, (longEdge * h / w).rounded()))
-                    : CGSize(width: max(120, (longEdge * w / h).rounded()), height: longEdge)
-                let card = SFImageCard(
-                    worldRect: CGRect(origin: .zero, size: targetSize),
-                    fileName: "web-capture-\(UUID().uuidString.prefix(6)).png",
-                    caption: title
-                )
-                self.insert(.image(card, payload), successMessage: "已将网页截图插入画布")
-            }
+            self.bindWebCapture(to: bv)
             controller.view = bv
             return controller
         }
@@ -5527,22 +5530,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             } else {
                 let browser = FloatingBrowserWindowView(initialURL: url, frame: .zero)
                 browser.onRequestPresenter = { [weak self] in self }
-                browser.onCaptureToCanvas = { [weak self] image, pngData, title in
-                    guard let self else { return }
-                    let payload = Self.optimizeGeoGebraPreviewData(image, pngData: pngData)
-                    let w = max(1, image.size.width)
-                    let h = max(1, image.size.height)
-                    let longEdge: CGFloat = 460
-                    let targetSize: CGSize = w >= h
-                        ? CGSize(width: longEdge, height: max(120, (longEdge * h / w).rounded()))
-                        : CGSize(width: max(120, (longEdge * w / h).rounded()), height: longEdge)
-                    let card = SFImageCard(
-                        worldRect: CGRect(origin: .zero, size: targetSize),
-                        fileName: "web-capture-\(UUID().uuidString.prefix(6)).png",
-                        caption: title
-                    )
-                    self.insert(.image(card, payload), successMessage: "已将网页截图插入画布")
-                }
+                self.bindWebCapture(to: browser)
                 hostVC.view = browser
             }
             return hostVC

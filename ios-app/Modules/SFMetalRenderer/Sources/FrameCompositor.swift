@@ -233,6 +233,14 @@ public final class FrameCompositor {
             _pad: sf_float2_t(x: 0.0, y: 0.0)
         )
 
+        // Resolve PDF bounds once for the paper, PDF tiles and card scissor.
+        if hasPDF {
+            let size = pdfRasterizer.pageSize(at: Int(pageIndex))
+            if size.width > 0, size.height > 0, size.height.isFinite, size.width.isFinite {
+                cam.page_size.y = Float(min(10_000_000, 1190 * size.height / max(size.width, 1)))
+            }
+        }
+
         let pass = renderPassDescriptor
         pass.colorAttachments[0].texture = targetTexture
         pass.colorAttachments[0].loadAction = .dontCare
@@ -261,8 +269,7 @@ public final class FrameCompositor {
         if hasPDF {
             let lod = max(-1, min(4, Int(output.target_lod)))
             let ext = CGFloat(SF_SHADER_TILE_SIZE_PX) / pow(2.0, CGFloat(lod))
-            let pageSize = pdfRasterizer.pageSize(at: Int(pageIndex))
-            let pageHeight = min(10_000_000, 1190.0 * pageSize.height / max(pageSize.width, 1))
+            let pageHeight = CGFloat(cam.page_size.y)
             let left = max(0, CGFloat(minX)), top = max(0, CGFloat(minY))
             let right = min(1190, CGFloat(maxX)), bottom = min(pageHeight, CGFloat(maxY))
             if ext.isFinite && ext > 0 && left.isFinite && top.isFinite && right.isFinite && bottom.isFinite && right > left && bottom > top {
@@ -296,7 +303,16 @@ public final class FrameCompositor {
         // 2b. Under-ink raster cards (.geogebra / .image) — above paper/PDF, below baked ink.
         let cardViewport = CGRect(x: CGFloat(minX), y: CGFloat(minY),
                                   width: CGFloat(maxX - minX), height: CGFloat(maxY - minY))
-        drawUnderInkCards(enc, cards: underInkCards, viewport: cardViewport, onReady: onAsyncTileReady)
+        if !underInkCards.isEmpty {
+            let width = targetTexture.width, height = targetTexture.height
+            if cam.canvas_mode != 0 {
+                drawUnderInkCards(enc, cards: underInkCards, viewport: cardViewport, onReady: onAsyncTileReady)
+            } else if let clip = Self.a4PageScissorRect(camera: cam, textureWidth: width, textureHeight: height) {
+                enc.setScissorRect(clip)
+                drawUnderInkCards(enc, cards: underInkCards, viewport: cardViewport, onReady: onAsyncTileReady)
+                enc.setScissorRect(MTLScissorRect(x: 0, y: 0, width: width, height: height))
+            }
+        }
 
         let tileCount = collectVisibleTiles(
             engine: engine,
@@ -1276,6 +1292,19 @@ public final class FrameCompositor {
         let limit = min(vertexCount, UInt32(UnifiedBufferPool.maxLiveVertices))
         return draw.segment_count >= 3 && draw.segment_offset <= limit
             && draw.segment_count <= limit - draw.segment_offset
+    }
+
+    public static func a4PageScissorRect(camera cam: SFGpuCameraUniform, textureWidth w: Int, textureHeight h: Int) -> MTLScissorRect? {
+        let viewport = cam.viewport_size
+        guard cam.canvas_mode == 0, w > 0, h > 0, cam.scale > 0, cam.scale.isFinite,
+              viewport.x > 0, viewport.y > 0, cam.offset.x.isFinite, cam.offset.y.isFinite,
+              cam.page_size.x > 0, cam.page_size.y > 0 else { return nil }
+        let left = pixelEdge(0, scale: cam.scale, offset: cam.offset.x, viewport: viewport.x, pixels: w)
+        let right = pixelEdge(cam.page_size.x, scale: cam.scale, offset: cam.offset.x, viewport: viewport.x, pixels: w)
+        let top = pixelEdge(0, scale: cam.scale, offset: cam.offset.y, viewport: viewport.y, pixels: h)
+        let bottom = pixelEdge(cam.page_size.y, scale: cam.scale, offset: cam.offset.y, viewport: viewport.y, pixels: h)
+        guard right > left, bottom > top else { return nil }
+        return MTLScissorRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 
     // Use the same Float camera as tile_quad_vs and the actual drawable dimensions.

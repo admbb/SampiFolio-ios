@@ -1,0 +1,141 @@
+import XCTest
+import WebKit
+import UIKit
+import Metal
+import CSampiFolioCore
+import SFUIKitDesign
+import SFMediaWindowFeature
+import SFMetalRenderer
+
+@MainActor
+final class SFBrowserEnhancementTests: XCTestCase {
+    func testSitePreferencesAndReset() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SFBrowserSettingsStore(defaults: defaults)
+        XCTAssertFalse(settings.copySnapshotToClipboard)
+        settings.setZoom(0.85, for: nil)
+        settings.setZoom(0.1, for: "ZH.WIKIPEDIA.ORG")
+        settings.setZoom(9, for: "two.org")
+        settings.setContentMode(.mobile, for: "Two.ORG")
+        settings.copySnapshotToClipboard = true
+        let restored = SFBrowserSettingsStore(defaults: defaults)
+        XCTAssertEqual(restored.effectiveZoom(for: "zh.wikipedia.org"), 0.5)
+        XCTAssertEqual(restored.effectiveZoom(for: "two.org"), 1.5)
+        XCTAssertEqual(restored.effectiveZoom(for: "other.org"), 0.85)
+        XCTAssertEqual(restored.effectiveContentMode(for: "two.org"), .mobile)
+        XCTAssertTrue(restored.copySnapshotToClipboard)
+        restored.clear("two.ORG")
+        XCTAssertEqual(restored.effectiveContentMode(for: "two.org"), .desktop)
+        XCTAssertEqual(restored.effectiveZoom(for: "two.org"), 0.85)
+        restored.resetSites()
+        XCTAssertTrue(restored.hosts.isEmpty)
+        XCTAssertEqual(restored.defaultPageZoom, 1)
+        XCTAssertTrue(restored.copySnapshotToClipboard)
+    }
+
+    func testBoundedPreferenceHistory() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SFBrowserSettingsStore(defaults: defaults)
+        for n in 0..<200 { store.setZoom(0.75, for: "\(n).example.org") }
+        store.setContentMode(.mobile, for: "0.example.org")
+        store.setZoom(1.25, for: "new.example.org")
+        XCTAssertEqual(store.hosts.count, 200)
+        XCTAssertEqual(store.effectiveZoom(for: "1.example.org"), 1)
+        XCTAssertEqual(store.effectiveZoom(for: "0.example.org"), 0.75)
+        XCTAssertEqual(store.effectiveZoom(for: "new.example.org"), 1.25)
+    }
+
+    func testNormalizedCropAtRetinaScales() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 120, height: 80)
+        let config = SFWebSnapshotCropper.makeSnapshotConfiguration(for: bounds)
+        XCTAssertEqual(config.rect, bounds)
+        XCTAssertEqual(config.snapshotWidth?.intValue, 120)
+        for scale in [2, 3] {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = CGFloat(scale)
+            let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { renderer in
+                UIColor.red.setFill()
+                renderer.fill(CGRect(x: 30, y: 20, width: 60, height: 40))
+            }
+            let region = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+            let crop = try XCTUnwrap(SFWebSnapshotCropper.cropNormalizedRegion(region, from: image)?.cgImage)
+            XCTAssertEqual(crop.width, scale * 60)
+            XCTAssertEqual(crop.height, scale * 40)
+            let context = try XCTUnwrap(CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                bytesPerRow: crop.width, space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertTrue((0..<(crop.width * crop.height)).allSatisfy { bytes[$0] == 255 })
+            for rect in [CGRect.zero, CGRect(x: 2, y: 0, width: 1, height: 1),
+                         CGRect(x: 0, y: 0, width: 0.0001, height: 1)] {
+                XCTAssertNil(SFWebSnapshotCropper.cropNormalizedRegion(rect, from: image))
+            }
+        }
+    }
+
+    func testHeaderModesAndUserAgent() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SFBrowserSettingsStore(defaults: defaults)
+        let browser = FloatingBrowserWindowView(frame: CGRect(x: 0, y: 0, width: 640, height: 420), settings: settings)
+        let header = browser.headerView
+        let pill = try XCTUnwrap(header.subviews.first { $0.accessibilityIdentifier == "browser.addressPill" })
+        let field = try XCTUnwrap(pill.subviews.compactMap { $0 as? UITextField }.first)
+        let aa = try XCTUnwrap(header.subviews.first { $0.accessibilityIdentifier == "browser.aa" })
+        let crop = try XCTUnwrap(header.subviews.first { $0.accessibilityIdentifier == "browser.crop" })
+        for width: CGFloat in [210, 320, 380, 620] {
+            header.frame = CGRect(x: 0, y: 0, width: width, height: 52)
+            browser.setNeedsLayout()
+            browser.layoutIfNeeded()
+            XCTAssertEqual(pill.bounds.width, 34)
+            XCTAssertFalse(aa.isHidden)
+            XCTAssertEqual(crop.isHidden, width < 380)
+            browser.textFieldDidBeginEditing(field)
+            XCTAssertEqual(browser.displayMode, .editingAddress)
+            XCTAssertGreaterThanOrEqual(field.bounds.width, 92)
+            XCTAssertFalse(pill.frame.intersects(aa.frame))
+            browser.showHomePage()
+        }
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/"))
+        settings.setContentMode(.mobile, for: "example.invalid")
+        browser.loadURL(url)
+        XCTAssertEqual(browser.displayMode, .browsing)
+        XCTAssertEqual(pill.bounds.width, 34)
+        XCTAssertNil(browser.webViewForTesting.customUserAgent)
+        settings.setContentMode(.desktop, for: "example.invalid")
+        browser.loadURL(url)
+        XCTAssertNotNil(browser.webViewForTesting.customUserAgent)
+        browser.webViewForTesting.stopLoading()
+    }
+
+    func testPageScissorClampsAllEdgesAndSkipsInfiniteCanvas() throws {
+        var camera = SFGpuCameraUniform()
+        camera.viewport_size = sf_float2_t(x: 200, y: 160)
+        camera.scale = 0.5
+        camera.page_size = sf_float2_t(x: 200, y: 200)
+        func clip(_ x: Float, _ y: Float) -> MTLScissorRect? {
+            camera.offset = sf_float2_t(x: x, y: y)
+            return FrameCompositor.a4PageScissorRect(camera: camera, textureWidth: 400, textureHeight: 480)
+        }
+        let center = try XCTUnwrap(clip(20, 10))
+        XCTAssertEqual([center.x, center.y, center.width, center.height], [40, 30, 200, 300])
+        for (x, y): (Float, Float) in [(-20, 0), (0, -20), (180, 0), (0, 130)] {
+            let r = try XCTUnwrap(clip(x, y))
+            XCTAssertGreaterThan(r.width, 0)
+            XCTAssertGreaterThan(r.height, 0)
+            XCTAssertLessThanOrEqual(r.x + r.width, 400)
+            XCTAssertLessThanOrEqual(r.y + r.height, 480)
+        }
+        XCTAssertNil(clip(-100, 0))
+        XCTAssertNil(clip(200, 0))
+        XCTAssertNil(clip(0, -100))
+        XCTAssertNil(clip(0, 160))
+        camera.canvas_mode = 1
+        XCTAssertNil(clip(0, 0))
+    }
+}

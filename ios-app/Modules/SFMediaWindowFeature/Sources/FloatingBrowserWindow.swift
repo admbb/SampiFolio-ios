@@ -58,6 +58,7 @@ final class BrowserCropOverlayView: UIView {
 
         borderLayer.fillColor = UIColor.clear.cgColor
         borderLayer.lineWidth = 1.8
+        borderLayer.lineDashPattern = [6, 4]
         layer.addSublayer(borderLayer)
 
         cornerLayer.fillColor = UIColor.clear.cgColor
@@ -87,14 +88,14 @@ final class BrowserCropOverlayView: UIView {
         configureBarBtn(cancelBtn, title: "取消", primary: false) { [weak self] in
             self?.onCancel?()
         }
-        configureBarBtn(fullBtn, title: "全可视区", primary: false) { [weak self] in
+        configureBarBtn(fullBtn, title: "全选当前屏", primary: false) { [weak self] in
             guard let self else { return }
-            self.selectionRect = self.bounds.insetBy(dx: 4, dy: 4)
+            self.selectionRect = self.bounds
         }
         configureBarBtn(insertBtn, title: "插入画布", primary: true) { [weak self] in
             guard let self else { return }
-            let target = self.hasValidSelection ? self.selectionRect : self.bounds
-            self.onInsert?(target)
+            guard self.hasValidSelection else { return }
+            self.onInsert?(self.selectionRect)
         }
 
         let stack = UIStackView(arrangedSubviews: [cancelBtn, fullBtn, insertBtn])
@@ -124,7 +125,7 @@ final class BrowserCropOverlayView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     var hasValidSelection: Bool {
-        selectionRect.width >= 16 && selectionRect.height >= 16
+        selectionRect.width >= 12 && selectionRect.height >= 12
     }
 
     func resetSelection() {
@@ -151,6 +152,7 @@ final class BrowserCropOverlayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !selectionRect.isEmpty, !bounds.contains(selectionRect) { resetSelection() }
         let hintW = min(max(180, bounds.width - 32), 230)
         hintLabel.frame = CGRect(x: bounds.midX - hintW * 0.5, y: 12, width: hintW, height: 28)
 
@@ -170,7 +172,8 @@ final class BrowserCropOverlayView: UIView {
 
     private func updateOverlayUI() {
         let accent = SFDesignTokens.brandAccent.resolvedColor(with: traitCollection)
-        borderLayer.strokeColor = accent.cgColor
+        borderLayer.strokeColor = UIColor.white.cgColor
+        insertBtn.isEnabled = hasValidSelection
         cornerLayer.strokeColor = accent.cgColor
 
         let dimPath = UIBezierPath(rect: bounds)
@@ -178,11 +181,11 @@ final class BrowserCropOverlayView: UIView {
             dimPath.append(UIBezierPath(roundedRect: selectionRect, cornerRadius: 4))
             borderLayer.path = UIBezierPath(roundedRect: selectionRect, cornerRadius: 4).cgPath
             cornerLayer.path = makeCornerPath(for: selectionRect).cgPath
-            hintLabel.isHidden = true
+            hintLabel.text = "\(Int(selectionRect.width.rounded())) × \(Int(selectionRect.height.rounded())) pt"
         } else {
             borderLayer.path = nil
             cornerLayer.path = nil
-            hintLabel.isHidden = false
+            hintLabel.text = "拖动框选要插入画布的区域"
         }
         dimLayer.frame = bounds
         dimLayer.path = dimPath.cgPath
@@ -308,6 +311,12 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     private let urlField = UITextField()
     private let starBtn = SFDesignTokens.compactButton()
     private let reloadBtn = SFDesignTokens.compactButton()
+    private let globeBtn = SFDesignTokens.compactButton()
+    private let aaBtn = SFDesignTokens.compactButton()
+    private let cropBtn = SFDesignTokens.compactButton()
+    private let settings: SFBrowserSettingsStore
+    private weak var settingsPanel: SFBrowserSettingsPopoverController?
+    private var pageHost: String? { displayMode == .home ? nil : webView.url?.host?.lowercased() }
     private let bookmarkBtn = SFDesignTokens.compactButton()
 
     private let progressBar = UIProgressView(progressViewStyle: .bar)
@@ -341,7 +350,9 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     public var onRequestPresenter: (() -> UIViewController?)?
     public var onCaptureToCanvas: ((_ image: UIImage, _ pngData: Data, _ title: String) -> Void)?
 
-    public init(initialURL: URL? = nil, frame: CGRect = .zero, store: SFBrowserBookmarkStore = .shared) {
+    public init(initialURL: URL? = nil, frame: CGRect = .zero, store: SFBrowserBookmarkStore = .shared,
+                settings: SFBrowserSettingsStore? = nil) {
+        self.settings = settings ?? .shared
         self.store = store
         let config = WKWebViewConfiguration()
         // STRICTLY persistent default store so login cookies, localStorage, and IndexedDB survive close/restart.
@@ -353,6 +364,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
 
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)),
+                                               name: SFBrowserSettingsStore.changed, object: nil)
         webView.customUserAgent = Self.desktopUserAgent
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -479,6 +492,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         homeView.searchField.resignFirstResponder()
         displayMode = .browsing
         urlField.text = SFBrowserBookmark.shortHost(for: url.absoluteString)
+        applyAgent(to: webView, host: url.host)
         webView.load(URLRequest(url: url))
     }
 
@@ -512,8 +526,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         homeView.isHidden = !onHome
         webView.isHidden = onHome
         webView.accessibilityElementsHidden = onHome
-        starBtn.isHidden = onHome
-        reloadBtn.isHidden = onHome
+        globeBtn.isHidden = editing
+        urlField.isHidden = !editing
         dropdownScrim.isHidden = !editing
         dropdownView.isHidden = !editing
 
@@ -561,6 +575,13 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         refreshNavEnabledState()
         refreshStarButton()
         refreshBookmarkMenu()
+        if UIAccessibility.isReduceMotionEnabled || headerView.window == nil {
+            layoutHeader()
+        } else {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutHeader()
+            }
+        }
         setNeedsLayout()
     }
 
@@ -676,6 +697,27 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             self.refreshDropdown(query: self.editingDraft)
         }, for: .editingChanged)
         addressPill.addSubview(urlField)
+        configureNavBtn(globeBtn, symbol: "globe", label: "编辑网址")
+        globeBtn.accessibilityIdentifier = "browser.globe"
+        globeBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.setCropMode(false)
+            self.urlField.isHidden = false
+            if !self.urlField.becomeFirstResponder() { self.urlField.isHidden = true }
+        }, for: .touchUpInside)
+        addressPill.addSubview(globeBtn)
+        aaBtn.accessibilityIdentifier = "browser.aa"
+        aaBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        aaBtn.titleLabel?.minimumScaleFactor = 0.7
+        aaBtn.addAction(UIAction { [weak self] _ in self?.showSettings() }, for: .touchUpInside)
+        configureNavBtn(cropBtn, symbol: "crop", label: "框选截图")
+        cropBtn.accessibilityIdentifier = "browser.crop"
+        cropBtn.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.setCropMode(!self.isCropping)
+        }, for: .touchUpInside)
+        cropBtn.menu = UIMenu(children: [fullCaptureAction()])
+        cropBtn.showsMenuAsPrimaryAction = false
 
         starBtn.accessibilityLabel = "收藏到首页"
         starBtn.addAction(UIAction { [weak self] _ in
@@ -709,7 +751,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         configureNavBtn(bookmarkBtn, symbol: "bookmark", label: "收藏夹与更多")
         bookmarkBtn.showsMenuAsPrimaryAction = true
 
-        [backBtn, forwardBtn, homeBtn, bookmarkBtn].forEach { headerView.addSubview($0) }
+        [backBtn, forwardBtn, homeBtn, aaBtn, cropBtn, bookmarkBtn].forEach { headerView.addSubview($0) }
     }
 
     private func configureNavBtn(_ b: UIButton, symbol: String, label: String, activeColorProvider: (() -> UIColor)? = nil) {
@@ -832,51 +874,115 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         guard hw > 10 else { return }
         headerHairline.frame = CGRect(x: 0, y: hh - 0.5, width: hw, height: 0.5)
 
-        let rowY: CGFloat = 30
+        let editing = displayMode == .editingAddress
         let compact = hw < 380
-        let btnSize: CGFloat = 32
-        let oldVisibility = (forwardBtn.isHidden, reloadBtn.isHidden)
-        let gap: CGFloat = compact ? 4 : 6
-
-        var lx: CGFloat = compact ? 6 : 8
-        backBtn.frame = CGRect(x: lx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
-        lx += btnSize + gap
-
-        forwardBtn.isHidden = compact
-        if !compact {
-            forwardBtn.frame = CGRect(x: lx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
-            lx += btnSize + gap
+        let previouslyHidden = (forwardBtn.isHidden, reloadBtn.isHidden)
+        let gap: CGFloat = compact ? 3 : 5
+        let size: CGFloat = hw < 190 ? 28 : 32
+        let y: CGFloat = 30
+        let zoom = Int((settings.effectiveZoom(for: pageHost) * 100).rounded())
+        let showZoom = zoom != 100 && hw >= (editing ? 320 : 200)
+        let aaWidth: CGFloat = showZoom ? 68 : size
+        aaBtn.setTitle(showZoom ? "AA \(zoom)%" : "AA", for: .normal)
+        aaBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        aaBtn.accessibilityLabel = "网页设置，\(zoom)%"
+        controlsDivider.isHidden = hw < 230
+        controlsDivider.frame = CGRect(x: hw - 5, y: y - 8, width: 1, height: 16)
+        var right = hw - (controlsDivider.isHidden ? 2 : 10)
+        func trailing(_ button: UIButton, width: CGFloat) {
+            right -= width
+            button.frame = CGRect(x: right, y: y - 16, width: width, height: 32)
+            right -= gap
         }
-
-        // Home remains in the bookmark menu. Reserve space for editable text first.
-        homeBtn.isHidden = hw - lx - 2 * (btnSize + gap) - 12 < 92
-        if !homeBtn.isHidden {
-            homeBtn.frame = CGRect(x: lx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
-            lx += btnSize + gap
+        bookmarkBtn.isHidden = editing && hw < 210
+        if !bookmarkBtn.isHidden { trailing(bookmarkBtn, width: size) }
+        cropBtn.isHidden = compact
+        cropBtn.isEnabled = displayMode != .home && popupWebView == nil
+        if !compact { trailing(cropBtn, width: size) }
+        trailing(aaBtn, width: aaWidth)
+        var left: CGFloat = compact ? 3 : 8
+        func leading(_ button: UIButton, visible: Bool) {
+            button.isHidden = !visible
+            if visible {
+                button.frame = CGRect(x: left, y: y - 16, width: size, height: 32)
+                left += size + gap
+            }
         }
+        leading(backBtn, visible: !editing || hw >= 260)
+        leading(forwardBtn, visible: !compact && (!editing || hw >= 425))
+        leading(homeBtn, visible: !compact && (!editing || hw >= 460))
+        let width: CGFloat = editing ? max(0, right - left) : 34
+        addressPill.frame = CGRect(x: left, y: y - 17, width: width, height: 34)
+        globeBtn.frame = addressPill.bounds
+        starBtn.isHidden = !editing || width < 140
+        reloadBtn.isHidden = !editing || width < 175
+        var end = width - 4
+        for button in [reloadBtn, starBtn] where !button.isHidden {
+            end -= 28
+            button.frame = CGRect(x: end, y: 2, width: 28, height: 30)
+        }
+        urlField.frame = CGRect(x: 10, y: 0, width: max(0, end - 10), height: 34)
+        if previouslyHidden != (forwardBtn.isHidden, reloadBtn.isHidden) { refreshBookmarkMenu() }
+    }
 
-        controlsDivider.frame = CGRect(x: hw - 6, y: rowY - 8, width: 1, height: 16)
-        controlsDivider.isHidden = hw < 180
-        var rx = hw - (controlsDivider.isHidden ? 6 : 12)
-        rx -= btnSize
-        bookmarkBtn.frame = CGRect(x: rx, y: rowY - btnSize * 0.5, width: btnSize, height: btnSize)
-        rx -= gap
+    private func showSettings() {
+        endAddressEditing(restore: true)
+        setCropMode(false)
+        homeView.searchField.resignFirstResponder()
+        guard popupWebView == nil, let presenter = onRequestPresenter?() ?? findViewController(),
+              presenter.presentedViewController == nil else { return }
+        let panel = SFBrowserSettingsPopoverController(host: pageHost, settings: settings, anchor: aaBtn)
+        panel.clearHistory = { [weak self] in self?.confirmClearHistory() }
+        settingsPanel = panel
+        presenter.present(panel, animated: true)
+    }
 
-        let pillW = max(0, rx - lx)
-        addressPill.frame = CGRect(x: lx, y: rowY - 17, width: pillW, height: 34)
+    private func applyAgent(to target: WKWebView, host: String?) {
+        let agent = settings.effectiveContentMode(for: host) == .desktop ? Self.desktopUserAgent : nil
+        if target.customUserAgent != agent { target.customUserAgent = agent }
+    }
 
-        let showInlineTrailing = (displayMode != .home) && !compact
-        let inlineRightReserve: CGFloat = showInlineTrailing ? 58 : (displayMode != .home ? 30 : 8)
-        urlField.frame = CGRect(x: 12, y: 0, width: max(0, pillW - 12 - inlineRightReserve), height: 34)
-        starBtn.frame = CGRect(x: pillW - (showInlineTrailing ? 56 : 30), y: 2, width: 28, height: 30)
-        reloadBtn.isHidden = (displayMode == .home) || compact
-        reloadBtn.frame = CGRect(x: pillW - 29, y: 2, width: 28, height: 30)
-        if oldVisibility != (forwardBtn.isHidden, reloadBtn.isHidden) { refreshBookmarkMenu() }
+    private func applyZoom() {
+        let zoom = CGFloat(settings.effectiveZoom(for: webView.url?.host))
+        if webView.pageZoom != zoom {
+            setCropMode(false)
+            webView.pageZoom = zoom
+        }
+        layoutHeader()
+    }
+
+    @objc private func settingsChanged(_ note: Notification) {
+        guard (note.object as? SFBrowserSettingsStore) === settings else { return }
+        applyZoom()
+        guard let host = webView.url?.host else { return }
+        let old = webView.customUserAgent
+        applyAgent(to: webView, host: host)
+        if old != webView.customUserAgent {
+            if recoverableURL != nil { webView.reload() }
+            else { showToast("版式将在下次打开本站时生效") }
+        }
     }
 
     // MARK: - Menus & Actions
 
+    private func fullCaptureAction() -> UIAction {
+        UIAction(title: "截取当前整屏", image: UIImage(systemName: "camera")) { [weak self] _ in
+            guard let self else { return }
+            self.setCropMode(true)
+            if self.isCropping { self.captureSelection(self.webView.bounds) }
+        }
+    }
+
+    public var copiesSnapshots: Bool { settings.copySnapshotToClipboard }
+
     private func setCropMode(_ enabled: Bool) {
+        if enabled {
+            endAddressEditing(restore: true)
+            guard displayMode == .browsing, popupWebView == nil, webView.url != nil, !webView.isLoading else {
+                showToast("请在网页加载完成后截图")
+                return
+            }
+        }
         captureRevision &+= 1
         isCropping = enabled
         cropOverlay.isHidden = !enabled
@@ -893,27 +999,43 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             showToast("请先拖出有效的截图区域")
             return
         }
-        let cfg = WKSnapshotConfiguration()
-        cfg.rect = clamped
-        cfg.afterScreenUpdates = true
+        let bounds = webView.bounds
+        let cfg = SFWebSnapshotCropper.makeSnapshotConfiguration(for: bounds)
+        let region = CGRect(x: (clamped.minX - bounds.minX) / bounds.width,
+                            y: (clamped.minY - bounds.minY) / bounds.height,
+                            width: clamped.width / bounds.width, height: clamped.height / bounds.height)
         captureRevision &+= 1
         let revision = captureRevision
         let url = webView.url
-        let bounds = webView.bounds
-        webView.takeSnapshot(with: cfg) { [weak self] image, error in
+        let offset = webView.scrollView.contentOffset
+        let zoom = webView.pageZoom
+        let pinch = webView.scrollView.zoomScale
+        webView.takeSnapshot(with: cfg) { [weak self] snapshot, error in
             guard let self, self.isCropping, self.captureRevision == revision else { return }
-            self.setCropMode(false)
-            guard self.webView.url == url, self.webView.bounds == bounds else {
+            guard self.webView.url == url, self.webView.bounds == bounds, self.webView.pageZoom == zoom,
+                  self.webView.scrollView.contentOffset == offset, self.webView.scrollView.zoomScale == pinch else {
+                self.setCropMode(false)
                 self.showToast("网页已变化，请重新截图")
                 return
             }
-            guard let image, let pngData = image.pngData(), error == nil else {
+            guard error == nil, let snapshot,
+                  let image = SFWebSnapshotCropper.cropNormalizedRegion(region, from: snapshot) else {
+                self.setCropMode(false)
                 self.showToast("截图失败，请稍后重试")
                 return
             }
-            let title = self.webView.title ?? self.webView.url?.host ?? "网页截图"
-            self.onCaptureToCanvas?(image, pngData, title)
-            self.showToast("已插入画布")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = image.pngData()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isCropping, self.captureRevision == revision else { return }
+                    self.setCropMode(false)
+                    guard let data, let insert = self.onCaptureToCanvas else {
+                        self.showToast("截图失败，请稍后重试")
+                        return
+                    }
+                    insert(image, data, "网页截图")
+                }
+            }
         }
     }
 
@@ -959,8 +1081,11 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             })
         }
 
+        let full = fullCaptureAction()
+        if !hasPage { full.attributes = .disabled }
         let toolGroup: [UIMenuElement] = [
-            UIAction(title: "裁剪到画布", image: UIImage(systemName: "crop"), attributes: hasPage ? [] : [.disabled]) { [weak self] _ in
+            full,
+            UIAction(title: "框选截图", image: UIImage(systemName: "crop"), attributes: hasPage ? [] : [.disabled]) { [weak self] _ in
                 self?.setCropMode(true)
             },
             UIAction(title: "用 Safari 打开", image: UIImage(systemName: "safari"), attributes: hasPage ? [] : [.disabled]) { [weak self] _ in
@@ -1092,18 +1217,24 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                        preferences: WKWebpagePreferences,
+                        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         if action.targetFrame?.isMainFrame != false {
             guard let url = action.request.url,
                   SFBrowserURLPolicy.isSafeHTTPURL(url) || url.absoluteString == "about:blank" else {
-                decisionHandler(.cancel)
+                decisionHandler(.cancel, preferences)
                 return
             }
         }
         if webView === self.webView, action.targetFrame?.isMainFrame == true {
             recoverableURL = action.request.httpMethod == "GET" ? action.request.url : nil
         }
-        decisionHandler(.allow)
+        if action.targetFrame?.isMainFrame == true {
+            let host = action.request.url?.host
+            preferences.preferredContentMode = settings.effectiveContentMode(for: host) == .desktop ? .desktop : .mobile
+            applyAgent(to: webView, host: host)
+        }
+        decisionHandler(.allow, preferences)
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -1126,10 +1257,20 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         loadURL(url)
     }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === self.webView { setCropMode(false) }
+        if webView === self.webView {
+            setCropMode(false)
+            settingsPanel?.dismiss(animated: false)
+        }
         if webView === popupWebView {
             popupTitleLabel.text = webView.url?.host ?? "安全登录"
         }
+    }
+
+    public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        applyZoom()
+        settings.visit(webView.url?.host)
+        refreshBookmarkMenu()
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1140,6 +1281,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         if webView === self.webView, let finalURL = webView.url?.absoluteString, SFBrowserURLPolicy.canonicalKey(for: finalURL) != nil {
             if recoverableURL != nil { recoverableURL = webView.url }
             committedURLString = finalURL
+            applyZoom()
+            refreshBookmarkMenu()
             if displayMode != .home {
                 let title = webView.title ?? SFBrowserBookmark.shortHost(for: finalURL)
                 store.recordVisit(title: title, url: finalURL)
@@ -1172,7 +1315,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         closePopupWebView()
         SFWebBadgeBlocker.install(on: configuration.userContentController)
         let child = WKWebView(frame: .zero, configuration: configuration)
-        child.customUserAgent = Self.desktopUserAgent
+        applyAgent(to: child, host: navigationAction.request.url?.host)
+        setCropMode(false)
         child.navigationDelegate = self
         child.uiDelegate = self
         child.frame = CGRect(

@@ -30,7 +30,8 @@ final class UIKitConsistencyTests: XCTestCase {
             shell.setNeedsLayout()
             shell.layoutIfNeeded()
             header.layoutIfNeeded()
-            XCTAssertGreaterThanOrEqual(address.bounds.width, 92)
+            XCTAssertEqual(address.bounds.size, CGSize(width: 34, height: 34))
+            XCTAssertTrue(buttons.contains { $0.accessibilityIdentifier == "browser.aa" && !$0.isHidden })
             for button in buttons where !button.isHidden {
                 XCTAssertFalse(address.frame.intersects(button.frame))
             }
