@@ -3421,12 +3421,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func focusCard(at index: Int) {
         guard pageOverlay.cards.indices.contains(index), let canvas = canvasView else { return }
         let rect = pageOverlay.cards[index].rect
-        let centerScreen = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+        let centerScreen = canvas.physics.visibleCenterScreen
+        canvas.physics.stopInertia()
         let targetScreen = canvas.physics.worldToScreen(CGPoint(x: rect.midX, y: rect.midY))
         canvas.physics.pan(delta: CGPoint(x: centerScreen.x - targetScreen.x, y: centerScreen.y - targetScreen.y))
-        canvas.equalsGuide.updateViewport(worldToScreen: canvas.physics.worldToScreen, scale: canvas.physics.scale)
-        syncOverlayCards()
-        canvas.wakeDisplayLink()
+        publishCameraChange(canvas)
     }
 
     private func copyCanvasCard(at index: Int, cut: Bool = false) {
@@ -4115,19 +4114,16 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 guard let self else { return }
                 let book = self.activeNotebookId
                 WorkspaceInteractionLock.whenUnlocked(self.view, replacingViewport: true) { [weak self] in
-                    guard let self, self.activeNotebookId == book, let canvas = self.canvasView else { return }
-                    if Int(canvas.currentPageIndex) != Int(vp.pageIndex) {
+                    guard let self, self.activeNotebookId == book, let canvas = self.canvasView,
+                          let engine = self.engine, vp.pageIndex < sf_engine_page_count(engine),
+                          let offset = Self.followedOffset(vp, anchor: canvas.physics.visibleCenterScreen) else { return }
+                    if canvas.currentPageIndex != vp.pageIndex {
                         self.switchPage(to: Int(vp.pageIndex))
                     }
-                    let targetScale = CGFloat(vp.scale)
-                    let desiredOffset = CGPoint(
-                        x: canvas.bounds.midX - CGFloat(vp.centerX) * targetScale,
-                        y: canvas.bounds.midY - CGFloat(vp.centerY) * targetScale
-                    )
-                    canvas.physics.scale = targetScale
-                    canvas.physics.offset = desiredOffset
-                    self.syncOverlayCards()
-                    canvas.wakeDisplayLink()
+                    canvas.physics.stopInertia()
+                    canvas.physics.scale = CGFloat(vp.scale)
+                    canvas.physics.offset = offset
+                    self.publishCameraChange(canvas)
                 }
             }
             roomSync.onWebViewerCountChanged = { [weak self] count in
@@ -6062,7 +6058,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     @objc private func handleZoomResetCommand() {
         guard !isEditingTextInput(), let canvas = canvasView, !canvas.isPencilContactActive else { return }
-        _ = canvas.resetToActualSize()
+        let oldOffset = canvas.physics.offset
+        if !canvas.resetToActualSize(), canvas.physics.offset != oldOffset { publishCameraChange(canvas) }
     }
 
     @objc private func handleZoomInCommand() { zoomCanvas(by: 1.2) }
@@ -6070,8 +6067,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     @objc private func handleZoomOutCommand() { zoomCanvas(by: 1 / 1.2) }
 
     private func zoomCanvas(by factor: CGFloat) {
-        guard !isEditingTextInput(), let canvas = canvasView, !canvas.isPencilContactActive,
-              canvas.physics.setScale(canvas.physics.scale * factor, anchorScreen: canvas.physics.visibleCenterScreen) else { return }
+        guard !isEditingTextInput(), let canvas = canvasView, !canvas.isPencilContactActive else { return }
+        let oldOffset = canvas.physics.offset
+        let changed = canvas.physics.setScale(canvas.physics.scale * factor, anchorScreen: canvas.physics.visibleCenterScreen)
+        // setScale may clamp an overscrolled offset even at the zoom limit.
+        if changed || oldOffset != canvas.physics.offset { publishCameraChange(canvas) }
+    }
+
+    static func followedOffset(_ viewport: RoomSync.ViewportSync, anchor: CGPoint) -> CGPoint? {
+        guard (0.1...8).contains(viewport.scale) else { return nil }
+        let x = anchor.x - CGFloat(viewport.centerX * viewport.scale)
+        let y = anchor.y - CGFloat(viewport.centerY * viewport.scale)
+        guard Float(x).isFinite, Float(y).isFinite else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    private func publishCameraChange(_ canvas: CanvasMetalView) {
         canvas.equalsGuide.updateViewport(worldToScreen: canvas.physics.worldToScreen, scale: canvas.physics.scale)
         canvas.onZoomChanged?(canvas.physics.scale)
         canvas.onCameraChanged?()

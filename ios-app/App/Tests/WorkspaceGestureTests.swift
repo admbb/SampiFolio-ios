@@ -59,6 +59,16 @@ final class WorkspaceGestureTests: XCTestCase {
         XCTAssertEqual(finishes, [true, true, true, true])
     }
 
+    func testFollowedZoomUsesVisibleCenterAndRejectsUnrepresentableOffsets() {
+        let anchor = CGPoint(x: 440, y: 360)
+        let valid = RoomSync.ViewportSync(pageIndex: 2, centerX: 120, centerY: 60, scale: 2)
+        XCTAssertEqual(WorkspaceViewController.followedOffset(valid, anchor: anchor), CGPoint(x: 200, y: 240))
+        for x in [Double.nan, .infinity, .greatestFiniteMagnitude, 1e40] {
+            let bad = RoomSync.ViewportSync(pageIndex: 2, centerX: x, centerY: 40, scale: 8)
+            XCTAssertNil(WorkspaceViewController.followedOffset(bad, anchor: anchor))
+        }
+    }
+
     func testBlankTapDoesNotCompeteWithNavigationOrUndo() {
         let controller = WorkspaceViewController()
         let tap = UITapGestureRecognizer()
