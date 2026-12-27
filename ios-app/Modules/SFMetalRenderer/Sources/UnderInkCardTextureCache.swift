@@ -7,7 +7,7 @@ import SFModel
 /// Byte-budgeted LRU cache of decoded card textures for `FrameCompositor` Pass 2b.
 ///
 /// Follows the same pattern as `FormulaAtlasBridge`:
-/// - `NSLock`-guarded dictionary keyed by `SFUnderInkCard.contentKey`.
+/// - Main-thread publication for the compositor, synchronized standalone access.
 /// - Strict V23 sRGB decode via `SFColorSpace.makeSRGBContext` + `.premultipliedLast`
 ///   into an `.rgba8Unorm` `MTLTexture` (matching `tile_quad_fs` sampling).
 /// - Async decode on a background serial queue for the live 120 Hz path (`requestEntry`),
@@ -24,6 +24,16 @@ public final class UnderInkCardTextureCache {
         public let naturalSize: CGSize
     }
 
+    private struct CacheKey: Hashable {
+        let content: String
+        let opaque: Bool
+
+        init(_ card: SFUnderInkCard) {
+            content = card.contentKey
+            opaque = card.opaqueBackdrop
+        }
+    }
+
     private struct CacheEntry {
         let texture: MTLTexture
         let naturalSize: CGSize
@@ -38,20 +48,31 @@ public final class UnderInkCardTextureCache {
 
     private let device: MTLDevice
     private let decodeQueue = DispatchQueue(label: "com.sampifolio.ipad.underink.decode", qos: .userInitiated)
-    private var cache: [String: CacheEntry] = [:]
-    private var inFlightKeys: Set<String> = []
-    private var failedKeys = Set<String>()
+    private var cache: [CacheKey: CacheEntry] = [:]
+    private var inFlightKeys: Set<CacheKey> = []
+    private var failedKeys = Set<CacheKey>()
     private var totalBytes = 0
     private var tick: UInt64 = 0
     private var generation: UInt64 = 0
-    private let lock = NSLock()
+    private let access: RendererCacheAccess
 
-    public init(
+    public convenience init(
         device: MTLDevice,
         maxEntries: Int = 32,
         maxBytes: Int = 64 * 1024 * 1024,
         maxDimension: Int = 2048
     ) {
+        self.init(device: device, maxEntries: maxEntries, maxBytes: maxBytes, maxDimension: maxDimension, access: .concurrent(NSLock()))
+    }
+
+    init(
+        device: MTLDevice,
+        maxEntries: Int = 32,
+        maxBytes: Int = 64 * 1024 * 1024,
+        maxDimension: Int = 2048,
+        access: RendererCacheAccess
+    ) {
+        self.access = access
         self.device = device
         self.maxEntries = max(8, maxEntries)
         self.maxBytes = max(4 * 1024 * 1024, maxBytes)
@@ -62,20 +83,20 @@ public final class UnderInkCardTextureCache {
     /// off an async decode (deduplicated) and returns `nil`, then invokes `onReady` on the
     /// main thread once the texture is stored so the caller can wake the display link.
     public func requestEntry(for card: SFUnderInkCard, onReady: @escaping () -> Void) -> Entry? {
-        let key = card.contentKey
+        let key = CacheKey(card)
 
-        lock.lock()
+        access.enter()
         tick &+= 1
         if let hit = cache[key] {
             cache[key]?.lastUsedTick = tick
-            lock.unlock()
+            access.leave()
             return Entry(texture: hit.texture, naturalSize: hit.naturalSize)
         }
-        if failedKeys.contains(key) { lock.unlock(); return nil }
+        if failedKeys.contains(key) { access.leave(); return nil }
         let isNew = !inFlightKeys.contains(key)
         if isNew { inFlightKeys.insert(key) }
         let snapshot = generation
-        lock.unlock()
+        access.leave()
 
         guard isNew else { return nil }
 
@@ -87,19 +108,21 @@ public final class UnderInkCardTextureCache {
             let resolvedData = !inlineData.isEmpty ? inlineData : (provider?() ?? Data())
             let made = resolvedData.isEmpty ? nil : self.makeTexture(from: resolvedData, opaqueBackdrop: opaque)
 
-            self.lock.lock()
-            let stillCurrent = self.generation == snapshot
-            if stillCurrent {
-                self.inFlightKeys.remove(key)
-                if let made = made {
-                    self.storeLocked(key: key, texture: made.texture, naturalSize: made.naturalSize, byteSize: made.byteSize)
-                } else {
-                    if self.failedKeys.count >= self.maxEntries { self.failedKeys.removeAll(keepingCapacity: true) }
-                    self.failedKeys.insert(key)
+            DispatchQueue.main.async {
+                self.access.enter()
+                let stillCurrent = self.generation == snapshot
+                if stillCurrent {
+                    self.inFlightKeys.remove(key)
+                    if let made = made {
+                        self.storeLocked(key: key, texture: made.texture, naturalSize: made.naturalSize, byteSize: made.byteSize)
+                    } else {
+                        if self.failedKeys.count >= self.maxEntries { self.failedKeys.removeAll(keepingCapacity: true) }
+                        self.failedKeys.insert(key)
+                    }
                 }
+                self.access.leave()
+                if stillCurrent && made != nil { onReady() }
             }
-            self.lock.unlock()
-            if stillCurrent && made != nil { DispatchQueue.main.async(execute: onReady) }
         }
         return nil
     }
@@ -107,16 +130,17 @@ public final class UnderInkCardTextureCache {
     /// Synchronous path for export / thumbnail / OCR captures. Decodes on the calling thread
     /// when uncached, guaranteeing no blank card is composited into an offline render.
     public func entrySync(for card: SFUnderInkCard) -> Entry? {
-        let key = card.contentKey
+        let key = CacheKey(card)
 
-        lock.lock()
+        access.enter()
         tick &+= 1
         if let hit = cache[key] {
             cache[key]?.lastUsedTick = tick
-            lock.unlock()
+            access.leave()
             return Entry(texture: hit.texture, naturalSize: hit.naturalSize)
         }
-        lock.unlock()
+        let snapshot = generation
+        access.leave()
 
         guard let data = card.resolveImageData(),
               !data.isEmpty,
@@ -124,55 +148,57 @@ public final class UnderInkCardTextureCache {
             return nil
         }
 
-        lock.lock()
+        access.enter()
+        guard generation == snapshot else { access.leave(); return nil }
         tick &+= 1
         if let hit = cache[key] {
             cache[key]?.lastUsedTick = tick
-            lock.unlock()
+            access.leave()
             return Entry(texture: hit.texture, naturalSize: hit.naturalSize)
         }
         storeLocked(key: key, texture: made.texture, naturalSize: made.naturalSize, byteSize: made.byteSize)
-        lock.unlock()
+        access.leave()
         return Entry(texture: made.texture, naturalSize: made.naturalSize)
     }
 
     /// Thread-safe check whether decoding `card` previously failed in the current cache epoch.
     public func hasFailed(for card: SFUnderInkCard) -> Bool {
-        lock.lock()
-        let failed = failedKeys.contains(card.contentKey)
-        lock.unlock()
+        access.enter()
+        let failed = failedKeys.contains(CacheKey(card))
+        access.leave()
         return failed
     }
 
     /// Drops all decoded textures and cancels acceptance of any in-flight async decode.
     /// Call on page switch / memory warnings.
     public func clear() {
-        lock.lock()
+        access.enter()
         generation &+= 1
         cache.removeAll()
         inFlightKeys.removeAll()
         failedKeys.removeAll()
         totalBytes = 0
-        lock.unlock()
+        access.leave()
     }
 
     /// Drops cached failed keys so newly arrived remote blobs can decode without flushing valid textures.
     public func invalidateFailedKeys() {
-        lock.lock()
+        access.enter()
         failedKeys.removeAll()
-        lock.unlock()
+        access.leave()
     }
 
     /// Number of currently cached entries (for tests / diagnostics).
     public var cachedCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
+        access.enter()
+        defer { access.leave() }
         return cache.count
     }
 
     // MARK: - Internals
 
-    private func storeLocked(key: String, texture: MTLTexture, naturalSize: CGSize, byteSize: Int) {
+    private func storeLocked(key: CacheKey, texture: MTLTexture, naturalSize: CGSize, byteSize: Int) {
+        failedKeys.remove(key)
         if let old = cache[key] {
             totalBytes -= old.byteSize
         }
@@ -195,17 +221,21 @@ public final class UnderInkCardTextureCache {
     /// the original pixel dimensions so `FrameCompositor.aspectFitRect` preserves the source ratio.
     private func makeTexture(from data: Data, opaqueBackdrop: Bool) -> (texture: MTLTexture, naturalSize: CGSize, byteSize: Int)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return nil
-        }
-        let srcW = cgImage.width
-        let srcH = cgImage.height
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let longSide = max(srcW, srcH)
-        let scale = longSide > maxDimension ? CGFloat(maxDimension) / CGFloat(longSide) : 1.0
-        let w = max(1, Int((CGFloat(srcW) * scale).rounded()))
-        let h = max(1, Int((CGFloat(srcH) * scale).rounded()))
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let srcW = props[kCGImagePropertyPixelWidth] as? Int,
+              let srcH = props[kCGImagePropertyPixelHeight] as? Int,
+              srcW > 0, srcH > 0 else { return nil }
+        // Downsample while decoding. A texture larger than the entire cache would
+        // evict itself, triggering another decode and redraw on every frame.
+        let limit = min(maxDimension, Int(sqrt(Double(maxBytes / 4))))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(limit, max(srcW, srcH)),
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let w = cgImage.width, h = cgImage.height
+        guard w > 0, h > 0, w <= limit, h <= limit else { return nil }
         let bytesPerRow = w * 4
         let byteSize = bytesPerRow * h
 

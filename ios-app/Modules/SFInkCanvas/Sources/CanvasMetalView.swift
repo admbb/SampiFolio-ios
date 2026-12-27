@@ -6,6 +6,7 @@ import SFMetalRenderer
 import CSampiFolioCore
 
 /// Weak proxy preventing `CADisplayLink` from creating a retain cycle with `CanvasMetalView` (H4 fix).
+@MainActor
 private final class DisplayLinkProxy: NSObject {
     weak var target: CanvasMetalView?
 
@@ -39,8 +40,12 @@ public final class CanvasMetalView: UIView {
     }
     public var currentPageIndex: UInt32 = 0 {
         didSet {
+            guard !isTornDown else { return }
             if oldValue != currentPageIndex {
                 cancelCanvasInteraction()
+                displayRevision &+= 1
+                selectionPending = false
+                physics.stopInertia()
                 sf_engine_activate_page(engine, currentPageIndex)
                 compositor.pdfRasterizer.trimCache(keepingPage: Int(currentPageIndex))
             }
@@ -76,8 +81,12 @@ public final class CanvasMetalView: UIView {
     private var latencyWriteIndex = 0
     private var latencyCount = 0
     private var strokeSeq: UInt32 = 0
-    private var activePencilTouch: UITouch?
-    private var activeHandTouch: UITouch?
+    private var activePencilTouch: UITouch? {
+        didSet { gestureRouter.pencilContactActive = isPencilContactActive }
+    }
+    private var activeHandTouch: UITouch? {
+        didSet { gestureRouter.pencilContactActive = isPencilContactActive }
+    }
     private var handLastPoint: CGPoint = .zero
     private var lastRealScreenPoint: CGPoint = .zero
     private var lastRealTouchTimestamp: TimeInterval = 0
@@ -88,19 +97,27 @@ public final class CanvasMetalView: UIView {
     private var hasLastRealDir: Bool = false
     private var lastTurnCos: CGFloat = 1.0
     private var cachedInkFeel: SFInkFeelConfig
-    private var holdSnapWork: DispatchWorkItem?
     private var holdSnapAnchor: CGPoint = .zero
     private var holdSnapDeadline: CFTimeInterval = 0
     private var holdSnapFired = false
     private let snapFeedback = UIImpactFeedbackGenerator(style: .light)
-    public var holdToSnapEnabled: Bool = true
+    public var holdToSnapEnabled: Bool = true {
+        didSet { if !holdToSnapEnabled { holdSnapDeadline = 0 } }
+    }
     public var onSmartShapeSnapped: ((UInt8) -> Void)?
     public let equalsGuide = EqualsAlignGuideView(frame: .zero)
     private var strokeStartWorld: CGPoint = .zero
     private var strokeEndWorld: CGPoint = .zero
     private var strokeMinY: CGFloat = 0
     private var strokeMaxY: CGFloat = 0
+    private var isTornDown = false
     private var needsRedraw = true
+    private lazy var tileReady: () -> Void = { [weak self] in self?.wakeDisplayLink() }
+    private var didEncodeFrame = false
+    private lazy var beforePresent: () -> Void = { [weak self] in
+        self?.didEncodeFrame = true
+        self?.recordPresentLatencyIfActive()
+    }
     private var lastViewport = CGSize.zero
     private var selectionPending = false
     private var hoverEnded = false
@@ -113,23 +130,9 @@ public final class CanvasMetalView: UIView {
     public var pencilOnlyMode: Bool = false {
         didSet {
             gestureRouter.singleFingerPanEnabled = pencilOnlyMode
-            if pencilOnlyMode {
-                // Cancel any active non-pencil stroke cleanly so no dangling stroke remains (V14 §20.1).
-                if let active = activePencilTouch, active.type != .pencil {
-                    cancelHoldSnap()
-                    let wasSnapped = holdSnapFired
-                    holdSnapFired = false
-                    if !wasSnapped {
-                        pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
-                    }
-                    activePencilTouch = nil
-                    wakeDisplayLink()
-                }
-                if let hand = activeHandTouch, hand.type != .pencil {
-                    activeHandTouch = nil
-                }
-            } else {
-                gestureRouter.cancelSingleFingerPan()
+            if pencilOnlyMode && (activePencilTouch != nil || activeHandTouch != nil) && !isPencilContactActive {
+                cancelCanvasInteraction()
+                wakeDisplayLink()
             }
         }
     }
@@ -155,19 +158,32 @@ public final class CanvasMetalView: UIView {
     private var lastValidWorld: CGPoint?
     public var isSuspendedForExport: Bool = false {
         didSet {
-            if isSuspendedForExport { cancelCanvasInteraction(); sf_engine_flush_input(engine) }
-            else { wakeDisplayLink() }
+            guard !isTornDown else { return }
+            gestureRouter.isSuspended = isSuspendedForExport || compositor.isSuspended
+            if isSuspendedForExport {
+                physics.stopInertia()
+                displayLink?.isPaused = true
+                cancelCanvasInteraction()
+                sf_engine_flush_input(engine)
+            } else {
+                wakeDisplayLink()
+            }
         }
     }
 
     private func cancelCanvasInteraction() {
-        if let touch = activePencilTouch {
+        if !holdSnapFired, let touch = activePencilTouch {
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
         }
+        clearContact()
+    }
+
+    private func clearContact() {
+        latestTouchTimestamp = 0
         activePencilTouch = nil
         activeHandTouch = nil
         hasActivePencilPoint = false
-        cancelHoldSnap()
+        holdSnapDeadline = 0
         holdSnapFired = false
         resetRealSampleVelocity()
         lastValidWorld = nil
@@ -187,12 +203,15 @@ public final class CanvasMetalView: UIView {
         cancelCanvasInteraction()
         sf_engine_flush_input(engine)
         compositor.isSuspended = true
+        gestureRouter.isSuspended = true
+        physics.stopInertia()
         displayLink?.isPaused = true
     }
 
     @objc private func resumeScene(_ notification: Notification) {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
         compositor.isSuspended = false
+        gestureRouter.isSuspended = isSuspendedForExport
         wakeDisplayLink()
     }
 
@@ -268,6 +287,10 @@ public final class CanvasMetalView: UIView {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(suspendScene(_:)), name: UIScene.willDeactivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeScene(_:)), name: UIScene.didActivateNotification, object: nil)
+        // Bind the transform and frame callbacks once, outside input/display ticks.
+        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        _ = tileReady
+        _ = beforePresent
         setupInteractions()
         setupDisplayLink()
     }
@@ -280,7 +303,8 @@ public final class CanvasMetalView: UIView {
         refreshNewPageColors()
         let isDark = traitCollection.userInterfaceStyle == .dark
         compositor.isDarkAppearance = isDark
-        equalsGuide.isDarkTheme = currentTheme.resolvedColors(darkMode: isDark).isDark
+        compositor.followSystemDark = SFPaperAppearance.followSystemDark()
+        equalsGuide.isDarkTheme = currentTheme.resolvedColors(darkMode: isDark, followSystemDark: compositor.followSystemDark).isDark
         wakeDisplayLink()
     }
 
@@ -308,7 +332,11 @@ public final class CanvasMetalView: UIView {
 
     /// Deterministically invalidates CADisplayLink and async bake callbacks before engine destruction.
     public func tearDown() {
-        cancelHoldSnap()
+        guard !isTornDown else { return }
+        isTornDown = true
+        gestureRouter.isSuspended = true
+        displayRevision &+= 1
+        clearContact()
         displayLink?.invalidate()
         displayLink = nil
         NotificationCenter.default.removeObserver(self)
@@ -317,7 +345,10 @@ public final class CanvasMetalView: UIView {
 
     public override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
+        guard !isTornDown else { return }
         if newWindow == nil {
+            cancelCanvasInteraction()
+            physics.stopInertia()
             displayLink?.isPaused = true
         } else {
             if displayLink == nil {
@@ -351,7 +382,7 @@ public final class CanvasMetalView: UIView {
                 physics.clampOffsetToBounds()
             }
             lastViewport = bounds.size
-            equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+            equalsGuide.viewportDidChange()
             onZoomChanged?(physics.scale)
             onCameraChanged?()
         }
@@ -366,7 +397,7 @@ public final class CanvasMetalView: UIView {
 
     public func setVisibleContentInsets(_ insets: UIEdgeInsets) {
         guard physics.updateVisibleContentInsets(insets) else { return }
-        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        equalsGuide.viewportDidChange()
         onCameraChanged?()
         wakeDisplayLink()
     }
@@ -393,7 +424,9 @@ public final class CanvasMetalView: UIView {
         if lastAppliedFrameRateRange == nil {
             refreshFrameRateRange()
         }
-        if !compositor.isSuspended { displayLink?.isPaused = false }
+        if !compositor.isSuspended, !isSuspendedForExport, window != nil, displayLink?.isPaused == true {
+            displayLink?.isPaused = false
+        }
     }
 
     /// Zero-allocation P50/P95 touch-to-present latency stats (ms) over the last 60 active frames.
@@ -446,7 +479,7 @@ public final class CanvasMetalView: UIView {
         guard bounds.width > 0, bounds.height > 0 else { return false }
         let anchor = physics.visibleCenterScreen
         let changed = physics.setScale(1.0, anchorScreen: anchor)
-        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        equalsGuide.viewportDidChange()
         if changed {
             onZoomChanged?(physics.scale)
             onCameraChanged?()
@@ -456,17 +489,8 @@ public final class CanvasMetalView: UIView {
     }
 
     public func applyBrush(_ brush: SFBrushState) {
-        if brush.tool != activeTool {
-            cancelHoldSnap()
-            if let active = activePencilTouch {
-                let wasSnapped = holdSnapFired
-                holdSnapFired = false
-                if !wasSnapped {
-                    pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
-                }
-                activePencilTouch = nil
-            }
-            activeHandTouch = nil
+        if brush.tool != activeTool || brush.eraserMode != compositor.hoverBrush.eraserMode {
+            cancelCanvasInteraction()
         }
         activeTool = brush.tool
         compositor.hoverBrush = brush
@@ -550,15 +574,21 @@ public final class CanvasMetalView: UIView {
         guard physics.isPagedA4, bounds.width > 0, bounds.height > 0 else { return }
         physics.viewportSize = bounds.size
         physics.clampOffsetToBounds()
-        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        equalsGuide.viewportDidChange()
         onCameraChanged?()
         wakeDisplayLink()
     }
 
+    private func selectionBounds() -> SIMD4<Float>? {
+        var bounds = SIMD4<Float>(repeating: 0)
+        let count = withUnsafeMutableBytes(of: &bounds) { bytes in
+            sf_engine_selection_bounds(engine, bytes.bindMemory(to: Float.self).baseAddress)
+        }
+        return count > 0 ? bounds : nil
+    }
+
     public func querySelectionScreenRect() -> CGRect? {
-        var b: [Float] = [0, 0, 0, 0]
-        let count = sf_engine_selection_bounds(engine, &b)
-        guard count > 0 else { return nil }
+        guard let b = selectionBounds() else { return nil }
         let p0 = physics.worldToScreen(CGPoint(x: CGFloat(b[0]), y: CGFloat(b[1])))
         let p1 = physics.worldToScreen(CGPoint(x: CGFloat(b[2]), y: CGFloat(b[3])))
         return CGRect(x: min(p0.x, p1.x), y: min(p0.y, p1.y), width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))
@@ -566,8 +596,7 @@ public final class CanvasMetalView: UIView {
 
     /// Returns the world-space bounding rect of the current lasso selection, or `nil` if empty.
     public func querySelectionWorldRect() -> CGRect? {
-        var b: [Float] = [0, 0, 0, 0]
-        guard sf_engine_selection_bounds(engine, &b) > 0 else { return nil }
+        guard let b = selectionBounds() else { return nil }
         let x0 = CGFloat(min(b[0], b[2]))
         let y0 = CGFloat(min(b[1], b[3]))
         let w = CGFloat(abs(b[2] - b[0]))
@@ -598,11 +627,10 @@ public final class CanvasMetalView: UIView {
                     completion(cg.map { UIImage(cgImage: $0, scale: scale, orientation: .up) })
                 }
             },
-            onAsyncTileReady: { [weak self] in DispatchQueue.main.async { self?.wakeDisplayLink() } })
+            onAsyncTileReady: tileReady)
     }
 
     public func handleMemoryWarning() {
-        compositor.tilePool.releaseStagingCache()
         compositor.pdfRasterizer.trimCache(keepingPage: Int(currentPageIndex))
         compositor.underInkCardCache.clear()
         compositor.formulaBridge.clear()
@@ -616,7 +644,8 @@ public final class CanvasMetalView: UIView {
         }
         pencilBridge.onHoverWithAzimuth = { [weak self] screenPt, altitude, azimuth, visible in
             guard let self = self else { return }
-            guard !self.isSuspendedForExport, !self.compositor.isSuspended,
+            guard !self.isTornDown, !self.isSuspendedForExport, !self.compositor.isSuspended,
+                  !self.isPencilContactActive,
                   screenPt.x.isFinite, screenPt.y.isFinite, altitude.isFinite,
                   azimuth.dx.isFinite, azimuth.dy.isFinite else { return }
             self.hoverEnded = !visible
@@ -639,7 +668,7 @@ public final class CanvasMetalView: UIView {
                     _pad: 0
                 )
                 guard sf_input_push_sample(self.engine, sample) else { return }
-                self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+                self.equalsGuide.viewportDidChange()
                 self.equalsGuide.updateHover(worldPoint: w, visible: true)
                 self.wakeDisplayLink()
             } else {
@@ -701,7 +730,7 @@ public final class CanvasMetalView: UIView {
             guard dir != 0 else { return false }
             self.physics.stopInertia()
             self.physics.offset = self.preSwipeOffset
-            self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+            self.equalsGuide.viewportDidChange()
             self.onCameraChanged?()
             self.wakeDisplayLink()
             self.pageSwipeHaptic.impactOccurred()
@@ -711,14 +740,14 @@ public final class CanvasMetalView: UIView {
         gestureRouter.onPan = { [weak self] delta in
             guard let self = self else { return }
             self.physics.pan(delta: delta)
-            self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+            self.equalsGuide.viewportDidChange()
             self.onCameraChanged?()
             self.wakeDisplayLink()
         }
         gestureRouter.onPinch = { [weak self] factor, anchor in
             guard let self = self else { return }
             self.physics.zoom(factor: factor, anchorScreen: anchor)
-            self.equalsGuide.updateViewport(worldToScreen: self.physics.worldToScreen, scale: self.physics.scale)
+            self.equalsGuide.viewportDidChange()
             self.onZoomChanged?(self.physics.scale)
             self.onCameraChanged?()
             self.wakeDisplayLink()
@@ -770,22 +799,31 @@ public final class CanvasMetalView: UIView {
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
         self.displayLink = link
         refreshFrameRateRange(force: true)
+        link.isPaused = window == nil
         link.add(to: .main, forMode: .common)
     }
 
     fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
-        guard !isSuspendedForExport, bounds.width > 0 && bounds.height > 0 else { return }
+        guard !isTornDown, !isSuspendedForExport, !compositor.isSuspended,
+              window != nil, bounds.width > 0, bounds.height > 0 else {
+            link.isPaused = true
+            return
+        }
         let now = link.timestamp
         let dt = lastFrameTime == 0 ? (1.0 / 120.0) : min(0.05, now - lastFrameTime)
         lastFrameTime = now
 
         let inertiaActive = physics.step(dt: dt)
-        if inertiaActive { onCameraChanged?() }
+        let guideActive = equalsGuide.updateFade(at: now)
+        if inertiaActive {
+            equalsGuide.viewportDidChange()
+            onCameraChanged?()
+        }
         guard needsRedraw || inertiaActive || activePencilTouch != nil else {
             // Keep display link warm across brief thinking pauses, then idle cleanly after 4.5s.
             if idleSinceTime == 0 {
                 idleSinceTime = now
-            } else if now - idleSinceTime >= 4.5 {
+            } else if !guideActive && now - idleSinceTime >= 4.5 {
                 link.isPaused = true
                 idleSinceTime = 0
             }
@@ -794,6 +832,8 @@ public final class CanvasMetalView: UIView {
         idleSinceTime = 0
 
         let contentScale = metalLayer.contentsScale
+        needsRedraw = false
+        didEncodeFrame = false
         let keepAwake = compositor.renderFrame(
             layer: metalLayer,
             engine: engine,
@@ -806,15 +846,27 @@ public final class CanvasMetalView: UIView {
             timestampNs: UInt64(now * 1e9),
             isStrokeActive: activePencilTouch != nil,
             isErasing: activeTool == .eraser,
-            onAsyncTileReady: { [weak self] in
-                DispatchQueue.main.async {
-                    self?.wakeDisplayLink()
-                }
-            },
-            onBeforePresent: { [weak self] in
-                self?.recordPresentLatencyIfActive()
-            }
+            onAsyncTileReady: tileReady,
+            onBeforePresent: beforePresent
         )
+        guard didEncodeFrame else {
+            needsRedraw = needsRedraw || keepAwake
+            return
+        }
+        // The frame step drains real points before shape recognition reads the stroke.
+        if holdSnapDeadline > 0, now >= holdSnapDeadline {
+            holdSnapDeadline = 0
+            if holdToSnapEnabled, activePencilTouch != nil, !holdSnapFired {
+                let code = sf_engine_snap_active_stroke(engine, UInt64(now * 1e9))
+                if code > 0 {
+                    holdSnapFired = true
+                    snapFeedback.impactOccurred()
+                    onStrokeCommitted?()
+                    onSmartShapeSnapped?(code)
+                    needsRedraw = true
+                }
+            }
+        }
         let clearReticle = hoverEnded
         if clearReticle {
             hoverEnded = false
@@ -825,7 +877,7 @@ public final class CanvasMetalView: UIView {
             onSelectionChanged?(querySelectionScreenRect())
         }
         onFrameRendered?()
-        needsRedraw = clearReticle || keepAwake || inertiaActive || activePencilTouch != nil
+        needsRedraw = needsRedraw || clearReticle || keepAwake || inertiaActive || activePencilTouch != nil
     }
 
     // MARK: - Zero-Allocation Direct Touch -> Lock-Free SPSC Ring Buffer
@@ -843,7 +895,7 @@ public final class CanvasMetalView: UIView {
         let sharpTurnCos = CGFloat(config?.pred_sharp_turn_cos_threshold ?? 0.82)
         let maxCount = Int(config?.pred_max_count ?? 2)
         guard maxCount > 0 else { return 0 }
-        if turnCos.isFinite && turnCos < sharpTurnCos { return 0 }
+        guard turnCos.isFinite, turnCos >= sharpTurnCos else { return 0 }
         if speed < minSpeed { return 0 }
         let fullSpeedThreshold = max(minSpeed * 2.5, 550.0)
         if speed < fullSpeedThreshold { return min(1, maxCount) }
@@ -904,9 +956,13 @@ public final class CanvasMetalView: UIView {
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !isSuspendedForExport, !compositor.isSuspended else { return }
-        let incomingPencil = touches.first(where: { $0.type == .pencil })
-        if incomingPencil != nil {
+        guard !isTornDown, !isSuspendedForExport, !compositor.isSuspended else { return }
+        var incomingPencil: UITouch?
+        for touch in touches where touch.type == .pencil {
+            incomingPencil = touch
+            break
+        }
+        if incomingPencil != nil || touches.count > 1 {
             gestureRouter.cancelSingleFingerPan()
         }
         if let hand = activeHandTouch {
@@ -921,22 +977,11 @@ public final class CanvasMetalView: UIView {
         }
         if let active = activePencilTouch {
             if incomingPencil != nil, active.type != .pencil {
-                // Allow Apple Pencil to preempt an active non-pencil finger stroke.
-                cancelHoldSnap()
-                let wasSnapped = holdSnapFired
-                holdSnapFired = false
-                if !wasSnapped {
-                    pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
-                }
-                activePencilTouch = nil
-                resetRealSampleVelocity()
+                cancelCanvasInteraction()
                 wakeDisplayLink()
             } else {
                 if active.type != .pencil && touches.contains(where: { $0 !== active && $0.type == .direct }) {
-                    cancelHoldSnap()
-                    pushTouchSample(active, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
-                    activePencilTouch = nil
-                    resetRealSampleVelocity()
+                    cancelCanvasInteraction()
                     wakeDisplayLink()
                 }
                 return
@@ -944,7 +989,9 @@ public final class CanvasMetalView: UIView {
         }
         guard activeHandTouch == nil,
               let touch = incomingPencil ?? (!pencilOnlyMode && touches.count == 1 ? touches.first : nil) else { return }
-        let rawStartW = physics.screenToWorld(touch.preciseLocation(in: self))
+        guard touch.type == .direct || touch.type == .pencil else { return }
+        let startScreenPt = touch.preciseLocation(in: self)
+        let rawStartW = physics.screenToWorld(startScreenPt)
         guard Float(rawStartW.x).isFinite, Float(rawStartW.y).isFinite else { return }
         if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
             let pageRect = CGRect(origin: .zero, size: physics.pageSize)
@@ -952,6 +999,7 @@ public final class CanvasMetalView: UIView {
                 return
             }
         }
+        physics.stopInertia()
         if activeTool == .text {
             onTextTapRequested?(rawStartW)
             return
@@ -963,27 +1011,20 @@ public final class CanvasMetalView: UIView {
         }
         activePencilTouch = touch
         holdSnapFired = false
-        let startScreenPt = touch.preciseLocation(in: self)
         holdSnapAnchor = startScreenPt
         resetRealSampleVelocity()
-        updateRealSampleVelocity(screenPoint: startScreenPt, rawTimestamp: touch.timestamp)
-        if touch.type == .pencil {
-            latestPencilScreenPoint = startScreenPt
-            hasActivePencilPoint = true
-        }
         let startW = rawStartW
         strokeStartWorld = startW
         strokeEndWorld = startW
         strokeMinY = startW.y
         strokeMaxY = startW.y
-        cancelHoldSnap()
+        holdSnapDeadline = 0
         strokeSeq &+= 1
         lastValidWorld = nil
         let beganType = touch.type
         let beganTool = activeTool
         guard pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_BEGAN), extraFlags: 0) else {
-            activePencilTouch = nil
-            hasActivePencilPoint = false
+            clearContact()
             return
         }
         onStrokeBegan?(beganType, beganTool)
@@ -995,44 +1036,18 @@ public final class CanvasMetalView: UIView {
             let point = hand.location(in: self)
             physics.pan(delta: CGPoint(x: point.x - handLastPoint.x, y: point.y - handLastPoint.y))
             handLastPoint = point
-            equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+            equalsGuide.viewportDidChange()
             onCameraChanged?()
             wakeDisplayLink()
             return
         }
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
         if holdSnapFired { return }
-        let curPt = touch.preciseLocation(in: self)
-        if touch.type == .pencil {
-            latestPencilScreenPoint = curPt
-            hasActivePencilPoint = true
-        }
-        let rawCurW = physics.screenToWorld(curPt)
-        let curW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
-            ? Self.clampWorldPointToPage(rawCurW, pageSize: physics.pageSize, isPagedA4: true)
-            : rawCurW
-        strokeEndWorld = curW
-        strokeMinY = min(strokeMinY, curW.y)
-        strokeMaxY = max(strokeMaxY, curW.y)
-        if hypot(curPt.x - holdSnapAnchor.x, curPt.y - holdSnapAnchor.y) > 7.0 {
-            holdSnapAnchor = curPt
-            scheduleHoldSnap()
-        }
         if let coalesced = event?.coalescedTouches(for: touch), !coalesced.isEmpty {
             for c in coalesced {
-                let cPt = c.preciseLocation(in: self)
-                updateRealSampleVelocity(screenPoint: cPt, rawTimestamp: c.timestamp)
-                let rawCW = physics.screenToWorld(cPt)
-                let cW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
-                    ? Self.clampWorldPointToPage(rawCW, pageSize: physics.pageSize, isPagedA4: true)
-                    : rawCW
-                strokeEndWorld = cW
-                strokeMinY = min(strokeMinY, cW.y)
-                strokeMaxY = max(strokeMaxY, cW.y)
                 pushTouchSample(c, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_COALESCED))
             }
         } else {
-            updateRealSampleVelocity(screenPoint: curPt, rawTimestamp: touch.timestamp)
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: 0)
         }
         let predictedLimit = Self.predictedTouchLimit(
@@ -1041,122 +1056,47 @@ public final class CanvasMetalView: UIView {
             config: cachedInkFeel
         )
         if activeTool != .eraser, predictedLimit > 0, let predicted = event?.predictedTouches(for: touch) {
-            for p in predicted.prefix(predictedLimit) {
-                pushTouchSample(p, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_PREDICTED))
+            for i in 0..<min(predicted.count, predictedLimit) {
+                pushTouchSample(predicted[i], phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_PREDICTED))
             }
         }
         wakeDisplayLink()
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let hand = activeHandTouch, touches.contains(hand) { activeHandTouch = nil; return }
+        if let hand = activeHandTouch, touches.contains(hand) { clearContact(); return }
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
-        cancelHoldSnap()
-        if holdSnapFired {
-            holdSnapFired = false
-            activePencilTouch = nil
-            resetRealSampleVelocity()
-            wakeDisplayLink()
-            return
-        }
+        defer { wakeDisplayLink() }
+        guard !holdSnapFired else { clearContact(); return }
+        var accepted = false
         if let coalesced = event?.coalescedTouches(for: touch), !coalesced.isEmpty {
-            let count = coalesced.count
-            for (idx, c) in coalesced.enumerated() {
-                let rawW = physics.screenToWorld(c.preciseLocation(in: self))
-                let ptW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
-                    ? Self.clampWorldPointToPage(rawW, pageSize: physics.pageSize, isPagedA4: true)
-                    : rawW
-                strokeEndWorld = ptW
-                strokeMinY = min(strokeMinY, ptW.y)
-                strokeMaxY = max(strokeMaxY, ptW.y)
-                let p = Self.coalescedEndPhase(at: idx, count: count)
-                pushTouchSample(c, phase: p.phase, extraFlags: p.extraFlags)
+            for i in coalesced.indices {
+                let p = Self.coalescedEndPhase(at: i, count: coalesced.count)
+                accepted = pushTouchSample(coalesced[i], phase: p.phase, extraFlags: p.extraFlags)
             }
         } else {
-            let rawEndW = physics.screenToWorld(touch.preciseLocation(in: self))
-            let endW = (physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool))
-                ? Self.clampWorldPointToPage(rawEndW, pageSize: physics.pageSize, isPagedA4: true)
-                : rawEndW
-            strokeEndWorld = endW
-            strokeMinY = min(strokeMinY, endW.y)
-            strokeMaxY = max(strokeMaxY, endW.y)
-            pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
+            accepted = pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_ENDED), extraFlags: 0)
         }
-        if touch === activePencilTouch {
-            activePencilTouch = nil
-            latestTouchTimestamp = 0
-            resetRealSampleVelocity()
-        }
-        equalsGuide.updateViewport(worldToScreen: physics.worldToScreen, scale: physics.scale)
+        clearContact()
+        guard accepted else { return }
+        equalsGuide.viewportDidChange()
         equalsGuide.observeCommittedStroke(tool: activeTool, start: strokeStartWorld, end: strokeEndWorld, minY: strokeMinY, maxY: strokeMaxY)
-        wakeDisplayLink()
         selectionPending = activeTool == .lasso || activeTool == .pointer
         onStrokeCommitted?()
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let hand = activeHandTouch, touches.contains(hand) { activeHandTouch = nil; return }
+        if let hand = activeHandTouch, touches.contains(hand) { clearContact(); return }
         guard let touch = activePencilTouch, touches.contains(touch) else { return }
-        cancelHoldSnap()
-        let wasSnapped = holdSnapFired
-        holdSnapFired = false
-        if !wasSnapped {
-            pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_CANCELLED), extraFlags: 0)
-        }
-        if touch === activePencilTouch {
-            activePencilTouch = nil
-            latestTouchTimestamp = 0
-            resetRealSampleVelocity()
-        }
+        cancelCanvasInteraction()
         wakeDisplayLink()
     }
 
-    private func cancelHoldSnap() {
-        holdSnapDeadline = 0
-        holdSnapWork?.cancel()
-        holdSnapWork = nil
-    }
-
-    private func scheduleHoldSnap() {
-        guard holdToSnapEnabled, [.pen, .pencil, .highlighter].contains(activeTool) else {
-            cancelHoldSnap()
-            return
-        }
-        let delay: CFTimeInterval = 0.48
-        holdSnapDeadline = CACurrentMediaTime() + delay
-        // Reuse the pending check item while the pen keeps moving instead of allocating per touchesMoved.
-        if holdSnapWork != nil {
-            return
-        }
-        enqueueHoldSnapCheck(after: delay)
-    }
-
-    private func enqueueHoldSnapCheck(after delay: CFTimeInterval) {
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.holdSnapWork = nil
-            guard self.activePencilTouch != nil, !self.holdSnapFired else { return }
-            let remaining = self.holdSnapDeadline - CACurrentMediaTime()
-            if remaining > 0.015 {
-                self.enqueueHoldSnapCheck(after: remaining)
-                return
-            }
-            let ts = UInt64(CACurrentMediaTime() * 1e9)
-            let code = sf_engine_snap_active_stroke(self.engine, ts)
-            if code > 0 {
-                self.holdSnapFired = true
-                self.snapFeedback.impactOccurred()
-                self.wakeDisplayLink()
-                self.onStrokeCommitted?()
-                self.onSmartShapeSnapped?(code)
-            }
-        }
-        holdSnapWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
     public override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
-        for touch in touches where touch === activePencilTouch {
+        // Coalesced UITouch copies have their own identity. Rust matches the last 64
+        // real points by estimationUpdateIndex, ignoring stale or unknown indices.
+        guard !holdSnapFired, activePencilTouch?.type == .pencil else { return }
+        for touch in touches where touch.type == .pencil && touch.estimationUpdateIndex != nil {
             pushTouchSample(touch, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_ESTIMATED_PATCH))
         }
     }
@@ -1165,7 +1105,7 @@ public final class CanvasMetalView: UIView {
     /// without allocating an intermediate array on the hot path.
     @inline(__always)
     public static func coalescedEndPhase(at index: Int, count: Int) -> (phase: UInt8, extraFlags: UInt8) {
-        let isLast = (index == count - 1)
+        let isLast = count > 0 && index == count - 1
         return (
             phase: isLast ? UInt8(SF_SAMPLE_PHASE_ENDED) : UInt8(SF_SAMPLE_PHASE_MOVED),
             extraFlags: isLast ? 0 : UInt8(SF_SAMPLE_FLAG_IS_COALESCED)
@@ -1229,20 +1169,25 @@ public final class CanvasMetalView: UIView {
         )
     }
 
+    /// Match sf-ffi's in_world limit. Only terminal events can reuse a real
+    /// coordinate, so a malformed lift cannot leave a stroke open in Rust.
+    static func inputPosition(_ point: CGPoint, lastReal: CGPoint?, terminal: Bool) -> CGPoint? {
+        guard abs(point.x) <= 1_000_000, abs(point.y) <= 1_000_000 else {
+            return terminal ? lastReal : nil
+        }
+        return point
+    }
+
     @inline(__always)
     @discardableResult
     private func pushTouchSample(_ touch: UITouch, phase: UInt8, extraFlags: UInt8) -> Bool {
         let loc = touch.preciseLocation(in: self)
-        var w = physics.screenToWorld(loc)
+        let terminal = phase == UInt8(SF_SAMPLE_PHASE_CANCELLED) || phase == UInt8(SF_SAMPLE_PHASE_ENDED)
+        let isPatch = extraFlags & UInt8(SF_SAMPLE_FLAG_ESTIMATED_PATCH) != 0
+        let isReal = !isPatch && extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED) == 0
+        guard var w = Self.inputPosition(physics.screenToWorld(loc), lastReal: lastValidWorld, terminal: terminal) else { return false }
         if physics.isPagedA4 && !Self.allowsStartOutsidePage(tool: activeTool) {
             w = Self.clampWorldPointToPage(w, pageSize: physics.pageSize, isPagedA4: true)
-        }
-        let terminal = phase == UInt8(SF_SAMPLE_PHASE_CANCELLED) || phase == UInt8(SF_SAMPLE_PHASE_ENDED)
-        if !Float(w.x).isFinite || !Float(w.y).isFinite {
-            guard terminal, let lastValidWorld else { return false }
-            w = lastValidWorld
-        } else if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0 {
-            lastValidWorld = w
         }
         let estIdx = UInt64(truncatingIfNeeded: touch.estimationUpdateIndex?.uint64Value ?? 0)
         let pencilFlag: UInt8 = touch.type == .pencil ? UInt8(SF_SAMPLE_FLAG_IS_PENCIL) : 0
@@ -1263,26 +1208,35 @@ public final class CanvasMetalView: UIView {
             phase: phase,
             flags: pencilFlag | extraFlags
         )
-        if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0 {
-            latestTouchTimestamp = safeTs
-        }
-        var pushed = sf_input_push_sample(engine, sample)
-        if !pushed && terminal && activeTool == .eraser {
-            // Reserved ring capacity can still be exhausted by control samples.
-            sf_engine_flush_input(engine)
-            pushed = sf_input_push_sample(engine, sample)
-        }
-        if !pushed && (phase == UInt8(SF_SAMPLE_PHASE_BEGAN)
-            || phase == UInt8(SF_SAMPLE_PHASE_ENDED)
-            || phase == UInt8(SF_SAMPLE_PHASE_CANCELLED)) {
-            NSLog("CanvasMetalView: ring buffer full while pushing critical phase=%u seq=%u", phase, strokeSeq)
+        // try_push_control_aware reserves a terminal slot for each accepted BEGAN.
+        // Never drain the Rust consumer or log from UIKit's producer callback.
+        guard sf_input_push_sample(engine, sample) else {
             wakeDisplayLink()
+            return false
         }
-        if pushed, (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0,
-           let liveCB = onLiveStrokeEvent,
+        guard isReal else { return true }
+        lastValidWorld = w
+        latestTouchTimestamp = safeTs
+        strokeEndWorld = w
+        strokeMinY = min(strokeMinY, w.y)
+        strokeMaxY = max(strokeMaxY, w.y)
+        if !terminal {
+            updateRealSampleVelocity(screenPoint: loc, rawTimestamp: safeTs)
+            if phase == UInt8(SF_SAMPLE_PHASE_MOVED), holdToSnapEnabled,
+               activeTool == .pen || activeTool == .pencil || activeTool == .highlighter,
+               hypot(loc.x - holdSnapAnchor.x, loc.y - holdSnapAnchor.y) > 7 {
+                holdSnapAnchor = loc
+                holdSnapDeadline = now + 0.48
+            }
+            if touch.type == .pencil {
+                latestPencilScreenPoint = loc
+                hasActivePencilPoint = true
+            }
+        }
+        if let liveCB = onLiveStrokeEvent,
            activeTool == .pen || activeTool == .pencil || activeTool == .highlighter || activeTool == .eraser || activeTool == .laser {
             liveCB(phase, activeTool, w, UInt64(strokeSeq))
         }
-        return pushed
+        return true
     }
 }

@@ -33,6 +33,8 @@ kernel void tile_binning_cs(
     float2 bmin = min(a, b) - float2(pad);
     float2 bmax = max(a, b) + float2(pad);
 
+    if (any(bmax < float2(0.0f)) || any(bmin > float2(float(cfg.tile_size_px)))) return;
+
     float inv_sub = 1.0 / float(SF_SHADER_SUBTILE_SIZE_PX);
     int x0 = int(clamp(floor(bmin.x * inv_sub), 0.0, float(SF_SHADER_SUBTILES_AXIS - 1u)));
     int y0 = int(clamp(floor(bmin.y * inv_sub), 0.0, float(SF_SHADER_SUBTILES_AXIS - 1u)));

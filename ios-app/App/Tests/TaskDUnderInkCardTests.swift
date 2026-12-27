@@ -98,6 +98,22 @@ final class UnderInkCardTextureCacheTests: XCTestCase {
         XCTAssertEqual(cache.cachedCount, 2, "不同 imageData 必须产生独立的缓存项")
     }
 
+    func testBackdropIsPartOfTextureIdentityAndLargeDecodeFitsBudget() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let cache = UnderInkCardTextureCache(device: device, maxBytes: 4 * 1024 * 1024)
+        let png = makeSolidPNG(width: 32, height: 32)
+        let plain = SFUnderInkCard(id: "a", worldRect: .zero, imageData: png, contentKey: "same")
+        let opaque = SFUnderInkCard(id: "b", worldRect: .zero, imageData: png, opaqueBackdrop: true, contentKey: "same")
+        let a = try XCTUnwrap(cache.entrySync(for: plain))
+        let b = try XCTUnwrap(cache.entrySync(for: opaque))
+        XCTAssertFalse(a.texture === b.texture)
+        let large = SFUnderInkCard(id: "large", worldRect: .zero, imageData: makeSolidPNG(width: 1400, height: 1200))
+        let image = try XCTUnwrap(cache.entrySync(for: large))
+        XCTAssertEqual(image.naturalSize, CGSize(width: 1400, height: 1200))
+        XCTAssertLessThanOrEqual(image.texture.width * image.texture.height * 4, cache.maxBytes)
+        XCTAssertTrue(cache.entrySync(for: large)?.texture === image.texture)
+    }
+
     func testLRUEvictsOldestBeyondMaxEntries() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let cache = UnderInkCardTextureCache(device: device, maxEntries: 8)

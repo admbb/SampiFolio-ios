@@ -74,7 +74,10 @@ public final class ViewportPhysicsController {
     }
 
     public func fitPageWidth(viewportSize: CGSize, pageSize: CGSize = CGSize(width: 1190, height: 1684)) {
-        guard viewportSize.width > 0, viewportSize.height > 0 else { return }
+        guard viewportSize.width.isFinite, viewportSize.height.isFinite,
+              viewportSize.width > 0, viewportSize.height > 0,
+              pageSize.width.isFinite, pageSize.height.isFinite,
+              pageSize.width > 0, pageSize.height > 0 else { return }
         self.viewportSize = viewportSize
         self.pageSize = pageSize
         let vis = visibleViewportRect
@@ -143,6 +146,7 @@ public final class ViewportPhysicsController {
     }
 
     public func pan(delta: CGPoint) {
+        guard delta.x.isFinite, delta.y.isFinite else { return }
         if let b = offsetBounds() {
             offset.x = applyRubberBand(current: offset.x, delta: delta.x, minVal: b.minX, maxVal: b.maxX)
             offset.y = applyRubberBand(current: offset.y, delta: delta.y, minVal: b.minY, maxVal: b.maxY)
@@ -179,7 +183,8 @@ public final class ViewportPhysicsController {
     /// under `anchorScreen` (clamped in A4 paged mode) and stopping inertia.
     @discardableResult
     public func setScale(_ targetScale: CGFloat, anchorScreen: CGPoint) -> Bool {
-        guard targetScale.isFinite, targetScale > 0 else { return false }
+        guard targetScale.isFinite, targetScale > 0,
+              anchorScreen.x.isFinite, anchorScreen.y.isFinite else { return false }
         let oldScale = scale
         guard oldScale.isFinite, oldScale > 0 else { return false }
         let newScale = max(minScale, min(maxScale, targetScale))
@@ -198,15 +203,16 @@ public final class ViewportPhysicsController {
     }
 
     public func beginInertia(velocityPerSec: CGPoint) {
-        velocity = velocityPerSec
+        velocity = velocityPerSec.x.isFinite && velocityPerSec.y.isFinite ? velocityPerSec : .zero
     }
 
     public func stopInertia() {
         velocity = .zero
     }
 
-    /// Steps inertia decay and soft A4 spring-back for `dt` seconds. Returns `true` if camera is still moving.
+    /// Steps inertia decay and soft A4 spring-back for `dt` seconds. Returns `true` for every changed frame, including the final snap.
     public func step(dt: CFTimeInterval) -> Bool {
+        guard dt.isFinite, dt > 0 else { return false }
         var moving = false
         let speed = hypot(velocity.x, velocity.y)
         if speed > 4.0 {
@@ -234,6 +240,7 @@ public final class ViewportPhysicsController {
                 moving = true
             } else if offset.x != targetX {
                 offset.x = targetX
+                moving = true
                 velocity.x = 0
             }
 
@@ -245,6 +252,7 @@ public final class ViewportPhysicsController {
                 moving = true
             } else if offset.y != targetY {
                 offset.y = targetY
+                moving = true
                 velocity.y = 0
             }
         }

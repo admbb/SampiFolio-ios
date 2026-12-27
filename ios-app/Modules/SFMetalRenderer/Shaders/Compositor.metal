@@ -106,7 +106,7 @@ static inline float compute_paper_alpha(
         float row_step = step * 3.0;
         float row_coord = (fract(world.y / row_step + 0.5) - 0.5) * row_step;
         float axis_a = aa_single_line(row_coord, thick, px_world);
-        float tick_mask = smoothstep(10.0, 6.0, abs(row_coord));
+        float tick_mask = 1.0 - smoothstep(6.0, 10.0, abs(row_coord));
         float tick_a = aa_grid_line(world.x, step, thin, px_world) * tick_mask;
         a = max(axis_a, tick_a);
     } else if (style == 10u) { // THREE_COLUMNS
@@ -124,7 +124,7 @@ fragment float4 paper_backdrop_fs(
 ) {
     float2 world = (in.screen_px - float2(cam.offset)) * cam.inv_scale;
     float2 ps = float2(cam.page_size);
-    float px_world = max(cam.inv_scale, 1e-4);
+    float px_world = max(cam.inv_scale / max(cam.content_scale, 1e-4f), 1e-4f);
     bool is_infinite = (cam.canvas_mode == 1u);
     bool inside = is_infinite || (world.x >= 0.0 && world.y >= 0.0 && world.x <= ps.x && world.y <= ps.y);
 

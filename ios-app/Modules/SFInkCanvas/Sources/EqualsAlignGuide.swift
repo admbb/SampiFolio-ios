@@ -21,8 +21,6 @@ public final class EqualsAlignGuideView: UIView {
     private var anchorTime: CFTimeInterval = 0
     private var hoverWorldY: CGFloat = .nan
     private var currentTransform: ((CGPoint) -> CGPoint) = { $0 }
-    private var currentScale: CGFloat = 1.0
-    private var fadeTimer: Timer?
 
     private static let guideDuration: CFTimeInterval = 6.0
 
@@ -36,23 +34,20 @@ public final class EqualsAlignGuideView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    deinit {
-        fadeTimer?.invalidate()
-    }
-
     public func reset() {
         lastDash = nil
         anchorWorldX = .nan
         anchorWorldY = .nan
         hoverWorldY = .nan
-        fadeTimer?.invalidate()
-        fadeTimer = nil
         setNeedsDisplay()
     }
 
-    public func updateViewport(worldToScreen: @escaping (CGPoint) -> CGPoint, scale: CGFloat) {
+    public func updateViewport(worldToScreen: @escaping (CGPoint) -> CGPoint, scale _: CGFloat) {
         currentTransform = worldToScreen
-        currentScale = max(0.05, scale)
+        viewportDidChange()
+    }
+
+    func viewportDidChange() {
         if anchorWorldX.isFinite {
             setNeedsDisplay()
         }
@@ -88,7 +83,6 @@ public final class EqualsAlignGuideView: UIView {
                     anchorTime = now
                     lastDash = nil
                     hoverWorldY = .nan
-                    startFadeLoop()
                     setNeedsDisplay()
                     return
                 }
@@ -98,8 +92,6 @@ public final class EqualsAlignGuideView: UIView {
         if anchorWorldX.isFinite && (abs(cx - anchorWorldX) > 190 || cy < anchorWorldY - 40) {
             anchorWorldX = .nan
             hoverWorldY = .nan
-            fadeTimer?.invalidate()
-            fadeTimer = nil
             setNeedsDisplay()
         }
     }
@@ -119,19 +111,19 @@ public final class EqualsAlignGuideView: UIView {
         anchorWorldX.isFinite && (now - anchorTime) < Self.guideDuration
     }
 
-    private func startFadeLoop() {
-        fadeTimer?.invalidate()
-        fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] t in
-            guard let self = self else { t.invalidate(); return }
-            let now = CACurrentMediaTime()
-            if !self.isAlive(now: now) {
-                self.anchorWorldX = .nan
-                self.hoverWorldY = .nan
-                t.invalidate()
-                self.fadeTimer = nil
-            }
-            self.setNeedsDisplay()
+    /// Reuse the canvas display link. A stationary guide only needs redraws
+    /// in its final fade interval, and one clear when the deadline passes.
+    func updateFade(at now: CFTimeInterval) -> Bool {
+        guard anchorWorldX.isFinite else { return false }
+        let remaining = Self.guideDuration - (now - anchorTime)
+        if remaining <= 0 {
+            anchorWorldX = .nan
+            hoverWorldY = .nan
+            setNeedsDisplay()
+            return false
         }
+        if remaining < 0.55 { setNeedsDisplay() }
+        return true
     }
 
     public override func draw(_ rect: CGRect) {

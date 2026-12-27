@@ -75,6 +75,7 @@ fragment float4 live_stroke_fs(LiveVaryings in [[stage_in]]) {
     }
 
     // Premultiplied alpha output for crisp compositing over paper/PDF/static tiles.
+    alpha = saturate(alpha);
     float3 rgb = in.color.rgb * alpha;
     return float4(rgb, alpha);
 }

@@ -3,11 +3,11 @@ import Metal
 import CSampiFolioCore
 
 /// Ring-buffered 16KB page-aligned `storageModeShared` unified memory pool.
-/// - Double-buffered Layer A live vertex buffers (zero-copy active stroke, preview, laser).
+/// - Triple-buffered Layer A live vertex buffers (zero-copy active stroke, preview, laser).
 /// - Quad-buffered Compute staging sets (`maxBatchTiles = 4`) so up to 4 dirty tiles
 ///   encode into a single async `MTLCommandBuffer` without CPU/GPU stalls.
 public final class UnifiedBufferPool {
-    public static let inFlightFrames = 2
+    public static let inFlightFrames = 3
     public static let maxBatchTiles = 4
     public static let maxLiveVertices = 16_384
     public static let maxComputeCubics = 8_192
@@ -32,6 +32,9 @@ public final class UnifiedBufferPool {
     }
 
     public let liveVertexBuffers: [MTLBuffer]
+    // Immutable alongside liveVertexBuffers. The display path only needs these
+    // two fields and must not expose a compute stage still owned by the GPU.
+    private let liveBindings: [SFSharedBuffers]
     public let computeStages: [ComputeStage]
 
     public var cubicBuffer: MTLBuffer { computeStages[0].cubicBuffer }
@@ -54,6 +57,12 @@ public final class UnifiedBufferPool {
         }
 
         self.liveVertexBuffers = live
+        self.liveBindings = live.map { buffer in
+            var binding = SFSharedBuffers()
+            binding.live_vertex_ptr = buffer.contents().assumingMemoryBound(to: SFLiveStrokeVertex.self)
+            binding.live_vertex_cap = UInt32(Self.maxLiveVertices)
+            return binding
+        }
         self.computeStages = stages
     }
 
@@ -74,20 +83,27 @@ public final class UnifiedBufferPool {
                             flatCountBuffer: counts, subtileCountsBuffer: groups, subtileIndicesBuffer: bits)
     }
 
+    func liveBinding(frameIndex: Int) -> SFSharedBuffers {
+        liveBindings[frameIndex]
+    }
+
+    func computeBinding(stage: ComputeStage) -> SFSharedBuffers {
+        var binding = SFSharedBuffers()
+        binding.cubic_ptr = stage.cubicBuffer.contents().assumingMemoryBound(to: SFGpuCubicSegment.self)
+        binding.cubic_cap = UInt32(min(stage.cubicBuffer.length / MemoryLayout<SFGpuCubicSegment>.stride,
+                                      stage.flatSegmentBuffer.length / (16 * MemoryLayout<SFShaderFlatSegment>.stride)))
+        binding.style_ptr = stage.styleBuffer.contents().assumingMemoryBound(to: SFGpuStyleRecord.self)
+        binding.style_cap = UInt32(stage.styleBuffer.length / MemoryLayout<SFGpuStyleRecord>.stride)
+        return binding
+    }
+
     public func makeRustBinding(frameIndex: Int, computeStageIndex: Int = 0, customStage: ComputeStage? = nil) -> SFSharedBuffers {
-        let liveBuf = liveVertexBuffers[frameIndex % Self.inFlightFrames]
-        let stage = customStage ?? computeStages[computeStageIndex % Self.maxBatchTiles]
-        return SFSharedBuffers(
-            live_vertex_ptr: liveBuf.contents().assumingMemoryBound(to: SFLiveStrokeVertex.self),
-            live_vertex_cap: UInt32(min(Self.maxLiveVertices, liveBuf.length / MemoryLayout<SFLiveStrokeVertex>.stride)),
-            _pad0: 0,
-            cubic_ptr: stage.cubicBuffer.contents().assumingMemoryBound(to: SFGpuCubicSegment.self),
-            cubic_cap: UInt32(min(stage.cubicBuffer.length / MemoryLayout<SFGpuCubicSegment>.stride, stage.flatSegmentBuffer.length / (16 * MemoryLayout<SFShaderFlatSegment>.stride))),
-            _pad1: 0,
-            style_ptr: stage.styleBuffer.contents().assumingMemoryBound(to: SFGpuStyleRecord.self),
-            style_cap: UInt32(stage.styleBuffer.length / MemoryLayout<SFGpuStyleRecord>.stride),
-            _pad2: 0
-        )
+        let live = liveBinding(frameIndex: max(0, frameIndex) % Self.inFlightFrames)
+        let stage = customStage ?? computeStages[max(0, computeStageIndex) % Self.maxBatchTiles]
+        var binding = computeBinding(stage: stage)
+        binding.live_vertex_ptr = live.live_vertex_ptr
+        binding.live_vertex_cap = live.live_vertex_cap
+        return binding
     }
 
     internal func resetComputeCounters(stageIndex: Int = 0) {

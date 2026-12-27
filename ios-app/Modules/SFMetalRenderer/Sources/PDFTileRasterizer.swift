@@ -12,9 +12,11 @@ public final class PDFTileRasterizer {
     // Serial queue keeps CGPDFDocument / CGPDFPage rendering thread-safe across all iPadOS versions (B3 fix).
     private let queue = DispatchQueue(label: "com.sampifolio.pdf.tiler", qos: .utility)
     private var document: CGPDFDocument?
-    private let lock = NSLock()
+    private let access: RendererCacheAccess
     private var cachedTextures: [TileCoord: MTLTexture] = [:]
     private var cacheOrder: [TileCoord] = []
+    private final class Epoch {}
+    private var epoch = Epoch()
     private var generation: UInt64 = 0
     private var inFlight: Set<TileCoord> = []
     private var pageSizeCache: [Int: CGSize] = [:]
@@ -28,15 +30,21 @@ public final class PDFTileRasterizer {
         public let tileY: Int
     }
 
-    public init(tilePool: SparseTilePool) {
+    public convenience init(tilePool: SparseTilePool) {
+        self.init(tilePool: tilePool, access: .concurrent(NSLock()))
+    }
+
+    init(tilePool: SparseTilePool, access: RendererCacheAccess) {
+        self.access = access
         self.tilePool = tilePool
     }
 
     public func loadPDF(url: URL) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
+        access.enter()
+        defer { access.leave() }
         document = CGPDFDocument(url as CFURL)
         generation &+= 1
+        epoch = Epoch()
         cachedTextures.removeAll()
         cacheOrder.removeAll()
         inFlight.removeAll()
@@ -45,71 +53,78 @@ public final class PDFTileRasterizer {
     }
 
     public func closePDF() {
-        lock.lock()
+        access.enter()
         document = nil
         generation &+= 1
+        epoch = Epoch()
         cachedTextures.removeAll()
         cacheOrder.removeAll()
         inFlight.removeAll()
         pageSizeCache.removeAll()
-        lock.unlock()
+        access.leave()
     }
 
     public func clearCache() {
-        lock.lock()
+        access.enter()
         generation &+= 1
+        epoch = Epoch()
         cachedTextures.removeAll()
         cacheOrder.removeAll()
         inFlight.removeAll()
-        lock.unlock()
+        access.leave()
     }
 
     /// Proactively trims cached PDF tiles for non-active pages before memory-heavy operations
     /// (e.g., Split Compare second engine or multi-page PDF export) to stay below M1 Jetsam limits.
     public func trimCache(keepingPage pageIndex: Int, maxRetained: Int = 24) {
-        lock.lock()
-        defer { lock.unlock() }
+        access.enter()
+        defer { access.leave() }
         let keepSet = Set(cachedTextures.keys.filter { $0.pageIndex == pageIndex })
         for key in Array(cachedTextures.keys) where !keepSet.contains(key) {
             cachedTextures.removeValue(forKey: key)
         }
         cacheOrder.removeAll { !keepSet.contains($0) }
-        while cacheOrder.count > maxRetained {
+        while cacheOrder.count > max(0, maxRetained) {
             let oldest = cacheOrder.removeFirst()
             cachedTextures.removeValue(forKey: oldest)
         }
     }
 
     public var cachedTileCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
+        access.enter()
+        defer { access.leave() }
         return cachedTextures.count
     }
 
     func hasPage(at index: Int) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        access.enter()
+        defer { access.leave() }
         return index >= 0 && index < (document?.numberOfPages ?? 0)
     }
 
+    private static func mediaSize(_ page: CGPDFPage) -> CGSize {
+        let size = page.getBoxRect(.mediaBox).size
+        return page.rotationAngle % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+    }
+
     public func pageSize(at index: Int) -> CGSize {
-        lock.lock()
+        access.enter()
         if let cached = pageSizeCache[index] {
-            lock.unlock()
+            access.leave()
             return cached
         }
         let doc = document
         let reqGen = generation
-        lock.unlock()
-        guard let page = doc?.page(at: index + 1) else {
+        access.leave()
+        guard index >= 0, let doc, index < doc.numberOfPages, let page = doc.page(at: index + 1) else {
             return CGSize(width: 1190, height: 1684)
         }
-        let size = page.getBoxRect(.mediaBox).size
-        lock.lock()
+        let size = Self.mediaSize(page)
+        access.enter()
         if generation == reqGen {
             pageSizeCache[index] = size
         }
-        lock.unlock()
+        access.leave()
         return size
     }
 
@@ -119,18 +134,21 @@ public final class PDFTileRasterizer {
         maxDimension: Int = 160,
         completion: @escaping (CGImage?) -> Void
     ) {
-        lock.lock()
-        guard let doc = document, let page = doc.page(at: pageIndex + 1) else {
-            lock.unlock()
+        access.enter()
+        guard let doc = document, pageIndex >= 0, pageIndex < doc.numberOfPages, maxDimension > 0 else {
+            access.leave()
             DispatchQueue.main.async { completion(nil) }
             return
         }
         let requestGeneration = generation
-        lock.unlock()
+        access.leave()
 
         queue.async { [weak self] in
-            guard let self = self else { return }
-            let box = page.getBoxRect(.mediaBox)
+            guard let self, let page = doc.page(at: pageIndex + 1) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            let box = Self.mediaSize(page)
             let w = max(1, box.width)
             let h = max(1, box.height)
             let scale = min(CGFloat(maxDimension) / w, CGFloat(maxDimension) / h)
@@ -152,18 +170,41 @@ public final class PDFTileRasterizer {
             }
             ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
             ctx.fill(CGRect(x: 0, y: 0, width: pxW, height: pxH))
-            ctx.scaleBy(x: scale, y: scale)
-            ctx.translateBy(x: -box.minX, y: -box.minY)
+            let rect = CGRect(x: 0, y: 0, width: w * scale, height: h * scale)
+            ctx.concatenate(page.getDrawingTransform(.mediaBox, rect: rect, rotate: 0, preserveAspectRatio: true))
             ctx.drawPDFPage(page)
             let cgImage = ctx.makeImage()
-
-            self.lock.lock()
-            let stillValid = (self.generation == requestGeneration)
-            self.lock.unlock()
             DispatchQueue.main.async {
+                self.access.enter()
+                let stillValid = self.generation == requestGeneration
+                self.access.leave()
                 completion(stillValid ? cgImage : nil)
             }
         }
+    }
+
+    /// The display can sample a resident ancestor until the requested LOD is ready.
+    /// Export continues to use requestTile directly and waits for an exact hit.
+    func displayTile(pageIndex: Int, lodLevel: Int, tileX: Int, tileY: Int, onReady: @escaping () -> Void)
+        -> (texture: MTLTexture, uv: sf_float4_t)? {
+        guard (-1...4).contains(lodLevel), tileX >= 0, tileY >= 0 else { return nil }
+        if let exact = requestTile(pageIndex: pageIndex, lodLevel: lodLevel, tileX: tileX, tileY: tileY, onReady: onReady) {
+            return (exact, sf_float4_t(x: 0, y: 0, z: 1, w: 1))
+        }
+        access.enter()
+        defer { access.leave() }
+        var parent = lodLevel - 1
+        while parent >= -1 {
+            let n = 1 << (lodLevel - parent)
+            let key = TileCoord(pageIndex: pageIndex, lodLevel: parent, tileX: tileX / n, tileY: tileY / n)
+            if let texture = cachedTextures[key] {
+                let step = 1 / Float(n)
+                let u = Float(tileX % n) * step, v = Float(tileY % n) * step
+                return (texture, sf_float4_t(x: u, y: v, z: u + step, w: v + step))
+            }
+            parent -= 1
+        }
+        return nil
     }
 
     public func requestTile(
@@ -173,31 +214,52 @@ public final class PDFTileRasterizer {
         tileY: Int,
         onReady: @escaping () -> Void
     ) -> MTLTexture? {
+        guard pageIndex >= 0, (-1...4).contains(lodLevel), tileX >= 0, tileY >= 0 else { return nil }
         let coord = TileCoord(pageIndex: pageIndex, lodLevel: lodLevel, tileX: tileX, tileY: tileY)
-        lock.lock()
+        access.enter()
         if let texture = cachedTextures[coord] {
             cacheOrder.removeAll { $0 == coord }
             cacheOrder.append(coord)
-            lock.unlock()
+            access.leave()
             return texture
         }
-        guard !inFlight.contains(coord), let doc = document, let page = doc.page(at: pageIndex + 1) else {
-            lock.unlock()
+        guard !inFlight.contains(coord), let doc = document, pageIndex < doc.numberOfPages else {
+            access.leave()
             return nil
         }
         inFlight.insert(coord)
         let requestGeneration = generation
-        lock.unlock()
+        let currentEpoch = epoch
+        access.leave()
 
-        queue.async { [weak self] in
-            guard let self = self else { return }
+        queue.async { [weak self, weak currentEpoch] in
+            guard let self, currentEpoch != nil else { return }
+            var result: MTLTexture?
+            defer {
+                let tile = result
+                DispatchQueue.main.async {
+                    self.access.enter()
+                    guard self.generation == requestGeneration else { self.access.leave(); return }
+                    self.inFlight.remove(coord)
+                    if let tile {
+                        self.cachedTextures[coord] = tile
+                        self.cacheOrder.append(coord)
+                        while self.cacheOrder.count > 128 {
+                            self.cachedTextures.removeValue(forKey: self.cacheOrder.removeFirst())
+                        }
+                    }
+                    self.access.leave()
+                    if tile != nil { onReady() }
+                }
+            }
+            guard let page = doc.page(at: pageIndex + 1) else { return }
             let size = Int(SF_SHADER_TILE_SIZE_PX)
             let bytesPerRow = size * 4
             let totalBytes = bytesPerRow * size
             if self.scratchPixels.count != totalBytes {
                 self.scratchPixels = [UInt8](repeating: 255, count: totalBytes)
             }
-            self.scratchPixels.withUnsafeMutableBytes { rawBuf in
+            let rendered = self.scratchPixels.withUnsafeMutableBytes { rawBuf -> Bool in
                 guard let base = rawBuf.baseAddress,
                       let ctx = SFColorSpace.makeSRGBContext(
                         data: base,
@@ -205,28 +267,26 @@ public final class PDFTileRasterizer {
                         height: size,
                         bytesPerRow: bytesPerRow,
                         alphaInfo: .premultipliedLast
-                      ) else {
-                    return
-                }
+                      ) else { return false }
+                let media = Self.mediaSize(page)
+                guard media.width.isFinite, media.height.isFinite, media.width > 0, media.height > 0 else { return false }
+                let width = 1190 * pow(2.0, CGFloat(lodLevel))
+                let height = width * media.height / media.width
+                guard height.isFinite, height > 0 else { return false }
+                let pageRect = CGRect(x: 0, y: 0, width: width, height: height)
+                // Memory row zero is the top of the Metal quad. Flip the PDF once
+                // about the page height, never about each individual tile.
+                ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
+                ctx.translateBy(x: -CGFloat(tileX) * CGFloat(size), y: height - CGFloat(tileY) * CGFloat(size))
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.clip(to: pageRect)
                 ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-                ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-
-                let lodScale = pow(2.0, CGFloat(lodLevel))
-                let worldExtent = CGFloat(size) / lodScale
-                let worldOriginX = CGFloat(tileX) * worldExtent
-                let worldOriginY = CGFloat(tileY) * worldExtent
-
-                let mediaBox = page.getBoxRect(.mediaBox)
-                let pdfScale = 1190.0 / max(mediaBox.width, 1.0)
-
-                // Map tile-pixel rect to CGPDFPage coordinate space (bottom-left origin).
-                ctx.translateBy(x: 0, y: CGFloat(size))
-                ctx.scaleBy(x: lodScale, y: -lodScale)
-                ctx.translateBy(x: -worldOriginX, y: -worldOriginY)
-                ctx.scaleBy(x: pdfScale, y: -pdfScale)
-                ctx.translateBy(x: -mediaBox.minX, y: -mediaBox.maxY)
+                ctx.fill(pageRect)
+                ctx.concatenate(page.getDrawingTransform(.mediaBox, rect: pageRect, rotate: 0, preserveAspectRatio: true))
                 ctx.drawPDFPage(page)
+                return true
             }
+            guard rendered else { return }
 
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false)
             desc.storageMode = .shared
@@ -242,20 +302,7 @@ public final class PDFTileRasterizer {
                         )
                     }
                 }
-                self.lock.lock()
-                guard self.generation == requestGeneration else { self.lock.unlock(); return }
-                self.cachedTextures[coord] = tex
-                self.cacheOrder.append(coord)
-                while self.cacheOrder.count > 128 {
-                    self.cachedTextures.removeValue(forKey: self.cacheOrder.removeFirst())
-                }
-                self.inFlight.remove(coord)
-                self.lock.unlock()
-                onReady()
-            } else {
-                self.lock.lock()
-                if self.generation == requestGeneration { self.inFlight.remove(coord) }
-                self.lock.unlock()
+                result = tex
             }
         }
         return nil
