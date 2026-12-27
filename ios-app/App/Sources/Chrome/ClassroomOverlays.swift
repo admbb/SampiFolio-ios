@@ -166,7 +166,14 @@ final class CanvasOverlayLayerView: UIView {
     private let impact = UIImpactFeedbackGenerator(style: .light)
     private var rotation: (index: Int, center: CGPoint, polar: CGFloat, card: OverlayCard)?
     private var snapped: Double?
-    private var movingCard: Int?
+    private struct BodyTransform {
+        let index: Int
+        let pinch: Bool
+        let center: CGPoint
+        let transform: CGAffineTransform
+    }
+    private var bodyTransform: BodyTransform?
+    private var movingCard: Int? { bodyTransform?.index }
 
     private func installRotation() {
         rotateHandle.isHidden = true
@@ -236,7 +243,7 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func resetAngle() {
-        guard let i = selectedCardIndex, canEditCards, rotation == nil, cards[i].rotationDegrees != 0 else { return }
+        guard let i = selectedCardIndex, canEditCards, rotation == nil, movingCard == nil, cardResize == nil, cards[i].rotationDegrees != 0 else { return }
         var card = cards[i]
         card.rotationDegrees = 0
         onChange?(i, card)
@@ -244,6 +251,7 @@ final class CanvasOverlayLayerView: UIView {
 
     @objc private func rotateCard(_ gesture: UIPanGestureRecognizer) {
         let p = gesture.location(in: self)
+        guard p.x.isFinite, p.y.isFinite else { finishRotation(restore: true); return }
         if gesture.state == .began {
             guard let i = selectedCardIndex, canEditCards, cardResize == nil, movingCard == nil else { return }
             let center = cardViews[i].center
@@ -470,14 +478,12 @@ final class CanvasOverlayLayerView: UIView {
     private(set) var selectedCardIndex: Int? {
         didSet {
             if selectedCardIndex != oldValue {
-                finishRotation(restore: true)
-                cancelCardResize()
+                cancelCardTransforms()
                 updateInteractions()
             }
             updateCardBar()
         }
     }
-    private var original = CGRect.zero
     private var lastScale: CGFloat = 1.0
     private var lastWorldOrigin: CGPoint = .zero
 
@@ -767,7 +773,7 @@ final class CanvasOverlayLayerView: UIView {
         if newWindow == nil {
             pencilRoute.cancel()
             cancelLassoTransform()
-            cancelCardResize()
+            cancelCardTransforms()
         }
         super.willMove(toWindow: newWindow)
     }
@@ -821,9 +827,15 @@ final class CanvasOverlayLayerView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard hit !== self else { return nil }
-        if let target = hit, !(target is GeoGebraBadgeButton),
-           let index = cardViews.firstIndex(where: { target === $0 || target.isDescendant(of: $0) }),
-           index != selectedCardIndex || !canEditCards { return nil }
+        if let target = hit,
+           let index = cardViews.firstIndex(where: { target === $0 || target.isDescendant(of: $0) }) {
+            // A disabled upper card still occludes a selected body or badge below it.
+            for upper in cardViews.indices where upper > index {
+                let body = cardViews[upper]
+                if !body.isHidden, body.alpha > 0.01, body.bounds.contains(body.convert(point, from: self)) { return nil }
+            }
+            if !(target is GeoGebraBadgeButton), index != selectedCardIndex || !canEditCards { return nil }
+        }
         if !editingCards, let touches = event?.allTouches, !touches.isEmpty, touches.allSatisfy({ $0.type == .pencil }) {
             let isActionChrome = hit.map { v in
                 v is GeoGebraBadgeButton
@@ -894,13 +906,13 @@ final class CanvasOverlayLayerView: UIView {
             return
         }
         guard let start = cardResize, start.corner == corner else { return }
-        guard phase == .changed || phase == .ended else {
+        guard phase == .changed || phase == .ended, translation.x.isFinite, translation.y.isFinite else {
             cancelCardResize()
             return
         }
         let translation = translation.applying(CGAffineTransform(rotationAngle: -start.card.radians))
         let frame = start.frame
-        let minimum = max(24, 20 * start.scale)
+        let minimum = min(min(frame.width, frame.height), max(24, 20 * start.scale))
         let minFactor = max(0.2, minimum / min(frame.width, frame.height))
         let sx = max(minimum, frame.width + (corner.left ? -translation.x : translation.x)) / frame.width
         let sy = max(minimum, frame.height + (corner.top ? -translation.y : translation.y)) / frame.height
@@ -1063,7 +1075,7 @@ final class CanvasOverlayLayerView: UIView {
     func display(_ items: [OverlayCard]) {
         // The compositor already contains the replacement page. Do not replay the old formula.
         finishRotation(restore: false)
-        movingCard = nil
+        bodyTransform = nil
         cancelCardResize(restoreLiveCard: false)
         if let i = selectedCardIndex, !items.indices.contains(i) || cards[i].cardID != items[i].cardID {
             selectedCardIndex = nil
@@ -1106,8 +1118,10 @@ final class CanvasOverlayLayerView: UIView {
                 v = image
             case .geogebra(let item, _):
                 let geoCard = GeoGebraCardView(title: item.title)
-                geoCard.badgeButton.addAction(UIAction { [weak self] _ in
-                    self?.onEditGeoGebraCard?(index, item)
+                geoCard.badgeButton.addAction(UIAction { [weak self, weak geoCard] _ in
+                    guard let self, let geoCard, self.cardViews.indices.contains(index),
+                          self.cardViews[index] === geoCard, case .geogebra(let current, _) = self.cards[index] else { return }
+                    self.onEditGeoGebraCard?(index, current)
                 }, for: .touchUpInside)
                 v = geoCard
             case .graph(let g):
@@ -1197,8 +1211,7 @@ final class CanvasOverlayLayerView: UIView {
         guard scale.isFinite, scale > 0, origin.x.isFinite, origin.y.isFinite else { return }
         if lastScale != scale || lastWorldOrigin != origin {
             cancelLassoTransform()
-            finishRotation(restore: true)
-            cancelCardResize()
+            cancelCardTransforms()
         }
         lastScale = scale
         lastWorldOrigin = origin
@@ -1217,8 +1230,13 @@ final class CanvasOverlayLayerView: UIView {
         updateCardBar()
     }
 
+    private func currentCardIndex(_ gesture: UIGestureRecognizer) -> Int? {
+        guard let view = gesture.view, cardViews.indices.contains(view.tag), cardViews[view.tag] === view else { return nil }
+        return view.tag
+    }
+
     @objc private func tapCard(_ gesture: UITapGestureRecognizer) {
-        guard let i = gesture.view?.tag, cards.indices.contains(i) else { return }
+        guard let i = currentCardIndex(gesture) else { return }
         if canEditCards {
             // In Pencil-only / pointer mode, tapping a tape selects it (reveal via explicit cardBar action).
             toggleCardSelection(at: i)
@@ -1229,12 +1247,12 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func doubleTapFormula(_ gesture: UITapGestureRecognizer) {
-        guard let i = gesture.view?.tag, cards.indices.contains(i), cards[i].supportsDoubleTapEdit else { return }
+        guard let i = currentCardIndex(gesture), cards[i].supportsDoubleTapEdit else { return }
         onEdit?(i)
     }
 
     @objc private func doubleTapGeoGebraCard(_ gesture: UITapGestureRecognizer) {
-        guard let i = gesture.view?.tag, cards.indices.contains(i),
+        guard let i = currentCardIndex(gesture),
               case .geogebra(let item, _) = cards[i] else { return }
         onEditGeoGebraCard?(i, item)
     }
@@ -1317,68 +1335,69 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     @objc private func transformCard(_ gesture: UIGestureRecognizer) {
-        guard rotation == nil, cardResize == nil, canEditCards, let v = gesture.view, selectedCardIndex == v.tag, cards.indices.contains(v.tag) else { return }
-        var card = cards[v.tag]
-        if gesture.state == .began {
-            original = unrotatedFrame(v)
-            movingCard = v.tag
+        guard let i = currentCardIndex(gesture) else { return }
+        transformBody(at: i, phase: gesture.state,
+                      translation: (gesture as? UIPanGestureRecognizer)?.translation(in: self) ?? .zero,
+                      pinch: (gesture as? UIPinchGestureRecognizer)?.scale)
+    }
+
+    func transformBody(at index: Int, phase: UIGestureRecognizer.State, translation: CGPoint, pinch: CGFloat?) {
+        guard rotation == nil, cardResize == nil, canEditCards, selectedCardIndex == index,
+              cardViews.indices.contains(index) else { return }
+        let view = cardViews[index]
+        if phase == .began {
+            guard bodyTransform == nil else { return }
+            bodyTransform = BodyTransform(index: index, pinch: pinch != nil, center: view.center, transform: view.transform)
             rotateHandle.isHidden = true
             cardBar.isHidden = true
-            v.layer.borderWidth = 2
-            SFDesignTokens.setBorder(v, color: tintColor, width: v.layer.borderWidth)
         }
-        guard movingCard == v.tag else { return }
-        var r = original
-        if let pan = gesture as? UIPanGestureRecognizer {
-            let delta = pan.translation(in: self)
-            r = original.offsetBy(dx: delta.x, dy: delta.y)
-        } else if let pinch = gesture as? UIPinchGestureRecognizer {
-            let factor = max(0.1, min(8, pinch.scale))
-            r = original.insetBy(dx: original.width * (1 - factor) / 2, dy: original.height * (1 - factor) / 2)
+        guard let start = bodyTransform, start.index == index, start.pinch == (pinch != nil) else { return }
+        guard phase == .began || phase == .changed || phase == .ended,
+              translation.x.isFinite, translation.y.isFinite else { cancelBodyTransform(); return }
+
+        var card = cards[index]
+        let rect = card.rect
+        if let pinch {
+            guard pinch.isFinite, pinch > 0 else { cancelBodyTransform(); return }
+            let scaled = card.scaledRect(by: min(8, max(0.1, pinch)))
+            let factor = scaled.width / rect.width
+            card.rect = scaled
+            view.transform = start.transform.scaledBy(x: factor, y: factor)
+        } else {
+            let moved = rect.offsetBy(dx: translation.x / lastScale, dy: translation.y / lastScale)
+            guard abs(moved.minX) <= 1e8, abs(moved.minY) <= 1e8 else { cancelBodyTransform(); return }
+            card.rect = moved
+            view.center = CGPoint(x: start.center.x + translation.x, y: start.center.y + translation.y)
         }
-        // World-space rect from the live screen rect (same math as the `.ended` commit path).
-        let oldRect = card.rect
-        let safeScale = max(0.001, lastScale)
-        let liveWorldRect = CGRect(
-            x: oldRect.minX + (r.minX - original.minX) / safeScale,
-            y: oldRect.minY + (r.minY - original.minY) / safeScale,
-            width: max(20, r.width / safeScale),
-            height: max(20, r.height / safeScale)
-        )
-        switch gesture.state {
-        case .began, .changed:
-            v.center = CGPoint(x: r.midX, y: r.midY)
-            if let graph = v as? GraphViewportView {
-                layoutGraph(graph, size: r.size, scale: lastScale, angle: card.radians)
-            } else {
-                v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
+        styleResizableCard(view)
+        layoutCardHandles(view)
+        if phase == .ended {
+            bodyTransform = nil
+            if let graph = view as? GraphViewportView {
+                let size = CGSize(width: card.rect.width * lastScale, height: card.rect.height * lastScale)
+                layoutGraph(graph, size: size, scale: lastScale, angle: card.radians)
             }
-            if selectedCardIndex == v.tag {
-                styleResizableCard(v)
-                layoutCardHandles(v)
-            }
-            if gesture.state == .changed {
-                card.rect = liveWorldRect
-                onLiveChange?(v.tag, card)
-            }
-        case .ended:
-            movingCard = nil
-            card.rect = liveWorldRect
-            onChange?(v.tag, card)
+            onChange?(index, card)
             updateCardBar()
-        default:
-            movingCard = nil
-            v.layer.borderWidth = 0
-            if let graph = v as? GraphViewportView {
-                layoutGraph(graph, size: original.size, scale: lastScale, angle: card.radians)
-            } else {
-                v.bounds.size = card.rect.size
-            }
-            v.center = CGPoint(x: original.midX, y: original.midY)
-            // Gesture cancelled/failed: restore the transient Metal render state to the model.
-            onLiveChange?(v.tag, card)
-            updateCardBar()
+        } else {
+            onLiveChange?(index, card)
         }
+    }
+
+    private func cancelBodyTransform() {
+        guard let start = bodyTransform else { return }
+        bodyTransform = nil
+        let view = cardViews[start.index]
+        view.transform = start.transform
+        view.center = start.center
+        onLiveChange?(start.index, cards[start.index])
+        updateCardBar()
+    }
+
+    private func cancelCardTransforms() {
+        finishRotation(restore: true)
+        cancelCardResize()
+        cancelBodyTransform()
     }
 
     /// Temporarily hides selection chrome (`lassoBox`, corner handles, `lassoBar`, `cardBar`)

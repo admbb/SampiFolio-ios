@@ -780,7 +780,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.maskSelectedInkWithTape()
         }
         overlayView.onChange = { [weak self] i, card in
-            guard let self, self.pageOverlay.cards.indices.contains(i) else { return }
+            guard let self, self.pageOverlay.cards.indices.contains(i), self.pageOverlay.cards[i].cardID == card.cardID else { return }
             var next = self.pageOverlay
             next.cards[i] = card
             self.store(next)
@@ -793,10 +793,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             if case .formula(let item) = card,
                let index = canvas.compositor.formulas.firstIndex(where: { $0.id == item.id }) {
                 canvas.compositor.formulas[index] = item
-            } else if let item = card.underInkCard(blobStore: self.blobStore),
-                      let index = canvas.compositor.underInkCards.firstIndex(where: { $0.id == item.id }) {
-                canvas.compositor.underInkCards[index].worldRect = item.worldRect
-                canvas.compositor.underInkCards[index].rotationRadians = item.rotationRadians
+            } else if let index = canvas.compositor.underInkCards.firstIndex(where: { $0.id == card.cardID }) {
+                canvas.compositor.underInkCards[index].worldRect = card.rect
+                canvas.compositor.underInkCards[index].rotationRadians = Float(card.radians)
             }
             canvas.wakeDisplayLink()
         }
@@ -3790,10 +3789,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func scaleCard(_ index: Int, factor: CGFloat) {
         guard pageOverlay.cards.indices.contains(index) else { return }
         var next = pageOverlay
-        let old = next.cards[index].rect
-        let nw = max(48, min(4096, old.width * factor))
-        let nh = max(32, min(4096, old.height * factor))
-        next.cards[index].rect = CGRect(x: old.midX - nw * 0.5, y: old.midY - nh * 0.5, width: nw, height: nh)
+        let scaled = next.cards[index].scaledRect(by: factor)
+        guard scaled != next.cards[index].rect else { return }
+        next.cards[index].rect = scaled
         store(next)
     }
 

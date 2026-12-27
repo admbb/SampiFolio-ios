@@ -179,6 +179,18 @@ enum OverlayCard: Codable, Equatable {
         }
     }
 
+    /// Limit one scale factor, keeping the center and aspect ratio even for legacy thin cards.
+    func scaledRect(by factor: CGFloat) -> CGRect {
+        let old = rect
+        guard factor.isFinite, factor > 0, !old.isEmpty else { return old }
+        let minimum = min(1, 20 / min(old.width, old.height))
+        let maximum = 8192 / max(old.width, old.height)
+        let scale = min(maximum, max(minimum, factor))
+        let width = old.width * scale
+        let height = old.height * scale
+        return CGRect(x: old.midX - width / 2, y: old.midY - height / 2, width: width, height: height)
+    }
+
     var content: String {
         get {
             switch self {

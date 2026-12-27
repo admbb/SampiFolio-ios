@@ -8,18 +8,49 @@ import SFModel
 final class CanvasMenuAndFormulaLODTests: XCTestCase {
     private let rect = CGRect(x: 10, y: 20, width: 180, height: 70)
 
-    private func render(_ latex: String, bucket: Int) throws -> KaTeXRenderTask.Output {
-        let done = expectation(description: "KaTeX \(latex) @\(bucket)")
-        var output: KaTeXRenderTask.Output?
-        let item = SFFormulaItem(worldRect: rect, latex: latex)
-        let task = KaTeXRenderTask(item: item, bucket: bucket) {
-            output = $0
-            done.fulfill()
+    // KaTeXRenderTask chooses the foreground key window. Give its WKWebView a live
+    // scene for all levels and restore the app's previous key window after the test.
+    private func withRenderHost(_ body: () async throws -> Void) async throws {
+        func activeScene() -> UIWindowScene? {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive && $0.session.role == .windowApplication }
         }
-        task.start()
-        defer { task.cancel() }
-        wait(for: [done], timeout: 10)
-        return try XCTUnwrap(output)
+        for _ in 0..<100 {
+            if activeScene() != nil { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let scene = try XCTUnwrap(activeScene(), "No active scene for KaTeX")
+        let previous = scene.windows.first(where: { $0.isKeyWindow })
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        window.layoutIfNeeded()
+        try await body()
+    }
+
+    private func render(_ latex: String, bucket: Int) async throws -> KaTeXRenderTask.Output {
+        let item = SFFormulaItem(worldRect: rect, latex: latex)
+        // A task has its own 8s deadline and returns nil on process loss or timeout.
+        // Retry one fresh WebKit process only on nil, never on invalid output.
+        var output: KaTeXRenderTask.Output?
+        for attempt in 1...2 {
+            let done = expectation(description: "KaTeX \(latex) @\(bucket), attempt \(attempt)")
+            let task = KaTeXRenderTask(item: item, bucket: bucket) {
+                output = $0
+                done.fulfill()
+            }
+            task.start()
+            await fulfillment(of: [done], timeout: 15)
+            task.cancel()
+            if let output { return output }
+            await Task.yield()
+        }
+        return try XCTUnwrap(output, "WebKit returned nil twice for \(latex) @\(bucket)")
     }
 
     private func checkInkBounds(_ image: CGImage) throws {
@@ -39,42 +70,46 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
         XCTAssertFalse((0..<h).contains { alpha($0 * w) > 16 || alpha($0 * w + w - 1) > 16 })
     }
 
-    func testNaturalBoundsAndSnapshotDensity() throws {
-        for latex in [#"\int_0^{\pi} \sin^2 x\,dx"#, "x^2", #"\frac{x^2+1}{2}"#] {
-            let low = try render(latex, bucket: 2)
-            let high = try render(latex, bucket: 5)
-            for output in [low, high] {
-                XCTAssertEqual(output.pageZoom, 1)
-                XCTAssertNil(output.parseError)
-                try checkInkBounds(output.image)
+    func testNaturalBoundsAndSnapshotDensity() async throws {
+        try await withRenderHost {
+            for latex in [#"\int_0^{\pi} \sin^2 x\,dx"#, "x^2", #"\frac{x^2+1}{2}"#] {
+                let low = try await render(latex, bucket: 2)
+                let high = try await render(latex, bucket: 5)
+                for output in [low, high] {
+                    XCTAssertEqual(output.pageZoom, 1)
+                    XCTAssertNil(output.parseError)
+                    try checkInkBounds(output.image)
+                }
+                let a = low.naturalSize.width / low.naturalSize.height
+                let b = high.naturalSize.width / high.naturalSize.height
+                XCTAssertLessThan(abs(a / b - 1), 0.02)
+                let expected = 5 / max(2, UIScreen.main.scale)
+                XCTAssertEqual(CGFloat(high.image.width) / CGFloat(low.image.width), expected, accuracy: 0.08)
+                XCTAssertEqual(CGFloat(high.image.height) / CGFloat(low.image.height), expected, accuracy: 0.08)
             }
-            let a = low.naturalSize.width / low.naturalSize.height
-            let b = high.naturalSize.width / high.naturalSize.height
-            XCTAssertLessThan(abs(a / b - 1), 0.02)
-            let expected = 5 / max(2, UIScreen.main.scale)
-            XCTAssertEqual(CGFloat(high.image.width) / CGFloat(low.image.width), expected, accuracy: 0.08)
-            XCTAssertEqual(CGFloat(high.image.height) / CGFloat(low.image.height), expected, accuracy: 0.08)
         }
     }
 
-    func testAllLevelsPreserveCardScale() throws {
-        for latex in ["x^2", "a_{n+1}^{2}", "e^{-x^2/2}", #"\frac{x^2 + 1}{2x - 1}"#,
-                      #"\sqrt{x^2 + y^2}"#, #"\sqrt[3]{a^2}"#, #"\int_0^{\pi} \sin^2 x\,dx"#, #"\sum_{k=1}^{n} k^2"#] {
-            var baseline: CGSize?
-            for level in 2...6 {
-                let output = try render(latex, bucket: level)
-                XCTAssertNil(output.parseError)
-                XCTAssertEqual(output.pageZoom, 1)
-                if let base = baseline {
-                    XCTAssertEqual(output.naturalSize.width / base.width, 1, accuracy: 0.02, latex)
-                    XCTAssertEqual(output.naturalSize.height / base.height, 1, accuracy: 0.02, latex)
-                } else {
-                    baseline = output.naturalSize
+    func testAllLevelsPreserveCardScale() async throws {
+        try await withRenderHost {
+            for latex in ["x^2", "a_{n+1}^{2}", "e^{-x^2/2}", #"\frac{x^2 + 1}{2x - 1}"#,
+                          #"\sqrt{x^2 + y^2}"#, #"\sqrt[3]{a^2}"#, #"\int_0^{\pi} \sin^2 x\,dx"#, #"\sum_{k=1}^{n} k^2"#] {
+                var baseline: CGSize?
+                for level in 2...6 {
+                    let output = try await render(latex, bucket: level)
+                    XCTAssertNil(output.parseError)
+                    XCTAssertEqual(output.pageZoom, 1)
+                    if let base = baseline {
+                        XCTAssertEqual(output.naturalSize.width / base.width, 1, accuracy: 0.02, latex)
+                        XCTAssertEqual(output.naturalSize.height / base.height, 1, accuracy: 0.02, latex)
+                    } else {
+                        baseline = output.naturalSize
+                    }
+                    try checkInkBounds(output.image)
+                    let aspect = CGFloat(output.image.width) / CGFloat(output.image.height)
+                    let natural = output.naturalSize.width / output.naturalSize.height
+                    XCTAssertEqual(aspect / natural, 1, accuracy: 0.02, "\(latex) @\(level)")
                 }
-                try checkInkBounds(output.image)
-                let aspect = CGFloat(output.image.width) / CGFloat(output.image.height)
-                let natural = output.naturalSize.width / output.naturalSize.height
-                XCTAssertEqual(aspect / natural, 1, accuracy: 0.02, "\(latex) @\(level)")
             }
         }
     }
