@@ -10,7 +10,7 @@ use sf_scene::gpu_types::{
     STYLE_FLAG_ROUND_CAP,
 };
 
-use crate::curve_fit::{compute_active_point_widths, ActivePoint, ActiveStrokeBuffer};
+use crate::curve_fit::{active_widths, ActivePoint, ActiveStrokeBuffer};
 use crate::nib::{compute_half_width_with_dynamics, BrushParams, SFInkFeelConfig};
 
 #[inline]
@@ -183,7 +183,6 @@ unsafe fn append_round_cap(
     }
 
     // Degenerate bridge into Quadrant 2 so signed `edge_dist` never interpolates through 0 across the tip.
-    let tip_pos = [center[0] + ox * outer, center[1] + oy * outer];
     append_degenerate_break(dst, written, cap, center, 0.0);
 
     // Quadrant 2: center (0.0) paired with rim (-edge_abs) sweeping +out -> -perp.
@@ -192,9 +191,6 @@ unsafe fn append_round_cap(
         let (sin_t, cos_t) = theta.sin_cos();
         let rx = -px * cos_t + ox * sin_t;
         let ry = -py * cos_t + oy * sin_t;
-        if s == 0 {
-            let _ = tip_pos;
-        }
         *dst.add(*written) = LiveStrokeVertex {
             pos: center,
             uv: [arc_u, 0.0],
@@ -281,8 +277,9 @@ unsafe fn append_round_join_fan(
 /// `pending_bake_strokes` (guarantees mathematically identical curves and zero 0ms pen-up jumps).
 #[allow(clippy::too_many_arguments)]
 unsafe fn emit_cubic_ribbon_points(
-    pts: &[[f32; 2]],
-    hws: &[f32],
+    n: usize,
+    point: impl Fn(usize) -> [f32; 2],
+    mut widths: impl Iterator<Item = f32>,
     color: [f32; 4],
     hardness: f32,
     flags: u32,
@@ -290,34 +287,36 @@ unsafe fn emit_cubic_ribbon_points(
     cap: usize,
     written: &mut usize,
 ) {
-    let n = pts.len();
-    if n < 2 || hws.len() < n || *written + 4 > cap {
+    if n < 2 || *written + 4 > cap {
         return;
     }
-    let emit_caps = (flags & STYLE_FLAG_ROUND_CAP != 0) && cap >= 48 && (*written + 44 <= cap);
+    let Some(first_hw) = widths.next() else {
+        return;
+    };
+    let emit_caps = (flags & STYLE_FLAG_ROUND_CAP != 0) && cap - *written >= 48;
 
     // Build start tangent from the first cubic subdivision step.
-    let p0_start = mirror_xy(pts[0], pts[1]);
+    let p0_start = mirror_xy(point(0), point(1));
     let p3_start = if n > 2 {
-        pts[2]
+        point(2)
     } else {
-        mirror_xy(pts[1], pts[0])
+        mirror_xy(point(1), point(0))
     };
-    let start_cubic = catmull_rom_segment_to_cubic(p0_start, pts[0], pts[1], p3_start);
-    let start_steps = segment_substeps_xy(false, p0_start, pts[0], pts[1]);
+    let start_cubic = catmull_rom_segment_to_cubic(p0_start, point(0), point(1), p3_start);
+    let start_steps = segment_substeps_xy(false, p0_start, point(0), point(1));
     let start_next = if start_steps > 1 {
         eval_cubic(start_cubic, 1.0 / start_steps as f32)
     } else {
-        pts[1]
+        point(1)
     };
-    let start_t = normalize_dir(start_next[0] - pts[0][0], start_next[1] - pts[0][1]);
+    let start_t = normalize_dir(start_next[0] - point(0)[0], start_next[1] - point(0)[1]);
 
     if emit_caps {
         append_round_cap(
-            pts[0],
+            point(0),
             [-start_t[0], -start_t[1]],
             0.0,
-            hws[0],
+            first_hw,
             color,
             hardness,
             flags,
@@ -326,15 +325,15 @@ unsafe fn emit_cubic_ribbon_points(
             written,
         );
         let start_n = [-start_t[1], start_t[0]];
-        let outer0 = hws[0] + 1.0;
-        let edge0 = (-outer0 / hws[0].max(0.25)).max(-8.0);
+        let outer0 = first_hw + 1.0;
+        let edge0 = (-outer0 / first_hw.max(0.25)).max(-8.0);
         append_degenerate_break(
             dst,
             written,
             cap,
             [
-                pts[0][0] + start_n[0] * outer0,
-                pts[0][1] + start_n[1] * outer0,
+                point(0)[0] + start_n[0] * outer0,
+                point(0)[1] + start_n[1] * outer0,
             ],
             edge0,
         );
@@ -375,36 +374,39 @@ unsafe fn emit_cubic_ribbon_points(
     };
 
     let mut arc_len = 0.0_f32;
-    let mut last_pos = pts[0];
+    let mut last_pos = point(0);
     let mut last_t = start_t;
-    let mut last_hw = hws[0];
+    let mut last_hw = first_hw;
 
     emit_pair(
         dst,
         written,
-        pts[0],
+        point(0),
         [-start_t[1], start_t[0]],
         1.0,
         0.0,
-        hws[0],
+        first_hw,
     );
 
-    for i in 0..(n - 1) {
+    let mut r0 = first_hw;
+    for (i, r1) in widths.take(n - 1).enumerate() {
         if *written + 2 > cap {
             break;
         }
-        let p1 = pts[i];
-        let p2 = pts[i + 1];
-        let p0 = if i > 0 { pts[i - 1] } else { mirror_xy(p1, p2) };
+        let p1 = point(i);
+        let p2 = point(i + 1);
+        let p0 = if i > 0 {
+            point(i - 1)
+        } else {
+            mirror_xy(p1, p2)
+        };
         let p3 = if i + 2 < n {
-            pts[i + 2]
+            point(i + 2)
         } else {
             mirror_xy(p2, p1)
         };
         let cubic = catmull_rom_segment_to_cubic(p0, p1, p2, p3);
         let substeps = segment_substeps_xy(i > 0, p0, p1, p2);
-        let r0 = hws[i];
-        let r1 = hws[i + 1];
 
         for s in 1..=substeps {
             if *written + 2 > cap {
@@ -428,13 +430,13 @@ unsafe fn emit_cubic_ribbon_points(
             let n_prev = [-last_t[1], last_t[0]];
             let n_curr = [-curr_t[1], curr_t[0]];
 
-            if turn_cos < 0.85 {
+            if turn_cos < 0.85 && *written + 16 <= cap {
                 append_round_join_fan(
                     last_pos, n_prev, n_curr, curr_t, arc_len, last_hw, color, hardness, flags,
                     dst, cap, written,
                 );
-                let edge_abs = ((curr_hw + 1.0) / curr_hw.max(0.25)).min(8.0);
-                let outer = curr_hw + 1.0;
+                let edge_abs = ((last_hw + 1.0) / last_hw.max(0.25)).min(8.0);
+                let outer = last_hw + 1.0;
                 append_degenerate_break(
                     dst,
                     written,
@@ -446,16 +448,6 @@ unsafe fn emit_cubic_ribbon_points(
                     -edge_abs,
                 );
                 emit_pair(dst, written, last_pos, n_curr, 1.0, arc_len, last_hw);
-            } else if i > 0 || s > 1 {
-                // Mild bend: miter-limited normal (<= 1.6) keeps smooth curves gap-free.
-                let mx = n_prev[0] + n_curr[0];
-                let my = n_prev[1] + n_curr[1];
-                let mlen = mx.hypot(my);
-                if mlen > 1e-4 {
-                    let m = [mx / mlen, my / mlen];
-                    let denom = (m[0] * n_curr[0] + m[1] * n_curr[1]).abs().max(0.5);
-                    let _ = (1.0 / denom).min(1.6);
-                }
             }
 
             arc_len += d;
@@ -464,6 +456,7 @@ unsafe fn emit_cubic_ribbon_points(
             last_t = curr_t;
             last_hw = curr_hw;
         }
+        r0 = r1;
     }
 
     if emit_caps && *written + 22 <= cap {
@@ -474,66 +467,24 @@ unsafe fn emit_cubic_ribbon_points(
     }
 }
 
-/// Computes the exact first outer vertex `(pos, edge_dist)` of an active stroke ribbon.
-fn first_live_vertex(
-    active: &ActiveStrokeBuffer,
-    brush: BrushParams,
-    feel: SFInkFeelConfig,
-    cap_remaining: usize,
-) -> Option<([f32; 2], f32)> {
-    let total_pts = active.real_points.len() + active.predicted_points.len();
-    if total_pts == 0 {
-        return None;
+/// Reserve the bridge and fill it from the actual first vertex. Predicting
+/// its normal or cap cutoff can create a visible triangle between strokes.
+unsafe fn append_connected_strip(
+    dst: *mut LiveStrokeVertex,
+    cap: usize,
+    written: &mut usize,
+    emit: impl FnOnce(*mut LiveStrokeVertex, usize) -> usize,
+) {
+    let start = *written + if *written == 0 { 0 } else { 2 };
+    if start + 4 > cap {
+        return;
     }
-    let p0 = active_point_at(active, 0);
-    if total_pts == 1 {
-        let hw = compute_half_width_with_dynamics(
-            brush,
-            feel,
-            p0.force,
-            p0.altitude,
-            1.0,
-            0.0,
-            p0.azimuth_x,
-            p0.azimuth_y,
-            p0.speed,
-        );
-        let r = hw + 1.0;
-        let edge_outer = (r / hw.max(0.25)).min(8.0);
-        return Some(([p0.x - r, p0.y - r], -edge_outer));
+    let count = emit(dst.add(start), cap - start);
+    if count > 0 {
+        let first = *dst.add(start);
+        append_degenerate_break(dst, written, cap, first.pos, first.edge_dist);
+        *written += count;
     }
-    let emit_caps = cap_remaining >= 48;
-    if emit_caps {
-        return Some(([p0.x, p0.y], 0.0));
-    }
-    let mut combined = Vec::with_capacity(total_pts);
-    combined.extend_from_slice(&active.real_points);
-    combined.extend_from_slice(&active.predicted_points);
-    let mut widths = Vec::with_capacity(total_pts);
-    compute_active_point_widths(&combined, brush, feel, false, &mut widths);
-    let p1 = combined[1];
-    let p0_ext = mirror_xy([p0.x, p0.y], [p1.x, p1.y]);
-    let p3_ext = if total_pts > 2 {
-        [combined[2].x, combined[2].y]
-    } else {
-        mirror_xy([p1.x, p1.y], [p0.x, p0.y])
-    };
-    let cubic = catmull_rom_segment_to_cubic(p0_ext, [p0.x, p0.y], [p1.x, p1.y], p3_ext);
-    let substeps = segment_substeps_xy(false, p0_ext, [p0.x, p0.y], [p1.x, p1.y]);
-    let first_next = if substeps > 1 {
-        eval_cubic(cubic, 1.0 / substeps as f32)
-    } else {
-        [p1.x, p1.y]
-    };
-    let [tx, ty] = normalize_dir(first_next[0] - p0.x, first_next[1] - p0.y);
-    let nx = -ty;
-    let ny = tx;
-    let hw = widths[0];
-    let outer = hw + 1.0;
-    Some((
-        [p0.x + nx * outer, p0.y + ny * outer],
-        (-outer / hw.max(0.25)).max(-8.0),
-    ))
 }
 
 /// Appends a degenerate connector pair so multiple disconnected ribbons can share one
@@ -578,7 +529,8 @@ pub struct PolylineRibbon<'a> {
 /// directly into the shared Layer A vertex buffer.
 ///
 /// # Safety
-/// Caller must ensure `dst` is valid for `cap` contiguous `LiveStrokeVertex`.
+/// Caller must ensure `dst` is valid for `cap` contiguous `LiveStrokeVertex`
+/// and the prefix of `written` vertices is initialized and readable.
 pub unsafe fn append_polyline_ribbon(
     ribbon: PolylineRibbon<'_>,
     dst: *mut LiveStrokeVertex,
@@ -590,7 +542,7 @@ pub unsafe fn append_polyline_ribbon(
     let base_width = ribbon.width;
     let hardness = ribbon.hardness;
     let flags = ribbon.flags;
-    if dst.is_null() || points.is_empty() || *written + 4 > cap {
+    if dst.is_null() || points.is_empty() || cap.saturating_sub(*written) < 4 {
         return;
     }
     if *written > 0 {
@@ -724,8 +676,7 @@ pub unsafe fn write_multi_stroke_ribbon_with_feel(
         return 0;
     }
     let mut written = 0usize;
-    let mut pts_buf: Vec<[f32; 2]> = Vec::new();
-    let mut hws_buf: Vec<f32> = Vec::new();
+
     // Keep enough space for the pen tip when older strokes are waiting on the GPU.
     let full_cap = cap;
     let cap = if active.is_some() { cap / 2 } else { cap };
@@ -751,36 +702,23 @@ pub unsafe fn write_multi_stroke_ribbon_with_feel(
             _ => 1.0,
         };
         if st.tool.is_handwriting() && st.points.len() >= 2 && !st.dashed {
-            if written + 6 >= cap {
-                continue;
-            }
-            pts_buf.clear();
-            hws_buf.clear();
-            for p in &st.points {
-                pts_buf.push([p.x, p.y]);
-                hws_buf.push(polyline_point_hw(*p, st.width, flags, 0.45));
-            }
-            if written > 0 {
-                let first_pos = if cap - written >= 48 {
-                    pts_buf[0]
-                } else {
-                    let [tx, ty] =
-                        normalize_dir(pts_buf[1][0] - pts_buf[0][0], pts_buf[1][1] - pts_buf[0][1]);
-                    let outer = hws_buf[0] + 1.0;
-                    [pts_buf[0][0] - ty * outer, pts_buf[0][1] + tx * outer]
-                };
-                append_degenerate_break(dst, &mut written, cap, first_pos, 0.0);
-            }
-            emit_cubic_ribbon_points(
-                &pts_buf,
-                &hws_buf,
-                color,
-                hardness,
-                flags,
-                dst,
-                cap,
-                &mut written,
-            );
+            append_connected_strip(dst, cap, &mut written, |start, available| {
+                let mut count = 0;
+                emit_cubic_ribbon_points(
+                    st.points.len(),
+                    |i| [st.points[i].x, st.points[i].y],
+                    st.points
+                        .iter()
+                        .map(|p| polyline_point_hw(*p, st.width, flags, 0.45)),
+                    color,
+                    hardness,
+                    flags,
+                    start,
+                    available,
+                    &mut count,
+                );
+                count
+            });
         } else {
             append_polyline_ribbon(
                 PolylineRibbon {
@@ -803,23 +741,9 @@ pub unsafe fn write_multi_stroke_ribbon_with_feel(
 
     let cap = full_cap;
     if let Some((buf, brush)) = active {
-        if buf.total_render_points() > 0 && written + 6 < cap {
-            let remaining = cap - written;
-            if written > 0 {
-                if let Some((next_pos, next_edge)) = first_live_vertex(buf, brush, feel, remaining)
-                {
-                    append_degenerate_break(dst, &mut written, cap, next_pos, next_edge);
-                }
-            }
-            let remaining_after = cap - written;
-            written += write_live_stroke_ribbon_with_feel(
-                buf,
-                brush,
-                feel,
-                dst.add(written),
-                remaining_after,
-            );
-        }
+        append_connected_strip(dst, cap, &mut written, |start, available| {
+            write_live_stroke_ribbon_with_feel(buf, brush, feel, start, available)
+        });
     }
     written
 }
@@ -915,13 +839,21 @@ pub unsafe fn write_live_stroke_ribbon_with_feel(
         return written;
     }
 
-    let mut combined = Vec::with_capacity(total_pts);
-    combined.extend_from_slice(&active.real_points);
-    combined.extend_from_slice(&active.predicted_points);
-    let mut hws = Vec::with_capacity(total_pts);
-    compute_active_point_widths(&combined, brush, feel, false, &mut hws);
-    let pts: Vec<[f32; 2]> = combined.iter().map(|p| [p.x, p.y]).collect();
-    emit_cubic_ribbon_points(&pts, &hws, color, hardness, flags, dst, cap, &mut written);
+    let sample = |i| active_point_at(active, i);
+    emit_cubic_ribbon_points(
+        total_pts,
+        |i| {
+            let p = sample(i);
+            [p.x, p.y]
+        },
+        active_widths(total_pts, sample, brush, feel, false),
+        color,
+        hardness,
+        flags,
+        dst,
+        cap,
+        &mut written,
+    );
     written
 }
 
@@ -929,6 +861,48 @@ pub unsafe fn write_live_stroke_ribbon_with_feel(
 mod tests {
     use super::*;
     use crate::ring_buffer::RawInputSample;
+
+    #[test]
+    fn bridge_matches_first_vertex_across_cap_threshold() {
+        let mut active = ActiveStrokeBuffer::new();
+        active.begin(RawInputSample {
+            x: 100.,
+            ..Default::default()
+        });
+        active.push_real(RawInputSample {
+            x: 110.,
+            ..Default::default()
+        });
+        active.push_predicted(RawInputSample {
+            x: 111.,
+            y: 15.,
+            ..Default::default()
+        });
+        let dot = [StrokePoint::new(10., 10., 0.5, 1.)];
+        let extra = PolylineRibbon {
+            points: &dot,
+            color: [1.; 4],
+            width: 3.,
+            hardness: 1.,
+            flags: 0,
+        };
+        for cap in 10..64 {
+            let mut dst = [LiveStrokeVertex::default(); 64];
+            let n = unsafe {
+                write_multi_stroke_ribbon(
+                    &[],
+                    Some((&active, BrushParams::default())),
+                    &[extra],
+                    dst.as_mut_ptr(),
+                    cap,
+                )
+            };
+            assert!((10..=cap).contains(&n));
+            assert_eq!(dst[5].pos, dst[6].pos);
+            assert_eq!(dst[5].edge_dist, dst[6].edge_dist);
+            assert_eq!(dst[cap], LiveStrokeVertex::default());
+        }
+    }
 
     #[test]
     fn writes_ribbon_directly_to_slice() {

@@ -60,6 +60,8 @@ pub struct SFInkFeelConfig {
     pub pred_max_count: u32,
 }
 
+const _: () = assert!(core::mem::size_of::<SFInkFeelConfig>() == 64);
+
 pub const BALLPOINT_DEFAULT_FEEL: SFInkFeelConfig = SFInkFeelConfig {
     one_euro_min_cutoff: 18.0,
     one_euro_beta: 0.35,

@@ -92,7 +92,7 @@ impl InputConsumer {
         unsafe { self.ring.try_pop_spsc() }
     }
 
-    /// Drains up to `max_count` samples into `out` without allocating.
+    /// Drains a published batch. Preallocate `max_count` spare slots for allocation-free use.
     pub fn drain_into(&mut self, out: &mut Vec<RawInputSample>, max_count: usize) -> usize {
         // Safety: `self` is the unique consumer handle and requires `&mut self`.
         unsafe { self.ring.drain_into_spsc(out, max_count) }
@@ -153,34 +153,30 @@ impl LockFreeInputRing {
     /// Wait-free push for SPSC callers. Returns `false` if ring is full.
     ///
     /// # Safety
-    /// Caller must guarantee that at most one concurrent invocation of `try_push_spsc`
-    /// is active at any time across all threads (single-producer contract).
+    /// Only the single producer may call either push method.
     #[inline]
     pub unsafe fn try_push_control_aware(&self, sample: RawInputSample) -> bool {
-        let used = self
-            .head
-            .0
-            .load(Ordering::Relaxed)
-            .wrapping_sub(self.tail.0.load(Ordering::Acquire));
         let reserve = match sample.phase {
             SAMPLE_PHASE_ENDED | SAMPLE_PHASE_CANCELLED => 0,
             SAMPLE_PHASE_BEGAN => 1,
             _ if sample.flags & SAMPLE_FLAG_IS_PREDICTED != 0 => 8,
             _ => 2,
         };
-        if used >= self.capacity() - reserve {
-            self.dropped_count.0.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
-        self.try_push_spsc(sample)
+        self.push_with_reserve(sample, reserve)
     }
 
     /// # Safety
     /// Only the single producer may call this method.
+    #[inline]
     pub unsafe fn try_push_spsc(&self, sample: RawInputSample) -> bool {
+        self.push_with_reserve(sample, 0)
+    }
+
+    #[inline]
+    unsafe fn push_with_reserve(&self, sample: RawInputSample, reserve: usize) -> bool {
         let head = self.head.0.load(Ordering::Relaxed);
         let tail = self.tail.0.load(Ordering::Acquire);
-        if head.wrapping_sub(tail) >= self.capacity() {
+        if head.wrapping_sub(tail) >= self.capacity() - reserve {
             self.dropped_count.0.fetch_add(1, Ordering::Relaxed);
             return false;
         }
@@ -208,20 +204,23 @@ impl LockFreeInputRing {
         Some(sample)
     }
 
-    /// Drains up to `max_count` samples into `out` without allocating.
+    /// Drains a published batch. Preallocate `max_count` spare slots for allocation-free use.
     ///
     /// # Safety
     /// Caller must guarantee the single-consumer contract (same as `try_pop_spsc`).
     pub unsafe fn drain_into_spsc(&self, out: &mut Vec<RawInputSample>, max_count: usize) -> usize {
-        let mut count = 0usize;
-        while count < max_count {
-            match self.try_pop_spsc() {
-                Some(s) => {
-                    out.push(s);
-                    count += 1;
-                }
-                None => break,
+        let tail = self.tail.0.load(Ordering::Relaxed);
+        let head = self.head.0.load(Ordering::Acquire);
+        let count = head.wrapping_sub(tail).min(max_count);
+        if count != 0 {
+            out.reserve(count);
+            for i in 0..count {
+                // The producer cannot reuse any of these slots until the Release below.
+                out.push(*self.buffer[tail.wrapping_add(i) & self.mask].get());
             }
+            self.tail
+                .0
+                .store(tail.wrapping_add(count), Ordering::Release);
         }
         count
     }
@@ -241,6 +240,35 @@ impl Default for LockFreeInputRing {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn drain_wraps_cursors_and_preserves_unread_suffix() {
+        let ring = LockFreeInputRing::with_capacity_pow2(16);
+        ring.head.0.store(usize::MAX - 3, Ordering::Relaxed);
+        ring.tail.0.store(usize::MAX - 3, Ordering::Relaxed);
+        let (mut p, mut c) = ring.split();
+        for stroke_seq in 0..16 {
+            assert!(p.try_push(RawInputSample {
+                stroke_seq,
+                ..Default::default()
+            }));
+        }
+        let mut out = Vec::with_capacity(17);
+        let ptr = out.as_ptr();
+        assert_eq!(c.drain_into(&mut out, 0), 0);
+        assert_eq!(c.drain_into(&mut out, 7), 7);
+        assert!(p.try_push(RawInputSample {
+            stroke_seq: 16,
+            ..Default::default()
+        }));
+        assert_eq!(c.drain_into(&mut out, usize::MAX), 10);
+        assert!(c.is_empty());
+        assert_eq!(ptr, out.as_ptr());
+        assert!(out
+            .iter()
+            .enumerate()
+            .all(|(i, s)| i as u32 == s.stroke_seq));
+    }
 
     #[test]
     fn critical_phases_survive_move_pressure() {
@@ -264,6 +292,34 @@ mod tests {
             }));
             assert!(!ring.try_push_control_aware(moved));
         }
+    }
+
+    #[test]
+    fn concurrent_batch_drain_keeps_fifo_across_wraps() {
+        let (mut producer, mut consumer) = LockFreeInputRing::with_capacity_pow2(32).split();
+        let handle = thread::spawn(move || {
+            for stroke_seq in 0..10_000 {
+                while !producer.try_push(RawInputSample {
+                    stroke_seq,
+                    ..Default::default()
+                }) {
+                    core::hint::spin_loop();
+                }
+            }
+        });
+        let mut batch = Vec::with_capacity(13);
+        let mut next = 0;
+        while next < 10_000 {
+            batch.clear();
+            let n = consumer.drain_into(&mut batch, 13);
+            assert_eq!(n, batch.len());
+            for sample in &batch {
+                assert_eq!(sample.stroke_seq, next);
+                next += 1;
+            }
+        }
+        handle.join().unwrap();
+        assert!(consumer.is_empty());
     }
 
     #[test]

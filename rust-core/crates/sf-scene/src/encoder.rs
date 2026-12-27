@@ -120,9 +120,9 @@ fn sub_cubic(
     t0: f32,
     t1: f32,
 ) -> [[f32; 2]; 4] {
-    let t1_c = t1.clamp(1e-5, 1.0);
+    let t1_c = t1.clamp(f32::MIN_POSITIVE, 1.0);
     let (left, _) = split_cubic_at(p0, p1, p2, p3, t1_c);
-    let u0 = (t0 / t1_c).clamp(0.0, 1.0 - 1e-5);
+    let u0 = (t0 / t1_c).clamp(0.0, 1.0);
     let (_, mid) = split_cubic_at(left[0], left[1], left[2], left[3], u0);
     mid
 }
@@ -198,7 +198,7 @@ fn emit_dashed_cubic(
             }
             let t0 = t_for_dist(x);
             let t1 = t_for_dist(x + step);
-            if t1 > t0 + 1e-5 {
+            if t1 > t0 {
                 let sub = sub_cubic(p0, p1, p2, p3, t0, t1);
                 cubics.push(GpuCubicSegment {
                     p0: sub[0],
@@ -401,6 +401,8 @@ pub fn encode_tile_scene(
                     let step = remaining.max(1e-4).min(length - x);
                     if draw {
                         if cubics.len() >= max_cubics {
+                            // Count only missing drawable edges. A trailing zero-length
+                            // edge or an interval entirely in a dash gap needs no retry.
                             truncated_cubics += 1;
                             break;
                         }
@@ -430,9 +432,6 @@ pub fn encode_tile_scene(
                     }
                     x = next;
                     distance += step;
-                }
-                if cubics.len() >= max_cubics {
-                    break;
                 }
             }
             continue;
@@ -591,6 +590,46 @@ mod fill_tests {
             is_deleted: false,
             layer_id: 0,
         }
+    }
+
+    #[test]
+    fn geometry_reports_truncation_on_exact_edge_boundary() {
+        let mut item = stroke(ToolType::Line, false);
+        item.points.push(item.points[2]);
+        for cap in 0..=2 {
+            let scene = encode_tile_scene(
+                PaperStyle::Blank,
+                PaperOptions::default(),
+                PaperTheme::WarmIvory,
+                [0.; 4],
+                &[&item],
+                cap,
+            );
+            assert_eq!(scene.cubics.len(), cap);
+            assert_eq!(scene.truncated_cubics, 2 - cap);
+        }
+    }
+
+    #[test]
+    fn short_dashes_survive_long_segments() {
+        let mut item = stroke(ToolType::Pen, false);
+        item.points.truncate(2);
+        item.points[1].x = 900010.;
+        item.points[1].y = 20.;
+        item.width = 1.;
+        item.dashed = true;
+        let scene = encode_tile_scene(
+            PaperStyle::Blank,
+            PaperOptions::default(),
+            PaperTheme::WarmIvory,
+            [0.; 4],
+            &[&item],
+            2,
+        );
+        assert_eq!(scene.cubics.len(), 2);
+        assert!(scene.truncated_cubics > 0);
+        assert!((scene.cubics[0].p3[0] - 13.).abs() < 1e-4);
+        assert!((scene.cubics[1].p0[0] - 15.).abs() < 1e-4);
     }
 
     #[test]

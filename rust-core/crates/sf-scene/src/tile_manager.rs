@@ -20,7 +20,7 @@ pub const MAX_LOD: i32 = 4; // 16.0x
 pub struct TileKey {
     pub page_index: u32,
     pub layer_kind: u32, // LAYER_PDF_BG (0) or LAYER_STATIC_INK (1)
-    pub lod_level: i32,  // -1..=3
+    pub lod_level: i32,  // MIN_LOD..=MAX_LOD
     pub tile_x: i32,
     pub tile_y: i32,
 }
@@ -251,10 +251,16 @@ impl SparseTileManager {
         slot.has_baked_content = true;
         slot.ready_generation = version;
         slot.last_used_frame = self.frame_counter;
-        self.enqueue_dirty(key);
+        // An old completion must not cancel the newer generation already in flight.
+        if !slot.in_flight {
+            self.enqueue_dirty(key);
+        }
         true
     }
     pub fn mark_ready(&mut self, key: TileKey) {
+        if self.dirty_set.remove(&key) {
+            self.dirty_queue.retain(|queued| *queued != key);
+        }
         if let Some(slot) = self.entries.get_mut(&key) {
             slot.has_baked_content = true;
             slot.ready_generation = slot.generation;
@@ -278,34 +284,19 @@ impl SparseTileManager {
         {
             return Some((key, slot));
         }
-        let mut lod = key.lod_level.checked_sub(1)?;
-        while lod >= MIN_LOD {
-            if let Some(shift) = key
-                .lod_level
-                .checked_sub(lod)
-                .and_then(|d| u32::try_from(d).ok())
-            {
-                if let Some(factor) = 1_i32.checked_shl(shift).filter(|&f| f > 0) {
-                    let parent = TileKey {
-                        page_index: key.page_index,
-                        layer_kind: key.layer_kind,
-                        lod_level: lod,
-                        tile_x: key.tile_x.div_euclid(factor),
-                        tile_y: key.tile_y.div_euclid(factor),
-                    };
-                    if let Some(slot) = self
-                        .entries
-                        .get(&parent)
-                        .copied()
-                        .filter(|s| s.has_baked_content)
-                    {
-                        return Some((parent, slot));
-                    }
-                }
-            }
-            match lod.checked_sub(1) {
-                Some(prev) => lod = prev,
-                None => break,
+        if !(MIN_LOD..=MAX_LOD).contains(&key.lod_level) {
+            return None;
+        }
+        for lod in (MIN_LOD..key.lod_level).rev() {
+            let factor = 1 << (key.lod_level - lod);
+            let parent = TileKey {
+                lod_level: lod,
+                tile_x: key.tile_x.div_euclid(factor),
+                tile_y: key.tile_y.div_euclid(factor),
+                ..key
+            };
+            if let Some(slot) = self.entries.get(&parent).filter(|s| s.has_baked_content) {
+                return Some((parent, *slot));
             }
         }
         None
@@ -321,7 +312,9 @@ impl SparseTileManager {
         {
             return None;
         }
-        const MAX_COORD: f32 = 10_000.0;
+        // At LOD 4 a supported ±1,000,000 pt canvas spans ±31,250 tiles.
+        // Guard enumeration by area below, without aliasing valid distant tiles.
+        const MAX_COORD: f32 = 32_768.0;
         let x0 = (world_rect[0] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
         let y0 = (world_rect[1] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
         let x1 = (world_rect[2] / ext).floor().clamp(-MAX_COORD, MAX_COORD) as i32;
@@ -383,28 +376,24 @@ impl SparseTileManager {
         {
             return;
         }
-        let keys: Vec<TileKey> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|key| {
-                if key.page_index != page_index || key.layer_kind != LAYER_STATIC_INK {
-                    return false;
-                }
-                let origin = key.world_origin();
-                let extent = TileKey::world_extent(key.lod_level);
-                origin[0] <= world_aabb[2]
-                    && origin[0] + extent >= world_aabb[0]
-                    && origin[1] <= world_aabb[3]
-                    && origin[1] + extent >= world_aabb[1]
-            })
-            .collect();
-        for key in keys {
-            if let Some(slot) = self.entries.get_mut(&key) {
-                slot.dirty = true;
-                slot.generation = next_generation();
+        for (&key, slot) in &mut self.entries {
+            if key.page_index != page_index || key.layer_kind != LAYER_STATIC_INK {
+                continue;
             }
-            self.enqueue_dirty(key);
+            let origin = key.world_origin();
+            let extent = TileKey::world_extent(key.lod_level);
+            if origin[0] <= world_aabb[2]
+                && origin[0] + extent >= world_aabb[0]
+                && origin[1] <= world_aabb[3]
+                && origin[1] + extent >= world_aabb[1]
+            {
+                slot.generation = next_generation();
+                slot.dirty = true;
+                slot.in_flight = false;
+                if self.dirty_set.insert(key) {
+                    self.dirty_queue.push_back(key);
+                }
+            }
         }
     }
 
@@ -445,6 +434,41 @@ impl SparseTileManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_completion_does_not_duplicate_a_newer_bake() {
+        let mut mgr = SparseTileManager::new(16);
+        let key = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 0,
+            tile_x: 0,
+            tile_y: 0,
+        };
+        let old = mgr.acquire_slot(key);
+        mgr.begin_bake(key);
+        mgr.invalidate_world_rect(0, [0., 0., 1., 1.]);
+        mgr.begin_bake(key);
+        assert!(mgr.advance_tile_ready_generation(key, old.slot_index, old.generation));
+        assert!(mgr.get(&key).unwrap().in_flight);
+        assert!(!mgr.has_dirty());
+        mgr.enqueue_dirty(key);
+        mgr.mark_ready(key);
+        assert_eq!(mgr.pop_dirty(), None);
+    }
+
+    #[test]
+    fn high_lod_distant_coordinates_do_not_alias() {
+        let mgr = SparseTileManager::new(16);
+        let keys = mgr.visible_tiles(
+            0,
+            LAYER_STATIC_INK,
+            [960000., -960000., 960001., -959999.],
+            4,
+        );
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].world_origin(), [960000., -960000.]);
+    }
 
     #[test]
     fn partial_bake_advances_without_clearing_newer_dirt() {
@@ -672,6 +696,12 @@ mod tests {
         };
         assert!(mgr.resolve_with_fallback(key).is_none());
 
+        assert!(mgr
+            .resolve_with_fallback(TileKey {
+                lod_level: i32::MAX,
+                ..key
+            })
+            .is_none());
         let min_key = TileKey {
             lod_level: i32::MIN,
             ..key

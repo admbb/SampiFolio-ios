@@ -21,7 +21,11 @@ struct Sweep {
 }
 impl Sweep {
     fn new(s: &InkStroke, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> Option<Self> {
-        if s.is_deleted || s.points.is_empty() {
+        if s.is_deleted
+            || s.points.is_empty()
+            || r < 0.
+            || ![ax, ay, bx, by, r].iter().all(|v| v.is_finite())
+        {
             return None;
         }
         let (mut l, mut t, mut h, mut b, mut pad) =
@@ -237,6 +241,15 @@ mod tests {
             version_nonce: 1,
             is_deleted: false,
             layer_id: 0,
+        }
+    }
+
+    #[test]
+    fn invalid_sweeps_do_not_erase() {
+        let st = horizontal();
+        for (x, r) in [(0., -10.), (50., f32::INFINITY), (f32::NAN, 4.)] {
+            assert!(!stroke_hits_capsule(&st, x, 50., 100., 50., r));
+            assert!(split_stroke_by_capsule(&st, x, 50., 100., 50., r).is_none());
         }
     }
 

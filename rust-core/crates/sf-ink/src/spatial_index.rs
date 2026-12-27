@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 pub const CELL_SIZE: f32 = 256.0;
 const MAX_WORLD_COORD: f32 = 1_000_000.0;
 const MAX_CELL_SPAN_PER_AXIS: i32 = 512;
+// A diagonal can occupy 513² buckets without exceeding the axis bound.
+const MAX_CELLS: i64 = 4096;
 
 #[inline]
 fn aabb_overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -55,7 +57,8 @@ impl SpatialIndex {
         let span_x = i64::from(x1) - i64::from(x0);
         let span_y = i64::from(y1) - i64::from(y0);
         let oversized = span_x > i64::from(MAX_CELL_SPAN_PER_AXIS)
-            || span_y > i64::from(MAX_CELL_SPAN_PER_AXIS);
+            || span_y > i64::from(MAX_CELL_SPAN_PER_AXIS)
+            || (span_x + 1) * (span_y + 1) > MAX_CELLS;
         Some((x0, y0, x1, y1, oversized))
     }
 
@@ -109,6 +112,31 @@ impl SpatialIndex {
                 }
             }
         }
+    }
+
+    /// Tile scheduling only needs one hit. Stop early without collecting or
+    /// hashing every matching stroke on every frame.
+    pub fn intersects(&self, query: [f32; 4]) -> bool {
+        let Some((x0, y0, x1, y1, oversized)) = Self::cell_bounds_checked(query) else {
+            return false;
+        };
+        let rect = query.map(|v| v.clamp(-MAX_WORLD_COORD, MAX_WORLD_COORD));
+        if oversized {
+            return self.bounds.values().any(|&b| aabb_overlaps(b, rect));
+        }
+        let hits = |id: &u64| self.bounds.get(id).is_some_and(|&b| aabb_overlaps(b, rect));
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                if self
+                    .cells
+                    .get(&(cx, cy))
+                    .is_some_and(|bucket| bucket.iter().any(hits))
+                {
+                    return true;
+                }
+            }
+        }
+        self.oversized.iter().any(hits)
     }
 
     /// Queries all IDs whose AABB intersects `query_aabb`, reusing caller scratch buffers.
@@ -230,6 +258,7 @@ mod tests {
         for (i, q) in queries.iter().enumerate() {
             idx.query_with_scratch(*q, &mut out_scratch, &mut seen_scratch);
             idx.query(*q, &mut out_ref);
+            assert_eq!(idx.intersects(*q), !out_ref.is_empty());
             out_scratch.sort_unstable();
             out_ref.sort_unstable();
             assert_eq!(out_scratch, out_ref);
@@ -241,6 +270,19 @@ mod tests {
                 assert_eq!(seen_scratch.capacity(), stable_seen_cap);
             }
         }
+    }
+
+    #[test]
+    fn diagonal_uses_bounded_storage_and_remains_queryable() {
+        let mut idx = SpatialIndex::new();
+        let end = 512. * CELL_SIZE;
+        idx.insert(42, [0., 0., end, end]);
+        assert!(idx.cells.is_empty());
+        assert!(idx.intersects([end, end, end, end]));
+        assert!(idx.intersects([-end, -end, end, end]));
+        assert!(!idx.intersects([-5., -5., -1., -1.]));
+        idx.remove(42);
+        assert!(!idx.intersects([0., 0., end, end]));
     }
 
     #[test]

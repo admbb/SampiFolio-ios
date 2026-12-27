@@ -58,7 +58,7 @@ pub fn generate_paper_segments(
     }
     let thin = 0.65;
     let thick = 1.25;
-    let major_style = base_style_index + 1;
+    let major_style = base_style_index.saturating_add(1);
 
     let push_capped =
         |buf: &mut Vec<GpuCubicSegment>, a: [f32; 2], b: [f32; 2], hw: f32, st: u32| -> bool {
@@ -348,6 +348,17 @@ mod tests {
     fn rejects_non_finite_bounds_and_stops_promptly_at_cap() {
         let opts = PaperOptions::default();
         let mut out = Vec::new();
+        generate_paper_segments(
+            PaperStyle::Engineering,
+            opts,
+            [0., 0., 50., 50.],
+            u32::MAX,
+            4,
+            &mut out,
+        );
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().all(|s| s.style_index == u32::MAX));
+        out.clear();
         generate_paper_segments(
             PaperStyle::Grid,
             opts,

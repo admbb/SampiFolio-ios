@@ -53,6 +53,16 @@ fn append_ellipse(out: &mut Vec<StrokePoint>, cx: f32, cy: f32, rx: f32, ry: f32
     if !rx.is_finite() || !ry.is_finite() || rx <= 0.0 || ry <= 0.0 {
         return;
     }
+    // Bound the work *before* kurbo allocates or flattens a path. At
+    // this scale the 256-vertex limit already dominates the error budget.
+    if rx.max(ry) > 8192.0 {
+        for i in 0..256 {
+            let (sin, cos) = (std::f32::consts::TAU * i as f32 / 256.).sin_cos();
+            out.push(StrokePoint::new(cx + rx * cos, cy + ry * sin, 0.72, 1.));
+        }
+        out.push(out[0]);
+        return;
+    }
     let ellipse = Ellipse::new((cx as f64, cy as f64), (rx as f64, ry as f64), 0.0);
     let path = ellipse.to_path(0.1);
     let mut pts: Vec<Point> = Vec::new();
@@ -110,10 +120,13 @@ pub fn synthesize_geometry(
     y1: f32,
     double_arrow: bool,
 ) -> Vec<StrokePoint> {
-    let mut out = Vec::with_capacity(96);
-    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-        return out;
+    if ![x0, y0, x1, y1, x1 - x0, y1 - y0, x0 + x1, y0 + y1]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Vec::new();
     }
+    let mut out = Vec::with_capacity(96);
     match tool {
         ToolType::Line => {
             append_segment(&mut out, x0, y0, x1, y1, 18.0);
@@ -200,6 +213,15 @@ mod tests {
             assert!(pts.len() >= 2, "tool {tool:?} should synthesize points");
             assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
         }
+    }
+
+    #[test]
+    fn huge_ellipse_is_bounded_and_closed() {
+        let pts = synthesize_geometry(ToolType::Oval, -1e30, 0., 1e30, 40., false);
+        assert_eq!(pts.len(), 257);
+        assert_eq!(pts.first(), pts.last());
+        assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        assert!(synthesize_geometry(ToolType::Line, -f32::MAX, 0., f32::MAX, 1., false).is_empty());
     }
 
     #[test]

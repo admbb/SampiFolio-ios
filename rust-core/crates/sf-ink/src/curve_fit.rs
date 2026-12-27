@@ -175,14 +175,16 @@ impl ActiveStrokeBuffer {
         feel: crate::nib::SFInkFeelConfig,
     ) -> Vec<StrokePoint> {
         let samples = &self.real_points;
-        let mut widths = Vec::with_capacity(samples.len());
-        compute_active_point_widths(samples, brush, feel, true, &mut widths);
-        let mut points = Vec::with_capacity(samples.len());
-        for (i, sample) in samples.iter().enumerate() {
-            let mut point = sample.to_stroke_point();
-            point.half_width = widths[i];
-            points.push(point);
-        }
+        let widths = active_widths(samples.len(), |i| samples[i], brush, feel, true);
+        let points = samples
+            .iter()
+            .zip(widths)
+            .map(|(sample, width)| {
+                let mut point = sample.to_stroke_point();
+                point.half_width = width;
+                point
+            })
+            .collect();
         self.clear();
         points
     }
@@ -211,28 +213,57 @@ pub fn compute_active_point_widths(
     out: &mut Vec<f32>,
 ) {
     out.clear();
-    let n = samples.len();
-    if n == 0 {
-        return;
+    out.extend(active_widths(
+        samples.len(),
+        |i| samples[i],
+        brush,
+        feel,
+        is_finished,
+    ));
+}
+
+/// Stream the same widths into either the live strip or the persisted stroke.
+/// Only the initial lift needs lookahead. Keep its first three widths on the stack.
+pub(crate) fn active_widths(
+    n: usize,
+    sample_at: impl Fn(usize) -> ActivePoint + Copy,
+    brush: crate::nib::BrushParams,
+    feel: crate::nib::SFInkFeelConfig,
+    is_finished: bool,
+) -> impl Iterator<Item = f32> {
+    let base_r = (brush.base_width * 0.5).max(0.4);
+    let max_rate = (base_r * 0.28).max(0.05);
+    let distance = move |i: usize| {
+        let a = sample_at(i - 1);
+        let b = sample_at(i);
+        (b.x - a.x).hypot(b.y - a.y)
+    };
+    let mut total_arc = 0.;
+    for i in 1..n {
+        total_arc += distance(i);
+        // Live ink only tapers at the start.
+        if !is_finished && total_arc >= 1e-3 {
+            break;
+        }
     }
-    out.reserve(n);
-    let mut ema_force = samples[0].force;
-    for (i, sample) in samples.iter().enumerate() {
-        let prev = samples[i.saturating_sub(1)];
-        let next = samples[(i + 1).min(n - 1)];
+    let mut ema_force = 0.;
+    let mut raw = (0..n).map(move |i| {
+        let sample = sample_at(i);
+        let prev = sample_at(i.saturating_sub(1));
+        let next = sample_at((i + 1).min(n - 1));
         let (dx, dy) = (next.x - prev.x, next.y - prev.y);
         let len = dx.hypot(dy);
         let (tx, ty) = if len > 1e-4 {
             (dx / len, dy / len)
         } else {
-            (1.0, 0.0)
+            (1., 0.)
         };
-        if i == 0 {
-            ema_force = sample.force;
+        ema_force = if i == 0 {
+            sample.force
         } else {
-            ema_force = ema_force * 0.55 + sample.force * 0.45;
-        }
-        let hw = crate::nib::compute_half_width_with_dynamics(
+            ema_force * 0.55 + sample.force * 0.45
+        };
+        crate::nib::compute_half_width_with_dynamics(
             brush,
             feel,
             ema_force,
@@ -242,59 +273,53 @@ pub fn compute_active_point_widths(
             sample.azimuth_x,
             sample.azimuth_y,
             sample.speed,
-        );
-        out.push(hw);
+        )
+    });
+    let mut prefix = [0.; 3];
+    let first = n.min(3);
+    for (slot, hw) in prefix[..first].iter_mut().zip(&mut raw) {
+        *slot = hw;
     }
-
-    let base_r = (brush.base_width * 0.5).max(0.4);
     if n >= 3 {
-        let body_ref = out[2];
-        let floor_r = (body_ref * 0.72).max(base_r * 0.55);
-        for hw in out.iter_mut().take(2) {
+        let floor_r = (prefix[2] * 0.72).max(base_r * 0.55);
+        for hw in &mut prefix[..2] {
             if *hw < floor_r {
                 *hw = *hw * 0.35 + floor_r * 0.65;
             }
         }
     }
-
-    let max_rate = (base_r * 0.28).max(0.05);
-    for i in 1..n {
-        let prev = samples[i - 1];
-        let curr = samples[i];
-        let dist = (curr.x - prev.x).hypot(curr.y - prev.y).max(0.5);
-        let max_delta = max_rate * dist;
-        let delta = out[i] - out[i - 1];
-        if delta.abs() > max_delta {
-            out[i] = out[i - 1] + delta.signum() * max_delta;
-        }
-    }
-
-    if n >= 2 {
-        let mut total_arc = 0.0_f32;
-        for w in samples.windows(2) {
-            total_arc += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
-        }
-        if total_arc >= 1e-3 {
-            let mut arc_from_start = 0.0_f32;
-            for i in 0..n {
-                if i > 0 {
-                    arc_from_start +=
-                        (samples[i].x - samples[i - 1].x).hypot(samples[i].y - samples[i - 1].y);
+    let mut arc = 0.;
+    let mut previous = 0.;
+    prefix
+        .into_iter()
+        .take(first)
+        .chain(raw)
+        .enumerate()
+        .map(move |(i, mut hw)| {
+            if i > 0 {
+                let dist = distance(i);
+                arc += dist;
+                let max_delta = max_rate * dist.max(0.5);
+                let delta: f32 = hw - previous;
+                if delta.abs() > max_delta {
+                    hw = previous + delta.signum() * max_delta;
                 }
-                let arc_to_end = (total_arc - arc_from_start).max(0.0);
-                out[i] = crate::nib::apply_endpoint_taper(
-                    out[i],
-                    arc_from_start,
-                    arc_to_end,
-                    base_r,
-                    brush,
-                    feel,
-                    is_finished,
-                    samples[i].speed,
-                );
             }
-        }
-    }
+            previous = hw;
+            if total_arc < 1e-3 {
+                return hw;
+            }
+            crate::nib::apply_endpoint_taper(
+                hw,
+                arc,
+                (total_arc - arc).max(0.),
+                base_r,
+                brush,
+                feel,
+                is_finished,
+                sample_at(i).speed,
+            )
+        })
 }
 
 /// Applies distance-clamped width smoothing so initial touch-down pressure jumps
@@ -546,6 +571,54 @@ pub fn refine_with_kurbo(points: &[StrokePoint]) -> Vec<StrokePoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_widths_match_split_predictions_and_finalize_without_tail() {
+        let brush = crate::nib::BrushParams::default();
+        let feel = crate::nib::SFInkFeelConfig::default();
+        let mut active = ActiveStrokeBuffer::new();
+        for i in 0..12 {
+            let sample = RawInputSample {
+                x: i as f32 * 3.,
+                force: if i < 2 { 0.1 } else { 0.9 },
+                ..Default::default()
+            };
+            if i < 9 {
+                active.push_real(sample);
+            } else {
+                active.push_predicted(sample);
+            }
+        }
+        let pts: Vec<_> = active
+            .real_points
+            .iter()
+            .chain(&active.predicted_points)
+            .copied()
+            .collect();
+        let mut expected = Vec::new();
+        for n in 0..=pts.len() {
+            compute_active_point_widths(&pts[..n], brush, feel, false, &mut expected);
+            let stream = active_widths(
+                n,
+                |i| {
+                    if i < 9 {
+                        active.real_points[i]
+                    } else {
+                        active.predicted_points[i - 9]
+                    }
+                },
+                brush,
+                feel,
+                false,
+            );
+            assert!(stream.eq(expected.iter().copied()));
+        }
+        let finished = active.finalize_with_brush_and_feel(brush, feel);
+        assert_eq!(finished.len(), 9);
+        assert_eq!(finished[0].half_width, expected[0]);
+        assert!(finished[8].half_width < expected[8]);
+        assert!(active.real_points.is_empty() && active.predicted_points.is_empty());
+    }
 
     #[test]
     fn finalized_radius_preserves_nib_direction_and_pencil_grade() {
