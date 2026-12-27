@@ -2275,7 +2275,14 @@ final class WorkspaceAppearanceTests: XCTestCase {
             gv.headerViewForTesting.frame = CGRect(x: 0, y: 0, width: headerW, height: 52)
             gv.layoutHeaderForTesting(shellWidth: shellW)
             XCTAssertGreaterThanOrEqual(modes.frame.width, 32)
-            if headerW == 600 { XCTAssertEqual(modes.configuration?.title, "函数") }
+            if headerW == 600 {
+                XCTAssertEqual(modes.configuration?.title, "函数")
+                XCTAssertEqual(modes.configuration?.imagePlacement, .trailing)
+                XCTAssertNotNil(modes.configuration?.image)
+            }
+            if let title = gv.headerViewForTesting.subviews.compactMap({ $0 as? UILabel }).first(where: { $0.text == "GeoGebra" }), !title.isHidden {
+                XCTAssertGreaterThanOrEqual(title.bounds.width, min(74, title.intrinsicContentSize.width))
+            }
             for case let button as UIButton in gv.headerViewForTesting.subviews where button !== modes && !button.isHidden {
                 XCTAssertFalse(modes.frame.intersects(button.frame))
             }

@@ -909,7 +909,12 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         headerTitle.isUserInteractionEnabled = false
         headerTitle.accessibilityTraits = .header
 
-        styleCircleButton(modeMenuBtn, symbol: "chart.xyaxis.line", label: "切换模式")
+        // Keep the image exclusively in UIButton.Configuration so the mode icon
+        // cannot override the disclosure chevron when the window grows.
+        SFDesignTokens.applyIconInteraction(to: modeMenuBtn, tooltip: "切换模式")
+        modeMenuBtn.backgroundColor = SFDesignTokens.headerButtonFill
+        modeMenuBtn.layer.cornerRadius = 16
+        modeMenuBtn.layer.cornerCurve = .continuous
         modeMenuBtn.accessibilityIdentifier = "geo.mode"
         modeMenuBtn.showsMenuAsPrimaryAction = true
 
@@ -1341,7 +1346,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         let rightLimit = rx - 2
         let modeNeededW: CGFloat = rightLimit - lx >= pillWidth ? pillWidth : Self.compactModeWidth
         let availForTitle = max(0, min(titleMeasured, rightLimit - lx - modeNeededW - 6))
-        headerTitle.isHidden = availForTitle < 24
+        headerTitle.isHidden = availForTitle < titleMeasured
         headerTitle.frame = CGRect(x: lx, y: rowY - 12, width: availForTitle, height: 24)
         if !headerTitle.isHidden {
             lx += availForTitle + 6
