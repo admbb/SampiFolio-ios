@@ -1676,13 +1676,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func captureCanvas(completion: @escaping (UIImage?) -> Void) {
         guard let canvas = canvasView else { completion(nil); return }
         let revision = overlayRevision
+        let presentation = presentationRevision
         let notebook = activeNotebookId
         let bounds = canvas.bounds
         let offset = canvas.physics.offset
         let scale = canvas.physics.scale
         canvas.captureSnapshotImage { [weak self, weak canvas] image in
             guard let self, let canvas, let image, self.canvasView === canvas,
-                  self.overlayRevision == revision, self.activeNotebookId == notebook,
+                  self.overlayRevision == revision, self.presentationRevision == presentation, self.activeNotebookId == notebook,
                   canvas.bounds == bounds, canvas.physics.offset == offset, canvas.physics.scale == scale else {
                 completion(nil)
                 return
@@ -2262,11 +2263,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
             switch action {
             case .exportPDF:
-                self.exportCurrentPagePDF()
+                self.exportCurrentPage(.pdf)
             case .exportAllPDF:
                 self.exportAllPagesPDF()
             case .exportPNG:
-                self.exportCurrentPagePNG()
+                self.exportCurrentPage(.png)
             case .toggleCompare:
                 self.toggleSplitCompare()
             case .toggleFocusMode:
@@ -2927,46 +2928,53 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         vc.currentCards = pageOverlay.cards
         vc.thumbnailProvider = { [weak self] pageIndex, targetSize, done in
             guard let self, let eng = self.engine else { done(nil); return }
+            guard pageIndex >= 0, pageIndex < Int(sf_engine_page_count(eng)) else { done(nil); return }
             let pid = self.pageIDString(at: pageIndex)
             var styleRaw: UInt8 = self.paperStyle.rawValue
             var opacity: UInt8 = self.paperOpacity
             _ = sf_engine_page_paper_info(eng, UInt32(pageIndex), &styleRaw, &opacity)
             let pStyle = SFPaperStyle(rawValue: styleRaw) ?? self.paperStyle
             let pTheme = self.paperTheme
-            let cards: [OverlayCard] = (pageIndex == Int(self.canvasView?.currentPageIndex ?? 0))
-                ? self.pageOverlay.cards
-                : {
-                    let res = sf_engine_page_overlay(eng, UInt32(pageIndex))
-                    defer { if let ptr = res.ptr { sf_string_free(ptr) } }
-                    guard res.ok, let ptr = res.ptr, let data = String(cString: ptr).data(using: .utf8),
-                          let decoded = try? JSONDecoder().decode(PageOverlay.self, from: data) else { return [] }
-                    return decoded.cards
-                }()
-            let input = PageThumbnailService.SnapshotInput(
-                notebookId: self.activeNotebookId,
-                pageId: pid,
-                pageIndex: pageIndex,
-                revision: self.thumbnailService.revision(for: self.activeNotebookId, pageId: pid),
-                paperStyle: pStyle,
-                paperTheme: pTheme,
-                paperOpacity: opacity,
-                cards: cards,
-                hasPDF: self.canvasView?.compositor.hasPDF == true,
-                targetSize: targetSize,
-                displayScale: self.view.traitCollection.displayScale,
-                isDarkAppearance: self.traitCollection.userInterfaceStyle == .dark,
-                followSystemDark: SFPaperAppearance.followSystemDark()
-            )
-            let rasterizer = self.canvasView?.compositor.pdfRasterizer
-            let pdfProvider: ((Int, CGFloat, @escaping (UIImage?) -> Void) -> Void)? = rasterizer.map { r in
-                { idx, maxDim, cb in
-                    r.renderThumbnail(pageIndex: idx, maxDimension: Int(maxDim)) { cg in
-                        cb(cg.map { UIImage(cgImage: $0) })
+            let book = self.activeNotebookId
+            let revision = self.thumbnailService.revision(for: book, pageId: pid)
+            let render: (PageOverlay) -> Void = { [weak self] page in
+                guard let self, self.activeNotebookId == book, self.pageIDString(at: pageIndex) == pid else {
+                    done(nil)
+                    return
+                }
+                let input = PageThumbnailService.SnapshotInput(
+                    notebookId: self.activeNotebookId,
+                    pageId: pid,
+                    pageIndex: pageIndex,
+                    revision: revision,
+                    paperStyle: pStyle,
+                    paperTheme: pTheme,
+                    paperOpacity: opacity,
+                    cards: page.cards,
+                    hasPDF: self.canvasView?.compositor.hasPDF == true,
+                    targetSize: targetSize,
+                    displayScale: self.view.traitCollection.displayScale,
+                    isDarkAppearance: self.traitCollection.userInterfaceStyle == .dark,
+                    followSystemDark: SFPaperAppearance.followSystemDark()
+                )
+                let rasterizer = self.canvasView?.compositor.pdfRasterizer
+                let pdfProvider: ((Int, CGFloat, @escaping (UIImage?) -> Void) -> Void)? = rasterizer.map { r in
+                    { idx, maxDim, cb in
+                        r.renderThumbnail(pageIndex: idx, maxDimension: Int(maxDim)) { cg in
+                            cb(cg.map { UIImage(cgImage: $0) })
+                        }
                     }
                 }
+                self.thumbnailService.requestThumbnail(input: input, pdfProvider: pdfProvider) { _, image in
+                    done(image)
+                }
             }
-            self.thumbnailService.requestThumbnail(input: input, pdfProvider: pdfProvider) { _, image in
-                done(image)
+            if pageIndex == Int(self.canvasView?.currentPageIndex ?? 0) {
+                guard self.overlayReadable else { done(nil); return }
+                render(self.pageOverlay)
+            } else {
+                self.overlayStore.read(engine: eng, at: UInt32(pageIndex), onFailure: { done(nil) },
+                                       onError: { _ in }, completion: render)
             }
         }
         vc.onJumpToPage = { [weak self] idx in
@@ -3807,6 +3815,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func exportAllPagesPDF() {
+        guard overlayReadable, !overlayStore.hasPendingWrites else {
+            report("页面尚未就绪，请稍后再试。")
+            return
+        }
         let bookRevision = overlayRevision
         exportCoordinator.exportAllPagesPDF(
             engine: engine,
@@ -3924,18 +3936,21 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
-    private func exportCurrentPagePDF() {
-        captureCanvas { [weak self] image in
-            guard let self else { return }
-            self.exportCoordinator.exportCurrentPagePDF(
-                image: image,
-                notebookId: self.activeNotebookId,
-                pageNumber: Int(self.canvasView?.currentPageIndex ?? 0) + 1,
-                from: self,
-                sourceView: self.topRightPill,
-                onError: { [weak self] msg in self?.report(msg) }
-            )
+    private func exportCurrentPage(_ format: WorkspaceExportCoordinator.PageFormat) {
+        guard let canvas = canvasView, overlayReadable, !overlayStore.hasPendingWrites else {
+            report("页面尚未就绪，请稍后再试。")
+            return
         }
+        exportCoordinator.exportCurrentPage(
+            format: format, notebookId: activeNotebookId, pageNumber: Int(canvas.currentPageIndex) + 1,
+            from: self, sourceView: topRightPill,
+            onError: { [weak self] msg in self?.report(msg) },
+            capture: captureCanvas(completion:)
+        )
+    }
+
+    func cancelWorkspaceExports() {
+        exportCoordinator.cancelPendingExports()
     }
 
     private func showToast(_ text: String) {
@@ -4018,20 +4033,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             }
         })
         present(alert, animated: true)
-    }
-
-    private func exportCurrentPagePNG() {
-        captureCanvas { [weak self] image in
-            guard let self else { return }
-            self.exportCoordinator.exportCurrentPagePNG(
-                image: image,
-                notebookId: self.activeNotebookId,
-                pageNumber: Int(self.canvasView?.currentPageIndex ?? 0) + 1,
-                from: self,
-                sourceView: self.topRightPill,
-                onError: { [weak self] msg in self?.report(msg) }
-            )
-        }
     }
 
     private func presentCollaboration() {
@@ -5264,6 +5265,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         pageSummaryGeneration &+= 1
         pageSummaryTask?.cancel()
         pageSummaryTask = nil
+        cancelWorkspaceExports()
         overlayView.cancelLassoTransform()
         overlayStore.beginPageSwitch()
         sf_engine_clear_selection(eng)
@@ -5322,6 +5324,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         roomSync.stop()
         collaboration.disconnect()
         canvasView?.compositor.resetDocument()
+        thumbnailService.invalidateNotebook(activeNotebookId)
         activeNotebookId = meta.id
         UserDefaults.standard.set(meta.id, forKey: "sf.lastNotebook")
         canvasView?.applyBrush(brush)

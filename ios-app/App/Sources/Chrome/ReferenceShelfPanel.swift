@@ -74,8 +74,13 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     private var formulaWebView: WKWebView?
     private var formulaWebReady = false
     private var formulaThumbQueue: [FormulaThumbKey] = []
-    private var formulaThumbRendering = false
-    private var formulaThumbCache: [FormulaThumbKey: UIImage] = [:]
+    private var renderingFormula: FormulaThumbKey?
+    private let formulaThumbCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
 
     var collectionViewForTesting: UICollectionView { collectionView }
 
@@ -192,13 +197,15 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === formulaWebView else { return }
         formulaWebReady = true
         webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
         drainFormulaThumbQueue()
     }
 
     private func enqueueFormulaThumb(_ key: FormulaThumbKey) {
-        guard formulaThumbCache[key] == nil else { return }
+        guard renderingFormula != key, formulaThumbCache.object(forKey: formulaToken(for: key) as NSString) == nil else { return }
+        installFormulaThumbWebView()
         if !formulaThumbQueue.contains(key) {
             formulaThumbQueue.append(key)
         }
@@ -206,39 +213,56 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
     }
 
     private func drainFormulaThumbQueue() {
-        guard formulaWebReady, !formulaThumbRendering, !formulaThumbQueue.isEmpty, let wv = formulaWebView else { return }
+        guard formulaWebReady, renderingFormula == nil, !formulaThumbQueue.isEmpty, let wv = formulaWebView else { return }
         let key = formulaThumbQueue.removeFirst()
-        guard formulaThumbCache[key] == nil else {
+        guard formulaThumbCache.object(forKey: formulaToken(for: key) as NSString) == nil else {
             drainFormulaThumbQueue()
             return
         }
         let color = key.isDark ? "#f1f5f9" : "#0f172a"
         let sanitized = SFLatexSanitizer.sanitize(key.latex)
-        formulaThumbRendering = true
+        renderingFormula = key
         let script = """
         if (typeof window.__sfRenderKaTeX === 'function') {
           return await window.__sfRenderKaTeX(latex, 20, color, true, false);
         }
         return null;
         """
-        wv.callAsyncJavaScript(script, arguments: ["latex": sanitized, "color": color], in: nil, in: .page) { [weak self, weak wv] _ in
-            guard let self, let wv else { return }
+        wv.callAsyncJavaScript(script, arguments: ["latex": sanitized, "color": color], in: nil, in: .page) { [weak self, weak wv] result in
+            guard let self, let wv, self.formulaWebView === wv else { return }
+            guard case .success(let value) = result, value is [String: Any] else {
+                self.renderingFormula = nil
+                self.drainFormulaThumbQueue()
+                return
+            }
             let snapCfg = WKSnapshotConfiguration()
             snapCfg.rect = CGRect(origin: .zero, size: wv.bounds.size)
             snapCfg.afterScreenUpdates = true
-            wv.takeSnapshot(with: snapCfg) { [weak self] img, _ in
-                guard let self else { return }
-                if let img {
-                    self.formulaThumbCache[key] = img
+            wv.takeSnapshot(with: snapCfg) { [weak self, weak wv] img, _ in
+                guard let self, let wv, self.formulaWebView === wv else { return }
+                if let img, let cg = img.cgImage {
+                    self.formulaThumbCache.setObject(img, forKey: self.formulaToken(for: key) as NSString,
+                                                     cost: cg.bytesPerRow * cg.height)
                     let token = self.formulaToken(for: key)
                     for case let cell as RefCardCell in self.collectionView.visibleCells where cell.requestToken == token {
                         cell.setFormulaThumbnail(img)
                     }
                 }
-                self.formulaThumbRendering = false
+                self.renderingFormula = nil
                 self.drainFormulaThumbQueue()
             }
         }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === formulaWebView else { return }
+        formulaWebReady = false
+        renderingFormula = nil
+        formulaThumbQueue.removeAll()
+        webView.navigationDelegate = nil
+        webView.removeFromSuperview()
+        formulaWebView = nil
+        // Keep the text fallback until the next cell request creates a new process.
     }
 
     private func formulaToken(for key: FormulaThumbKey) -> String {
@@ -277,6 +301,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
         self.bookmarkedPages = bookmarkedPages
         self.currentCards = cards
         contentRevision = UUID()
+        formulaThumbQueue.removeAll()
         if viewState == .allFormulaCards && indexedCards(for: .formulaCards).isEmpty {
             viewState = .overview
         } else if viewState == .allGeoCards && indexedCards(for: .geoCards).isEmpty {
@@ -560,7 +585,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
             let isCurrent = (idx == currentPageIndex)
             let isBookmarked = bookmarkedPages.contains(idx)
             let thumbSize = viewState == .allPages ? CGSize(width: 108, height: 153) : CGSize(width: 90, height: 127)
-            let token = "\(notebookId)|\(pageIDs.indices.contains(idx) ? pageIDs[idx] : "p\(idx)")|\(idx)|\(contentRevision)"
+            let token = UUID().uuidString
             cell.configure(pageIndex: idx, isCurrent: isCurrent, isBookmarked: isBookmarked, token: token)
             cell.accessibilityCustomActions = makePageAccessibilityActions(for: idx)
             if let provider = thumbnailProvider {
@@ -593,7 +618,7 @@ final class ReferenceShelfViewController: UIViewController, UICollectionViewData
                 let isDark = traitCollection.userInterfaceStyle == .dark
                 let key = FormulaThumbKey(latex: f.latex, isDark: isDark)
                 cell.requestToken = formulaToken(for: key)
-                if let cached = formulaThumbCache[key] {
+                if let cached = formulaThumbCache.object(forKey: formulaToken(for: key) as NSString) {
                     cell.setFormulaThumbnail(cached)
                 } else {
                     enqueueFormulaThumb(key)
@@ -978,6 +1003,7 @@ private final class RefPageCell: UICollectionViewCell {
 
     func configure(pageIndex: Int, isCurrent: Bool, isBookmarked: Bool, token: String) {
         requestToken = token
+        thumbView.image = nil
         thumbView.layer.borderWidth = isCurrent ? 2 : 0.5
         SFDesignTokens.setBorder(thumbView, color: (isCurrent ? SFDesignTokens.brandAccent : UIColor.separator.withAlphaComponent(0.4)), width: thumbView.layer.borderWidth)
         badgeView.backgroundColor = isCurrent ? SFDesignTokens.brandAccent : .clear
@@ -1071,9 +1097,12 @@ private final class RefCardCell: UICollectionViewCell {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     var requestToken: String?
+    private var mediaOperation: Operation?
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        mediaOperation?.cancel()
+        mediaOperation = nil
         requestToken = nil
         previewImage.image = nil
         previewImage.isHidden = true
@@ -1088,7 +1117,30 @@ private final class RefCardCell: UICollectionViewCell {
         previewImage.image = image
     }
 
+    private func loadMedia(_ card: OverlayCard, store: SFMediaBlobStore?, fallback: String) {
+        previewLabel.text = fallback
+        previewLabel.textAlignment = .center
+        let token = UUID().uuidString
+        requestToken = token
+        let operation = BlockOperation { [weak self] in
+            let image = ThumbnailMedia.decode(card, store: store, maxPixelSize: 480)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.requestToken == token else { return }
+                self.mediaOperation = nil
+                if let image {
+                    self.previewLabel.isHidden = true
+                    self.previewImage.isHidden = false
+                    self.previewImage.image = image
+                }
+            }
+        }
+        mediaOperation = operation
+        ThumbnailMedia.queue.addOperation(operation)
+    }
+
     func configure(with item: OverlayCard, blobStore: SFMediaBlobStore?) {
+        mediaOperation?.cancel()
+        mediaOperation = nil
         requestToken = nil
         previewImage.image = nil
         previewImage.isHidden = true
@@ -1110,28 +1162,12 @@ private final class RefCardCell: UICollectionViewCell {
             typeLabel.text = mask.revealed ? "胶带（已揭开）" : "答案胶带"
             previewLabel.text = mask.revealed ? "已揭开" : mask.label
             previewLabel.textAlignment = .center
-        case .image(let card, let data):
+        case .image(let card, _):
             typeLabel.text = "图片"
-            let resolved = blobStore?.resolve(assetHash: card.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data)
-            if let resolved, let image = UIImage(data: resolved) {
-                previewLabel.isHidden = true
-                previewImage.isHidden = false
-                previewImage.image = image
-            } else {
-                previewLabel.text = card.caption.isEmpty ? card.fileName : card.caption
-                previewLabel.textAlignment = .center
-            }
-        case .geogebra(let card, let data):
+            loadMedia(item, store: blobStore, fallback: card.caption.isEmpty ? card.fileName : card.caption)
+        case .geogebra(let card, _):
             typeLabel.text = card.title.isEmpty ? "GeoGebra" : card.title
-            let resolved = blobStore?.resolve(assetHash: card.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data)
-            if let resolved, let image = UIImage(data: resolved) {
-                previewLabel.isHidden = true
-                previewImage.isHidden = false
-                previewImage.image = image
-            } else {
-                previewLabel.text = "GeoGebra"
-                previewLabel.textAlignment = .center
-            }
+            loadMedia(item, store: blobStore, fallback: "GeoGebra")
         }
         isAccessibilityElement = true
         accessibilityTraits = .button

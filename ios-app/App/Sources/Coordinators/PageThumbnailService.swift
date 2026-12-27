@@ -21,8 +21,12 @@ final class PageThumbnailService {
         let paperStyleRaw: UInt8
         let paperOpacity: UInt8
 
+        let pdfPage: Int?
+        let displayScale: CGFloat
+        let isDarkAppearance: Bool
+
         var cacheKey: NSString {
-            "v23|\(notebookId)|\(pageId)|\(revision)|\(widthPx)x\(heightPx)|\(String(resolvedPageARGB, radix: 16))|\(String(resolvedRuleARGB, radix: 16))|\(paperStyleRaw)|\(paperOpacity)" as NSString
+            "v24|\(notebookId.utf8.count):\(notebookId)|\(pageId.utf8.count):\(pageId)|\(pdfPage ?? -1)|\(displayScale)|\(isDarkAppearance)|\(revision)|\(widthPx)x\(heightPx)|\(String(resolvedPageARGB, radix: 16))|\(String(resolvedRuleARGB, radix: 16))|\(paperStyleRaw)|\(paperOpacity)" as NSString
         }
     }
 
@@ -74,14 +78,30 @@ final class PageThumbnailService {
 
     private let cache = NSCache<NSString, UIImage>()
     private let blobStore: SFMediaBlobStore?
-    private var inFlight: [NSString: [((UIImage?) -> Void)]] = [:]
-    private var cachedKeysByPage: [String: Set<NSString>] = [:]
+    private struct Page: Hashable {
+        let notebook: String
+        let id: String
+    }
+
+    private final class Flight {
+        let page: Page
+        var callbacks: [(UIImage?) -> Void] = []
+        var decoding: Operation?
+        var started = false
+        init(page: Page) { self.page = page }
+    }
+
+    private var inFlight: [NSString: Flight] = [:]
+    // Old cache entries are unreachable after revision changes and remain bounded
+    // by NSCache. Do not maintain a second, unbounded index of evicted images.
+    private var revisions: [Page: Int] = [:]
     private var notebookRevisions: [String: Int] = [:]
-    private var memoryObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var memoryObserver: NSObjectProtocol?
 
     init(costLimitBytes: Int = 64 * 1024 * 1024, blobStore: SFMediaBlobStore? = nil) {
         self.blobStore = blobStore
-        cache.totalCostLimit = costLimitBytes
+        cache.totalCostLimit = max(1, costLimitBytes)
+        cache.countLimit = 256
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -98,31 +118,36 @@ final class PageThumbnailService {
     }
 
     func revision(for notebookId: String, pageId: String) -> Int {
-        notebookRevisions["\(notebookId)|\(pageId)"] ?? 0
+        let page = Page(notebook: notebookId, id: pageId)
+        return (notebookRevisions[notebookId] ?? 0) &+ (revisions[page] ?? 0)
     }
 
     func invalidate(notebookId: String, pageId: String) {
-        let pageKey = "\(notebookId)|\(pageId)"
-        notebookRevisions[pageKey] = (notebookRevisions[pageKey] ?? 0) + 1
-        if let keys = cachedKeysByPage.removeValue(forKey: pageKey) {
-            for k in keys { cache.removeObject(forKey: k) }
-        }
+        let page = Page(notebook: notebookId, id: pageId)
+        revisions[page, default: 0] &+= 1
+        cancel { $0 == page }
     }
 
     func invalidateNotebook(_ notebookId: String) {
-        let prefix = "\(notebookId)|"
-        for key in Array(cachedKeysByPage.keys) where key.hasPrefix(prefix) {
-            if let keys = cachedKeysByPage.removeValue(forKey: key) {
-                for k in keys { cache.removeObject(forKey: k) }
-            }
-            notebookRevisions[key] = (notebookRevisions[key] ?? 0) + 1
-        }
+        notebookRevisions[notebookId, default: 0] &+= 1
+        cancel { $0.notebook == notebookId }
     }
 
     func clearAll() {
         cache.removeAllObjects()
-        cachedKeysByPage.removeAll()
-        inFlight.removeAll()
+        cancel { _ in true }
+    }
+
+    private func cancel(where matches: (Page) -> Bool) {
+        // Detach the entire batch first. A completion can synchronously request a replacement.
+        let cancelled = inFlight.filter { matches($0.value.page) }
+        for (key, flight) in cancelled {
+            inFlight[key] = nil
+            flight.decoding?.cancel()
+        }
+        for flight in cancelled.values {
+            for callback in flight.callbacks { callback(nil) }
+        }
     }
 
     func requestThumbnail(
@@ -130,9 +155,9 @@ final class PageThumbnailService {
         pdfProvider: ((Int, CGFloat, @escaping (UIImage?) -> Void) -> Void)?,
         completion: @escaping (RequestKey, UIImage?) -> Void
     ) {
-        let scale = max(1, min(3, input.displayScale))
-        let wPx = max(1, Int((input.targetSize.width * scale).rounded()))
-        let hPx = max(1, Int((input.targetSize.height * scale).rounded()))
+        let scale = input.displayScale.isFinite ? max(1, min(3, input.displayScale)) : 1
+        let wPx = Int(exactly: (input.targetSize.width * scale).rounded()) ?? 0
+        let hPx = Int(exactly: (input.targetSize.height * scale).rounded()) ?? 0
         let resolvedColors = input.paperTheme.resolvedColors(
             darkMode: input.isDarkAppearance,
             followSystemDark: input.followSystemDark
@@ -146,32 +171,31 @@ final class PageThumbnailService {
             resolvedPageARGB: resolvedColors.page,
             resolvedRuleARGB: resolvedColors.rule,
             paperStyleRaw: input.paperStyle.rawValue,
-            paperOpacity: input.paperOpacity
+            paperOpacity: input.paperOpacity,
+            pdfPage: input.hasPDF ? input.pageIndex : nil,
+            displayScale: scale,
+            isDarkAppearance: input.isDarkAppearance
         )
+        guard (1...2048).contains(wPx), (1...2048).contains(hPx), input.pageIndex >= 0,
+              input.revision == revision(for: input.notebookId, pageId: input.pageId) else {
+            completion(key, nil)
+            return
+        }
         let nsKey = key.cacheKey
         if let hit = cache.object(forKey: nsKey) {
             completion(key, hit)
             return
         }
-        if inFlight[nsKey] != nil {
-            inFlight[nsKey]?.append { img in completion(key, img) }
+        if let flight = inFlight[nsKey] {
+            flight.callbacks.append { completion(key, $0) }
             return
         }
-        inFlight[nsKey] = [{ img in completion(key, img) }]
+        let flight = Flight(page: Page(notebook: input.notebookId, id: input.pageId))
+        flight.callbacks.append { completion(key, $0) }
+        inFlight[nsKey] = flight
 
-        let finish: (UIImage?) -> Void = { [weak self] image in
-            guard let self else { return }
-            let callbacks = self.inFlight.removeValue(forKey: nsKey) ?? []
-            if let image {
-                let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-                self.cache.setObject(image, forKey: nsKey, cost: max(1, cost))
-                let pageKey = "\(input.notebookId)|\(input.pageId)"
-                self.cachedKeysByPage[pageKey, default: []].insert(nsKey)
-            }
-            for cb in callbacks { cb(image) }
-        }
-
-        let renderWithPDF: (UIImage?) -> Void = { pdfImage in
+        let draw: (UIImage?, [Int: UIImage]) -> Void = { [weak self, weak flight] pdfImage, media in
+            guard let self, let flight, self.inFlight[nsKey] === flight else { return }
             let size = input.targetSize
             let rendered = SFDesignTokens.renderSRGBImage(size: size, scale: scale, opaque: true) { cg in
                 Self.drawPaper(
@@ -190,13 +214,52 @@ final class PageThumbnailService {
                     pdfImage.draw(in: CGRect(x: (size.width - dw) * 0.5, y: (size.height - dh) * 0.5, width: dw, height: dh))
                 }
                 let worldScale = min(size.width / 1190.0, size.height / 1684.0)
-                let store = self.blobStore
                 cg.saveGState()
                 cg.scaleBy(x: worldScale, y: worldScale)
-                Self.drawCards(input.cards, blobStore: store, in: cg)
+                Self.drawCards(input.cards, media: media, in: cg)
                 cg.restoreGState()
             }
-            finish(rendered)
+            self.inFlight[nsKey] = nil
+            if let rendered, !input.hasPDF || pdfImage != nil {
+                self.cache.setObject(rendered, forKey: nsKey, cost: wPx * hPx * 4)
+            }
+            for callback in flight.callbacks {
+                let valid = input.revision == self.revision(for: input.notebookId, pageId: input.pageId)
+                callback(valid ? rendered : nil)
+            }
+        }
+
+        let renderWithPDF: (UIImage?) -> Void = { [weak self, weak flight] pdfImage in
+            guard let self, let flight, self.inFlight[nsKey] === flight, !flight.started else { return }
+            flight.started = true
+            let indices = input.cards.indices.filter { index in
+                switch input.cards[index] {
+                case .image, .geogebra: return true
+                default: return false
+                }
+            }
+            guard !indices.isEmpty else { draw(pdfImage, [:]); return }
+            let store = self.blobStore
+            let operation = BlockOperation()
+            flight.decoding = operation
+            operation.addExecutionBlock { [weak operation] in
+                var media: [Int: UIImage] = [:]
+                let ratio = min(CGFloat(wPx) / 1190, CGFloat(hPx) / 1684)
+                // Bound the total decoded area even for a page full of overlapping images.
+                let limit = sqrt(4_194_304 / CGFloat(indices.count))
+                for index in indices {
+                    guard operation?.isCancelled == false else { return }
+                    let card = input.cards[index]
+                    let dimension = min(limit.rounded(.down), ceil(max(card.rect.width, card.rect.height) * ratio))
+                    guard let pixels = Int(exactly: dimension), pixels > 0 else { continue }
+                    media[index] = autoreleasepool {
+                        ThumbnailMedia.decode(card, store: store, maxPixelSize: pixels)
+                    }
+                }
+                let images = media
+                DispatchQueue.main.async { draw(pdfImage, images) }
+            }
+            ThumbnailMedia.queue.addOperation(operation)
         }
 
         if input.hasPDF, let pdfProvider {
@@ -286,8 +349,8 @@ final class PageThumbnailService {
         }
     }
 
-    private static func drawCards(_ cards: [OverlayCard], blobStore: SFMediaBlobStore?, in ctx: CGContext) {
-        for card in cards {
+    private static func drawCards(_ cards: [OverlayCard], media: [Int: UIImage], in ctx: CGContext) {
+        for (index, card) in cards.enumerated() {
             let rect = card.rect
             ctx.saveGState()
             defer { ctx.restoreGState() }
@@ -305,18 +368,8 @@ final class PageThumbnailService {
                     .foregroundColor: SFDesignTokens.uiColor(argb: t.colorARGB)
                 ]
                 (t.text as NSString).draw(in: rect.insetBy(dx: 8, dy: 6), withAttributes: attrs)
-            case .image(let item, let data):
-                guard let resolved = blobStore?.resolve(assetHash: item.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data),
-                      let img = UIImage(data: resolved),
-                      img.size.width > 0, img.size.height > 0 else { continue }
-                let s = min(rect.width / img.size.width, rect.height / img.size.height)
-                let dw = img.size.width * s
-                let dh = img.size.height * s
-                img.draw(in: CGRect(x: rect.midX - dw * 0.5, y: rect.midY - dh * 0.5, width: dw, height: dh))
-            case .geogebra(let item, let data):
-                guard let resolved = blobStore?.resolve(assetHash: item.assetHash, fallbackInline: data) ?? (data.isEmpty ? nil : data),
-                      let img = UIImage(data: resolved),
-                      img.size.width > 0, img.size.height > 0 else { continue }
+            case .image, .geogebra:
+                guard let img = media[index], img.size.width > 0, img.size.height > 0 else { continue }
                 let s = min(rect.width / img.size.width, rect.height / img.size.height)
                 let dw = img.size.width * s
                 let dh = img.size.height * s

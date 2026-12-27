@@ -1408,6 +1408,11 @@ final class CanvasOverlayLayerView: UIView {
         rotateHandle.isHidden = true
         rotationHUD.isHidden = true
         defer { rotateHandle.isHidden = hidden; rotationHUD.isHidden = hudHidden }
+        // GeoGebra artwork is already in the Metal snapshot. Its UIKit badge
+        // and hairline are editing affordances, including on unselected cards.
+        let geoViews = cardViews.compactMap { $0 as? GeoGebraCardView }.filter { !$0.isHidden }
+        for geo in geoViews { geo.isHidden = true }
+        defer { for geo in geoViews { geo.isHidden = false } }
         let savedHandles = cardCornerHandles.mapValues(\.isHidden)
         for handle in cardCornerHandles.values { handle.isHidden = true }
         let selected = selectedCardIndex.flatMap { cardViews.indices.contains($0) ? cardViews[$0] : nil }

@@ -9,97 +9,110 @@ import CSampiFolioCore
 
 /// Coordinates PNG, single-page PDF, multi-page offscreen Metal PDF, and `.mathnote` v2 exports
 /// outside `WorkspaceViewController`.
+@MainActor
 final class WorkspaceExportCoordinator {
     private(set) var isExportingAllPDF = false
 
-    func exportCurrentPagePDF(
-        image: UIImage?,
+    enum PageFormat: String { case pdf, png }
+
+    private var pageRequest: UUID?
+    private var pageEncoding: Operation?
+    private let encodingQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "org.sampifolio.export.page"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+    private var cancelBook = false
+
+    func cancelPendingExports() {
+        pageRequest = nil
+        pageEncoding?.cancel()
+        pageEncoding = nil
+        if isExportingAllPDF { cancelBook = true }
+    }
+
+    func exportCurrentPage(
+        format: PageFormat,
         notebookId: String,
         pageNumber: Int,
         from presenter: UIViewController,
         sourceView: UIView,
-        onError: @escaping (String) -> Void
+        onError: @escaping (String) -> Void,
+        capture: (@escaping (UIImage?) -> Void) -> Void
     ) {
-        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
-            onError("笔记标识无效，无法导出。")
+        guard WALNotebookStore.isSafeIdentifier(notebookId), pageNumber > 0 else {
+            onError("笔记或页码无效，无法导出。")
             return
         }
-        guard let image = image else {
-            onError("无法导出当前页面 PDF。")
-            return
+        guard !isExportingAllPDF else { return }
+        cancelPendingExports()
+        let request = UUID()
+        pageRequest = request
+        capture { [weak self, weak presenter, weak sourceView] image in
+            guard let self, self.pageRequest == request, self.pageEncoding == nil else { return }
+            guard let image, image.size.width > 0, image.size.height > 0, image.cgImage != nil else {
+                self.pageRequest = nil
+                onError("无法导出当前页面。")
+                return
+            }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let out = directory.appendingPathComponent("\(notebookId)-p\(pageNumber).\(format.rawValue)")
+            let operation = BlockOperation()
+            self.pageEncoding = operation
+            operation.addExecutionBlock { [weak self, weak presenter, weak sourceView, weak operation] in
+                guard operation?.isCancelled == false else { return }
+                do {
+                    guard let data = Self.encodePage(image, format: format), !data.isEmpty else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    guard operation?.isCancelled == false else { return }
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                    try data.write(to: out, options: .atomic)
+                    DispatchQueue.main.async { [weak self, weak presenter, weak sourceView] in
+                        guard let self, self.pageRequest == request else { Self.cleanup(directory); return }
+                        self.pageRequest = nil
+                        self.pageEncoding = nil
+                        guard let presenter, let sourceView else { Self.cleanup(directory); return }
+                        Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
+                    }
+                } catch {
+                    try? FileManager.default.removeItem(at: directory)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.pageRequest == request else { return }
+                        self.pageRequest = nil
+                        self.pageEncoding = nil
+                        onError("导出失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+            self.encodingQueue.addOperation(operation)
         }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let out = directory.appendingPathComponent("\(notebookId)-p\(pageNumber).pdf")
-        let pageBounds = CGRect(origin: .zero, size: image.size)
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let srgbImage: UIImage
-                if let cg = image.cgImage, SFColorSpace.isSRGB(cg.colorSpace), cg.bitsPerComponent == 8 {
-                    srgbImage = image
-                } else if let cg = image.cgImage, let conv = SFColorSpace.convertImageToSRGB8(cg, opaque: false) {
-                    srgbImage = UIImage(cgImage: conv, scale: image.scale, orientation: .up)
-                } else {
-                    srgbImage = image
-                }
-                let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
-                let data = renderer.pdfData { ctx in
-                    ctx.beginPage()
-                    srgbImage.draw(in: pageBounds)
-                }
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-                try data.write(to: out, options: .atomic)
-                DispatchQueue.main.async {
-                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
+    }
+
+    nonisolated static func encodePage(_ image: UIImage, format: PageFormat) -> Data? {
+        guard let cg = image.cgImage, image.size.width > 0, image.size.height > 0 else { return nil }
+        let srgb: UIImage
+        if SFColorSpace.isSRGB(cg.colorSpace), cg.bitsPerComponent == 8 {
+            srgb = image
+        } else if let converted = SFColorSpace.convertImageToSRGB8(cg, opaque: false) {
+            srgb = UIImage(cgImage: converted, scale: image.scale, orientation: image.imageOrientation)
+        } else { return nil }
+        switch format {
+        case .png: return srgb.pngData()
+        case .pdf:
+            let bounds = CGRect(origin: .zero, size: srgb.size)
+            return UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+                context.beginPage()
+                srgb.draw(in: bounds)
             }
         }
     }
 
-    func exportCurrentPagePNG(
-        image: UIImage?,
-        notebookId: String,
-        pageNumber: Int,
-        from presenter: UIViewController,
-        sourceView: UIView,
-        onError: @escaping (String) -> Void
-    ) {
-        guard WALNotebookStore.isSafeIdentifier(notebookId) else {
-            onError("笔记标识无效，无法导出。")
-            return
-        }
-        guard let image = image else {
-            onError("无法导出当前页面截图。")
-            return
-        }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let out = directory.appendingPathComponent("\(notebookId)-p\(pageNumber).png")
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let srgbImage: UIImage
-                if let cg = image.cgImage, SFColorSpace.isSRGB(cg.colorSpace), cg.bitsPerComponent == 8 {
-                    srgbImage = image
-                } else if let cg = image.cgImage, let conv = SFColorSpace.convertImageToSRGB8(cg, opaque: false) {
-                    srgbImage = UIImage(cgImage: conv, scale: image.scale, orientation: .up)
-                } else {
-                    DispatchQueue.main.async { onError("无法转换图像为 sRGB 8 位格式。") }
-                    return
-                }
-                guard let png = srgbImage.pngData() else {
-                    DispatchQueue.main.async { onError("PNG 编码失败。") }
-                    return
-                }
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-                try png.write(to: out, options: .atomic)
-                DispatchQueue.main.async {
-                    Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                DispatchQueue.main.async { onError("导出失败：\(error.localizedDescription)") }
-            }
+    nonisolated private static func cleanup(_ directory: URL) {
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: directory)
         }
     }
 
@@ -140,7 +153,7 @@ final class WorkspaceExportCoordinator {
                         try content.write(to: out, atomically: true, encoding: .utf8)
                         DispatchQueue.main.async {
                             guard let presenter, let sourceView else {
-                                try? FileManager.default.removeItem(at: directory)
+                                Self.cleanup(directory)
                                 return
                             }
                             Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
@@ -206,22 +219,9 @@ final class WorkspaceExportCoordinator {
 
         let pageCount = max(1, Int(sf_engine_page_count(eng)))
         let pageSize = CGSize(width: 1190, height: 1684)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let out = directory.appendingPathComponent("\(notebookId)-all-\(pageCount)p.pdf")
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        } catch {
-            onError("无法创建导出目录：\(error.localizedDescription)")
-            return
-        }
-
-        var mediaBox = CGRect(origin: .zero, size: pageSize)
-        guard let pdfCtx = CGContext(out as CFURL, mediaBox: &mediaBox, nil) else {
-            try? FileManager.default.removeItem(at: directory)
-            onError("无法创建 PDF 文档上下文。")
-            return
-        }
-
+        let writer = WorkspacePDFWriter(notebookId: notebookId, pageCount: pageCount, pageSize: pageSize)
+        cancelPendingExports()
+        cancelBook = false
         isExportingAllPDF = true
         canvas.isSuspendedForExport = true
         let lockedView = presenter.view
@@ -229,36 +229,35 @@ final class WorkspaceExportCoordinator {
             WorkspaceInteractionLock.acquire(lockedView)
         }
         var didFinish = false
-        var failedOverlayPages: [Int] = []
+        let hideGrid = UserDefaults.standard.bool(forKey: "sf.paper.hideGridInPdf.\(notebookId)")
         onToast("正在导出整本 PDF（共 \(pageCount) 页）…")
 
-        func finishExport(success: Bool) {
-            guard !didFinish else { return }
-            didFinish = true
-            pdfCtx.closePDF()
-            self.isExportingAllPDF = false
-            canvas.isSuspendedForExport = false
-            if let lockedView = lockedView {
-                WorkspaceInteractionLock.release(lockedView)
-            }
-            canvas.wakeDisplayLink()
-            guard success else {
-                try? FileManager.default.removeItem(at: directory)
-                onError("整本 PDF 导出失败，请重试。")
-                return
-            }
-            if !failedOverlayPages.isEmpty {
-                let pagesText = failedOverlayPages.map(String.init).joined(separator: "、")
-                onToast("已导出 PDF，但第 \(pagesText) 页卡片读取失败，部分卡片可能缺失。")
-            }
-            Self.shareFile(out, cleanupDirectory: directory, from: presenter, sourceView: sourceView, onError: onError)
+        @MainActor func valid() -> Bool {
+            !self.cancelBook && isStillValid() && presenter.viewIfLoaded?.window != nil
         }
 
-        func exportPage(_ idx: Int) {
-            guard isStillValid() else {
-                finishExport(success: false)
-                return
+        @MainActor func finishExport(success: Bool, error: String? = nil) {
+            guard !didFinish else { return }
+            didFinish = true
+            Task { @MainActor in
+                let written = await writer.close(expectedPages: success ? pageCount : 0)
+                let cancelled = self.cancelBook
+                let share = written && valid()
+                self.isExportingAllPDF = false
+                canvas.isSuspendedForExport = false
+                if let lockedView { WorkspaceInteractionLock.release(lockedView) }
+                canvas.wakeDisplayLink()
+                guard share else {
+                    if written { await writer.discard() }
+                    if !cancelled { onError(error ?? "整本 PDF 导出失败，请重试。") }
+                    return
+                }
+                Self.shareFile(writer.url, cleanupDirectory: writer.directory, from: presenter, sourceView: sourceView, onError: onError)
             }
+        }
+
+        @MainActor func exportPage(_ idx: Int) {
+            guard !didFinish, valid() else { finishExport(success: false); return }
             if idx >= pageCount {
                 finishExport(success: true)
                 return
@@ -267,7 +266,6 @@ final class WorkspaceExportCoordinator {
             var styleRaw: UInt8 = fallbackStyle.rawValue
             var opacityRaw: UInt8 = fallbackOpacity
             _ = sf_engine_page_paper_info(eng, pIdx, &styleRaw, &opacityRaw)
-            let hideGrid = UserDefaults.standard.bool(forKey: "sf.paper.hideGridInPdf.\(notebookId)")
             let pStyle: SFPaperStyle = hideGrid ? .blank : (SFPaperStyle(rawValue: styleRaw) ?? fallbackStyle)
             let pOpacity: Float = hideGrid ? 0.0 : (Float(opacityRaw) / 100.0)
 
@@ -281,25 +279,18 @@ final class WorkspaceExportCoordinator {
                 sf_string_free(res.ptr)
             }
             DispatchQueue.global(qos: .userInitiated).async {
-                var decoded = PageOverlay()
-                var decodeFailed = false
+                let decoded: PageOverlay?
                 if let rawOverlay {
-                    if rawOverlay != "{}" {
-                        do {
-                            decoded = try JSONDecoder().decode(PageOverlay.self, from: Data(rawOverlay.utf8))
-                        } catch {
-                            decodeFailed = true
-                            NSLog("WorkspaceExportCoordinator: failed to decode overlay on page %d for notebook %@: %@", idx + 1, notebookId, error.localizedDescription)
-                        }
-                    }
+                    decoded = rawOverlay == "{}" ? PageOverlay() : try? JSONDecoder().decode(PageOverlay.self, from: Data(rawOverlay.utf8))
                 } else {
-                    decodeFailed = true
-                    NSLog("WorkspaceExportCoordinator: failed to read overlay on page %d for notebook %@", idx + 1, notebookId)
+                    decoded = nil
                 }
-                if let blobStore {
-                    for hash in decoded.referencedAssetHashes() {
-                        _ = blobStore.load(hash: hash)
+                // A missing tape mask could expose an answer in a shared document.
+                guard let decoded, decoded.valid else {
+                    DispatchQueue.main.async {
+                        finishExport(success: false, error: "第 \(idx + 1) 页卡片读取失败，已取消导出。")
                     }
+                    return
                 }
                 let pageFormulas = decoded.cards.compactMap { card -> SFFormulaItem? in
                     if case .formula(let item) = card { return item }
@@ -308,13 +299,7 @@ final class WorkspaceExportCoordinator {
                 let pageUnderInkCards = decoded.cards.compactMap { $0.underInkCard(blobStore: blobStore) }
                 let pageCards = decoded.cards
                 DispatchQueue.main.async {
-                    guard isStillValid() else {
-                        finishExport(success: false)
-                        return
-                    }
-                    if decodeFailed {
-                        failedOverlayPages.append(idx + 1)
-                    }
+                    guard !didFinish, valid() else { finishExport(success: false); return }
                     canvas.compositor.renderOffscreenPageImageAsync(
                         engine: eng,
                         pageIndex: pIdx,
@@ -329,29 +314,40 @@ final class WorkspaceExportCoordinator {
                         darkMode: isDarkAppearance,
                         followSystemDark: followSystemDark
                     ) { cgImage in
+                        guard !didFinish, valid() else { finishExport(success: false); return }
                         guard let img = cgImage else {
-                            onError("第 \(idx + 1) 页离屏渲染失败，已取消导出以避免空白页。")
-                            finishExport(success: false)
+                            finishExport(success: false, error: "第 \(idx + 1) 页离屏渲染失败，已取消导出以避免空白页。")
                             return
                         }
-                        pdfCtx.beginPDFPage(nil)
-                        pdfCtx.draw(img, in: CGRect(origin: .zero, size: pageSize))
-                        pdfCtx.saveGState()
-                        pdfCtx.translateBy(x: 0, y: pageSize.height)
-                        pdfCtx.scaleBy(x: 1, y: -1)
-                        UIGraphicsPushContext(pdfCtx)
-                        Self.drawOverlayCardsForPDF(pageCards)
-                        UIGraphicsPopContext()
-                        pdfCtx.restoreGState()
-                        pdfCtx.endPDFPage()
-                        exportPage(idx + 1)
+                        // Keep UIKit graph drawing on main. Pass only the vector layer and
+                        // Metal image to the writer, with backpressure before the next page.
+                        let overlay = Self.overlayPDF(pageCards, size: pageSize)
+                        Task { @MainActor in
+                            guard valid(), await writer.append(img, overlay: overlay) else {
+                                finishExport(success: false)
+                                return
+                            }
+                            exportPage(idx + 1)
+                        }
                     }
                 }
             }
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            exportPage(0)
+        DispatchQueue.main.async { exportPage(0) }
+    }
+
+    static func overlayPDF(_ cards: [OverlayCard], size: CGSize) -> Data? {
+        guard cards.contains(where: {
+            switch $0 {
+            case .text, .graph: return true
+            case .tape(let mask): return !mask.revealed
+            default: return false
+            }
+        }) else { return nil }
+        return UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
+            context.beginPage()
+            drawOverlayCardsForPDF(cards)
         }
     }
 
@@ -422,7 +418,7 @@ final class WorkspaceExportCoordinator {
         while let next = target.presentedViewController, !next.isBeingDismissed {
             target = next
         }
-        guard !target.isBeingDismissed, target.presentedViewController == nil else {
+        guard !(target is UIActivityViewController), !target.isBeingDismissed, target.presentedViewController == nil else {
             cleanup()
             onError?("当前界面正在切换，无法弹出分享面板，请稍后重试。")
             return

@@ -50,12 +50,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         let workspace = window?.rootViewController as? WorkspaceViewController
         releasePresentationSourceIfNeeded(for: workspace, excluding: scene)
+        workspace?.cancelWorkspaceExports()
         flushWorkspaceWithBackgroundTask(workspace, name: "SampiFolioBackgroundFlush")
         workspace?.triggerAutoBackupIfEnabled(reason: "后台自动备份")
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
         let workspace = window?.rootViewController as? WorkspaceViewController
+        workspace?.cancelWorkspaceExports()
         flushWorkspaceWithBackgroundTask(workspace, name: "SampiFolioDisconnectFlush")
         releasePresentationSourceIfNeeded(for: workspace, excluding: scene)
     }
