@@ -3,7 +3,7 @@ import Network
 import Security
 import CryptoKit
 
-public struct DiscoveredCollabService: Equatable {
+public struct DiscoveredCollabService: Equatable, Sendable {
     public let name: String
     public let type: String
     public let domain: String
@@ -19,6 +19,7 @@ public struct DiscoveredCollabService: Equatable {
 
 /// Bonjour/mDNS LAN discovery for `_sampifolio._tcp` (compatible with Android collab-server TCP 8787).
 /// Discovery alone never auto-connects: users must verify and explicitly select a room (H3 fix).
+@MainActor
 public final class LanDiscoveryService {
     private var browser: NWBrowser?
     public var onServersChanged: (([DiscoveredCollabService]) -> Void)?
@@ -37,7 +38,7 @@ public final class LanDiscoveryService {
                 }
                 return nil
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak browser] in
                 guard let self, let browser, self.browser === browser else { return }
                 self.onServersChanged?(services)
             }
@@ -51,7 +52,7 @@ public final class LanDiscoveryService {
         browser = nil
     }
 
-    deinit { stop() }
+    deinit { browser?.cancel() }
 }
 
 /// Keychain helper using explicit `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
@@ -81,7 +82,12 @@ public enum KeychainStore {
         var addQuery = query
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            // Another writer inserted the item between our update and add.
+            return SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary) == errSecSuccess
+        }
+        return status == errSecSuccess
     }
 
     public static func read(key: String, service: String = "com.sampifolio.ipad") -> String? {
@@ -117,7 +123,9 @@ public enum CollabSecurityPolicy {
     public static let maxMessageBytes = 8 * 1024 * 1024
 
     public static func isAllowedEndpoint(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(),
+              !host.isEmpty, url.user == nil, url.password == nil, url.fragment == nil,
+              (1...65535).contains(url.port ?? 443) else {
             return false
         }
         if scheme == "wss" { return true }
@@ -126,11 +134,15 @@ public enum CollabSecurityPolicy {
     }
 
     public static func isTrustedLocalHost(_ host: String) -> Bool {
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+        let host = host.lowercased()
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
             return true
         }
         if host.hasSuffix(".local") {
-            return true
+            return host.utf8.count <= 253 && host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
+                (1...63).contains($0.utf8.count) && $0.first != "-" && $0.last != "-" &&
+                    $0.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+            }
         }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count == 4, labels.allSatisfy({ label in
@@ -176,29 +188,28 @@ public enum CollabSecurityPolicy {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
         }
-        if let type = obj["type"] as? String, type.isEmpty || type.count > 64 {
-            return false
+        if let raw = obj["type"] {
+            guard let type = raw as? String, type.count <= 64,
+                  !type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         }
         return true
     }
 }
 
 /// Hardened WebSocket collaboration client speaking Android 8787 JSON protocol (H3 fix).
+@MainActor
 public final class CollabWebSocketClient: NSObject {
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
-    private var pinnedCertSha256Hex: String?
+    private let validationQueue = DispatchQueue(label: "com.sampifolio.collab.outgoing")
     private var connectionID = UUID()
     private var connected = false
-    private let trafficLock = NSLock()
     private var totalBytesSent: UInt64 = 0
     private var totalBytesReceived: UInt64 = 0
     public func trafficSnapshot() -> (sent: UInt64, received: UInt64) {
-        trafficLock.lock(); defer { trafficLock.unlock() }
         return (totalBytesSent, totalBytesReceived)
     }
     public func resetTrafficCounters() {
-        trafficLock.lock(); defer { trafficLock.unlock() }
         totalBytesSent = 0; totalBytesReceived = 0
     }
     public var onMessage: ((String) -> Void)?
@@ -225,22 +236,36 @@ public final class CollabWebSocketClient: NSObject {
             onError?("Bearer token requires wss")
             return false
         }
-        disconnect()
+        let pin: String? = pinnedCertSha256Hex.flatMap { $0.isEmpty ? nil : $0.lowercased() }
+        if let pin {
+            guard url.scheme?.lowercased() == "wss", pin.utf8.count == 64,
+                  pin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+                onError?("Certificate pin requires wss and a SHA-256 hex digest")
+                return false
+            }
+        }
+        guard authToken?.rangeOfCharacter(from: .controlCharacters) == nil else {
+            onError?("Invalid bearer token")
+            return false
+        }
         let id = UUID()
-        connectionID = id
-        self.pinnedCertSha256Hex = pinnedCertSha256Hex?.isEmpty == false ? pinnedCertSha256Hex?.lowercased() : nil
+        close(code: .normalClosure, nextID: id)
+        // onDisconnected may synchronously disconnect again or start a new connection.
+        guard connectionID == id else { return false }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
-        let delegate = CollabTrustDelegate(pin: self.pinnedCertSha256Hex)
-        delegate.onOpen = { [weak self] in DispatchQueue.main.async {
-            guard let self = self, self.connectionID == id else { return }
-            self.connected = true
-            self.onConnected?()
-        } }
-        delegate.onClose = { [weak self] in DispatchQueue.main.async {
-            guard let self, self.connectionID == id else { return }
-            self.transportClosed()
-        } }
+        let delegate = CollabTrustDelegate(pin: pin, onOpen: { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connectionID == id else { return }
+                self.connected = true
+                self.onConnected?()
+            }
+        }, onClose: { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connectionID == id else { return }
+                self.close(code: .goingAway)
+            }
+        })
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         self.session = session
 
@@ -256,45 +281,58 @@ public final class CollabWebSocketClient: NSObject {
         return true
     }
 
-    private func transportClosed() {
-        connectionID = UUID()
+    private func close(code: URLSessionWebSocketTask.CloseCode, nextID: UUID = UUID()) {
+        let notify = connected || (code == .goingAway && task != nil)
+        if code == .normalClosure { resetTrafficCounters() }
+        connectionID = nextID
         connected = false
-        task?.cancel(with: .goingAway, reason: nil)
+        task?.cancel(with: code, reason: nil)
         task = nil
         session?.invalidateAndCancel()
         session = nil
-        onDisconnected?()
+        if notify { onDisconnected?() }
     }
 
     public func send(_ text: String, completion: ((Bool) -> Void)? = nil) {
-        guard CollabSecurityPolicy.isValidJsonEnvelope(text) else {
-            onWarning?("Refused invalid or oversized collaboration payload")
+        guard !text.isEmpty, text.utf8.count <= CollabSecurityPolicy.maxMessageBytes else {
+            onWarning?("Refused empty or oversized collaboration payload")
             completion?(false)
             return
         }
-        guard let task, connected else { completion?(false); return }
+        guard connected else { completion?(false); return }
         let id = connectionID
-        trafficLock.lock(); totalBytesSent &+= UInt64(text.utf8.count); trafficLock.unlock()
+        // Validate in submission order without parsing large envelopes on the main actor.
+        validationQueue.async { [weak self] in
+            let valid = CollabSecurityPolicy.isValidJsonEnvelope(text)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connectionID == id else { completion?(false); return }
+                guard valid else {
+                    self.onWarning?("Refused invalid or oversized collaboration payload")
+                    completion?(false)
+                    return
+                }
+                self.sendValidated(text, id: id, completion: completion)
+            }
+        }
+    }
+
+    private func sendValidated(_ text: String, id: UUID, completion: ((Bool) -> Void)?) {
+        guard let task, connected else { completion?(false); return }
+        totalBytesSent &+= UInt64(text.utf8.count)
         task.send(.string(text)) { [weak self] error in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.connectionID == id else { completion?(false); return }
                 completion?(error == nil)
                 if let error, self.connectionID == id {
                     self.onError?(error.localizedDescription)
-                    self.transportClosed()
+                    if self.connectionID == id { self.close(code: .goingAway) }
                 }
             }
         }
     }
 
     public func disconnect() {
-        resetTrafficCounters()
-        connectionID = UUID()
-        if connected { connected = false; onDisconnected?() }
-        task?.cancel(with: .normalClosure, reason: nil)
-        task = nil
-        session?.invalidateAndCancel()
-        session = nil
+        close(code: .normalClosure)
     }
 
     private func receiveLoop() {
@@ -315,15 +353,13 @@ public final class CollabWebSocketClient: NSObject {
                 prevalidatedMessage = nil
                 droppedMalformed = false
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak currentTask] in
                 guard let self = self, let currentTask = currentTask, self.task === currentTask else { return }
-                self.trafficLock.lock()
                 switch result {
                 case .success(.string(let text)): self.totalBytesReceived &+= UInt64(text.utf8.count)
                 case .success(.data(let data)): self.totalBytesReceived &+= UInt64(data.count)
                 default: break
                 }
-                self.trafficLock.unlock()
                 switch result {
                 case .success(.string):
                     if droppedMalformed {
@@ -331,12 +367,12 @@ public final class CollabWebSocketClient: NSObject {
                     } else if let msg = prevalidatedMessage {
                         self.onMessage?(msg)
                     }
-                    self.receiveLoop()
+                    if self.task === currentTask { self.receiveLoop() }
                 case .success(.data):
                     self.receiveLoop()
                 case .failure(let err):
                     self.onError?(err.localizedDescription)
-                    self.transportClosed()
+                    if self.task === currentTask { self.close(code: .goingAway) }
                 @unknown default:
                     self.receiveLoop()
                 }
@@ -344,17 +380,21 @@ public final class CollabWebSocketClient: NSObject {
         }
     }
 
-    deinit { disconnect() }
+    deinit { session?.invalidateAndCancel() }
 }
 
 private final class CollabTrustDelegate: NSObject, URLSessionWebSocketDelegate {
     private let pin: String?
-    var onOpen: (() -> Void)?
-    var onClose: (() -> Void)?
-    init(pin: String?) { self.pin = pin }
+    private let onOpen: @Sendable () -> Void
+    private let onClose: @Sendable () -> Void
+    init(pin: String?, onOpen: @escaping @Sendable () -> Void, onClose: @escaping @Sendable () -> Void) {
+        self.pin = pin
+        self.onOpen = onOpen
+        self.onClose = onClose
+    }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) { onOpen?() }
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) { onClose?() }
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) { onOpen() }
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) { onClose() }
 
     func urlSession(
         _ session: URLSession,
@@ -392,10 +432,10 @@ private final class CollabTrustDelegate: NSObject, URLSessionWebSocketDelegate {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        let anchor = chain.count > 1 ? chain.last! : leaf
-        SecTrustSetAnchorCertificates(evalTrust, [anchor] as CFArray)
-        SecTrustSetAnchorCertificatesOnly(evalTrust, true)
-        if SecTrustEvaluateWithError(evalTrust, nil) {
+        let anchor = chain.last ?? leaf
+        if SecTrustSetAnchorCertificates(evalTrust, [anchor] as CFArray) == errSecSuccess,
+           SecTrustSetAnchorCertificatesOnly(evalTrust, true) == errSecSuccess,
+           SecTrustEvaluateWithError(evalTrust, nil) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)

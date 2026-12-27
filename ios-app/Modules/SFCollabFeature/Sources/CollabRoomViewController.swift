@@ -1732,8 +1732,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         retryWork?.cancel()
         transferTimer?.invalidate()
         resolvingService?.stop()
-        discovery.stop()
-        client.disconnect()
+        // Discovery and WebSocket owners cancel their own transports on release.
         hostServer.stop()
     }
 }

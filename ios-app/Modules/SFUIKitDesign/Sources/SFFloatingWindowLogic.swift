@@ -213,6 +213,12 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
         hasCustomBubbleCenter = decodedHasCustom ?? (lastCollapsedMode == .bubble || mode == .bubble)
         lastExpandedFrame = (try? c.decode(CGRect.self, forKey: .lastExpandedFrame)) ?? CGRect(x: 120, y: 120, width: 380, height: 420)
         preMaximizeFrame = try? c.decodeIfPresent(CGRect.self, forKey: .preMaximizeFrame)
+        if !Self.isValidFiniteRect(lastExpandedFrame) {
+            lastExpandedFrame = CGRect(x: 120, y: 120, width: 380, height: 420)
+        }
+        if let frame = preMaximizeFrame, !Self.isValidFiniteRect(frame) {
+            preMaximizeFrame = nil
+        }
         let rawRatio = (try? c.decode(CGFloat.self, forKey: .tabEdgeRatio)) ?? 0.5
         tabEdgeRatio = rawRatio.isFinite ? max(0, min(1, rawRatio)) : 0.5
         orderIndex = (try? c.decode(Int.self, forKey: .orderIndex)) ?? 0
@@ -237,7 +243,8 @@ public struct SFFloatingWindowRecord: Codable, Equatable {
     }
 
     public static func isValidFiniteRect(_ r: CGRect) -> Bool {
-        r.origin.x.isFinite && r.origin.y.isFinite && r.width.isFinite && r.height.isFinite && r.width > 0 && r.height > 0
+        r.origin.x.isFinite && r.origin.y.isFinite && r.size.width > 0 && r.size.height > 0
+            && r.maxX.isFinite && r.maxY.isFinite
     }
 }
 
@@ -601,11 +608,15 @@ public enum SFFloatingTabLayout {
         spacing: CGFloat = SFFloatingThresholds.tabSpacing
     ) -> Result {
         let count = tabs.count
-        guard count > 0, SFFloatingWindowRecord.isValidFiniteRect(usableRange), usableRange.height >= itemHeight else {
+        guard count > 0, SFFloatingWindowRecord.isValidFiniteRect(usableRange),
+              itemHeight.isFinite, itemHeight > 0, usableRange.height >= itemHeight,
+              spacing.isFinite, spacing >= 0 else {
             return Result(slots: [], overflowGroupFrame: nil, overflowIndices: Array(0..<max(0, count)))
         }
         let step = itemHeight + spacing
-        let maxVisible = max(1, Int(floor((usableRange.height + spacing) / step)))
+        // One item fits already. Bound the remaining capacity before converting to Int.
+        let extra = (usableRange.height - itemHeight) / step
+        let maxVisible = extra >= CGFloat(count - 1) ? count : 1 + Int(extra)
         let width = SFFloatingThresholds.minTouchTarget
         let x = side == .left ? usableRange.minX : usableRange.maxX - width
         let range = SFFloatingStateMachine.tabCenterYRange(within: usableRange, itemHeight: itemHeight)
@@ -627,8 +638,8 @@ public enum SFFloatingTabLayout {
                 return $0 < $1
             }
             var chosen = Array(byOrder.prefix(visibleCount))
-            if let preferredIndex, tabs.indices.contains(preferredIndex), !chosen.contains(preferredIndex) {
-                if !chosen.isEmpty { chosen.removeLast() }
+            if !chosen.isEmpty, let preferredIndex, tabs.indices.contains(preferredIndex), !chosen.contains(preferredIndex) {
+                chosen.removeLast()
                 chosen.append(preferredIndex)
             }
             let chosenSet = Set(chosen)
@@ -665,7 +676,7 @@ public enum SFFloatingTabLayout {
             return Working(originalIndex: idx, desiredY: clamped, orderIndex: tabs[idx].orderIndex)
         }
         items.sort {
-            if abs($0.desiredY - $1.desiredY) > 0.001 {
+            if $0.desiredY != $1.desiredY {
                 return $0.desiredY < $1.desiredY
             }
             if $0.orderIndex != $1.orderIndex {

@@ -559,8 +559,10 @@ public enum SFDesignTokens {
     ) -> UIImage? {
         guard size.width > 0, size.height > 0, scale.isFinite, scale > 0 else { return nil }
         let s = max(1.0, scale)
-        let pxW = max(1, Int((size.width * s).rounded()))
-        let pxH = max(1, Int((size.height * s).rounded()))
+        guard let width = Int(exactly: (size.width * s).rounded()),
+              let height = Int(exactly: (size.height * s).rounded()) else { return nil }
+        let pxW = max(1, width)
+        let pxH = max(1, height)
         guard let ctx = SFColorSpace.makeSRGBContext(
             width: pxW,
             height: pxH,

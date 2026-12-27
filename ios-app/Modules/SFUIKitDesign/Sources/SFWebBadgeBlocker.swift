@@ -36,15 +36,10 @@ public enum SFWebBadgeBlocker {
         css.id = styleId;
         css.textContent = [
           'iframe[title="Powered by Netlify"]',
-          'iframe[title="Netlify"]',
-          'iframe[title*="netlify" i]',
-          'iframe[src*="netlify" i]',
           'iframe[srcdoc*="nl-badge"]',
-          'iframe[srcdoc*="netlify" i]',
-          'a[href*="netlify.com"]',
+          'iframe[srcdoc*="powered by netlify" i]',
           '.netlify-badge',
-          '[class*="netlify-badge" i]',
-          '#netlify-identity-widget'
+          '#nl-badge'
         ].join(', ') + ' { display: none !important; visibility: hidden !important; pointer-events: none !important; width: 0 !important; height: 0 !important; }';
         root.appendChild(css);
       }
@@ -52,12 +47,8 @@ public enum SFWebBadgeBlocker {
       function isNetlifyIframe(el) {
         if (!el || el.tagName !== 'IFRAME') return false;
         var title = (el.getAttribute('title') || '').toLowerCase();
-        var src = (el.getAttribute('src') || '').toLowerCase();
         var srcdoc = (el.getAttribute('srcdoc') || '').toLowerCase();
         return title === 'powered by netlify' ||
-               title === 'netlify' ||
-               title.indexOf('netlify') !== -1 ||
-               src.indexOf('netlify') !== -1 ||
                srcdoc.indexOf('nl-badge') !== -1 ||
                srcdoc.indexOf('powered by netlify') !== -1;
       }
@@ -68,7 +59,7 @@ public enum SFWebBadgeBlocker {
           s.remove();
         });
         document.querySelectorAll(
-          'a[href*="netlify.com"], .netlify-badge, [class*="netlify-badge" i], #netlify-identity-widget'
+          '.netlify-badge, #nl-badge'
         ).forEach(function(el) {
           el.remove();
         });
