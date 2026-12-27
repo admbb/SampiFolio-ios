@@ -106,14 +106,21 @@ final class SFBrowserEnhancementTests: XCTestCase {
             browser.showHomePage()
         }
         let url = try XCTUnwrap(URL(string: "https://example.invalid/"))
+        let desktopAgent = try XCTUnwrap(browser.webViewForTesting.customUserAgent)
+        XCTAssertTrue(desktopAgent.contains("Macintosh"))
+        let reference = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        reference.customUserAgent = desktopAgent
+        reference.customUserAgent = nil
+        // WebKit may bridge the cleared override back to Swift as an empty string.
+        XCTAssertTrue(reference.customUserAgent?.isEmpty ?? true)
         settings.setContentMode(.mobile, for: "example.invalid")
         browser.loadURL(url)
         XCTAssertEqual(browser.displayMode, .browsing)
         XCTAssertEqual(pill.bounds.width, 34)
-        XCTAssertNil(browser.webViewForTesting.customUserAgent)
+        XCTAssertEqual(browser.webViewForTesting.customUserAgent ?? "", reference.customUserAgent ?? "")
         settings.setContentMode(.desktop, for: "example.invalid")
         browser.loadURL(url)
-        XCTAssertNotNil(browser.webViewForTesting.customUserAgent)
+        XCTAssertEqual(browser.webViewForTesting.customUserAgent, desktopAgent)
         browser.webViewForTesting.stopLoading()
     }
 

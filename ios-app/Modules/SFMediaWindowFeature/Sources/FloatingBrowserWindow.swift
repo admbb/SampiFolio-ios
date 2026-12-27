@@ -939,7 +939,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     private func applyAgent(to target: WKWebView, host: String?) {
         let agent = settings.effectiveContentMode(for: host) == .desktop ? Self.desktopUserAgent : nil
-        if target.customUserAgent != agent { target.customUserAgent = agent }
+        if (target.customUserAgent ?? "") != (agent ?? "") { target.customUserAgent = agent }
     }
 
     private func applyZoom() {
