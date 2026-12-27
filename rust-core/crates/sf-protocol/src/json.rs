@@ -28,7 +28,9 @@ impl JsonValue {
     }
 
     pub fn as_i64(&self) -> Option<i64> {
-        self.as_f64().map(|n| n as i64)
+        let n = self.as_f64()?;
+        // i64::MAX rounds up to 2^63 as an f64, so the upper bound is exclusive.
+        (n.fract() == 0. && n >= i64::MIN as f64 && n < -(i64::MIN as f64)).then_some(n as i64)
     }
 
     pub fn as_bool(&self) -> Option<bool> {
@@ -175,13 +177,18 @@ where
             parser.skip_ws();
             parser.expect(b':')?;
             if key == stream_key {
+                if stream_span.is_some() {
+                    return Err("duplicate streamed array".into());
+                }
                 parser.skip_ws();
                 let start = parser.pos;
                 parser.skip_value(1)?;
                 stream_span = Some((start, parser.pos));
             } else {
                 let val = parser.parse_value(1)?;
-                root.insert(key, val);
+                if root.insert(key, val).is_some() {
+                    return Err("duplicate JSON key".into());
+                }
             }
             parser.skip_ws();
             match parser.peek() {
@@ -383,7 +390,21 @@ impl<'a> Parser<'a> {
         let s = core::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
             .map_err(|_| "invalid unicode escape")?;
         self.pos += 4;
+        if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid hex escape".into());
+        }
         u16::from_str_radix(s, 16).map_err(|_| "invalid hex escape".into())
+    }
+
+    fn digits(&mut self) -> Result<(), String> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Err(format!("expected digit at {}", self.pos));
+        }
+        Ok(())
     }
 
     fn parse_number(&mut self) -> Result<JsonValue, String> {
@@ -391,27 +412,28 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        while matches!(self.peek(), Some(b'0'..=b'9')) {
+        if self.peek() == Some(b'0') {
             self.pos += 1;
+        } else {
+            self.digits()?;
         }
         if self.peek() == Some(b'.') {
             self.pos += 1;
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
+            self.digits()?;
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
+            self.digits()?;
         }
         let slice =
             core::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid number")?;
         let n = slice.parse::<f64>().map_err(|_| "invalid float")?;
+        if !n.is_finite() {
+            return Err("JSON number out of range".into());
+        }
         Ok(JsonValue::Number(n))
     }
 
@@ -451,7 +473,9 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             self.expect(b':')?;
             let val = self.parse_value(depth)?;
-            map.insert(key, val);
+            if map.insert(key, val).is_some() {
+                return Err("duplicate JSON key".into());
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -586,6 +610,55 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_numbers_unicode_and_duplicate_keys() {
+        for invalid in [
+            "01",
+            "-01",
+            "-.1",
+            "1.",
+            "1.e2",
+            "1e-",
+            "1e999",
+            r#""\u+123""#,
+            r#"{"id":"a","\u0069d":"b"}"#,
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+            let doc = format!(r#"{{"pages":[{invalid}]}}"#);
+            assert!(parse_object_streaming_array(&doc, 1024, "pages", |_, _| Ok(())).is_err());
+        }
+        for invalid in [
+            r#"{"pages":[],"pages":[]}"#,
+            r#"{"id":0,"id":1,"pages":[]}"#,
+        ] {
+            assert!(parse_object_streaming_array(invalid, 1024, "pages", |_, _| Ok(())).is_err());
+        }
+        assert_eq!(parse("-0.15E+3").unwrap().as_i64(), Some(-150));
+        for n in [0.5, f64::NAN, f64::INFINITY, 2f64.powi(63)] {
+            assert_eq!(JsonValue::Number(n).as_i64(), None);
+        }
+    }
+
+    #[test]
+    fn streaming_depth_errors_and_callback_cancellation_are_propagated() {
+        let nested = "[".repeat(MAX_DEPTH + 1) + "0" + &"]".repeat(MAX_DEPTH + 1);
+        assert!(parse(&nested).is_err());
+        let raw = format!(r#"{{"pages":[0,{nested}]}}"#);
+        let mut calls = 0;
+        assert!(parse_object_streaming_array(&raw, 1024, "pages", |_, _| {
+            calls += 1;
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(calls, 0);
+        let result = parse_object_streaming_array(r#"{"pages":[1,2,3]}"#, 1024, "pages", |_, _| {
+            calls += 1;
+            Err("stop".into())
+        });
+        assert_eq!(result.unwrap_err(), "stop");
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn rejects_invalid_surrogate_pairs() {

@@ -37,40 +37,21 @@ fn val(c: u8) -> Option<u8> {
 }
 
 pub fn decode(input: &str) -> Result<Vec<u8>, String> {
-    let mut clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if clean.is_empty() {
-        return Ok(Vec::new());
-    }
-    // Accept unpadded URL-safe Base64 inputs cleanly (L8 fix).
-    let rem = clean.len() % 4;
-    if rem == 1 {
-        return Err("invalid base64 length".into());
-    } else if rem > 0 {
-        clean.resize(clean.len() + (4 - rem), b'=');
-    }
-    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.as_chunks::<4>().0 {
-        let a = val(chunk[0]).ok_or("invalid base64 char")? as u32;
-        let b = val(chunk[1]).ok_or("invalid base64 char")? as u32;
-        let c = if chunk[2] == b'=' {
-            None
-        } else {
-            Some(val(chunk[2]).ok_or("invalid base64 char")? as u32)
-        };
-        let d = if chunk[3] == b'=' {
-            None
-        } else {
-            Some(val(chunk[3]).ok_or("invalid base64 char")? as u32)
-        };
-        let triple = (a << 18) | (b << 12) | (c.unwrap_or(0) << 6) | d.unwrap_or(0);
-        out.push(((triple >> 16) & 0xff) as u8);
-        if c.is_some() {
-            out.push(((triple >> 8) & 0xff) as u8);
-        }
-        if d.is_some() {
-            out.push((triple & 0xff) as u8);
+    // Share padding rules with the allocation-free import preflight. A rolling
+    // accumulator avoids a second copy of a potentially large media string.
+    let len = validate_decoded_len(input)?;
+    let mut out = Vec::with_capacity(len);
+    let mut bits = 0u16;
+    let mut available = 0;
+    for b in input.bytes().filter_map(val) {
+        bits = (bits << 6) | u16::from(b);
+        available += 6;
+        if available >= 8 {
+            available -= 8;
+            out.push((bits >> available) as u8);
         }
     }
+    debug_assert_eq!(out.len(), len);
     Ok(out)
 }
 
@@ -125,6 +106,24 @@ pub fn validate_decoded_len(input: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_and_preflight_agree_on_padding() {
+        for s in [
+            "A", "AA=", "A===", "AA=A", "AA==AA==", "=AAA", "AAAA==", "AA==  B",
+        ] {
+            assert!(decode(s).is_err(), "{s}");
+            assert!(validate_decoded_len(s).is_err(), "{s}");
+        }
+        let bytes: Vec<u8> = (0..=255).collect();
+        for end in 0..=bytes.len() {
+            let encoded = encode(&bytes[..end]);
+            for s in [encoded.as_str(), encoded.trim_end_matches('=')] {
+                assert_eq!(validate_decoded_len(s).unwrap(), end);
+                assert_eq!(decode(s).unwrap(), bytes[..end]);
+            }
+        }
+    }
 
     #[test]
     fn base64_round_trip_and_urlsafe() {

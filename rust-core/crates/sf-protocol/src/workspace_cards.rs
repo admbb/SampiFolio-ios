@@ -9,8 +9,7 @@ const KINDS: [(&str, &str); 5] = [
     ("graphs", "graph"),
     ("tapes", "tape"),
 ];
-const MAX_SINGLE_MEDIA_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SINGLE_MEDIA_BASE64: usize = 11_184_812;
+const MAX_OVERLAY_BYTES: usize = 1_048_576;
 
 fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64
@@ -23,10 +22,10 @@ pub(super) fn import(
     input: &JsonValue,
     blobs: Option<&JsonValue>,
 ) -> Result<usize, String> {
-    let mut overlay = json::parse(&page.overlay_json)?
-        .as_object()
-        .cloned()
-        .ok_or("invalid overlay")?;
+    validate(&page.overlay_json)?;
+    let Object(mut overlay) = json::parse(&page.overlay_json)? else {
+        return Err("invalid overlay".into());
+    };
     // A native card array is authoritative, including an intentional empty list.
     if let Some(value) = input.get("sfOverlay").and_then(|v| v.get("cards")) {
         let cards = value.as_array().ok_or("invalid overlay cards")?;
@@ -34,7 +33,23 @@ pub(super) fn import(
             return Err("too many cards".into());
         }
         let mut inline_media_bytes = 0usize;
+        let mut seen = std::collections::HashSet::new();
         for card in cards {
+            for (kind, args) in card.as_object().ok_or("invalid overlay card")? {
+                if let Some(model) = args.get("_0") {
+                    let id = safe_id(model, "overlay card")?;
+                    if !seen.insert((kind, id)) {
+                        return Err("duplicate overlay card id".into());
+                    }
+                    for key in ["assetHash", "ggbAssetHash"] {
+                        if let Some(hash) = model.get(key).and_then(JsonValue::as_str) {
+                            if !is_valid_sha256_hex(hash) {
+                                return Err("invalid asset hash".into());
+                            }
+                        }
+                    }
+                }
+            }
             for kind in ["image", "geogebra"] {
                 if let Some(encoded) = card
                     .get(kind)
@@ -56,20 +71,24 @@ pub(super) fn import(
     let mut cards = Vec::new();
     let mut extras = Map::new();
     let mut media_bytes = 0usize;
-    for (list, kind) in KINDS {
-        let Some(items) = input.get(list).and_then(JsonValue::as_array) else {
-            continue;
-        };
-        for item in items {
-            if item.get("isDeleted").and_then(JsonValue::as_bool) == Some(true) {
+    let mut encoded_bytes = 0usize;
+    for (key, kind) in KINDS {
+        let mut seen = std::collections::HashSet::new();
+        for item in list(input, key)? {
+            let id = safe_id(item, "card")?;
+            stamp(item)?;
+            if !seen.insert(id) {
+                return Err("duplicate card id".into());
+            }
+            if deleted(item)? {
+                // Preserve Android tombstones without materializing a visible Swift card.
+                extras.insert(format!("{kind}:{id}"), item.clone());
                 continue;
             }
+            if cards.len() >= 512 {
+                return Err("too many cards".into());
+            }
             let mut fields = item.as_object().cloned().ok_or("invalid card")?;
-            let id = item
-                .get("id")
-                .and_then(JsonValue::as_str)
-                .filter(|s| is_safe_id(s))
-                .ok_or("invalid card id")?;
             let number = |name: &str, default: f64| {
                 item.get(name)
                     .and_then(JsonValue::as_f64)
@@ -113,10 +132,7 @@ pub(super) fn import(
                         ("color", "colorARGB", 0xff0f172au32),
                         ("bgColor", "bgColorARGB", 0),
                     ] {
-                        model.insert(
-                            field.into(),
-                            Number(number(key, default as f64) as i64 as u32 as f64),
-                        );
+                        model.insert(field.into(), Number(argb(item, key, default)?.into()));
                     }
                 }
                 "tape" => {
@@ -150,6 +166,11 @@ pub(super) fn import(
                         .and_then(|k| blobs.and_then(|v| v.get(k)))
                         .and_then(JsonValue::as_str);
 
+                    let asset_hash = asset_hash.or_else(|| {
+                        key_opt
+                            .filter(|k| is_valid_sha256_hex(k))
+                            .map(str::to_owned)
+                    });
                     if let Some(hash) = asset_hash.filter(|_| inlined.is_none()) {
                         model.insert("assetHash".into(), Text(hash));
                         if let Some(count) = item.get("assetByteCount").and_then(JsonValue::as_i64)
@@ -162,11 +183,14 @@ pub(super) fn import(
                     } else {
                         let key = key_opt.ok_or("missing image")?;
                         let encoded = inlined.unwrap_or(key);
-                        if encoded.len() > MAX_SINGLE_MEDIA_BASE64 {
-                            return Err("invalid image".into());
+                        // Many cards may reference one blob. Charge every expansion
+                        // before copying it into the Swift overlay.
+                        encoded_bytes = encoded_bytes.saturating_add(encoded.len());
+                        if encoded_bytes > MAX_OVERLAY_BYTES {
+                            return Err("page overlay exceeds 1 MiB".into());
                         }
                         let decoded_len = crate::base64::validate_decoded_len(encoded)?;
-                        if decoded_len == 0 || decoded_len > MAX_SINGLE_MEDIA_BYTES {
+                        if decoded_len == 0 {
                             return Err("invalid image".into());
                         }
                         media_bytes = media_bytes.saturating_add(decoded_len);
@@ -196,16 +220,15 @@ pub(super) fn import(
                 "label",
                 "revealed",
             ] {
-                fields.remove(key);
+                if kind != "formula" || !matches!(key, "bgColor" | "color") {
+                    fields.remove(key);
+                }
             }
             if !fields.is_empty() {
                 extras.insert(format!("{kind}:{id}"), Object(fields));
             }
             args.insert("_0".into(), Object(model));
             cards.push(Object(Map::from([(kind.into(), Object(args))])));
-            if cards.len() > 512 {
-                return Err("too many cards".into());
-            }
         }
     }
     for key in ["videos", "geogebras"] {
@@ -230,7 +253,7 @@ pub(super) fn import(
 }
 
 fn validate(raw: &str) -> Result<(), String> {
-    if raw.len() > 1_048_576 {
+    if raw.len() > MAX_OVERLAY_BYTES {
         return Err("page overlay exceeds 1 MiB".into());
     }
     Ok(())
@@ -243,11 +266,14 @@ pub(super) fn export(page: &mut Map) {
     let Some(cards) = overlay.get("cards").and_then(JsonValue::as_array) else {
         return;
     };
-    let extra = overlay
+    let mut extra = match overlay
         .get("androidExtras")
         .and_then(JsonValue::as_str)
         .and_then(|s| json::parse(s).ok())
-        .unwrap_or(JsonValue::Null);
+    {
+        Some(Object(fields)) => fields,
+        _ => Map::new(),
+    };
     let mut lists = Map::new();
     for (list, kind) in KINDS {
         let mut items = Vec::new();
@@ -264,11 +290,11 @@ pub(super) fn export(page: &mut Map) {
             let Some(rect) = model.get("worldRect").and_then(JsonValue::as_array) else {
                 continue;
             };
-            let mut out = extra
-                .get(&format!("{kind}:{id}"))
-                .and_then(JsonValue::as_object)
-                .cloned()
-                .unwrap_or_default();
+            // Move each extension once. A duplicate id must not multiply a large payload.
+            let mut out = match extra.remove(&format!("{kind}:{id}")) {
+                Some(Object(fields)) if fields.get("isDeleted") != Some(&Bool(true)) => fields,
+                _ => Map::new(),
+            };
             for (key, val) in ["x", "y", "width", "height"]
                 .into_iter()
                 .zip(rect.iter().filter_map(JsonValue::as_array).flatten())
@@ -283,6 +309,8 @@ pub(super) fn export(page: &mut Map) {
                 "title",
                 "expressions",
                 "caption",
+                "assetHash",
+                "assetByteCount",
                 "label",
                 "revealed",
             ] {
@@ -316,11 +344,22 @@ pub(super) fn export(page: &mut Map) {
             }
             items.push(Object(out));
         }
+        for (key, item) in &extra {
+            if let Some((prefix, id)) = key.split_once(':') {
+                if prefix == kind
+                    && item.get("isDeleted") == Some(&Bool(true))
+                    && safe_id(item, "card").ok() == Some(id)
+                    && stamp(item).is_ok()
+                {
+                    items.push(item.clone());
+                }
+            }
+        }
         lists.insert(list.into(), Array(items));
     }
     for key in ["videos", "geogebras"] {
-        if let Some(JsonValue::Array(items)) = extra.get(key) {
-            lists.insert(key.into(), Array(items.clone()));
+        if let Some(JsonValue::Array(items)) = extra.remove(key) {
+            lists.insert(key.into(), Array(items));
         }
     }
     page.extend(lists);
@@ -382,6 +421,11 @@ fn externalized_image_asset_hash_round_trips() {
     let exported = page_to_json(&doc.pages[0]);
     let exported_img = &exported.get("images").unwrap().as_array().unwrap()[0];
     assert_eq!(exported_img.get("blobKey").unwrap().as_str(), Some(hash));
+    assert_eq!(exported_img.get("assetHash").unwrap().as_str(), Some(hash));
+    assert_eq!(
+        exported_img.get("assetByteCount").unwrap().as_i64(),
+        Some(4096)
+    );
 }
 
 #[test]
@@ -394,4 +438,28 @@ fn native_externalized_sfoverlay_exports_blob_key_from_asset_hash() {
     let exported = page_to_json(&doc.pages[0]);
     let exported_img = &exported.get("images").unwrap().as_array().unwrap()[0];
     assert_eq!(exported_img.get("blobKey").unwrap().as_str(), Some(hash));
+}
+
+#[test]
+fn repeated_blob_references_are_charged_before_expansion() {
+    let blob = "AQID".repeat(MAX_OVERLAY_BYTES / 8 + 1);
+    let raw = format!(
+        r#"{{"id":"b","pages":[{{"id":"p","images":[{{"id":"a","blobKey":"one"}},{{"id":"b","blobKey":"one"}}]}}],"media_blobs":{{"one":"{blob}"}}}}"#
+    );
+    assert!(import_for_workspace(&raw).unwrap_err().contains("1 MiB"));
+}
+
+#[test]
+fn overlay_ids_and_android_tombstones() {
+    let unsafe_id = r#"{"id":"b","pages":[{"id":"p","sfOverlay":{"cards":[{"text":{"_0":{"id":"../bad"}}}]}}]}"#;
+    assert!(import_for_workspace(unsafe_id).is_err());
+    let raw = r#"{"id":"b","pages":[{"id":"p","formulas":[{"id":"f","bgColor":-123,"latex":"x","version":3},{"id":"old","isDeleted":true,"version":4}]}]}"#;
+    let mut doc = import_for_workspace(raw).unwrap();
+    doc.pages[0].formulas.clear();
+    let page = page_to_json(&doc.pages[0]);
+    let formulas = page.get("formulas").unwrap().as_array().unwrap();
+    assert_eq!(formulas.len(), 2);
+    assert_eq!(formulas[0].get("bgColor").unwrap().as_i64(), Some(-123));
+    assert_eq!(formulas[1].get("isDeleted").unwrap().as_bool(), Some(true));
+    assert_eq!(formulas[1].get("version").unwrap().as_i64(), Some(4));
 }

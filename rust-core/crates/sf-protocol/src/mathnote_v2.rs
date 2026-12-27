@@ -13,6 +13,116 @@ pub const MAX_DOC_TOTAL_POINTS: usize = 2_000_000;
 pub const MAX_DOC_OVERLAY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOC_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
+fn safe_id<'a>(v: &'a JsonValue, kind: &str) -> Result<&'a str, String> {
+    v.get("id")
+        .and_then(JsonValue::as_str)
+        .filter(|id| is_safe_id(id))
+        .ok_or_else(|| format!("missing or unsafe {kind} id"))
+}
+
+fn integer(v: &JsonValue, key: &str, default: i64) -> Result<i64, String> {
+    match v.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(n) => n.as_i64().ok_or_else(|| format!("invalid {key}")),
+    }
+}
+
+fn integer32(v: &JsonValue, key: &str, default: i32) -> Result<i32, String> {
+    i32::try_from(integer(v, key, default.into())?).map_err(|_| format!("{key} out of range"))
+}
+
+fn number(v: &JsonValue, key: &str, default: f64) -> Result<f64, String> {
+    match v.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(n) => n.as_f64().ok_or_else(|| format!("invalid {key}")),
+    }
+}
+
+fn list<'a>(v: &'a JsonValue, key: &str) -> Result<&'a [JsonValue], String> {
+    match v.get(key) {
+        None | Some(JsonValue::Null) => Ok(&[]),
+        Some(array) => array
+            .as_array()
+            .ok_or_else(|| format!("invalid {key} array")),
+    }
+}
+
+fn deleted(v: &JsonValue) -> Result<bool, String> {
+    match v.get("isDeleted") {
+        None | Some(JsonValue::Null) => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "invalid deletion flag".into()),
+    }
+}
+
+fn argb(v: &JsonValue, key: &str, default: u32) -> Result<u32, String> {
+    // Android emits signed Int colors, Swift may use UInt32.
+    let n = integer(v, key, default.into())?;
+    if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
+        return Err(format!("{key} out of range"));
+    }
+    Ok(n as u32)
+}
+
+fn validate_stamp(version: i64, nonce: i32) -> Result<(), String> {
+    if !(0..=crate::crdt::MAX_COLLAB_VERSION).contains(&version) || nonce < 0 {
+        return Err("invalid collab stamp".into());
+    }
+    Ok(())
+}
+
+fn stamp(v: &JsonValue) -> Result<(i64, i32), String> {
+    let version = integer(v, "version", 0)?;
+    let nonce = integer32(v, "versionNonce", 0)?;
+    validate_stamp(version, nonce)?;
+    Ok((version, nonce))
+}
+
+const MAX_COORD: f64 = 1_000_000.0;
+fn valid_point(x: f64, y: f64, pressure: f64, tilt: f64, radius: f64) -> bool {
+    x.abs() <= MAX_COORD
+        && y.abs() <= MAX_COORD
+        && (0.0..=1.0).contains(&pressure)
+        && tilt.abs() <= 6.284
+        && (0.0..=200_000.0).contains(&radius)
+}
+
+pub(crate) fn validate_stroke(s: &InkStroke) -> Result<(), String> {
+    validate_stamp(s.version, s.version_nonce)?;
+    if !is_safe_id(&s.id)
+        || !(s.width > 0.0 && s.width <= 100_000.0)
+        || s.points.len() > MAX_POINTS_PER_STROKE
+    {
+        return Err("invalid stroke".into());
+    }
+    if !s.points.iter().all(|p| {
+        valid_point(
+            p.x.into(),
+            p.y.into(),
+            p.pressure.into(),
+            p.tilt.into(),
+            p.half_width.into(),
+        )
+    }) {
+        return Err("stroke point out of range".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_formula(f: &FormulaCard) -> Result<(), String> {
+    validate_stamp(f.version, f.version_nonce)?;
+    if !is_safe_id(&f.id)
+        || !f.x.is_finite()
+        || !f.y.is_finite()
+        || !f.font_size.is_finite()
+        || f.font_size <= 0.0
+    {
+        return Err("invalid formula".into());
+    }
+    Ok(())
+}
+
 pub fn stroke_to_json(s: &InkStroke) -> JsonValue {
     let mut m = BTreeMap::new();
     m.insert("id".into(), JsonValue::String(s.id.clone()));
@@ -61,22 +171,13 @@ pub fn stroke_to_json(s: &InkStroke) -> JsonValue {
 }
 
 pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
-    let id = v
-        .get("id")
-        .and_then(|x| x.as_str())
-        .ok_or("missing stroke id")?
-        .to_string();
+    let id = safe_id(v, "stroke")?.to_owned();
+    let (version, version_nonce) = stamp(v)?;
     let tool = ToolType::from_android_name(v.get("tool").and_then(|x| x.as_str()).unwrap_or("PEN"));
-    let color_argb = v
-        .get("color")
-        .and_then(|x| x.as_i64())
-        .unwrap_or(0xFF0F172A_u32 as i32 as i64) as i32 as u32;
-    let width = v.get("width").and_then(|x| x.as_f64()).unwrap_or(3.0) as f32;
+    let color_argb = argb(v, "color", 0xff0f172a)?;
+    let width = number(v, "width", 3.)? as f32;
     if !width.is_finite() || width <= 0.0 || width > 100_000.0 {
         return Err("invalid stroke width".into());
-    }
-    if !is_safe_id(&id) {
-        return Err("unsafe stroke id".into());
     }
     let alpha = v
         .get("alpha")
@@ -88,37 +189,26 @@ pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
             .and_then(|x| x.as_str())
             .unwrap_or("FOUNTAIN"),
     );
-    let mut points = Vec::new();
-    if let Some(arr) = v.get("points").and_then(|x| x.as_array()) {
-        if arr.len() > MAX_POINTS_PER_STROKE {
-            return Err("stroke point count exceeds limit".into());
+    let arr = list(v, "points")?;
+    if arr.len() > MAX_POINTS_PER_STROKE {
+        return Err("stroke point count exceeds limit".into());
+    }
+    let mut points = Vec::with_capacity(arr.len());
+    for p in arr {
+        if p.as_object().is_none() {
+            return Err("invalid stroke point".into());
         }
-        const MAX_COORD: f64 = 1_000_000.0;
-        points.reserve(arr.len().min(4096));
-        for p in arr {
-            let x = p.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            let y = p.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            let pressure = p.get("pressure").and_then(|x| x.as_f64()).unwrap_or(0.5);
-            let tilt = p.get("tilt").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            if !x.is_finite()
-                || !y.is_finite()
-                || x.abs() > MAX_COORD
-                || y.abs() > MAX_COORD
-                || !pressure.is_finite()
-                || !(0.0..=1.0).contains(&pressure)
-                || !tilt.is_finite()
-                || tilt.abs() > 6.284
-            {
-                return Err("stroke point out of range".into());
-            }
-            let radius = p.get("sfHalfWidth").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            if !(0.0..=200_000.0).contains(&radius) {
-                return Err("invalid radius".into());
-            }
-            let mut point = StrokePoint::new(x as f32, y as f32, pressure as f32, tilt as f32);
-            point.half_width = radius as f32;
-            points.push(point);
+        let x = number(p, "x", 0.)?;
+        let y = number(p, "y", 0.)?;
+        let pressure = number(p, "pressure", 0.5)?;
+        let tilt = number(p, "tilt", 0.)?;
+        let radius = number(p, "sfHalfWidth", 0.)?;
+        if !valid_point(x, y, pressure, tilt, radius) {
+            return Err("stroke point out of range".into());
         }
+        let mut point = StrokePoint::new(x as f32, y as f32, pressure as f32, tilt as f32);
+        point.half_width = radius as f32;
+        points.push(point);
     }
     Ok(InkStroke {
         id,
@@ -134,59 +224,189 @@ pub fn stroke_from_json(v: &JsonValue) -> Result<InkStroke, String> {
             .get("doubleArrow")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
-        version: v.get("version").and_then(|x| x.as_i64()).unwrap_or(0),
-        version_nonce: v.get("versionNonce").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
-        is_deleted: v
-            .get("isDeleted")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false),
-        layer_id: v.get("layerId").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        version,
+        version_nonce,
+        is_deleted: deleted(v)?,
+        layer_id: integer32(v, "layerId", 0)?,
     })
 }
 
+fn card_fields(
+    id: &str,
+    x: f32,
+    y: f32,
+    version: i64,
+    nonce: i32,
+    deleted: bool,
+) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("id".into(), JsonValue::String(id.into())),
+        ("x".into(), JsonValue::Number(x.into())),
+        ("y".into(), JsonValue::Number(y.into())),
+        ("version".into(), JsonValue::Number(version as f64)),
+        ("versionNonce".into(), JsonValue::Number(nonce.into())),
+        ("isDeleted".into(), JsonValue::Bool(deleted)),
+    ])
+}
+
 pub fn formula_to_json(f: &FormulaCard) -> JsonValue {
-    let mut m = BTreeMap::new();
-    m.insert("id".into(), JsonValue::String(f.id.clone()));
-    m.insert("x".into(), JsonValue::Number(f.x as f64));
-    m.insert("y".into(), JsonValue::Number(f.y as f64));
+    let mut m = card_fields(&f.id, f.x, f.y, f.version, f.version_nonce, f.is_deleted);
     m.insert("latex".into(), JsonValue::String(f.latex.clone()));
     m.insert("fontSize".into(), JsonValue::Number(f.font_size as f64));
     m.insert(
         "bgColor".into(),
         JsonValue::Number((f.bg_color_argb as i32) as f64),
     );
-    m.insert("version".into(), JsonValue::Number(f.version as f64));
-    m.insert(
-        "versionNonce".into(),
-        JsonValue::Number(f.version_nonce as f64),
-    );
-    m.insert("isDeleted".into(), JsonValue::Bool(f.is_deleted));
     JsonValue::Object(m)
 }
 
 pub fn formula_from_json(v: &JsonValue) -> Result<FormulaCard, String> {
-    Ok(FormulaCard {
-        id: v
-            .get("id")
-            .and_then(|x| x.as_str())
-            .ok_or("missing formula id")?
-            .to_string(),
-        x: v.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
-        y: v.get("y").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+    let (version, version_nonce) = stamp(v)?;
+    let formula = FormulaCard {
+        id: safe_id(v, "formula")?.to_owned(),
+        x: number(v, "x", 0.)? as f32,
+        y: number(v, "y", 0.)? as f32,
         latex: v
             .get("latex")
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string(),
-        font_size: v.get("fontSize").and_then(|x| x.as_f64()).unwrap_or(34.0) as f32,
-        bg_color_argb: v.get("bgColor").and_then(|x| x.as_i64()).unwrap_or(0) as i32 as u32,
-        version: v.get("version").and_then(|x| x.as_i64()).unwrap_or(0),
-        version_nonce: v.get("versionNonce").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
-        is_deleted: v
-            .get("isDeleted")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false),
-    })
+        font_size: number(v, "fontSize", 34.)? as f32,
+        bg_color_argb: argb(v, "bgColor", 0)?,
+        version,
+        version_nonce,
+        is_deleted: deleted(v)?,
+    };
+    validate_formula(&formula)?;
+    Ok(formula)
+}
+
+// Plain v2 pages also exist without a Swift overlay. Keep their typed cards
+// separate so an explicitly empty native cards array still takes precedence.
+fn write_cards(p: &NotePage, page: &mut BTreeMap<String, JsonValue>) {
+    use JsonValue::{Array, Bool, Number, Object, String as Text};
+    let texts = p
+        .texts
+        .iter()
+        .map(|c| {
+            let mut m = card_fields(&c.id, c.x, c.y, c.version, c.version_nonce, c.is_deleted);
+            m.insert("text".into(), Text(c.text.clone()));
+            m.insert("color".into(), Number(c.color_argb as i32 as f64));
+            m.insert("bgColor".into(), Number(c.bg_color_argb as i32 as f64));
+            m.insert("fontSize".into(), Number(c.font_size.into()));
+            m.insert("width".into(), Number(c.width.into()));
+            m.insert("richMarkdown".into(), Bool(c.rich_markdown));
+            Object(m)
+        })
+        .collect();
+    let images = p
+        .images
+        .iter()
+        .map(|c| {
+            let mut m = card_fields(&c.id, c.x, c.y, c.version, c.version_nonce, c.is_deleted);
+            m.insert("width".into(), Number(c.width.into()));
+            m.insert("height".into(), Number(c.height.into()));
+            m.insert("blobKey".into(), Text(c.blob_key.clone()));
+            Object(m)
+        })
+        .collect();
+    let graphs = p
+        .graphs
+        .iter()
+        .map(|c| {
+            let mut m = card_fields(&c.id, c.x, c.y, c.version, c.version_nonce, c.is_deleted);
+            m.insert("width".into(), Number(c.width.into()));
+            m.insert("height".into(), Number(c.height.into()));
+            m.insert("title".into(), Text(c.title.clone()));
+            m.insert(
+                "expressions".into(),
+                Array(c.expressions.iter().cloned().map(Text).collect()),
+            );
+            Object(m)
+        })
+        .collect();
+    page.insert("texts".into(), Array(texts));
+    page.insert("images".into(), Array(images));
+    page.insert("graphs".into(), Array(graphs));
+}
+
+fn read_cards(v: &JsonValue, page: &mut NotePage) -> Result<(), String> {
+    for key in ["texts", "images", "graphs"] {
+        for card in list(v, key)? {
+            let id = safe_id(card, "card")?.to_owned();
+            let (version, version_nonce) = stamp(card)?;
+            let is_deleted = deleted(card)?;
+            let field = |name: &str, default| {
+                let n = number(card, name, default)? as f32;
+                n.is_finite()
+                    .then_some(n)
+                    .ok_or_else(|| format!("invalid card {name}"))
+            };
+            let text = |name: &str| {
+                card.get(name)
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let x = field("x", 0.)?;
+            let y = field("y", 0.)?;
+            match key {
+                "texts" => page.texts.push(TextCard {
+                    id,
+                    x,
+                    y,
+                    version,
+                    version_nonce,
+                    is_deleted,
+                    text: text("text"),
+                    font_size: field("fontSize", 30.)?,
+                    width: field("width", 320.)?,
+                    color_argb: argb(card, "color", 0xff0f172a)?,
+                    bg_color_argb: argb(card, "bgColor", 0)?,
+                    rich_markdown: card
+                        .get("richMarkdown")
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false),
+                }),
+                "images" => page.images.push(ImageCard {
+                    id,
+                    x,
+                    y,
+                    version,
+                    version_nonce,
+                    is_deleted,
+                    width: field("width", 420.)?,
+                    height: field("height", 300.)?,
+                    blob_key: card
+                        .get("blobKey")
+                        .or_else(|| card.get("assetHash"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default()
+                        .into(),
+                }),
+                _ => page.graphs.push(GraphCard {
+                    id,
+                    x,
+                    y,
+                    version,
+                    version_nonce,
+                    is_deleted,
+                    width: field("width", 520.)?,
+                    height: field("height", 360.)?,
+                    title: text("title"),
+                    expressions: list(card, "expressions")?
+                        .iter()
+                        .map(|s| {
+                            s.as_str()
+                                .map(String::from)
+                                .ok_or("invalid graph expression")
+                        })
+                        .collect::<Result<_, _>>()?,
+                }),
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn page_to_json(p: &NotePage) -> JsonValue {
@@ -234,10 +454,8 @@ pub fn page_to_json(p: &NotePage) -> JsonValue {
         "formulas".into(),
         JsonValue::Array(p.formulas.iter().map(formula_to_json).collect()),
     );
-    m.insert("texts".into(), JsonValue::Array(Vec::new()));
-    m.insert("graphs".into(), JsonValue::Array(Vec::new()));
+    write_cards(p, &mut m);
     m.insert("videos".into(), JsonValue::Array(Vec::new()));
-    m.insert("images".into(), JsonValue::Array(Vec::new()));
     m.insert("geogebras".into(), JsonValue::Array(Vec::new()));
     m.insert("tapes".into(), JsonValue::Array(Vec::new()));
     workspace_cards::export(&mut m);
@@ -251,11 +469,14 @@ pub fn page_to_json(p: &NotePage) -> JsonValue {
 }
 
 pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
-    let id = v
-        .get("id")
-        .and_then(|x| x.as_str())
-        .ok_or("missing page id")?
-        .to_string();
+    let mut page = page_base(v)?;
+    read_cards(v, &mut page)?;
+    Ok(page)
+}
+
+fn page_base(v: &JsonValue) -> Result<NotePage, String> {
+    let id = safe_id(v, "page")?.to_owned();
+    let (version, version_nonce) = stamp(v)?;
     let paper_style = PaperStyle::from_android_name(
         v.get("paperStyle")
             .and_then(|x| x.as_str())
@@ -281,21 +502,18 @@ pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
     } else {
         PaperOptions::default()
     };
-    let mut strokes = Vec::new();
-    if let Some(arr) = v.get("strokes").and_then(|x| x.as_array()) {
-        if arr.len() > MAX_STROKES_PER_PAGE {
-            return Err("page stroke count exceeds limit".into());
-        }
-        for sv in arr {
-            strokes.push(stroke_from_json(sv)?);
-        }
+    let strokes = list(v, "strokes")?;
+    if strokes.len() > MAX_STROKES_PER_PAGE {
+        return Err("page stroke count exceeds limit".into());
     }
-    let mut formulas = Vec::new();
-    if let Some(arr) = v.get("formulas").and_then(|x| x.as_array()) {
-        for fv in arr {
-            formulas.push(formula_from_json(fv)?);
-        }
-    }
+    let strokes = strokes
+        .iter()
+        .map(stroke_from_json)
+        .collect::<Result<_, _>>()?;
+    let formulas = list(v, "formulas")?
+        .iter()
+        .map(formula_from_json)
+        .collect::<Result<_, _>>()?;
     Ok(NotePage {
         id,
         overlay_json: v
@@ -322,18 +540,15 @@ pub fn page_from_json(v: &JsonValue) -> Result<NotePage, String> {
             .get("pdfFileName")
             .and_then(|x| x.as_str())
             .map(String::from),
-        pdf_page_index: v.get("pdfPageIndex").and_then(|x| x.as_i64()).unwrap_or(-1) as i32,
+        pdf_page_index: integer32(v, "pdfPageIndex", -1)?,
         strokes,
         formulas,
         texts: Vec::new(),
         images: Vec::new(),
         graphs: Vec::new(),
-        version: v.get("version").and_then(|x| x.as_i64()).unwrap_or(0),
-        version_nonce: v.get("versionNonce").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
-        is_deleted: v
-            .get("isDeleted")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false),
+        version,
+        version_nonce,
+        is_deleted: deleted(v)?,
     })
 }
 
@@ -388,51 +603,85 @@ pub fn import_mathnote_v2(raw: &str) -> Result<NotebookDoc, String> {
     import_streaming(raw, false)
 }
 
+fn validate_header(root_map: &BTreeMap<String, JsonValue>) -> Result<(), String> {
+    if let Some(ver) = root_map.get("sampifolioVersion") {
+        if ver.as_i64() != Some(2) {
+            return Err("unsupported sampifolioVersion".into());
+        }
+    }
+    if !root_map
+        .get("id")
+        .and_then(JsonValue::as_str)
+        .is_some_and(is_safe_id)
+    {
+        return Err("missing or unsafe notebook id".into());
+    }
+    if let Some(JsonValue::Object(blobs)) = root_map.get("media_blobs") {
+        let mut table_bytes = 0usize;
+        for (key, val) in blobs {
+            if let Some(s) = val.as_str() {
+                table_bytes = table_bytes.saturating_add(crate::base64::validate_decoded_len(s)?);
+                if table_bytes > MAX_DOC_MEDIA_BYTES {
+                    return Err("document media budget exceeded".into());
+                }
+                if key.len() == 64
+                    && key.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !crate::sha256::sha256_hex(&crate::base64::decode(s)?)
+                        .eq_ignore_ascii_case(key)
+                {
+                    return Err("media hash mismatch".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn import_streaming(raw: &str, workspace: bool) -> Result<NotebookDoc, String> {
     let mut pages = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut total_points = 0usize;
     let mut total_overlay_bytes = 0usize;
     let mut total_media_bytes = 0usize;
-    let mut checked_blob_table = false;
 
     let (root, had_pages) =
         json::parse_object_streaming_array(raw, MAX_MATHNOTE_BYTES, "pages", |root_map, pv| {
-            if !checked_blob_table {
-                checked_blob_table = true;
-                if let Some(JsonValue::Object(blobs)) = root_map.get("media_blobs") {
-                    let mut table_bytes = 0usize;
-                    for val in blobs.values() {
-                        if let Some(s) = val.as_str() {
-                            table_bytes =
-                                table_bytes.saturating_add(crate::base64::validate_decoded_len(s)?);
-                            if table_bytes > MAX_DOC_MEDIA_BYTES {
-                                return Err("document media budget exceeded".into());
-                            }
-                        }
-                    }
-                }
+            if pages.is_empty() {
+                validate_header(root_map)?;
             }
             if pages.len() >= MAX_MATHNOTE_PAGES {
                 return Err("notebook page count exceeds limit".into());
             }
-            let mut page = page_from_json(&pv)?;
+            let mut page = if workspace {
+                page_base(&pv)?
+            } else {
+                page_from_json(&pv)?
+            };
             let page_points: usize = page.strokes.iter().map(|s| s.points.len()).sum();
             total_points = total_points.saturating_add(page_points);
             if total_points > MAX_DOC_TOTAL_POINTS {
                 return Err("document stroke point budget exceeded".into());
             }
+            if !seen.insert(crate::crdt::string_id_to_bytes16(&page.id)) {
+                return Err("duplicate page id".into());
+            }
             if workspace {
-                if !is_safe_id(&page.id)
-                    || !seen.insert(crate::crdt::string_id_to_bytes16(&page.id))
-                {
-                    return Err("unsafe or duplicate page id".into());
-                }
                 let page_media =
                     workspace_cards::import(&mut page, &pv, root_map.get("media_blobs"))?;
                 total_media_bytes = total_media_bytes.saturating_add(page_media);
                 if total_media_bytes > MAX_DOC_MEDIA_BYTES {
                     return Err("document media budget exceeded".into());
+                }
+            } else if let Some(blobs) = root_map.get("media_blobs") {
+                // Keep referenced image bytes in the plain model's inline blobKey.
+                for image in &mut page.images {
+                    if let Some(data) = blobs.get(&image.blob_key).and_then(JsonValue::as_str) {
+                        total_media_bytes = total_media_bytes.saturating_add(data.len());
+                        if total_media_bytes > MAX_DOC_MEDIA_BYTES.div_ceil(3) * 4 {
+                            return Err("document media budget exceeded".into());
+                        }
+                        image.blob_key = data.to_owned();
+                    }
                 }
             }
             total_overlay_bytes = total_overlay_bytes.saturating_add(page.overlay_json.len());
@@ -443,11 +692,6 @@ fn import_streaming(raw: &str, workspace: bool) -> Result<NotebookDoc, String> {
             Ok(())
         })?;
 
-    if let Some(ver) = root.get("sampifolioVersion").and_then(|x| x.as_i64()) {
-        if ver != 2 {
-            return Err(format!("unsupported sampifolioVersion: {ver}"));
-        }
-    }
     let id = root
         .get("id")
         .and_then(|x| x.as_str())
@@ -508,8 +752,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plain_v2_cards_preserve_content_stamps_and_media() {
+        let raw = r#"{"id":"b","pages":[{"id":"p","texts":[{"id":"t","text":"解题","color":-2,"richMarkdown":true,"version":9,"versionNonce":5}],"graphs":[{"id":"g","expressions":["sin(x)","x^2"],"isDeleted":true}],"images":[{"id":"i","blobKey":"key"}]}],"media_blobs":{"key":"AQID"}}"#;
+        let doc = import_mathnote_v2(raw).unwrap();
+        let page = &doc.pages[0];
+        assert_eq!(page.texts[0].color_argb, 0xfffffffe);
+        assert!(page.texts[0].rich_markdown);
+        assert_eq!(page.texts[0].version_nonce, 5);
+        assert_eq!(page.graphs[0].expressions, ["sin(x)", "x^2"]);
+        assert!(page.graphs[0].is_deleted);
+        assert_eq!(page.images[0].blob_key, "AQID");
+        assert_eq!(import_mathnote_v2(&export_mathnote_v2(&doc)).unwrap(), doc);
+    }
+
+    #[test]
+    fn v2_import_rejects_ambiguous_versions_invalid_ids_and_mismatched_blobs() {
+        for raw in [
+            r#"{"id":"b","sampifolioVersion":2.1,"pages":[{"id":"p"}]}"#,
+            r#"{"id":"b","sampifolioVersion":"2","pages":[{"id":"p"}]}"#,
+            r#"{"id":"../b","pages":[{"id":"p"}]}"#,
+            r#"{"id":"b","pages":[{"id":"../p"}]}"#,
+            r#"{"id":"b","pages":[{"id":"p"},{"id":"p"}]}"#,
+            r#"{"id":"b","pages":[{"id":"p","formulas":[{"id":"../bad"}]}]}"#,
+            r#"{"id":"b","pages":[{"id":"p","formulas":[{"id":"f","x":1e150}]}]}"#,
+            r#"{"id":"b","pages":[{"id":"p","strokes":{}}]}"#,
+            r#"{"id":"b","pages":[{"id":"p","pdfPageIndex":4294967296}]}"#,
+        ] {
+            assert!(import_mathnote_v2(raw).is_err(), "{raw}");
+            assert!(import_for_workspace(raw).is_err(), "{raw}");
+        }
+        let hash = crate::sha256::sha256_hex(b"abc");
+        let raw =
+            format!(r#"{{"id":"b","pages":[{{"id":"p"}}],"media_blobs":{{"{hash}":"YWJj"}}}}"#);
+        assert!(import_for_workspace(&raw).is_ok());
+        assert!(import_for_workspace(&raw.replace("YWJj", "AQID")).is_err());
+    }
+
+    #[test]
     fn rejects_out_of_range_stroke_fields() {
         for raw in [
+            r#"{"id":"s","isDeleted":"true"}"#,
+            r#"{"id":"s","color":4294967296}"#,
+            r#"{"id":"s","points":[null]}"#,
+            r#"{"id":"s","points":[{"x":"bad"}]}"#,
+            r#"{"id":"s","layerId":4294967297}"#,
             r#"{"id":"s","width":-1}"#,
             r#"{"id":"s","width":1e200}"#,
             r#"{"id":"s","points":[{"x":1000001}]}"#,

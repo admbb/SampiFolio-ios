@@ -54,15 +54,45 @@ pub(super) fn integrate(e: &Expr, a: f64, b: f64) -> f64 {
     f64::NAN
 }
 
-pub(super) fn roots_in(e: &Expr, a: f64, b: f64) -> Result<Vec<f64>, String> {
-    if !a.is_finite() || !b.is_finite() || a >= b {
-        return Err("请按从小到大输入求根区间".into());
+const ROOT_STEPS: usize = 4096;
+// Charge AST node visits, including bisection, local minimization and every
+// cusp search in a single extrema request. A derivative can have 4096 nodes.
+const MAX_SEARCH_WORK: usize = 32 * 1024 * 1024;
+
+fn node_count(e: &Expr) -> usize {
+    match e {
+        Expr::Num(_) | Expr::Var(_) => 1,
+        Expr::Neg(u) | Expr::Call(_, u) => 1 + node_count(u),
+        Expr::Bin(_, l, r) => 1 + node_count(l) + node_count(r),
     }
-    let n = 4096;
+}
+
+pub(super) fn roots_in(e: &Expr, a: f64, b: f64) -> Result<Vec<f64>, String> {
+    let mut remaining = MAX_SEARCH_WORK;
+    search_roots(e, a, b, &mut remaining, false)
+}
+
+fn search_roots(
+    e: &Expr,
+    a: f64,
+    b: f64,
+    remaining: &mut usize,
+    extrema: bool,
+) -> Result<Vec<f64>, String> {
+    let n = ROOT_STEPS;
     let h = (b - a) / n as f64;
-    let f = |x| eval_math(e, x);
+    if !h.is_finite() || h <= 0. {
+        return Err("请检查求根区间范围和顺序".into());
+    }
+    let cost = node_count(e);
+    let mut f = |x| {
+        *remaining = remaining
+            .checked_sub(cost)
+            .ok_or("求根计算量过大，请缩小区间或简化表达式")?;
+        Ok::<_, String>(eval_math(e, x))
+    };
     let x_at = |i: usize| if i == n { b } else { a + i as f64 * h };
-    let values: Vec<_> = (0..=n).map(|i| f(x_at(i))).collect();
+    let values: Vec<_> = (0..=n).map(|i| f(x_at(i))).collect::<Result<_, _>>()?;
     if values.iter().all(|v| !v.is_finite()) {
         return Err("区间内未找到可计算的点".into());
     }
@@ -76,15 +106,28 @@ pub(super) fn roots_in(e: &Expr, a: f64, b: f64) -> Result<Vec<f64>, String> {
         let mut candidate = None;
         if y == 0. {
             if i > 0 && values[i - 1] == 0. && i < n && values[i + 1] == 0. {
+                if extrema {
+                    // A constant derivative has no isolated stationary points.
+                    return Ok(Vec::new());
+                }
                 return Err("存在连续零值，无法列出离散零点".into());
             }
             candidate = Some(x);
-        } else if i > 0 && values[i - 1].is_finite() && values[i - 1] * y < 0. {
+        } else if i > 0
+            && values[i - 1].is_finite()
+            && values[i - 1] != 0.
+            && values[i - 1].is_sign_negative() != y.is_sign_negative()
+        {
             let (mut lo, mut hi) = (x_at(i - 1), x);
             for _ in 0..60 {
-                let mid = (lo + hi) * 0.5;
-                let v = f(mid);
+                let mid = lo.midpoint(hi);
+                let v = f(mid)?;
                 if !v.is_finite() {
+                    break;
+                }
+                if v == 0. {
+                    lo = mid;
+                    hi = mid;
                     break;
                 }
                 if v.signum() == y.signum() {
@@ -93,27 +136,33 @@ pub(super) fn roots_in(e: &Expr, a: f64, b: f64) -> Result<Vec<f64>, String> {
                     lo = mid;
                 }
             }
-            let r = (lo + hi) * 0.5;
-            if f(r).abs() <= 1e-8 * y.abs().max(values[i - 1].abs()).min(1.) {
+            let r = lo.midpoint(hi);
+            if f(r)?.abs() <= 1e-8 * y.abs().max(values[i - 1].abs()).min(1.) {
                 candidate = Some(r);
             }
-        } else if i > 0 && i < n && y.abs() < values[i - 1].abs() && y.abs() <= values[i + 1].abs()
+        } else if i > 0
+            && i < n
+            && values[i - 1].is_finite()
+            && values[i + 1].is_finite()
+            && y.abs() < values[i - 1].abs()
+            && y.abs() <= values[i + 1].abs()
         {
             // Even multiplicity roots do not change sign. Minimize |f| locally and verify the residual.
-            let (mut lo, mut hi) = (x - h, x + h);
+            let (mut lo, mut hi) = (x_at(i - 1), x_at(i + 1));
             for _ in 0..72 {
                 let third = (hi - lo) / 3.;
-                if f(lo + third).abs() < f(hi - third).abs() {
+                if f(lo + third)?.abs() < f(hi - third)?.abs() {
                     hi -= third;
                 } else {
                     lo += third;
                 }
             }
-            let r = (lo + hi) * 0.5;
-            if f(r).abs() <= 1e-9 * values[i - 1].abs().max(values[i + 1].abs()).min(1.) {
+            let r = lo.midpoint(hi);
+            if f(r)?.abs() <= 1e-9 * values[i - 1].abs().max(values[i + 1].abs()).min(1.) {
                 candidate = Some(r);
             }
         } else if (i == 0 || i == n)
+            && values[if i == 0 { 1 } else { n - 1 }].is_finite()
             && y.abs() < 1e-12
             && y.abs() < 1e-8 * values[if i == 0 { 1 } else { n - 1 }].abs()
         {
@@ -122,7 +171,7 @@ pub(super) fn roots_in(e: &Expr, a: f64, b: f64) -> Result<Vec<f64>, String> {
         if let Some(r) = candidate {
             if roots
                 .iter()
-                .all(|old| (old - r).abs() > 1e-8 * (1. + r.abs()))
+                .all(|old| (old - r).abs() > (h * 1e-6).max(4. * f64::EPSILON * r.abs()))
             {
                 roots.push(r);
             }
@@ -245,25 +294,34 @@ fn degrees(e: Expr) -> Expr {
 
 fn extrema(ast: &Expr, a: f64, b: f64) -> Result<Vec<f64>, String> {
     let derivative = derivative(ast, "x")?;
-    let mut points = roots_in(&derivative, a, b).unwrap_or_default();
-    // At a cusp the derivative may be undefined. Include roots of the arguments of |u|.
-    fn cusps(e: &Expr, a: f64, b: f64, points: &mut Vec<f64>) {
+    let mut remaining = MAX_SEARCH_WORK;
+    let mut points = search_roots(&derivative, a, b, &mut remaining, true)?;
+    // At a cusp the derivative may be undefined. Include roots of |u|'s
+    // argument. Nested |abs(u)| has the same zeros as |u|.
+    fn cusps(
+        e: &Expr,
+        a: f64,
+        b: f64,
+        points: &mut Vec<f64>,
+        remaining: &mut usize,
+    ) -> Result<(), String> {
         match e {
             Expr::Call(f, u) => {
-                if f == "abs" {
-                    points.extend(roots_in(u, a, b).unwrap_or_default());
+                if f == "abs" && !matches!(&**u, Expr::Call(g,_) if g == "abs") {
+                    points.extend(search_roots(u, a, b, remaining, true)?);
                 }
-                cusps(u, a, b, points);
+                cusps(u, a, b, points, remaining)?;
             }
             Expr::Bin(_, l, r) => {
-                cusps(l, a, b, points);
-                cusps(r, a, b, points);
+                cusps(l, a, b, points, remaining)?;
+                cusps(r, a, b, points, remaining)?;
             }
-            Expr::Neg(u) => cusps(u, a, b, points),
+            Expr::Neg(u) => cusps(u, a, b, points, remaining)?,
             _ => {}
         }
+        Ok(())
     }
-    cusps(ast, a, b, &mut points);
+    cusps(ast, a, b, &mut points, &mut remaining)?;
     points.sort_by(f64::total_cmp);
     points.dedup_by(|x, y| (*x - *y).abs() < (b - a) * 1e-9);
     points.retain(|&x| {
@@ -339,6 +397,7 @@ pub fn calculate(raw: &str, op: i32, a: f64, b: f64) -> Result<String, String> {
     };
     match op {
         0 => Ok(format_expr(&ast)),
+        1 if !a.is_finite() => Err("自变量超出数值范围".into()),
         1 => finite(eval_math(&ast, a)),
         2 => expanded(&ast),
         3 | 4 => {
@@ -366,6 +425,9 @@ pub fn calculate(raw: &str, op: i32, a: f64, b: f64) -> Result<String, String> {
             render_polynomial(&anti)
         }
         9 => {
+            if !a.is_finite() {
+                return Err("自变量超出数值范围".into());
+            }
             let y = eval_math(&ast, a);
             let slope = eval_math(&derivative(&ast, "x")?, a);
             if !y.is_finite() || !slope.is_finite() {
@@ -439,6 +501,33 @@ mod tests {
         assert!(roots("0.000000001").is_empty());
         assert!((roots("(x-0.12)^2")[0] - 0.12).abs() < 1e-8);
     }
+    #[test]
+    fn root_search_handles_shifted_intervals_and_tiny_scales() {
+        let e = parse_math("(x-1000000000)*(x-1000000001)").unwrap();
+        assert_eq!(
+            roots_in(&e, 999999999., 1000000003.).unwrap(),
+            [1e9, 1e9 + 1.]
+        );
+        let small = parse_math("1e-200*(x-0.3)").unwrap();
+        assert_eq!(roots_in(&small, 0., 1.).unwrap(), [0.3]);
+        for op in [5, 11] {
+            assert!(calculate("x", op, 2., 1.).is_err());
+            assert!(calculate("x", op, -f64::MAX, f64::MAX).is_err());
+        }
+        assert!(calculate("3", 1, f64::NAN, 0.).is_err());
+    }
+
+    #[test]
+    fn extrema_propagate_search_errors_and_bound_refinement() {
+        let e = parse_math("x-0.123").unwrap();
+        let mut remaining = (ROOT_STEPS + 1) * node_count(&e);
+        assert!(search_roots(&e, 0., 1., &mut remaining, false).is_err());
+        assert_eq!(remaining, 0);
+        assert!(calculate("sin(1000*x)", 11, -1., 1.).is_err());
+        assert_eq!(calculate("3", 11, -1., 1.).unwrap(), "");
+        assert_eq!(calculate("abs(abs(x))", 11, -1., 1.).unwrap(), "0");
+    }
+
     #[test]
     fn graph_analysis() {
         let deg = |s| calculate(s, 10, 0., 0.).unwrap();

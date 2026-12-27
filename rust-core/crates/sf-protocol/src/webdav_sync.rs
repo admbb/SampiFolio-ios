@@ -27,3 +27,31 @@ pub fn wal_segment_remote_path(notebook_id: &str, device_id: DeviceId) -> Option
         device_id.to_hex()
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_preserve_device_identity_and_reject_unsafe_components() {
+        let id = DeviceId([0xab; 16]);
+        assert_eq!(
+            manifest_remote_path("book_1-A").as_deref(),
+            Some("notebooks/book_1-A/manifest.json")
+        );
+        assert_eq!(
+            wal_segment_remote_path("book", id).unwrap(),
+            format!("notebooks/book/wal/{}.sfwal", "ab".repeat(16))
+        );
+        assert_eq!(
+            blob_remote_path(&"AB".repeat(32)).unwrap(),
+            format!("blobs/{}", "ab".repeat(32))
+        );
+        for bad in ["", "../book", "book/a", "%2F", &"a".repeat(129)] {
+            assert!(manifest_remote_path(bad).is_none());
+            assert!(wal_segment_remote_path(bad, id).is_none());
+        }
+        assert!(blob_remote_path(&"g".repeat(64)).is_none());
+        assert!(blob_remote_path(&"a".repeat(63)).is_none());
+    }
+}

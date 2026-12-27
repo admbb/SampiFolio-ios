@@ -82,6 +82,8 @@ fn hex_nibble(c: u8) -> Option<u8> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]
 pub struct LamportClock(pub u64);
 
+pub(crate) const MAX_COLLAB_VERSION: i64 = 9_007_199_254_740_990;
+
 /// Globally unique, strictly totally ordered operation identifier.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct OpId {
@@ -108,7 +110,7 @@ impl OpId {
     /// Maps this CRDT OpId to Android `CollabProtocol` `Stamp(version, versionNonce)`.
     /// JS/Android safe integer limit is `9_007_199_254_740_990`.
     pub fn to_collab_stamp(self) -> (i64, i32) {
-        let clamped = self.clock.min(9_007_199_254_740_990) as i64;
+        let clamped = self.clock.min(MAX_COLLAB_VERSION as u64) as i64;
         (clamped, self.device_id.nonce31(self.seq))
     }
 }
@@ -207,6 +209,27 @@ mod tests {
 
         let huge = OpId::new(u64::MAX, a, 99);
         assert_eq!(huge.to_collab_stamp().0, 9_007_199_254_740_990);
+    }
+
+    #[test]
+    fn concurrent_devices_and_out_of_order_observations_keep_total_order() {
+        let a = DeviceId([1; 16]);
+        let b = DeviceId([2; 16]);
+        let mut first = LamportGenerator::new(a, 3, 1);
+        let mut second = LamportGenerator::new(b, 3, 0);
+        let left = first.tick();
+        let right = second.tick();
+        assert!(left < right);
+        assert!(left < OpId::new(left.clock, a, left.seq + 1));
+        for clock in [right.clock, 1, right.clock, u64::MAX] {
+            first.observe(clock);
+            let next = first.tick();
+            assert!(next > right);
+            assert!(next.to_collab_stamp().1 >= 0);
+        }
+        assert_eq!(first.current_clock(), u64::MAX);
+        assert_eq!(first.tick().to_collab_stamp().0, MAX_COLLAB_VERSION);
+        assert_eq!(DeviceId::from_hex(&a.to_hex()), Some(a));
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub fn smooth_stroke_points(pts: &[f32], auto_straighten: bool) -> Vec<f32> {
 
 pub fn hit_test_polyline(pts: &[f32], ex: f32, ey: f32, radius: f32) -> bool {
     let n = pts.len() / 2;
-    if n == 0 {
+    if n == 0 || !radius.is_finite() || radius < 0.0 {
         return false;
     }
     let r2 = radius * radius;
@@ -84,7 +84,7 @@ pub fn hit_test_polyline(pts: &[f32], ex: f32, ey: f32, radius: f32) -> bool {
         let abx = bx - ax;
         let aby = by - ay;
         let len2 = abx * abx + aby * aby;
-        let t = if len2 < 1e-6 {
+        let t = if len2 == 0.0 {
             0.0
         } else {
             (((ex - ax) * abx + (ey - ay) * aby) / len2).clamp(0.0, 1.0)
@@ -158,6 +158,9 @@ fn convert_latex_at_depth(src: &str, nesting: usize) -> Result<String, String> {
         skip_ws(chars, i);
         if *i >= chars.len() {
             return Err("missing argument".into());
+        }
+        if chars[*i] == '}' {
+            return Err("unexpected }".into());
         }
         if chars[*i] == '{' {
             return read_group(chars, i, '{', '}', nesting);
@@ -307,11 +310,7 @@ fn insert_implicit_mul(input: &str) -> String {
         if j > 0 {
             let prev = &tokens[j - 1];
             let prev_ends_val = is_num_or_ident(prev) || prev == ")";
-            let cur_starts_val = t
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_alphabetic() || c == '(')
-                .unwrap_or(false);
+            let cur_starts_val = t == "(" || is_num_or_ident(t);
             if prev_ends_val && cur_starts_val && !(t == "(" && is_func(prev)) {
                 res.push('*');
             }
@@ -322,9 +321,13 @@ fn insert_implicit_mul(input: &str) -> String {
 }
 
 pub fn latex_to_geogebra_commands(raw_latex: &str) -> Result<Vec<String>, String> {
+    if raw_latex.len() > 8192 {
+        return Err("LaTeX input too complex".into());
+    }
     let cleaned = raw_latex
         .trim()
-        .trim_matches(|c| matches!(c, '。' | '，' | ',' | ';' | '.'))
+        .trim_matches(['。', '，', ',', ';'])
+        .trim_end_matches('.')
         .replace('$', "")
         .replace('~', " ")
         .replace('−', "-")
@@ -474,6 +477,10 @@ fn tokenize_math(raw: &str) -> Result<Vec<Tok>, String> {
     Ok(out)
 }
 
+// Bound recursive descent separately from the total number of tokens. Each nested
+// group re-enters the entire precedence chain before a closing token is checked.
+const MAX_PARSE_DEPTH: usize = 48;
+
 struct MathParser {
     toks: Vec<Tok>,
     pos: usize,
@@ -492,51 +499,54 @@ impl MathParser {
             None
         }
     }
-    fn parse_add(&mut self) -> Result<Expr, String> {
-        let mut lhs = self.parse_mul()?;
+    fn parse_add(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut lhs = self.parse_mul(depth)?;
         while let Some(Tok::Op(op @ ('+' | '-'))) = self.peek().cloned() {
             self.next();
-            let rhs = self.parse_mul()?;
+            let rhs = self.parse_mul(depth)?;
             lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
     }
-    fn parse_mul(&mut self) -> Result<Expr, String> {
-        let mut lhs = self.parse_unary()?;
+    fn parse_mul(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut lhs = self.parse_unary(depth)?;
         while let Some(Tok::Op(op @ ('*' | '/'))) = self.peek().cloned() {
             self.next();
-            let rhs = self.parse_unary()?;
+            let rhs = self.parse_unary(depth)?;
             lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
     }
-    fn parse_unary(&mut self) -> Result<Expr, String> {
+    fn parse_unary(&mut self, depth: usize) -> Result<Expr, String> {
+        if depth > MAX_PARSE_DEPTH {
+            return Err("表达式嵌套过深".into());
+        }
         if let Some(Tok::Op('-')) = self.peek() {
             self.next();
-            return Ok(Expr::Neg(Box::new(self.parse_unary()?)));
+            return Ok(Expr::Neg(Box::new(self.parse_unary(depth + 1)?)));
         }
         if let Some(Tok::Op('+')) = self.peek() {
             self.next();
-            return self.parse_unary();
+            return self.parse_unary(depth + 1);
         }
-        self.parse_pow()
+        self.parse_pow(depth)
     }
-    fn parse_pow(&mut self) -> Result<Expr, String> {
-        let base = self.parse_primary()?;
+    fn parse_pow(&mut self, depth: usize) -> Result<Expr, String> {
+        let base = self.parse_primary(depth)?;
         if let Some(Tok::Op('^')) = self.peek() {
             self.next();
-            let exp = self.parse_unary()?;
+            let exp = self.parse_unary(depth + 1)?;
             return Ok(Expr::Bin('^', Box::new(base), Box::new(exp)));
         }
         Ok(base)
     }
-    fn parse_primary(&mut self) -> Result<Expr, String> {
+    fn parse_primary(&mut self, depth: usize) -> Result<Expr, String> {
         match self.next() {
             Some(Tok::Num(v)) => Ok(Expr::Num(v)),
             Some(Tok::Ident(name)) => {
                 if let Some(Tok::LParen) = self.peek() {
                     self.next();
-                    let arg = self.parse_add()?;
+                    let arg = self.parse_add(depth + 1)?;
                     if self.next() != Some(Tok::RParen) {
                         return Err("缺少右括号".into());
                     }
@@ -568,7 +578,7 @@ impl MathParser {
                 }
             }
             Some(Tok::LParen) => {
-                let inner = self.parse_add()?;
+                let inner = self.parse_add(depth + 1)?;
                 if self.next() != Some(Tok::RParen) {
                     return Err("缺少右括号".into());
                 }
@@ -585,15 +595,17 @@ pub fn parse_math(raw: &str) -> Result<Expr, String> {
     }
     let input = raw.trim().replace('\\', "");
     let input = input
-        .strip_prefix("y=")
-        .or_else(|| input.strip_prefix("f(x)="))
+        .split_once('=')
+        .and_then(|(lhs, rhs)| {
+            matches!(lhs.trim().to_ascii_lowercase().as_str(), "y" | "f(x)").then_some(rhs)
+        })
         .unwrap_or(&input);
     let toks = tokenize_math(input)?;
     if toks.len() > 192 {
         return Err("表达式过于复杂，请分段输入".into());
     }
     let mut p = MathParser { toks, pos: 0 };
-    let e = p.parse_add()?;
+    let e = p.parse_add(0)?;
     if p.pos != p.toks.len() {
         return Err("表达式末尾有多余字符".into());
     }
@@ -714,6 +726,9 @@ fn diff_raw(e: &Expr, v: &str) -> Expr {
             ),
             '^' => {
                 if let Expr::Num(n) = simplify_math(r) {
+                    if n == 0.0 {
+                        return Expr::Num(0.0);
+                    }
                     Expr::Bin(
                         '*',
                         Box::new(Expr::Bin(
@@ -780,6 +795,29 @@ fn diff_raw(e: &Expr, v: &str) -> Expr {
     }
 }
 
+// Only discard a subtree in 0*u or u^0 when it cannot hide a domain error.
+fn defined_for_real_x(e: &Expr) -> bool {
+    match e {
+        Expr::Num(v) => v.is_finite(),
+        Expr::Var(name) => matches!(name.as_str(), "x" | "pi" | "e"),
+        Expr::Neg(u) => defined_for_real_x(u),
+        Expr::Bin('+' | '-' | '*', l, r) => defined_for_real_x(l) && defined_for_real_x(r),
+        Expr::Bin('/', l, r) => {
+            matches!(**r, Expr::Num(v) if v.is_finite() && v != 0.) && defined_for_real_x(l)
+        }
+        Expr::Bin('^', l, r) => {
+            matches!(**r, Expr::Num(v) if v.fract() == 0. && v >= 0.) && defined_for_real_x(l)
+        }
+        Expr::Call(name, u) => {
+            matches!(
+                name.as_str(),
+                "sin" | "cos" | "atan" | "abs" | "exp" | "sinh" | "cosh" | "tanh"
+            ) && defined_for_real_x(u)
+        }
+        _ => false,
+    }
+}
+
 pub fn simplify_math(e: &Expr) -> Expr {
     match e {
         Expr::Num(_) | Expr::Var(_) => e.clone(),
@@ -809,12 +847,15 @@ pub fn simplify_math(e: &Expr) -> Expr {
                 },
                 '-' => match (&sl, &sr) {
                     (_, Expr::Num(v)) if *v == 0.0 => sl,
-                    (Expr::Num(v), _) if *v == 0.0 => simplify_math(&Expr::Neg(Box::new(sr))),
+                    (Expr::Num(v), _) if *v == 0.0 => match sr {
+                        Expr::Neg(x) => *x,
+                        other => Expr::Neg(Box::new(other)),
+                    },
                     _ => Expr::Bin('-', Box::new(sl), Box::new(sr)),
                 },
                 '*' => match (&sl, &sr) {
-                    (Expr::Num(v), _) if *v == 0.0 => Expr::Num(0.0),
-                    (_, Expr::Num(v)) if *v == 0.0 => Expr::Num(0.0),
+                    (Expr::Num(v), _) if *v == 0.0 && defined_for_real_x(&sr) => Expr::Num(0.0),
+                    (_, Expr::Num(v)) if *v == 0.0 && defined_for_real_x(&sl) => Expr::Num(0.0),
                     (Expr::Num(v), _) if *v == 1.0 => sr,
                     (_, Expr::Num(v)) if *v == 1.0 => sl,
                     _ => Expr::Bin('*', Box::new(sl), Box::new(sr)),
@@ -827,7 +868,7 @@ pub fn simplify_math(e: &Expr) -> Expr {
                     _ => Expr::Bin('/', Box::new(sl), Box::new(sr)),
                 },
                 '^' => match (&sl, &sr) {
-                    (_, Expr::Num(v)) if *v == 0.0 => Expr::Num(1.0),
+                    (_, Expr::Num(v)) if *v == 0.0 && defined_for_real_x(&sl) => Expr::Num(1.0),
                     (_, Expr::Num(v)) if *v == 1.0 => sl,
                     _ => Expr::Bin('^', Box::new(sl), Box::new(sr)),
                 },
@@ -852,9 +893,16 @@ pub fn format_expr(e: &Expr) -> String {
         Expr::Neg(inner) => format!("-{}", wrap_bin(inner)),
         Expr::Call(f, arg) => format!("{f}({})", format_expr(arg)),
         Expr::Bin(op, l, r) => match op {
-            '+' => format!("{} + {}", format_expr(l), format_expr(r)),
+            '+' => format!("{} + {}", format_expr(l), wrap_add_sub(r)),
             '-' => format!("{} - {}", format_expr(l), wrap_add_sub(r)),
-            '*' => format!("{}*{}", wrap_add_sub(l), wrap_add_sub(r)),
+            '*' => {
+                let rhs = if matches!(**r, Expr::Bin('*' | '/', _, _)) {
+                    wrap_bin(r)
+                } else {
+                    wrap_add_sub(r)
+                };
+                format!("{}*{}", wrap_add_sub(l), rhs)
+            }
             '/' => format!("{}/{}", wrap_add_sub(l), wrap_bin(r)),
             '^' => format!("{}^{}", wrap_bin(l), wrap_bin(r)),
             _ => format!("{}{op}{}", format_expr(l), format_expr(r)),
@@ -878,10 +926,17 @@ fn wrap_bin(e: &Expr) -> String {
     }
 }
 
+/// Returns NaN on invalid samples, non-finite bounds or more than 2^20 steps.
 pub fn simpson_integral(expr: &Expr, a: f64, b: f64, n: usize) -> f64 {
+    if n > 1 << 20 || !(b - a).is_finite() {
+        return f64::NAN;
+    }
     let steps = if n.is_multiple_of(2) { n.max(2) } else { n + 1 };
     let h = (b - a) / (steps as f64);
     let mut sum = eval_math(expr, a) + eval_math(expr, b);
+    if !sum.is_finite() {
+        return f64::NAN;
+    }
     for i in 1..steps {
         let x = a + (i as f64) * h;
         let y = eval_math(expr, x);
@@ -898,6 +953,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nested_input_is_bounded_in_every_recursive_production() {
+        for input in [
+            "(".repeat(100),
+            "-".repeat(80) + "x",
+            "x^".repeat(80) + "x",
+            "sin(".repeat(50) + "x" + &")".repeat(50),
+        ] {
+            assert!(parse_math(&input).is_err());
+        }
+        assert!(
+            parse_math(&("(".repeat(MAX_PARSE_DEPTH) + "x" + &")".repeat(MAX_PARSE_DEPTH))).is_ok()
+        );
+        assert!(latex_to_geogebra_commands(&"$".repeat(8193)).is_err());
+        assert!(latex_to_geogebra_commands(&r"\sqrt ".repeat(60)).is_err());
+        assert!(latex_to_geogebra_commands(r"\frac{1}}").is_err());
+    }
+
+    #[test]
+    fn decimal_coefficients_and_grouping_survive_conversion() {
+        assert_eq!(
+            latex_to_geogebra_commands(".5(x+1)2").unwrap(),
+            ["f(x)=.5*(x+1)*2"]
+        );
+        for src in ["Y = 1e20 + (-1e20 + 1)", "f(x) = 1e200*(1e200/1e200)"] {
+            let expr = parse_math(src).unwrap();
+            let restored = parse_math(&format_expr(&expr)).unwrap();
+            assert_eq!(eval_math(&expr, 0.), eval_math(&restored, 0.));
+        }
+    }
+
+    #[test]
+    fn simplification_keeps_singularities() {
+        for (src, x) in [("0*(1/x)", 0.), ("sqrt(x)*0", -1.), ("ln(x)^0", 0.)] {
+            let expr = simplify_math(&parse_math(src).unwrap());
+            assert!(!eval_math(&expr, x).is_finite(), "{src}");
+        }
+        assert_eq!(calculate("x^0", 3, 0., 0.).unwrap(), "0");
+        assert_eq!(calculate("0*x", 3, 0., 0.).unwrap(), "0");
+    }
+
+    #[test]
+    fn simpson_rejects_invalid_bounds_steps_and_endpoints() {
+        let e = parse_math("1/x").unwrap();
+        assert!(simpson_integral(&e, 1., 2., usize::MAX).is_nan());
+        assert!(simpson_integral(&e, 1., 2., usize::MAX - 1).is_nan());
+        assert!(simpson_integral(&e, 0., 1., 3).is_nan());
+        assert!(simpson_integral(&e, -f64::MAX, f64::MAX, 2).is_nan());
+        assert_eq!(simpson_integral(&parse_math("x").unwrap(), 0., 1., 1), 0.5);
+    }
+
+    #[test]
     fn latex_to_ggb_basic() {
         let cmds = latex_to_geogebra_commands(r"y = \frac{1}{2}x^2 + \sqrt{x}").unwrap();
         assert_eq!(cmds.len(), 1);
@@ -907,6 +1013,8 @@ mod tests {
 
     #[test]
     fn polyline_hit_test_works() {
+        assert!(!hit_test_polyline(&[0., 0.], 0., 0., -1.));
+        assert!(hit_test_polyline(&[0., 0., 0.0001, 0.], 0.0001, 0., 0.));
         assert!(hit_test_polyline(&[0.0, 0.0, 100.0, 0.0], 50.0, 3.0, 5.0));
         assert!(!hit_test_polyline(&[0.0, 0.0, 100.0, 0.0], 50.0, 12.0, 5.0));
     }
