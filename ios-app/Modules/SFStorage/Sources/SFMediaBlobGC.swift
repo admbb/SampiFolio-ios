@@ -49,19 +49,12 @@ public final class SFMediaBlobGC {
         }
 
         // 1. Recovery copies and compacted snapshots may be the last owners of a blob.
-        guard let rootEntries = try? fm.contentsOfDirectory(
-            at: rootURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        ) else {
+        guard let sources = recoveryFiles(in: rootURL) else {
             report.abortedDueToScanError = true
             return report
         }
 
-        for url in rootEntries {
-            let name = url.lastPathComponent.lowercased()
-            guard name.hasSuffix(".sfwal") || name.hasSuffix(".sfsnap") ||
-                  name.hasSuffix(".sfwal.precompact-backup") || name.contains(".sfwal.corrupt-backup") else { continue }
+        for url in sources.keys {
             guard scanFile(at: url, into: &liveHashes) else {
                 report.abortedDueToScanError = true
                 return report
@@ -70,19 +63,19 @@ public final class SFMediaBlobGC {
 
         // 2. Scan all regular files under rootURL/trash/ (including snapshots/ and index.json).
         let trashDir = rootURL.appendingPathComponent("trash", isDirectory: true)
-        if fm.fileExists(atPath: trashDir.path) {
+        if !isMissing(trashDir) {
             guard let files = regularFilesRecursively(in: trashDir, fm: fm) else {
                 report.abortedDueToScanError = true
                 return report
             }
             for url in files {
-                if url.lastPathComponent == "index.json" {
+                if url.standardizedFileURL.path == trashDir.appendingPathComponent("index.json").standardizedFileURL.path {
                     guard let data = try? Data(contentsOf: url),
-                          let index = try? JSONDecoder().decode(SFTrashIndexFile.self, from: data) else {
+                          let index = try? JSONDecoder().decode(SFTrashIndexFile.self, from: data), index.isValid else {
                         report.abortedDueToScanError = true
                         return report
                     }
-                    for item in index.items where item.lifecycle == .trashed || item.physicalCleanupPending == true {
+                    for item in index.items where item.lifecycle == .trashed || item.syncState == .pendingPurge || item.physicalCleanupPending == true {
                         for raw in item.referencedBlobHashes where SFMediaBlobStore.isValidHash(raw.lowercased()) {
                             liveHashes.insert(raw.lowercased())
                         }
@@ -98,12 +91,19 @@ public final class SFMediaBlobGC {
 
         // 3. Both account preferences and book cursors can be present here.
         let cursorsDir = rootURL.appendingPathComponent("sync-cursors", isDirectory: true)
-        if fm.fileExists(atPath: cursorsDir.path) {
+        if !isMissing(cursorsDir) {
             guard let files = regularFilesRecursively(in: cursorsDir, fm: fm) else {
                 report.abortedDueToScanError = true
                 return report
             }
-            for url in files where url.pathExtension.lowercased() == "json" {
+            for url in files {
+                guard url.pathExtension.lowercased() == "json" else {
+                    if url.lastPathComponent.hasSuffix(".json.corrupt-backup"), !scanFile(at: url, into: &liveHashes) {
+                        report.abortedDueToScanError = true
+                        return report
+                    }
+                    continue
+                }
                 guard let data = try? Data(contentsOf: url) else {
                     report.abortedDueToScanError = true
                     return report
@@ -116,18 +116,12 @@ public final class SFMediaBlobGC {
                     }
                     continue
                 }
-                guard let cursor = try? JSONDecoder().decode(SFSyncBookCursor.self, from: data) else {
+                guard let cursor = try? JSONDecoder().decode(SFSyncBookCursor.self, from: data),
+                      SFSyncCursorStore.isValid(cursor) else {
                     report.abortedDueToScanError = true
                     return report
                 }
-                for raw in cursor.pendingBlobHashes ?? [] {
-                    let hash = raw.lowercased()
-                    guard SFMediaBlobStore.isValidHash(hash) else {
-                        report.abortedDueToScanError = true
-                        return report
-                    }
-                    liveHashes.insert(hash)
-                }
+                for raw in cursor.pendingBlobHashes ?? [] { liveHashes.insert(raw.lowercased()) }
             }
         }
 
@@ -138,7 +132,11 @@ public final class SFMediaBlobGC {
         let now = nowProvider()
         transactions.lock.lock()
         defer { transactions.lock.unlock() }
-        guard generations == (transactions.mediaGeneration, transactions.trashGeneration) else {
+        // Rust can append or rotate WAL files without taking the Swift lock.
+        guard now.timeIntervalSince1970.isFinite,
+              generations == (transactions.mediaGeneration, transactions.trashGeneration),
+              recoveryFiles(in: rootURL) == sources,
+              SFStorageFile.isDirectory(blobStore.blobsDir) else {
             report.abortedDueToScanError = true
             return report
         }
@@ -185,7 +183,33 @@ public final class SFMediaBlobGC {
         return report
     }
 
+    private static func recoveryFiles(in root: URL) -> [URL: SFStorageFile.Stamp]? {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return nil }
+        var result: [URL: SFStorageFile.Stamp] = [:]
+        for url in files {
+            let name = url.lastPathComponent.lowercased()
+            guard name.hasSuffix(".sfwal") || name.hasSuffix(".sfsnap") ||
+                  name.hasSuffix(".sfwal.precompact-backup") || name.contains(".sfwal.corrupt-backup") else { continue }
+            guard let stamp = try? SFStorageFile.stampIfPresent(url) else { return nil }
+            result[url] = stamp
+        }
+        return result
+    }
+
+    private static func isMissing(_ url: URL) -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: url.path)
+            return false
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private static func regularFilesRecursively(in dir: URL, fm: FileManager) -> [URL]? {
+        guard SFStorageFile.isDirectory(dir) else { return nil }
         var didFail = false
         guard let enumerator = fm.enumerator(
             at: dir,
@@ -200,11 +224,12 @@ public final class SFMediaBlobGC {
         }
         var results: [URL] = []
         for case let url as URL in enumerator {
-            guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey]) else {
-                return nil
-            }
+            guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]),
+                  vals.isSymbolicLink == false else { return nil }
             if vals.isRegularFile == true {
                 results.append(url)
+            } else if vals.isDirectory != true {
+                return nil
             }
         }
         return didFail ? nil : results
@@ -219,12 +244,14 @@ public final class SFMediaBlobGC {
         defer { try? handle.close() }
         var carry = Data()
         do {
-            while let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
+            while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: chunkSize) }), !chunk.isEmpty {
                 carry.append(chunk)
                 let end = carry.count - 65
                 if end > 0 {
                     carry.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
-                        for i in 0..<end where buffer[i] == 34 && buffer[i + 65] == 34 {
+                        // Rust page snapshots store overlayJson as a JSON string.
+                        // Its closing quote is escaped, possibly in the next chunk.
+                        for i in 0..<end where buffer[i] == 34 && (buffer[i + 65] == 34 || buffer[i + 65] == 92) {
                             let bytes = buffer[(i + 1)..<(i + 65)]
                             guard bytes.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { continue }
                             out.insert(String(decoding: bytes, as: UTF8.self).lowercased())

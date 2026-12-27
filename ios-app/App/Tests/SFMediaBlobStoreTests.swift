@@ -381,6 +381,80 @@ final class SFMediaBlobStoreTests: XCTestCase {
         XCTAssertNil(store.load(hash: hash, verifyChecksum: true))
     }
 
+    func testGCPinsEscapedPageOverlayAcrossChunkBoundaryAndBackupCursor() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let model = try store.put(Data([1]))
+        let pending = try store.put(Data([2]))
+        let orphan = try store.put(Data([3]))
+        let trash = TrashStore(rootURL: tempRoot)
+        let prefix = #"{"pageId":"pg","overlayJson":"{\"ggbAssetHash\":\""#
+        var page = String(repeating: " ", count: 1_048_576 - prefix.utf8.count - 64)
+        page += prefix + model + #"\"}"}"#
+        let item = try trash.softDeletePage(notebookID: "book", notebookTitle: "Book", pageID: "pg",
+            prevPageID: nil, nextPageID: nil, originalIndex: 0, snapshotJSON: page, commitEngineDelete: { true }).get()
+        let dir = tempRoot.appendingPathComponent("sync-cursors")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("\"\(pending)\"".utf8).write(to: dir.appendingPathComponent("a.json.corrupt-backup"))
+        let report = SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store, gracePeriod: 0) {
+            Date().addingTimeInterval(60)
+        }
+        XCTAssertFalse(report.abortedDueToScanError)
+        XCTAssertEqual(report.deletedCount, 1)
+        XCTAssertNotNil(trash.snapshotData(for: item))
+        XCTAssertTrue(store.exists(hash: model))
+        XCTAssertTrue(store.exists(hash: pending))
+        XCTAssertFalse(store.exists(hash: orphan))
+    }
+
+    func testGCAbortsIfWALIsAppendedBetweenMarkAndSweep() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let hash = try store.put(Data([7]))
+        let wal = tempRoot.appendingPathComponent("book.sfwal")
+        try Data("SFWL".utf8).write(to: wal)
+        let handle = try FileHandle(forWritingTo: wal)
+        defer { try? handle.close() }
+        _ = try handle.seekToEnd()
+        let report = SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store, gracePeriod: 0) {
+            do { try handle.write(contentsOf: Data("\"\(hash)\"".utf8)) }
+            catch { XCTFail(error.localizedDescription) }
+            return Date().addingTimeInterval(60)
+        }
+        XCTAssertTrue(report.abortedDueToScanError)
+        XCTAssertEqual(report.deletedCount, 0)
+        XCTAssertTrue(store.exists(hash: hash))
+    }
+
+    func testSymlinkedBlobDirectoryCannotReadWriteOrSweepAnotherLibrary() throws {
+        let other = SFMediaBlobStore(rootURL: tempRoot.appendingPathComponent("other"))
+        let hash = try other.put(Data([1]))
+        try FileManager.default.createSymbolicLink(at: tempRoot.appendingPathComponent("sync-blobs"),
+                                                   withDestinationURL: other.blobsDir)
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        XCTAssertNil(store.load(hash: hash))
+        XCTAssertThrowsError(try store.put(Data([2])))
+        XCTAssertTrue(SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store, gracePeriod: 0).abortedDueToScanError)
+        XCTAssertTrue(other.exists(hash: hash))
+    }
+
+    func testAndroidAliasAndAssetOnlyImagesExportResolvableBlobKeys() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let hash = SFMediaBlobStore.sha256Hex(Data([1, 2, 3]))
+        let archive = """
+        {"media_blobs":{"alias":"AQID"},"pages":[{"images":[
+          {"assetHash":"\(hash)","blobKey":"alias"},{"assetHash":"\(hash)"},{"blobKey":"\(hash.uppercased())"}
+        ]}]}
+        """
+        let normalized = try XCTUnwrap(SFMathnoteBlobCodec.externalizeMediaBlobsForImport(
+            mathnoteData: Data(archive.utf8), blobStore: store))
+        let report = SFMathnoteBlobCodec.hydrateMediaBlobsForExportChecked(mathnoteJSON: normalized, blobStore: store)
+        XCTAssertTrue(report.isComplete)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(report.json.utf8)) as? [String: Any])
+        let pages = try XCTUnwrap(root["pages"] as? [[String: Any]])
+        let images = try XCTUnwrap(pages.first?["images"] as? [[String: Any]])
+        XCTAssertEqual(images.compactMap { $0["blobKey"] as? String }, [hash, hash, hash])
+        XCTAssertEqual((root["media_blobs"] as? [String: String])?[hash], "AQID")
+    }
+
     func testGCProtectsRecoveryFilesAndAbortsOnInvalidCursorOrConcurrentWrite() throws {
         let store = SFMediaBlobStore(rootURL: tempRoot)
         let now = Date().addingTimeInterval(3600)

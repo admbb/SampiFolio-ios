@@ -82,7 +82,7 @@ public final class SFMediaBlobStore: @unchecked Sendable {
             return cached as Data
         }
         let target = blobsDir.appendingPathComponent(norm)
-        guard let data = Self.readBounded(target), Self.sha256Hex(data) == norm else {
+        guard SFStorageFile.isDirectory(blobsDir), let data = Self.readBounded(target), Self.sha256Hex(data) == norm else {
             memoryCache.removeObject(forKey: key)
             return nil
         }
@@ -99,7 +99,7 @@ public final class SFMediaBlobStore: @unchecked Sendable {
 
     public func exists(hash: String) -> Bool {
         guard let url = blobURL(for: hash) else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
+        return SFStorageFile.isDirectory(blobsDir) && (try? SFStorageFile.stampIfPresent(url)) != nil
     }
 
     public func blobURL(for hash: String) -> URL? {
@@ -129,19 +129,17 @@ public final class SFMediaBlobStore: @unchecked Sendable {
         transactions.mediaGeneration &+= 1
         let fm = FileManager.default
         let target = blobsDir.appendingPathComponent(hash)
-        var directory: ObjCBool = false
-        let targetExists = fm.fileExists(atPath: target.path, isDirectory: &directory)
-        guard !directory.boolValue else { throw CocoaError(.fileWriteUnknown) }
-        if targetExists,
+        try fm.createDirectory(at: blobsDir, withIntermediateDirectories: true)
+        guard SFStorageFile.isDirectory(blobsDir) else { throw CocoaError(.fileWriteUnknown) }
+        if try SFStorageFile.stampIfPresent(target) != nil,
            let existing = Self.readBounded(target), existing == data {
             // Reusing an old orphan gives its new WAL reference time to commit.
             try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
             return
         }
-        try fm.createDirectory(at: blobsDir, withIntermediateDirectories: true)
         let tmp = blobsDir.appendingPathComponent(".\(hash).\(UUID().uuidString).tmp")
         do {
-            fm.createFile(atPath: tmp.path, contents: nil)
+            guard fm.createFile(atPath: tmp.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
             let handle = try FileHandle(forWritingTo: tmp)
             do {
                 try handle.write(contentsOf: data)
@@ -151,15 +149,7 @@ public final class SFMediaBlobStore: @unchecked Sendable {
                 try? handle.close()
                 throw error
             }
-            if targetExists {
-                _ = try fm.replaceItemAt(target, withItemAt: tmp)
-            } else {
-                do {
-                    try fm.moveItem(at: tmp, to: target)
-                } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                    _ = try fm.replaceItemAt(target, withItemAt: tmp)
-                }
-            }
+            try SFStorageFile.publish(tmp, to: target)
         } catch {
             try? fm.removeItem(at: tmp)
             throw error

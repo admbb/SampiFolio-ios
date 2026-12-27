@@ -8,6 +8,33 @@ import SFNotebookFeature
 import SFUIKitDesign
 @testable import SampiFolioApp
 
+// A single little-endian erase tombstone, including both Castagnoli checksums.
+// Exercise the real transport framing even when the engine merge is stubbed.
+func makeStorageTestDelta(notebookID: String, deviceID: UUID, clock: UInt64, seq: UInt64 = 1) -> Data {
+    func littleEndianBytes<T: FixedWidthInteger>(_ value: T) -> Data {
+        withUnsafeBytes(of: value.littleEndian) { Data($0) }
+    }
+    var data = Data("SFWL".utf8)
+    data.append(littleEndianBytes(UInt32(1)))
+    data.append(contentsOf: WALNotebookStore.notebookIDBytes16(notebookID))
+    data.append(Data(count: 8))
+    data.append(littleEndianBytes(clock))
+    data.append(Data(count: 20))
+    let headerCRC = WALNotebookStore.crc32c(data)
+    data.append(littleEndianBytes(headerCRC))
+    var body = withUnsafeBytes(of: deviceID.uuid) { Data($0) }
+    body.append(littleEndianBytes(clock))
+    body.append(littleEndianBytes(seq))
+    body.append(Data(count: 24))
+    body.append(contentsOf: [2, 0, 0, 0, 1, 0, 0, 0])
+    body.append(Data(count: 8))
+    body.append(contentsOf: [1, 0, 65])
+    data.append(littleEndianBytes(UInt32(body.count)))
+    data.append(littleEndianBytes(WALNotebookStore.crc32c(body)))
+    data.append(body)
+    return data
+}
+
 /// Streaming disk-backed URLProtocol mock for testing >64 MiB `WebDavSyncClient` backups (`R02`, `R03`)
 /// without holding multi-hundred-megabyte buffers in RAM.
 private final class DiskBackedWebDavURLProtocol: URLProtocol {
@@ -140,6 +167,9 @@ private final class FakeWebDavServer: WebDavTransport {
     var supportsConditionalWrite = true
     var forcedStatusCode: Int? = nil
     var forceNextHeadPutStatus: Int? = nil
+    var omitHeadPutETag = false
+    var discardShelfWrites = false
+    var onBatchStored: (() -> Void)?
     var uploadBytesTotal = 0
     var downloadBytesTotal = 0
     var legacyFullWalPutCount = 0
@@ -223,9 +253,14 @@ private final class FakeWebDavServer: WebDavTransport {
                 return WebDavPutResponse(statusCode: 412, etag: nil)
             }
             let etag = "\"\(UUID().uuidString.prefix(8))\""
+            if discardShelfWrites && remotePath.hasSuffix("/shelf-head.json") {
+                return WebDavPutResponse(statusCode: 201, etag: etag)
+            }
             files[remotePath] = (data, etag)
             uploadBytesTotal += data.count
-            return WebDavPutResponse(statusCode: 201, etag: etag)
+            if remotePath.contains("/batch-") { onBatchStored?() }
+            let omit = omitHeadPutETag && remotePath.hasSuffix("/head.json")
+            return WebDavPutResponse(statusCode: 201, etag: omit ? nil : etag)
         }
     }
 
@@ -307,6 +342,117 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         }
     }
 
+    func testSnapshotAndAtomicReplaceRejectNonFilesAndAliasedWAL() throws {
+        let fm = FileManager.default
+        let source = tempRoot.appendingPathComponent("source.sfwal")
+        let alias = tempRoot.appendingPathComponent("alias.sfwal")
+        let linked = tempRoot.appendingPathComponent("linked.sfwal")
+        let folder = tempRoot.appendingPathComponent("folder.sfwal")
+        let original = makeStorageTestDelta(notebookID: "source", deviceID: UUID(), clock: 1)
+        try original.write(to: source)
+        try fm.linkItem(at: source, to: alias)
+        try fm.createSymbolicLink(at: linked, withDestinationURL: source)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let child = folder.appendingPathComponent("keep")
+        try original.write(to: child)
+        XCTAssertThrowsError(try WALNotebookStore.cloneWalRewritingNotebookID(from: source, to: alias, newNotebookId: "alias"))
+        XCTAssertThrowsError(try WebDavSyncClient.makeImmutableBackupSnapshot(of: linked))
+        XCTAssertThrowsError(try WebDavSyncClient.replaceFileAtomically(from: source, to: folder))
+        XCTAssertThrowsError(try WebDavSyncClient.replaceFileAtomically(from: linked, to: source))
+        XCTAssertEqual(try Data(contentsOf: child), original)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        let files = try fm.contentsOfDirectory(atPath: tempRoot.path)
+        XCTAssertFalse(files.contains { $0.hasSuffix(".part") || $0.hasSuffix(".clone") })
+    }
+
+    func testPageIdentityMismatchNeverInvokesDeleteAndRestoreReleasesArtifacts() throws {
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        for invalid in ["{", #"{"pageId":"other"}"#, #"{"pageId":"pg","notebookId":"other"}"#] {
+            XCTAssertThrowsError(try trash.softDeletePage(notebookID: book.id, notebookTitle: book.title, pageID: "pg",
+                prevPageID: nil, nextPageID: nil, originalIndex: 0, snapshotJSON: invalid,
+                commitEngineDelete: { XCTFail("Snapshot does not match the page"); return true }).get())
+        }
+        let item = try trash.softDeletePage(notebookID: book.id, notebookTitle: book.title, pageID: "pg",
+            prevPageID: nil, nextPageID: nil, originalIndex: 0, snapshotJSON: #"{"pageId":"pg"}"#,
+            thumbnailPNG: Data([1]), commitEngineDelete: { true }).get()
+        let thumb = try XCTUnwrap(trash.thumbnailURL(for: item))
+        XCTAssertThrowsError(try trash.restorePage(deleteID: item.id, library: library,
+            confirmDurabilityInParent: { false }, intoEngine: { _, _ in 1 }).get())
+        XCTAssertNotNil(trash.snapshotData(for: item))
+        XCTAssertNotNil(trash.thumbnailData(for: item))
+        _ = try trash.restorePage(deleteID: item.id, library: library, existingPageIndex: { _, _ in 1 },
+            confirmDurabilityInParent: { true }, intoEngine: { _, _ in XCTFail(); return nil }).get()
+        XCTAssertNil(trash.snapshotData(for: item))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumb.path))
+    }
+
+    func testLiveTrashStoreRejectsReplacedIndexAndPreservesWAL() throws {
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let wal = tempRoot.appendingPathComponent("\(book.id).sfwal")
+        try Data([1]).write(to: wal)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let item = try trash.softDeleteNotebook(meta: book, library: library).get()
+        let indexURL = tempRoot.appendingPathComponent("trash/index.json")
+        let saved = try Data(contentsOf: indexURL)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        json["schemaVersion"] = 999
+        let unsupported = try JSONSerialization.data(withJSONObject: json)
+        try unsupported.write(to: indexURL, options: .atomic)
+        XCTAssertThrowsError(try trash.permanentlyDelete(deleteID: item.id, library: library).get())
+        XCTAssertTrue(trash.isIndexReadOnlyDueToCorruption)
+        XCTAssertEqual(try Data(contentsOf: wal), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: indexURL), unsupported)
+        try saved.write(to: indexURL, options: .atomic)
+        XCTAssertEqual(trash.activeCount(), 1)
+        XCTAssertFalse(trash.isIndexReadOnlyDueToCorruption)
+    }
+
+    func testRestartRetainsPageWhenRestoreReceiptLostItsTargetWAL() throws {
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let item = try trash.softDeletePage(notebookID: book.id, notebookTitle: book.title, pageID: "pg",
+            prevPageID: nil, nextPageID: nil, originalIndex: 0, snapshotJSON: #"{"pageId":"pg"}"#,
+            commitEngineDelete: { true }).get()
+        let receipt: [String: Any] = [
+            "deleteID": item.id, "kind": "page", "clonedFromCollision": false,
+            "targetNotebookMeta": try JSONSerialization.jsonObject(with: JSONEncoder().encode(book)),
+            "restoredPageID": "pg", "restoredPageIndex": 0, "engineCommitted": true,
+            "catalogCommitted": true, "deviceID": "local-device", "startedAtUTC": 1
+        ]
+        let url = tempRoot.appendingPathComponent("trash/restore-intents.json")
+        try JSONSerialization.data(withJSONObject: [item.id: receipt]).write(to: url, options: .atomic)
+        let restarted = TrashStore(rootURL: tempRoot, defaults: defaults)
+        XCTAssertEqual(restarted.activeCount(), 1)
+        XCTAssertNotNil(restarted.snapshotData(for: item))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertThrowsError(try restarted.restorePage(deleteID: item.id, library: library,
+            intoEngine: { _, _ in XCTFail(); return nil }).get())
+        XCTAssertThrowsError(try restarted.restorePage(deleteID: item.id, library: library,
+            forceStandaloneNewNotebook: true, commitToNewNotebook: { _, _ in true },
+            intoEngine: { _, _ in XCTFail(); return nil }).get())
+        restarted.nowProvider = { Date(timeIntervalSince1970: item.expiresAtUTC + 1) }
+        XCTAssertEqual(try restarted.purgeExpiredItems(library: library).get(), 0)
+        XCTAssertNotNil(restarted.snapshotData(for: item))
+        XCTAssertEqual(restarted.activeCount(), 1)
+    }
+
+    func testPurgeRemovesOnlyOwnedSnapshotAndMigrationBackup() throws {
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let owned = ["\(book.id).sfsnap", "problems-\(book.id).json.v1.bak"]
+        let unrelated = ["other.sfsnap", "\(book.id).sfsnap.extra", "problems-other.json.v1.bak"]
+        for name in owned + unrelated { try Data([42]).write(to: tempRoot.appendingPathComponent(name)) }
+        let item = try trash.softDeleteNotebook(meta: book, library: library).get()
+        try trash.permanentlyDelete(deleteID: item.id, library: library).get()
+        for name in owned { XCTAssertFalse(FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent(name).path)) }
+        for name in unrelated { XCTAssertEqual(try Data(contentsOf: tempRoot.appendingPathComponent(name)), Data([42])) }
+    }
+
     func testCloneRejectsTruncatedBodyWithValidHeader() throws {
         let source = tempRoot.appendingPathComponent("source.sfwal")
         let target = tempRoot.appendingPathComponent("copy.sfwal")
@@ -361,15 +507,174 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data([123]))
     }
 
+    func testCursorRejectsBrokenHashChainsAndMalformedPendingReferences() {
+        let store = SFSyncCursorStore(rootURL: tempRoot)
+        let scope = SFSyncAccountScope(endpoint: FakeWebDavServer().endpoint, username: "u")
+        var cursor = SFSyncBookCursor()
+        cursor.remoteDevices["remote"] = SFRemoteDeviceCursor(appliedSeq: 1, lastBatchSHA256: "short")
+        XCTAssertFalse(store.save(cursor, scope: scope, notebookID: "book"))
+        cursor.remoteDevices = [:]
+        cursor.pendingBlobHashes = ["../blob"]
+        XCTAssertFalse(store.save(cursor, scope: scope, notebookID: "book"))
+        cursor.pendingBlobHashes = nil
+        cursor.uploadAckSeq = 1
+        XCTAssertFalse(store.save(cursor, scope: scope, notebookID: "book"))
+        XCTAssertEqual(store.load(scope: scope, notebookID: "book"), SFSyncBookCursor())
+    }
+
+    func testValidEnvelopeCannotAcknowledgeCorruptWALFrames() async throws {
+        let server = FakeWebDavServer()
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let remote = UUID()
+        let dir = "sync-v1/books/book/devices/\(remote.uuidString)/"
+        let valid = makeStorageTestDelta(notebookID: "book", deviceID: remote, clock: 1)
+        var damaged = valid
+        damaged[damaged.count - 1] ^= 1
+        let other = makeStorageTestDelta(notebookID: "other", deviceID: remote, clock: 1)
+        for (bytes, count) in [(damaged, 1), (Data(valid.dropLast()), 1), (other, 1), (valid, 2)] {
+            let batch = SFDeltaBatchEnvelope(accountScopeKey: scope.scopeKey, notebookID: "book",
+                deviceID: remote.uuidString, epoch: 1, seq: 1, prevBatchSHA256: "",
+                walDeltaBase64: bytes.base64EncodedString(), walByteLength: bytes.count, walSHA256: sha256(bytes),
+                logicalRecordCount: count, blobHashes: [], createdAtUTC: 1)
+            let encoded = try JSONEncoder().encode(batch)
+            let head = SFDeviceHead(accountScopeKey: scope.scopeKey, notebookID: "book", deviceID: remote.uuidString,
+                epoch: 1, latestSeq: 1, latestBatchSHA256: sha256(encoded), updatedAtUTC: 1)
+            server.files[dir + "batch-1-1.json"] = (encoded, "batch")
+            server.files[dir + "head.json"] = (try JSONEncoder().encode(head), "head")
+            let status = await coordinator.synchronizeBook(notebookID: "book", deviceID: UUID(),
+                scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+                exportLocalDelta: { _, c, s in (Data(), c, s, 0) },
+                mergeRemoteDelta: { _ in XCTFail("Invalid frame reached merge"); return 0 })
+            if case .needsAttention(.corrupt, _) = status.phase {} else { XCTFail("Expected rejection") }
+            XCTAssertTrue(coordinator.cursorStore.load(scope: scope, notebookID: "book").remoteDevices.isEmpty)
+        }
+    }
+
+    func testShelfWriteMustBeConfirmedBeforePhysicalPurge() async throws {
+        let server = FakeWebDavServer()
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let wal = tempRoot.appendingPathComponent("\(book.id).sfwal")
+        try Data([1, 2]).write(to: wal)
+        let item = try trash.softDeleteNotebook(meta: book, library: library, accountScope: scope.scopeKey, isSynced: true).get()
+        try trash.permanentlyDelete(deleteID: item.id, library: library).get()
+        let pendingIDs = Set(trash.pendingLifecycleEvents().map(\.eventID))
+        XCTAssertFalse(trash.markLifecycleEventsSynced(pendingIDs))
+        XCTAssertFalse(trash.markLifecycleEventsSynced(pendingIDs, accountScope: "unrelated"))
+        XCTAssertThrowsError(try trash.permanentlyDelete(deleteID: item.id, library: library, isRemotePurgeCommitted: true).get())
+        XCTAssertThrowsError(try trash.permanentlyDelete(deleteID: item.id, library: library,
+            isRemotePurgeCommitted: true, confirmedAccountScope: scope.scopeKey).get())
+        let device = UUID()
+        func sync() async -> SFSyncStatusSnapshot {
+            await coordinator.synchronizeBook(notebookID: book.id, deviceID: device,
+                scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+                exportLocalDelta: { _, c, s in XCTFail(); return (Data(), c, s, 0) }, mergeRemoteDelta: { _ in 0 })
+        }
+        server.discardShelfWrites = true
+        let failed = await sync()
+        if case .needsAttention(.network, _) = failed.phase {} else { XCTFail() }
+        XCTAssertEqual(trash.pendingLifecycleEvents().count, 2)
+        XCTAssertEqual(try Data(contentsOf: wal), Data([1, 2]))
+        server.discardShelfWrites = false
+        let retry = await sync()
+        XCTAssertEqual(retry.phase, .synced)
+        XCTAssertTrue(trash.pendingLifecycleEvents().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: wal.path))
+    }
+
+    func testRemoteDeleteFailureStopsUploadUntilCatalogRecovered() async throws {
+        let server = FakeWebDavServer()
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let remote = UUID().uuidString
+        let event = SFShelfLifecycleEvent(deleteID: "delete", action: .softDelete, kind: .notebook,
+            notebookID: book.id, deviceID: remote, lamportClock: 1, occurredAtUTC: 1, accountScope: scope.scopeKey)
+        let events = try JSONSerialization.jsonObject(with: JSONEncoder().encode([event]))
+        let head: [String: Any] = ["formatVersion": 1, "accountScopeKey": scope.scopeKey,
+            "deviceID": remote, "events": events, "updatedAtUTC": 1]
+        server.files["sync-v1/account/devices/\(remote)/shelf-head.json"] = (try JSONSerialization.data(withJSONObject: head), "etag")
+        let catalog = tempRoot.appendingPathComponent("catalog.json")
+        let saved = try Data(contentsOf: catalog)
+        try Data([123]).write(to: catalog)
+        func sync() async -> SFSyncStatusSnapshot {
+            await coordinator.synchronizeBook(notebookID: book.id, deviceID: UUID(), scope: scope,
+                transport: server, username: "u", password: nil, trashStore: trash, library: library,
+                exportLocalDelta: { _, c, s in XCTFail(); return (Data(), c, s, 0) }, mergeRemoteDelta: { _ in 0 })
+        }
+        let failed = await sync()
+        if case .needsAttention(.storage, _) = failed.phase {} else { XCTFail() }
+        XCTAssertFalse(trash.isNotebookTrashed(book.id))
+        try saved.write(to: catalog, options: .atomic)
+        let retry = await sync()
+        XCTAssertEqual(retry.phase, .synced)
+        XCTAssertTrue(trash.isNotebookTrashed(book.id))
+    }
+
+    func testHeadWithoutPutETagUsesVerifiedReadback() async {
+        let server = FakeWebDavServer()
+        server.omitHeadPutETag = true
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let device = UUID()
+        let delta = makeStorageTestDelta(notebookID: "book", deviceID: device, clock: 1)
+        let result = await coordinator.synchronizeBook(notebookID: "book", deviceID: device,
+            scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+            exportLocalDelta: { _, _, _ in (delta, 1, 1, 1) }, mergeRemoteDelta: { _ in 0 })
+        XCTAssertEqual(result.phase, .synced)
+        let cursor = coordinator.cursorStore.load(scope: scope, notebookID: "book")
+        XCTAssertEqual(cursor.uploadAckSeq, 1)
+        XCTAssertNotNil(cursor.uploadHeadETag)
+    }
+
+    func testDeleteWhileBatchIsUploadingDefersHeadUntilRestore() async throws {
+        let server = FakeWebDavServer()
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let book = try library.createNotebookChecked(title: "Book").get()
+        let device = UUID()
+        let delta = makeStorageTestDelta(notebookID: book.id, deviceID: device, clock: 1)
+        server.onBatchStored = { _ = trash.softDeleteNotebook(meta: book, library: library) }
+        func sync() async -> SFSyncStatusSnapshot {
+            await coordinator.synchronizeBook(notebookID: book.id, deviceID: device,
+                scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+                exportLocalDelta: { _, _, _ in (delta, 1, 1, 1) }, mergeRemoteDelta: { _ in 0 })
+        }
+        let interrupted = await sync()
+        if case .needsAttention(.storage, _) = interrupted.phase {} else { XCTFail() }
+        XCTAssertEqual(coordinator.cursorStore.load(scope: scope, notebookID: book.id).uploadAckSeq, 0)
+        XCTAssertFalse(server.files.keys.contains { $0.hasSuffix("/head.json") })
+        server.onBatchStored = nil
+        let id = try XCTUnwrap(trash.activeNotebookDeleteID(for: book.id))
+        _ = try trash.restoreNotebook(deleteID: id, library: library, walStore: WALNotebookStore(documentsRoot: tempRoot)).get()
+        let retry = await sync()
+        XCTAssertEqual(retry.phase, .synced)
+        XCTAssertEqual(coordinator.cursorStore.load(scope: scope, notebookID: book.id).uploadAckSeq, 1)
+        XCTAssertEqual(server.requests.filter { $0.method == "PUT" && $0.path.contains("/batch-") }.count, 1)
+    }
+
     func testUploadRejectsWrongBlobDigestBeforePublishingBatch() async throws {
         let server = FakeWebDavServer()
         let library = NotebookLibraryStore(rootURL: tempRoot)
         let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
         let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
         let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
-        let status = await coordinator.synchronizeBook(notebookID: "book", deviceID: UUID(),
+        let device = UUID()
+        let status = await coordinator.synchronizeBook(notebookID: "book", deviceID: device,
             scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
-            exportLocalDelta: { _, _, _ in (Data([1]), 5, 2, 1) }, mergeRemoteDelta: { _ in 0 },
+            exportLocalDelta: { _, _, _ in (makeStorageTestDelta(notebookID: "book", deviceID: device, clock: 5, seq: 2), 5, 2, 1) }, mergeRemoteDelta: { _ in 0 },
             localBlobsToUpload: [sha256(Data([2])): Data([3])])
         if case .needsAttention(.corrupt, _) = status.phase {} else { XCTFail() }
         XCTAssertTrue(server.files.isEmpty)
@@ -386,7 +691,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         server.forceNextHeadPutStatus = 507
         let failed = await coordinator.synchronizeBook(notebookID: "book", deviceID: device,
             scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
-            exportLocalDelta: { _, _, _ in (Data([1]), 5, 2, 1) }, mergeRemoteDelta: { _ in 0 })
+            exportLocalDelta: { _, _, _ in (makeStorageTestDelta(notebookID: "book", deviceID: device, clock: 5, seq: 2), 5, 2, 1) }, mergeRemoteDelta: { _ in 0 })
         if case .needsAttention(.storageFull, _) = failed.phase {} else { XCTFail() }
         XCTAssertEqual(coordinator.cursorStore.load(scope: scope, notebookID: "book").uploadAckSeq, 0)
         let retry = await coordinator.synchronizeBook(notebookID: "book", deviceID: device,
@@ -564,7 +869,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         let sharedHash = sha256(sharedImg)
 
         // 1. Upload one local delta + blob from Device A (`S03`, `S04`)
-        let deltaA = Data("DELTA-A-STROKE-1".utf8)
+        let deltaA = makeStorageTestDelta(notebookID: nb.id, deviceID: devA, clock: 10)
         let s1 = await coordA.synchronizeBook(
             notebookID: nb.id,
             deviceID: devA,
@@ -613,7 +918,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
             password: "pw",
             trashStore: trashB,
             library: libB,
-            exportLocalDelta: { _, _, _ in (Data("DELTA-B-1".utf8), 11, 1, 1) },
+            exportLocalDelta: { _, _, _ in (makeStorageTestDelta(notebookID: nb.id, deviceID: devB, clock: 11), 11, 1, 1) },
             mergeRemoteDelta: { data in mergedBytesByB.append(data); return 1 },
             localBlobsToUpload: [sharedHash: sharedImg]
         )
@@ -653,7 +958,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         let sDowngrade = await coordA.synchronizeBook(
             notebookID: nb.id, deviceID: devA, scope: scope, transport: server,
             username: "teacher", password: "pw", trashStore: trashA, library: libA,
-            exportLocalDelta: { _, _, _ in (Data("DELTA-A-2".utf8), 20, 2, 1) }, mergeRemoteDelta: { _ in 0 }
+            exportLocalDelta: { _, _, _ in (makeStorageTestDelta(notebookID: nb.id, deviceID: devA, clock: 20, seq: 2), 20, 2, 1) }, mergeRemoteDelta: { _ in 0 }
         )
         XCTAssertFalse(sDowngrade.conditionalWriteSupported)
         if case .needsAttention(.capabilityDowngraded, _) = sDowngrade.phase {} else {
@@ -1028,7 +1333,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
             password: "pw",
             trashStore: trashA,
             library: libA,
-            exportLocalDelta: { _, _, _ in (Data("BATCH-1".utf8), 5, 1, 1) },
+            exportLocalDelta: { _, _, _ in (makeStorageTestDelta(notebookID: book.id, deviceID: devA, clock: 5), 5, 1, 1) },
             mergeRemoteDeltaConfirmed: { _ in .alreadyPresent },
             localBlobsToUpload: [imgHash: imgBytes]
         )

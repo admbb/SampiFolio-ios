@@ -227,7 +227,7 @@ final class SFBusinessLayerAuditRegressionTests: XCTestCase {
             password: "pw",
             trashStore: trashA,
             library: libA,
-            exportLocalDelta: { _, _, _ in (Data("delta-1".utf8), 1, 1, 1) },
+            exportLocalDelta: { _, _, _ in (makeStorageTestDelta(notebookID: nb.id, deviceID: devA, clock: 1), 1, 1, 1) },
             mergeRemoteDelta: { _ in 0 }
         )
         XCTAssertEqual(up.phase, .synced)

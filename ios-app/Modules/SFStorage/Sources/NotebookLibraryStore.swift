@@ -265,6 +265,8 @@ public final class NotebookLibraryStore {
 
     @discardableResult
     public func saveCoverImageData(_ jpegData: Data, for notebookId: String) -> String? {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard !jpegData.isEmpty, WALNotebookStore.isSafeIdentifier(notebookId) else { return nil }
         let fileName = "cover-\(notebookId).jpg"
         guard let url = coverImageURL(fileName: fileName) else { return nil }
@@ -279,7 +281,7 @@ public final class NotebookLibraryStore {
     }
 
     public func coverImageURL(fileName: String?) -> URL? {
-        guard let fileName, Self.isSafeImageFileName(fileName) else { return nil }
+        guard let fileName, Self.isSafeImageFileName(fileName), SFStorageFile.isDirectory(coversRootURL) else { return nil }
         let root = coversRootURL.standardizedFileURL
         let candidate = root.appendingPathComponent(fileName).standardizedFileURL
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
@@ -288,8 +290,10 @@ public final class NotebookLibraryStore {
     }
 
     public func deleteCoverImage(fileName: String?) {
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
         guard let url = coverImageURL(fileName: fileName) else { return }
-        try? FileManager.default.removeItem(at: url)
+        _ = SFStorageFile.removeIfPresent(url)
     }
 
     /// Atomically removes `id` from `catalog.json` WITHOUT touching `.sfwal`, covers, problems, or prefs (V30 soft delete).
@@ -334,23 +338,10 @@ public final class NotebookLibraryStore {
         var allRemoved = true
 
         func removeEnsuringAbsent(_ url: URL) {
-            var directory: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &directory) else { return }
-            guard !directory.boolValue else { allRemoved = false; return }
-            do {
-                try fm.removeItem(at: url)
-            } catch let err as CocoaError where err.code == .fileNoSuchFile {
-                return
-            } catch {
-                NSLog("NotebookLibraryStore: failed to remove %@: %@", url.lastPathComponent, error.localizedDescription)
-                allRemoved = false
-                return
-            }
-            if fm.fileExists(atPath: url.path) {
-                allRemoved = false
-            }
+            if !SFStorageFile.removeIfPresent(url) { allRemoved = false }
         }
 
+        guard SFStorageFile.isDirectory(coversRootURL) else { return false }
         let preservingSharedBlobs = preservingSharedBlobs.union(list.compactMap(\.customCoverImageName))
         let defaultCover = "cover-\(id).jpg"
         if !preservingSharedBlobs.contains(defaultCover), let coverURL = coverImageURL(fileName: defaultCover) {
@@ -365,6 +356,7 @@ public final class NotebookLibraryStore {
         for suffix in ["", ".precompact-backup", ".compact-tmp", ".corrupt-backup"] {
             removeEnsuringAbsent(URL(fileURLWithPath: wal.path + suffix))
         }
+        removeEnsuringAbsent(rootURL.appendingPathComponent("\(id).sfsnap"))
         let corruptPrefix = "\(id).sfwal.corrupt-backup"
         if let files = try? fm.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
             for file in files where file.lastPathComponent.hasPrefix(corruptPrefix + ".") {
@@ -379,6 +371,7 @@ public final class NotebookLibraryStore {
         }
         if let file = problemURL(notebookId: id) {
             removeEnsuringAbsent(file)
+            removeEnsuringAbsent(URL(fileURLWithPath: file.path + ".v1.bak"))
         }
         if allRemoved {
             let defaults = UserDefaults.standard

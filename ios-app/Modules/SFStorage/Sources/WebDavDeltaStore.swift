@@ -214,10 +214,11 @@ public final class SFSyncCursorStore {
     }
 
     private func fileURL(scope: SFSyncAccountScope, notebookID: String) -> URL? {
-        guard WALNotebookStore.isSafeIdentifier(scope.scopeKey),
+        guard SFStorageFile.isDirectory(baseDir), WALNotebookStore.isSafeIdentifier(scope.scopeKey),
               WALNotebookStore.isSafeIdentifier(notebookID) else { return nil }
         let dir = baseDir.appendingPathComponent(scope.scopeKey, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard SFStorageFile.isDirectory(dir) else { return nil }
         return dir.appendingPathComponent("\(notebookID).json")
     }
 
@@ -229,6 +230,7 @@ public final class SFSyncCursorStore {
         transactions.lock.withLock {
             guard let url = fileURL(scope: scope, notebookID: notebookID) else { return nil }
             do {
+                guard try SFStorageFile.stampIfPresent(url) != nil else { return SFSyncBookCursor() }
                 let data = try Data(contentsOf: url)
                 let cursor = try JSONDecoder().decode(SFSyncBookCursor.self, from: data)
                 guard Self.isValid(cursor) else { throw URLError(.cannotDecodeRawData) }
@@ -242,21 +244,25 @@ public final class SFSyncCursorStore {
         }
     }
 
-    private static func isValid(_ cursor: SFSyncBookCursor) -> Bool {
-        guard cursor.epoch > 0, cursor.uploadAckSeq >= 0, cursor.uploadAckSeq < Int.max else { return false }
+    static func isValid(_ cursor: SFSyncBookCursor) -> Bool {
+        func validChain(_ seq: Int, _ hash: String) -> Bool {
+            seq == 0 ? hash.isEmpty : (seq > 0 && seq < Int.max && SFMediaBlobStore.isValidHash(hash))
+        }
+        guard cursor.epoch > 0, validChain(cursor.uploadAckSeq, cursor.uploadLastBatchSHA256),
+              (cursor.pendingBlobHashes ?? []).allSatisfy({ SFMediaBlobStore.isValidHash($0.lowercased()) }) else { return false }
         if let pending = cursor.pendingUpload {
             guard SFMediaBlobStore.isValidHash(pending.hash),
                   (pending.clock, pending.opSeq) > (cursor.uploadAckClock, cursor.uploadAckOpSeq) else { return false }
         }
         return cursor.remoteDevices.allSatisfy { key, remote in
             WALNotebookStore.isSafeIdentifier(key) && remote.epoch > 0 &&
-            remote.appliedSeq >= 0 && remote.appliedSeq < Int.max
+            validChain(remote.appliedSeq, remote.lastBatchSHA256)
         }
     }
 
     private func preserveCorruptBackup(at url: URL) {
         let backupURL = URL(fileURLWithPath: url.path + ".corrupt-backup")
-        if !FileManager.default.fileExists(atPath: backupURL.path) {
+        if (try? SFStorageFile.stampIfPresent(url)) != nil, !FileManager.default.fileExists(atPath: backupURL.path) {
             try? FileManager.default.copyItem(at: url, to: backupURL)
         }
     }
@@ -280,7 +286,7 @@ public final class SFSyncCursorStore {
 
     public func enabledNotebookIDs(scope: SFSyncAccountScope) -> Set<String> {
         transactions.lock.withLock {
-            guard WALNotebookStore.isSafeIdentifier(scope.scopeKey) else { return [] }
+            guard SFStorageFile.isDirectory(baseDir), WALNotebookStore.isSafeIdentifier(scope.scopeKey) else { return [] }
             let url = baseDir.appendingPathComponent("enabled-\(scope.scopeKey).json")
             guard let data = try? Data(contentsOf: url),
                   let arr = try? JSONDecoder().decode([String].self, from: data) else {
@@ -293,7 +299,7 @@ public final class SFSyncCursorStore {
     public func setNotebookEnabled(_ enabled: Bool, notebookID: String, scope: SFSyncAccountScope) {
         transactions.lock.withLock {
             let url = baseDir.appendingPathComponent("enabled-\(scope.scopeKey).json")
-            guard WALNotebookStore.isSafeIdentifier(scope.scopeKey),
+            guard SFStorageFile.isDirectory(baseDir), WALNotebookStore.isSafeIdentifier(scope.scopeKey),
                   WALNotebookStore.isSafeIdentifier(notebookID) else { return }
             var current: Set<String>
             do {
@@ -498,6 +504,12 @@ public final class SFWebDavSyncCoordinator {
         guard WALNotebookStore.isSafeIdentifier(notebookID) else {
             return SFSyncStatusSnapshot(phase: .needsAttention(.corrupt, "笔记本 ID 无效"))
         }
+        guard SFSyncAccountScope(endpoint: transport.endpoint, username: scope.username) == scope else {
+            return SFSyncStatusSnapshot(phase: .needsAttention(.corrupt, "同步账户与服务地址不匹配"))
+        }
+        if let username, username.trimmingCharacters(in: .whitespacesAndNewlines) != scope.username {
+            return SFSyncStatusSnapshot(phase: .needsAttention(.auth, "同步账户与当前用户名不匹配"))
+        }
         let flightKey = "\(scope.scopeKey)|\(notebookID)"
         let flights = Self.flights
         let acquired = flights.lock.withLock { flights.keys.insert(flightKey).inserted }
@@ -545,7 +557,11 @@ public final class SFWebDavSyncCoordinator {
             }
             // Preserve per-device sequence and cross-device causal `observedDeleteIDs` order (`P1-12`).
             for event in Self.causallyOrderedLifecycleEvents(from: incomingStreams) {
-                trashStore.applyRemoteLifecycleEvent(event, accountScope: scope.scopeKey, library: library)
+                guard trashStore.applyRemoteLifecycleEventChecked(event, accountScope: scope.scopeKey, library: library) else {
+                    status.phase = .needsAttention(.storage, "书架事件校验或保存失败，已暂停内容同步")
+                    lastStatus = status
+                    return status
+                }
             }
 
             let pendingEvents = trashStore.pendingLifecycleEvents(accountScope: scope.scopeKey)
@@ -564,6 +580,15 @@ public final class SFWebDavSyncCoordinator {
                     }
                     events = old.events
                 }
+                var byID: [String: SFShelfLifecycleEvent] = [:]
+                for event in events + pendingEvents {
+                    if let existing = byID[event.eventID], existing != event {
+                        status.phase = .needsAttention(.corrupt, "书架事件 ID 冲突，已保留待同步操作")
+                        lastStatus = status
+                        return status
+                    }
+                    byID[event.eventID] = event
+                }
                 var ids = Set(events.map(\.eventID))
                 events.append(contentsOf: pendingEvents.filter { ids.insert($0.eventID).inserted })
                 let payload = SFShelfEventsHead(
@@ -574,6 +599,11 @@ public final class SFWebDavSyncCoordinator {
                     updatedAtUTC: nowProvider().timeIntervalSince1970
                 )
                 let encoded = try JSONEncoder().encode(payload)
+                guard encoded.count <= 24 * 1024 * 1024 else {
+                    status.phase = .needsAttention(.storage, "书架历史超出接收上限，已保留待同步操作")
+                    lastStatus = status
+                    return status
+                }
                 let putResp = try await transport.put(
                     data: encoded,
                     remotePath: path,
@@ -589,6 +619,16 @@ public final class SFWebDavSyncCoordinator {
                     return status
                 }
                 status.uploadedBytes += encoded.count
+                // A successful HTTP status alone must never authorize irreversible removal.
+                let readback = try await transport.get(remotePath: path, username: username, password: password)
+                status.downloadedBytes += readback.data.count
+                guard readback.statusCode == 200,
+                      let saved = try? JSONDecoder().decode(SFShelfEventsHead.self, from: readback.data),
+                      saved == payload else {
+                    status.phase = .needsAttention(.network, "无法确认远端书架历史，暂缓清理")
+                    lastStatus = status
+                    return status
+                }
                 guard trashStore.markLifecycleEventsSynced(Set(pendingEvents.map(\.eventID)), accountScope: scope.scopeKey) else {
                     status.phase = .needsAttention(.storage, "书架事件已上传，本地确认失败，暂缓清理")
                     lastStatus = status
@@ -755,7 +795,8 @@ public final class SFWebDavSyncCoordinator {
                               batch.prevBatchSHA256 == devCursor.lastBatchSHA256,
                               let raw = Data(base64Encoded: batch.walDeltaBase64),
                               !raw.isEmpty, raw.count == batch.walByteLength,
-                              Self.sha256Hex(raw) == batch.walSHA256 else {
+                              Self.sha256Hex(raw) == batch.walSHA256,
+                              WALNotebookStore.validateDelta(raw, notebookID: notebookID, recordCount: batch.logicalRecordCount) else {
                             return nil
                         }
                         return (raw, batch.blobHashes)
@@ -814,11 +855,21 @@ public final class SFWebDavSyncCoordinator {
         }
 
         // 3. Export strictly local delta in capacity-bounded batches (0 B when unchanged -> skip batch & head upload completely, `S02`, `P1-09`).
+        guard cursor.pendingBlobHashes?.isEmpty != false else {
+            status.phase = .needsAttention(.gapDetected, "待合并资源对应的远端批次尚未确认")
+            lastStatus = status
+            return status
+        }
         var uploadedBlobHashes: [String] = []
         var didUploadBlobsInCycle = false
         var batchIterations = 0
         while true {
             let localDelta = await exportLocalDelta(devBytes, cursor.uploadAckClock, cursor.uploadAckOpSeq)
+            guard trashStore.canSyncNotebookContent(notebookID) else {
+                status.phase = .needsAttention(.storage, "同步期间书架状态发生变化，已暂停上传")
+                lastStatus = status
+                return status
+            }
             let hasNewDelta = localDelta.recordCount > 0 && !localDelta.data.isEmpty &&
                 (localDelta.lastClock, localDelta.lastSeq) > (cursor.uploadAckClock, cursor.uploadAckOpSeq)
             guard hasNewDelta || cursor.pendingUpload != nil else { break }
@@ -830,6 +881,11 @@ public final class SFWebDavSyncCoordinator {
             }
             guard localDelta.data.count <= 18 * 1024 * 1024 else {
                 status.phase = .needsAttention(.storage, "增量批次超出接收上限")
+                lastStatus = status
+                return status
+            }
+            if hasNewDelta && !WALNotebookStore.validateDelta(localDelta.data, notebookID: notebookID, recordCount: localDelta.recordCount) {
+                status.phase = .needsAttention(.corrupt, "本地增量 WAL 帧校验失败")
                 lastStatus = status
                 return status
             }
@@ -967,6 +1023,13 @@ public final class SFWebDavSyncCoordinator {
                 )
                 let headData = try JSONEncoder().encode(newHead)
                 let headPath = "sync-v1/books/\(notebookID)/devices/\(devString)/head.json"
+                // A delete can commit while blob or batch PUTs are suspended.
+                // Leave the immutable batch receipt for a later restore.
+                guard trashStore.canSyncNotebookContent(notebookID) else {
+                    status.phase = .needsAttention(.storage, "同步期间书架状态发生变化，已暂停提交")
+                    lastStatus = status
+                    return status
+                }
                 let headPut = try await transport.put(
                     data: headData,
                     remotePath: headPath,
@@ -975,9 +1038,13 @@ public final class SFWebDavSyncCoordinator {
                     username: username,
                     password: password
                 )
-                if headPut.statusCode == 412 {
+                let accepted = (200...299).contains(headPut.statusCode)
+                if accepted { status.uploadedBytes += headData.count }
+                if headPut.statusCode == 412 || (accepted && headPut.etag?.isEmpty != false) {
+                    // Some WebDAV servers return the new ETag only on GET.
                     let current = try await transport.get(remotePath: headPath, username: username, password: password)
-                    guard (200...299).contains(current.statusCode),
+                    status.downloadedBytes += current.data.count
+                    guard current.statusCode == 200,
                           let remote = try? JSONDecoder().decode(SFDeviceHead.self, from: current.data),
                           remote.formatVersion == 1, remote.accountScopeKey == scope.scopeKey,
                           remote.notebookID == notebookID, remote.deviceID == devString,
@@ -994,16 +1061,16 @@ public final class SFWebDavSyncCoordinator {
                     lastStatus = status
                     return status
                 } else {
-                    guard (200...299).contains(headPut.statusCode) else {
+                    guard accepted else {
                         let c = Self.classifyHTTP(headPut.statusCode)
                         status.phase = .needsAttention(c.0, c.1)
                         lastStatus = status
                         return status
                     }
-                    status.uploadedBytes += headData.count
                     cursor.uploadHeadETag = headPut.etag
                 }
                 guard cursor.uploadHeadETag?.isEmpty == false else {
+                    status.conditionalWriteSupported = false
                     status.phase = .needsAttention(.capabilityDowngraded, "服务器未提供 ETag，无法确认后续条件写")
                     lastStatus = status
                     return status

@@ -39,6 +39,7 @@ public final class WALNotebookStore {
     @discardableResult
     public func openNotebook(engine: OpaquePointer, notebookId: String) -> Bool {
         guard let url = walURL(for: notebookId) else { return false }
+        do { _ = try SFStorageFile.stampIfPresent(url) } catch { return false }
         let path = url.path
         return path.withCString { p in
             notebookId.withCString { id in
@@ -84,6 +85,36 @@ public final class WALNotebookStore {
         return crc ^ 0xFFFF_FFFF
     }
 
+    // A zero Rust merge count can mean either rejection or idempotent replay.
+    // Reject damaged frames before the merge callback can acknowledge them.
+    static func validateDelta(_ data: Data, notebookID: String, recordCount: Int) -> Bool {
+        guard data.count >= 64, recordCount > 0 else { return false }
+        return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
+            func word(_ offset: Int) -> UInt32 {
+                bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self).littleEndian
+            }
+            let clockLimit: UInt64 = 9_007_199_254_740_990
+            guard bytes.starts(with: [0x53, 0x46, 0x57, 0x4C]), word(4) == 1,
+                  bytes[8..<24].elementsEqual(notebookIDBytes16(notebookID)),
+                  bytes.loadUnaligned(fromByteOffset: 32, as: UInt64.self).littleEndian < clockLimit,
+                  crc32c(bytes[..<60]) == word(60) else { return false }
+            var offset = 64
+            var frames = 0
+            while offset < bytes.count {
+                guard bytes.count - offset >= 8 else { return false }
+                let length = Int(word(offset))
+                let checksum = word(offset + 4)
+                offset += 8
+                guard (64...16 * 1024 * 1024).contains(length), length <= bytes.count - offset,
+                      bytes.loadUnaligned(fromByteOffset: offset + 16, as: UInt64.self).littleEndian < clockLimit,
+                      crc32c(bytes[offset..<(offset + length)]) == checksum else { return false }
+                frames += 1
+                offset += length
+            }
+            return frames == recordCount
+        }
+    }
+
     /// Mirrors Rust `sf_protocol::crdt::string_id_to_bytes16` byte-for-byte.
     public static func notebookIDBytes16(_ id: String) -> [UInt8] {
         let compact = id.filter { $0 != "-" }
@@ -121,9 +152,11 @@ public final class WALNotebookStore {
         to dstURL: URL,
         newNotebookId: String
     ) throws {
-        let source = try srcURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard isSafeIdentifier(newNotebookId), source.isRegularFile == true, source.isSymbolicLink != true,
+        guard isSafeIdentifier(newNotebookId), let source = try SFStorageFile.stampIfPresent(srcURL),
               srcURL.standardizedFileURL != dstURL.standardizedFileURL else {
+            throw URLError(.badURL)
+        }
+        if let target = try SFStorageFile.stampIfPresent(dstURL), target.inode == source.inode {
             throw URLError(.badURL)
         }
         let fm = FileManager.default
@@ -132,6 +165,8 @@ public final class WALNotebookStore {
         let stagedURL = parent.appendingPathComponent(".\(dstURL.lastPathComponent).\(UUID().uuidString).clone")
         defer { try? fm.removeItem(at: stagedURL) }
         try fm.copyItem(at: srcURL, to: stagedURL)
+        guard try SFStorageFile.stampIfPresent(stagedURL)?.size == source.size,
+              try SFStorageFile.stampIfPresent(srcURL) == source else { throw URLError(.cannotDecodeRawData) }
 
         let handle = try FileHandle(forUpdating: stagedURL)
         do {
@@ -144,14 +179,14 @@ public final class WALNotebookStore {
             guard hdr.starts(with: [0x53, 0x46, 0x57, 0x4C, 1, 0, 0, 0]),
                   crc32c(hdr[..<60]) == checksum else { throw URLError(.cannotDecodeRawData) }
             // Validate the staged bytes before publishing the new identity.
-            while let prefix = try handle.read(upToCount: 8), !prefix.isEmpty {
+            while let prefix = try autoreleasepool(invoking: { try handle.read(upToCount: 8) }), !prefix.isEmpty {
                 guard prefix.count == 8 else { throw URLError(.cannotDecodeRawData) }
                 let (length, checksum) = prefix.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                     (Int(raw.loadUnaligned(as: UInt32.self).littleEndian),
                      raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian)
                 }
                 guard (64...16 * 1024 * 1024).contains(length),
-                      let body = try handle.read(upToCount: length),
+                      let body = try autoreleasepool(invoking: { try handle.read(upToCount: length) }),
                       body.count == length, crc32c(body) == checksum else {
                     throw URLError(.cannotDecodeRawData)
                 }
@@ -168,11 +203,7 @@ public final class WALNotebookStore {
             throw error
         }
 
-        if fm.fileExists(atPath: dstURL.path) {
-            _ = try fm.replaceItemAt(dstURL, withItemAt: stagedURL)
-        } else {
-            try fm.moveItem(at: stagedURL, to: dstURL)
-        }
+        try SFStorageFile.publish(stagedURL, to: dstURL)
     }
 }
 
@@ -311,6 +342,7 @@ public final class WebDavSyncClient: WebDavTransport {
         applyAuth(&req, username: username, password: password)
         let limit = remotePath.hasSuffix("/manifest.json") ? 1_048_576 : 24 * 1024 * 1024
         let (data, http) = try await boundedResponse(for: req, limit: limit)
+        if http.statusCode == 206 { throw URLError(.badServerResponse) }
         return WebDavGetResponse(statusCode: http.statusCode, data: data, etag: http.value(forHTTPHeaderField: "ETag"))
     }
 
@@ -366,29 +398,35 @@ public final class WebDavSyncClient: WebDavTransport {
     }
 
     public static func makeImmutableBackupSnapshot(of localURL: URL) throws -> URL {
-        let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard (1...maxFullBackupBytes).contains(size) else {
-            throw URLError(size <= 0 ? .zeroByteResource : .dataLengthExceedsMaximum)
+        guard let file = try SFStorageFile.stampIfPresent(localURL), file.size > 0 else {
+            throw URLError(.zeroByteResource)
         }
+        guard file.size <= UInt64(maxFullBackupBytes) else { throw URLError(.dataLengthExceedsMaximum) }
         let snapDir = FileManager.default.temporaryDirectory.appendingPathComponent("sf-backup-snapshots", isDirectory: true)
         try FileManager.default.createDirectory(at: snapDir, withIntermediateDirectories: true)
         let snapURL = snapDir.appendingPathComponent("snap-\(UUID().uuidString).sfwal")
-        try FileManager.default.copyItem(at: localURL, to: snapURL)
-        return snapURL
+        do {
+            try FileManager.default.copyItem(at: localURL, to: snapURL)
+            guard try SFStorageFile.stampIfPresent(snapURL)?.size == file.size,
+                  try SFStorageFile.stampIfPresent(localURL) == file else { throw URLError(.cannotDecodeRawData) }
+            return snapURL
+        } catch {
+            try? FileManager.default.removeItem(at: snapURL)
+            throw error
+        }
     }
 
     public static func replaceFileAtomically(from sourceURL: URL, to destinationURL: URL) throws {
         let fm = FileManager.default
+        guard let source = try SFStorageFile.stampIfPresent(sourceURL) else { throw CocoaError(.fileReadNoSuchFile) }
         let parent = destinationURL.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
         let stagedURL = parent.appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).part")
         defer { try? fm.removeItem(at: stagedURL) }
         try fm.copyItem(at: sourceURL, to: stagedURL)
-        if fm.fileExists(atPath: destinationURL.path) {
-            _ = try fm.replaceItemAt(destinationURL, withItemAt: stagedURL)
-        } else {
-            try fm.moveItem(at: stagedURL, to: destinationURL)
-        }
+        guard try SFStorageFile.stampIfPresent(stagedURL)?.size == source.size,
+              try SFStorageFile.stampIfPresent(sourceURL) == source else { throw URLError(.cannotDecodeRawData) }
+        try SFStorageFile.publish(stagedURL, to: destinationURL)
     }
 
     @discardableResult
@@ -403,8 +441,8 @@ public final class WebDavSyncClient: WebDavTransport {
         guard let target = remoteURL(remotePath) else {
             throw URLError(.badURL)
         }
-        let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard (0...Self.maxFullBackupBytes).contains(size) else {
+        guard let file = try SFStorageFile.stampIfPresent(localURL),
+              let size = Int(exactly: file.size), size <= Self.maxFullBackupBytes else {
             throw URLError(.dataLengthExceedsMaximum)
         }
         let components = remotePath.split(separator: "/")
@@ -473,7 +511,7 @@ public final class WebDavSyncClient: WebDavTransport {
         applyAuth(&req, username: username, password: password)
         let (temporary, resp) = try await session.download(for: req)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
         let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -513,7 +551,7 @@ public final class WebDavSyncClient: WebDavTransport {
         applyAuth(&req, username: username, password: password)
         let (data, http) = try await boundedResponse(for: req, limit: 24 * 1024 * 1024)
         if http.statusCode == 404 { return [] }
-        guard (200...299).contains(http.statusCode) else {
+        guard http.statusCode == 207 || http.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
         guard let hrefs = WebDavPropfindParser.parseHrefs(data: data) else {
@@ -601,10 +639,8 @@ public final class WebDavSyncClient: WebDavTransport {
         let ownedSnapshot: URL?
         let sourceURL: URL
         if assumeImmutableSnapshot {
-            let size = try localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard (1...Self.maxFullBackupBytes).contains(size) else {
-                throw URLError(size <= 0 ? .zeroByteResource : .dataLengthExceedsMaximum)
-            }
+            guard let file = try SFStorageFile.stampIfPresent(localURL), file.size > 0 else { throw URLError(.zeroByteResource) }
+            guard file.size <= UInt64(Self.maxFullBackupBytes) else { throw URLError(.dataLengthExceedsMaximum) }
             ownedSnapshot = nil
             sourceURL = localURL
         } else {
@@ -751,6 +787,7 @@ public final class WebDavSyncClient: WebDavTransport {
 }
 
 private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
+    private var isMultistatus = false
     private var elementStack: [String] = []
     private var currentHref: String?
     private var hrefs: [String] = []
@@ -761,7 +798,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
         parser.shouldProcessNamespaces = false
         parser.delegate = delegate
         parser.shouldResolveExternalEntities = false
-        guard parser.parse() else { return nil }
+        guard parser.parse(), delegate.isMultistatus else { return nil }
         return delegate.hrefs
     }
 
@@ -781,6 +818,7 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     ) {
         let name = Self.localName(elementName)
         let parent = elementStack.last
+        if parent == nil { isMultistatus = name == "multistatus" }
         elementStack.append(name)
         if name == "href", parent == "response" {
             currentHref = ""

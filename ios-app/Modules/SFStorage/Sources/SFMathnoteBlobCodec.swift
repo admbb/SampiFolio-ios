@@ -116,11 +116,16 @@ public enum SFMathnoteBlobCodec {
                 for iIdx in images.indices {
                     var img = images[iIdx]
                     let existingKey = (img["blobKey"] as? String) ?? ""
-                    if let hash = img["assetHash"] as? String { hydrate(hash.lowercased(), page: pIdx + 1) }
+                    let assetHash = (img["assetHash"] as? String)?.lowercased()
+                    if let assetHash { hydrate(assetHash, page: pIdx + 1) }
                     hydrate(existingKey.lowercased(), page: pIdx + 1)
-                    if existingKey.isEmpty,
-                       let id = img["id"] as? String,
-                       let hash = referencedInPage[id] {
+                    // Android resolves blobKey against media_blobs, even when the
+                    // iOS image already carries a valid assetHash.
+                    let overlayHash = (img["id"] as? String).flatMap { referencedInPage[$0] }
+                    let candidates: [String?] = [existingKey.lowercased(), assetHash, overlayHash]
+                    let canonicalHash = candidates.compactMap { $0 }.first(where: SFMediaBlobStore.isValidHash)
+                    if let hash = canonicalHash, existingKey != hash,
+                       existingKey.isEmpty || SFMediaBlobStore.isValidHash(existingKey.lowercased()) {
                         img["blobKey"] = hash
                         images[iIdx] = img
                         pageChanged = true
@@ -233,17 +238,18 @@ public enum SFMathnoteBlobCodec {
                 if var images = page["images"] as? [[String: Any]] {
                     for iIdx in images.indices {
                         var item = images[iIdx]
-                        if let existingHash = (item["assetHash"] as? String)?.lowercased(),
-                           SFMediaBlobStore.isValidHash(existingHash) {
-                            continue
-                        }
+                        let existingHash = (item["assetHash"] as? String)?.lowercased()
                         if let blobKey = item["blobKey"] as? String, !blobKey.isEmpty {
                             if let mapped = keyToBlob[blobKey] {
-                                item["assetHash"] = mapped.hash
-                                item["assetByteCount"] = mapped.count
+                                // Preserve a distinct iOS reference while replacing the Android alias.
+                                if existingHash.map(SFMediaBlobStore.isValidHash) != true || existingHash == mapped.hash {
+                                    item["assetHash"] = mapped.hash
+                                    item["assetByteCount"] = mapped.count
+                                }
                                 item["blobKey"] = mapped.hash
                                 images[iIdx] = item
-                            } else if !SFMediaBlobStore.isValidHash(blobKey.lowercased()),
+                            } else if existingHash.map(SFMediaBlobStore.isValidHash) != true,
+                                      !SFMediaBlobStore.isValidHash(blobKey.lowercased()),
                                       let bytes = decodedBlob(blobKey),
                                       let hash = try? blobStore.put(bytes) {
                                 item["assetHash"] = hash
