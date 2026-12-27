@@ -74,7 +74,7 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(find("settings.wheelScaleCard", in: root)).isHidden)
         let search = try XCTUnwrap(find("settings.searchField", in: root) as? UISearchTextField)
         let results = try XCTUnwrap(find("settings.results", in: root) as? UIStackView)
-        for (query, index) in [("公式", 2), ("Modal", 2), ("状态栏", 1)] {
+        for (query, index) in [("公式", 2), ("Modal", 2), ("状态栏", 1), ("图标", 1)] {
             search.text = query
             search.sendActions(for: .editingChanged)
             let first = try XCTUnwrap(results.arrangedSubviews.first as? UIButton)
@@ -82,6 +82,26 @@ final class SettingsLayoutTests: XCTestCase {
             first.sendActions(for: .touchUpInside)
             XCTAssertFalse(try XCTUnwrap(find("settings.page.\(index)", in: root)).isHidden)
             XCTAssertTrue(results.isHidden)
+        }
+        for alias in ["桌面图标", "icon", "AppIcon"] {
+            search.text = alias
+            search.sendActions(for: .editingChanged)
+            let match = try XCTUnwrap(results.arrangedSubviews.first as? UIButton)
+            XCTAssertEqual(match.accessibilityLabel, "应用图标，书写与外观")
+            match.sendActions(for: .touchUpInside)
+        }
+        let grid = try XCTUnwrap(find("settings.appIcons", in: root))
+        let primary = try XCTUnwrap(find("settings.icon.primary", in: grid) as? UIButton)
+        XCTAssertNil(SFAppIconOption.primary.alternateIconName)
+        XCTAssertTrue(primary.isSelected)
+        XCTAssertNotNil(SFAppIconOption.primary.preview())
+        XCTAssertFalse(primary.isEnabled)
+        for option in SFAppIconOption.allCases where option != .primary {
+            let slot = try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
+            XCTAssertNil(option.preview())
+            XCTAssertFalse(slot.isSelected)
+            XCTAssertFalse(slot.isEnabled)
+            XCTAssertTrue(slot.accessibilityElementsHidden)
         }
         try tap("settings.category.4", in: root)
         let prefs = try XCTUnwrap(find("settings.preferences", in: root))

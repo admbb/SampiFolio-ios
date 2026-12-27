@@ -29,6 +29,7 @@ enum SFAppSettingsCategory: Int, CaseIterable {
 private struct SFSettingsSearchEntry {
     let title: String
     let category: SFAppSettingsCategory
+    let keywords: [String]
     weak var targetView: UIView?
 }
 
@@ -114,6 +115,7 @@ final class AppSettingsViewController: UIViewController {
     private var targets: [(String, UIView)] = []
     private var entries: [SFSettingsSearchEntry] = []
     private var activeBottom: NSLayoutConstraint?
+    private let iconGrid = SFAppIconGrid(frame: .zero)
     private let prefsButton = SFDesignTokens.button()
     private let prefsStack = UIStackView()
     private var wheelScaleCard = UIView()
@@ -378,6 +380,10 @@ final class AppSettingsViewController: UIViewController {
             },
             navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
         ]))
+        writing.addArrangedSubview(section("应用图标", icon: "square.grid.2x2"))
+        iconGrid.onSelect = { [weak self] option in self?.selectIcon(option) }
+        writing.addArrangedSubview(card([padded(vertical([iconGrid], gap: 0), inset: 12)]))
+        targets.append(("应用图标", iconGrid))
         writing.addArrangedSubview(section("界面与视觉", icon: "slider.horizontal.3"))
         writing.addArrangedSubview(card([
             toggle("隐藏系统状态栏", icon: "rectangle.fill", value: state.hideStatusBar,
@@ -664,7 +670,8 @@ final class AppSettingsViewController: UIViewController {
             sidebarStack.addArrangedSubview(button)
             guard let page = pages[category] else { continue }
             for (title, target) in targets where target.isDescendant(of: page) {
-                entries.append(.init(title: title, category: category, targetView: target))
+                let keywords = target === iconGrid ? ["桌面图标", "icon", "appicon"] : []
+                entries.append(.init(title: title, category: category, keywords: keywords, targetView: target))
             }
             attachPage(page)
         }
@@ -801,6 +808,7 @@ final class AppSettingsViewController: UIViewController {
             if barOptionsStack.isHidden && target.isDescendant(of: barOptionsStack) { return false }
             if target.isHidden || (wheelScaleCard.isHidden && target.isDescendant(of: wheelScaleCard)) { return false }
             return entry.title.lowercased().contains(query) || entry.category.title.lowercased().contains(query)
+                || entry.keywords.contains { $0.contains(query) }
         }.sorted { lhs, rhs in
             func rank(_ entry: SFSettingsSearchEntry) -> Int {
                 let title = entry.title.lowercased()
@@ -896,8 +904,30 @@ final class AppSettingsViewController: UIViewController {
         dismiss(animated: true)
     }
 
+    private func selectIcon(_ option: SFAppIconOption) {
+        let app = UIApplication.shared
+        guard app.supportsAlternateIcons, app.alternateIconName != option.alternateIconName,
+              iconGrid.isUserInteractionEnabled else { return }
+        iconGrid.isUserInteractionEnabled = false
+        app.setAlternateIconName(option.alternateIconName) { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.iconGrid.isUserInteractionEnabled = true
+                self.iconGrid.refresh()
+                if let error {
+                    let dialog = SFGlassDialog(title: "无法更换应用图标", message: error.localizedDescription, preferredStyle: .alert)
+                    dialog.addAction(SFDialogAction(title: "好", style: .default))
+                    self.present(dialog, animated: true)
+                } else {
+                    UIAccessibility.post(notification: .announcement, argument: "已选择" + option.displayName + "图标")
+                }
+            }
+        }
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        iconGrid.refresh()
         refreshMemory()
         refreshModalPythonSummary()
         modelName.text = FormulaRecognitionService.shared.selectedModel.displayName
