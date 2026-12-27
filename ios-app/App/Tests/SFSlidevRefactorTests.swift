@@ -256,9 +256,11 @@ final class SFSlidevRefactorTests: XCTestCase {
         hostVC.view.addSubview(stage)
         XCTAssertEqual(stage.backgroundColor, .clear)
         host.overrideUserInterfaceStyle = .light
+        if #available(iOS 17.0, *) { stage.updateTraitsIfNeeded() }
         stage.applyThemeColors()
         XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0))
         host.overrideUserInterfaceStyle = .dark
+        if #available(iOS 17.0, *) { stage.updateTraitsIfNeeded() }
         stage.applyThemeColors()
         XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0))
 
@@ -267,8 +269,9 @@ final class SFSlidevRefactorTests: XCTestCase {
         stage.updateDrawingState(drawing)
         XCTAssertFalse(stage.drawingPillView.isHidden)
 
-        // Opening crop mode temporarily hides the floating pill.
+        // Opening crop mode temporarily hides the floating pill (after fade animation completes).
         stage.setCropMode(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
         XCTAssertTrue(stage.drawingPillView.isHidden)
         stage.setCropMode(false)
         XCTAssertFalse(stage.drawingPillView.isHidden)

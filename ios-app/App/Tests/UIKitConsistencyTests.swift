@@ -102,12 +102,19 @@ final class UIKitConsistencyTests: XCTestCase {
         let night = UITraitCollection(userInterfaceStyle: .dark)
         XCTAssertNotEqual(fill.resolvedColor(with: day), fill.resolvedColor(with: night))
         let window = UIWindow(frame: calc.frame)
+        window.isHidden = false
+        defer { window.isHidden = true }
         window.addSubview(calc)
         let count = digit.subviews.count
         SFDesignTokens.setBorder(digit, color: SFDesignTokens.brandAccent, width: 1)
         XCTAssertEqual(count, digit.subviews.count)
         for style in [UIUserInterfaceStyle.light, .dark, .light] {
             window.overrideUserInterfaceStyle = style
+            if #available(iOS 17.0, *) {
+                window.updateTraitsIfNeeded()
+                digit.updateTraitsIfNeeded()
+                digit.subviews.forEach { $0.updateTraitsIfNeeded() }
+            }
             window.layoutIfNeeded()
             let expected = SFDesignTokens.brandAccent.resolvedColor(with: digit.traitCollection)
             XCTAssertTrue(CFEqual(try XCTUnwrap(digit.layer.borderColor), expected.cgColor))

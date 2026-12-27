@@ -125,7 +125,9 @@ private final class SFBorderBinding: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        isHidden = true
+        // Keep unhidden so iOS 17+ propagates trait changes and invokes registerForTraitChanges.
+        alpha = 0
+        backgroundColor = .clear
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
         if #available(iOS 17.0, *) {
