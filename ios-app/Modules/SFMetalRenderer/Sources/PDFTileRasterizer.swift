@@ -273,12 +273,14 @@ public final class PDFTileRasterizer {
                 let width = 1190 * pow(2.0, CGFloat(lodLevel))
                 let height = width * media.height / media.width
                 guard height.isFinite, height > 0 else { return false }
-                let pageRect = CGRect(x: 0, y: 0, width: width, height: height)
-                // Memory row zero is the top of the Metal quad. Flip the PDF once
-                // about the page height, never about each individual tile.
+                // Quartz draws upward, but bitmap row zero is the top of the Metal
+                // tile. Place the page's top at the tile top plus its row offset.
+                // getDrawingTransform handles the media box origin and rotation.
+                let side = CGFloat(size)
+                let pageRect = CGRect(x: -CGFloat(tileX) * side,
+                                      y: side + CGFloat(tileY) * side - height,
+                                      width: width, height: height)
                 ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
-                ctx.translateBy(x: -CGFloat(tileX) * CGFloat(size), y: height - CGFloat(tileY) * CGFloat(size))
-                ctx.scaleBy(x: 1, y: -1)
                 ctx.clip(to: pageRect)
                 ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
                 ctx.fill(pageRect)

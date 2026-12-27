@@ -144,17 +144,21 @@ final class SFMetalPipelineTests: XCTestCase {
         XCTAssertNil(rasterizer.requestTile(pageIndex: 0, lodLevel: 0, tileX: 0, tileY: 0) { ready.fulfill() })
         wait(for: [ready], timeout: 5)
         let tile = try XCTUnwrap(rasterizer.requestTile(pageIndex: 0, lodLevel: 0, tileX: 0, tileY: 0, onReady: {}))
-        func pixel(_ y: Int) -> SIMD4<UInt8> {
+        func pixel(_ texture: MTLTexture, _ y: Int) -> SIMD4<UInt8> {
             var value = SIMD4<UInt8>(repeating: 0)
             withUnsafeMutableBytes(of: &value) { bytes in
-                tile.getBytes(bytes.baseAddress!, bytesPerRow: 4, from: MTLRegionMake2D(10, y, 1, 1), mipmapLevel: 0)
+                texture.getBytes(bytes.baseAddress!, bytesPerRow: 4, from: MTLRegionMake2D(10, y, 1, 1), mipmapLevel: 0)
             }
             return value
         }
-        XCTAssertGreaterThan(pixel(40).x, 200)
-        XCTAssertLessThan(pixel(40).z, 50)
-        XCTAssertGreaterThan(pixel(300).z, 200)
-        XCTAssertEqual(pixel(450).w, 0)
+        XCTAssertEqual(tile.pixelFormat, .rgba8Unorm)
+        XCTAssertEqual(pixel(tile, 40).w, 255)
+        XCTAssertGreaterThan(pixel(tile, 40).x, 200)
+        XCTAssertLessThan(pixel(tile, 40).z, 50)
+        XCTAssertGreaterThan(pixel(tile, 300).z, 200)
+        XCTAssertEqual(pixel(tile, 399).w, 255)
+        XCTAssertEqual(pixel(tile, 400).w, 0)
+        XCTAssertEqual(pixel(tile, 450).w, 0)
         let upgraded = expectation(description: "Higher LOD uploaded")
         let fallback = try XCTUnwrap(rasterizer.displayTile(pageIndex: 0, lodLevel: 1, tileX: 1, tileY: 0) { upgraded.fulfill() })
         XCTAssertTrue(fallback.texture === tile)
@@ -163,6 +167,15 @@ final class SFMetalPipelineTests: XCTestCase {
         XCTAssertEqual(fallback.uv.z, 1)
         XCTAssertEqual(fallback.uv.w, 0.5)
         wait(for: [upgraded], timeout: 5)
+        // At 2x the 800-pixel page spans two tile rows. Only 288 rows of
+        // the second tile are on the page, all in the blue lower half.
+        let bottomReady = expectation(description: "Second PDF tile row uploaded")
+        XCTAssertNil(rasterizer.requestTile(pageIndex: 0, lodLevel: 1, tileX: 1, tileY: 1) { bottomReady.fulfill() })
+        wait(for: [bottomReady], timeout: 5)
+        let bottom = try XCTUnwrap(rasterizer.requestTile(pageIndex: 0, lodLevel: 1, tileX: 1, tileY: 1, onReady: {}))
+        XCTAssertGreaterThan(pixel(bottom, 0).z, 200)
+        XCTAssertGreaterThan(pixel(bottom, 287).z, 200)
+        XCTAssertEqual(pixel(bottom, 288).w, 0)
         rasterizer.trimCache(keepingPage: 0, maxRetained: -1)
         XCTAssertEqual(rasterizer.cachedTileCount, 0)
 
