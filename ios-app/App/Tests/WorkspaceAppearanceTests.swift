@@ -289,7 +289,9 @@ final class WorkspaceAppearanceTests: XCTestCase {
         var config = SFDockLayoutConfig()
         config.primaryItems.append(.pen)
         config.secondaryItems.removeAll { $0 == .text }
-        XCTAssertEqual(config.sanitized(), SFDockLayoutConfig())
+        // Preserve the user's order and append missing tools to the end of their default page.
+        let expected = SFDockLayoutConfig(secondaryItems: [.geometry, .laser, .pointer, .hand, .paperSettings, .text])
+        XCTAssertEqual(config.sanitized(), expected)
         config = config.sanitized()
         XCTAssertTrue(config.move(.lasso, to: 2))
         XCTAssertEqual(config.hiddenItems.first?.originPage, 0)
