@@ -639,6 +639,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onPencilDoubleTap = { [weak self] action in
             guard let self = self else { return }
+            self.overlayView.onClearSelection?()
             self.brush.tool = (action == .switchEraser)
                 ? (self.brush.tool == .eraser ? .pen : .eraser)
                 : (self.brush.tool == .pen ? .highlighter : .pen)
@@ -651,6 +652,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         canvas.onSelectionChanged = { [weak self] rect in
             guard let self else { return }
+            self.overlayView.cancelLassoTransform()
             self.selectionGeneration &+= 1
             self.overlayView.lassoScreenRect = rect
             self.syncUndoRedoState()
@@ -685,6 +687,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         blankTap.delegate = self
         canvas.addGestureRecognizer(blankTap)
         for gesture in canvas.gestureRecognizers ?? [] where gesture is UIPinchGestureRecognizer || gesture is UIPanGestureRecognizer {
+            blankTap.require(toFail: gesture)
             gesture.addTarget(self, action: #selector(canvasNavigationBegan(_:)))
         }
         canvas.onRequestUndoRedo = { [weak self] undo in
@@ -719,40 +722,31 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.canvasView?.wakeDisplayLink()
         }
         overlayView.onMoveSelection = { [weak self] dx, dy in
-            guard let self = self, let eng = self.engine else { return }
-            _ = sf_engine_translate_selection(eng, Float(dx), Float(dy))
-            self.undoCoordinator.syncInkMutationIfCommitted(label: "移动笔迹")
-            self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
-            self.syncUndoRedoState()
-            self.canvasView?.wakeDisplayLink()
+            guard let self, let eng = self.engine, sf_engine_translate_selection(eng, Float(dx), Float(dy)) > 0 else { return }
+            self.selectionDidTransform(label: "移动笔迹")
         }
         overlayView.onScaleSelection = { [weak self] factor in
-            guard let self = self, let eng = self.engine else { return }
-            if sf_engine_scale_selection(eng, Float(factor)) > 0 {
-                self.undoCoordinator.syncInkMutationIfCommitted(label: "缩放笔迹")
-                self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
-                self.syncUndoRedoState()
-                self.canvasView?.wakeDisplayLink()
-            }
+            guard let self, let eng = self.engine, sf_engine_scale_selection(eng, Float(factor)) > 0 else { return }
+            self.selectionDidTransform(label: "缩放笔迹")
         }
         overlayView.onBeginTransformSelection = { [weak self] in
-            guard let self, let eng = self.engine else { return }
-            _ = sf_engine_begin_selection_transform(eng)
+            guard let self, let eng = self.engine, self.canvasView?.isPencilContactActive == false else { return false }
+            return sf_engine_begin_selection_transform(eng) > 0
         }
         overlayView.onPreviewTransformSelection = { [weak self] dx, dy, scale, anchor in
-            guard let self, let eng = self.engine else { return }
-            _ = sf_engine_preview_selection_transform(eng, Float(dx), Float(dy), Float(scale), Float(anchor.x), Float(anchor.y))
+            guard let self, let eng = self.engine,
+                  sf_engine_preview_selection_transform(eng, Float(dx), Float(dy), Float(scale), Float(anchor.x), Float(anchor.y)) > 0 else { return false }
             self.canvasView?.wakeDisplayLink()
+            return true
         }
         overlayView.onCommitTransformSelection = { [weak self] cancel in
             guard let self, let eng = self.engine else { return }
-            _ = sf_engine_commit_selection_transform(eng, cancel)
-            if !cancel { self.undoCoordinator.syncInkMutationIfCommitted(label: "变换笔迹") }
-            self.overlayView.lassoScreenRect = self.canvasView?.querySelectionScreenRect()
-            if !cancel {
-                self.syncUndoRedoState()
+            let changed = sf_engine_commit_selection_transform(eng, cancel)
+            if !cancel && changed > 0 {
+                self.selectionDidTransform(label: "变换笔迹")
+            } else {
+                self.canvasView?.wakeDisplayLink()
             }
-            self.canvasView?.wakeDisplayLink()
         }
         overlayView.onCopySelection = { [weak self] in self?.copyLassoSelection() }
         overlayView.onDuplicateSelection = { [weak self] in
@@ -768,8 +762,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         overlayView.onClearSelection = { [weak self] in
             guard let self = self, let eng = self.engine else { return }
+            self.overlayView.cancelLassoTransform()
             sf_engine_clear_selection(eng)
             self.overlayView.lassoScreenRect = nil
+            self.canvasView?.wakeDisplayLink()
         }
         overlayView.onOcrTextSelection = { [weak self] in
             self?.presentOCR(mode: .text, preferSelection: true)
@@ -2134,6 +2130,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.picking = .image
                 self.openFilePicker(types: [.image])
             case .text:
+                self.overlayView.onClearSelection?()
                 self.brush.tool = .text
                 self.overlayView.editingCards = false
                 self.dock.syncBrush(self.brush)
@@ -3763,14 +3760,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         if gestureRecognizer === canvasLongPress {
             return view === canvasView || overlayView.acceptsCanvasMenuTouch(view)
         }
-        return view === canvasView
+        return view === canvasView && (touch.type == .pencil || canvasView?.isPencilContactActive == false)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === canvasLongPress || otherGestureRecognizer === canvasLongPress { return false }
-        // Keep blank-tap non-blocking without allowing competing drag/swipe/object gestures simultaneously.
-        if gestureRecognizer is UITapGestureRecognizer { return true }
-        if otherGestureRecognizer is UITapGestureRecognizer { return true }
+        // Navigation and multi-finger undo must win over a blank tap.
         return false
     }
 
@@ -5273,6 +5267,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         pageSummaryGeneration &+= 1
         pageSummaryTask?.cancel()
         pageSummaryTask = nil
+        overlayView.cancelLassoTransform()
         overlayStore.beginPageSwitch()
         sf_engine_clear_selection(eng)
         overlayView.lassoScreenRect = nil
@@ -6066,21 +6061,20 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     @objc private func handleZoomResetCommand() {
-        guard !isEditingTextInput(), let canvas = canvasView else { return }
+        guard !isEditingTextInput(), let canvas = canvasView, !canvas.isPencilContactActive else { return }
         _ = canvas.resetToActualSize()
     }
 
-    @objc private func handleZoomInCommand() {
-        guard !isEditingTextInput(), let canvas = canvasView else { return }
-        let anchor = canvas.physics.visibleCenterScreen
-        canvas.physics.zoom(factor: 1.2, anchorScreen: anchor)
-        canvas.wakeDisplayLink()
-    }
+    @objc private func handleZoomInCommand() { zoomCanvas(by: 1.2) }
 
-    @objc private func handleZoomOutCommand() {
-        guard !isEditingTextInput(), let canvas = canvasView else { return }
-        let anchor = canvas.physics.visibleCenterScreen
-        canvas.physics.zoom(factor: 1.0 / 1.2, anchorScreen: anchor)
+    @objc private func handleZoomOutCommand() { zoomCanvas(by: 1 / 1.2) }
+
+    private func zoomCanvas(by factor: CGFloat) {
+        guard !isEditingTextInput(), let canvas = canvasView, !canvas.isPencilContactActive,
+              canvas.physics.setScale(canvas.physics.scale * factor, anchorScreen: canvas.physics.visibleCenterScreen) else { return }
+        canvas.equalsGuide.updateViewport(worldToScreen: canvas.physics.worldToScreen, scale: canvas.physics.scale)
+        canvas.onZoomChanged?(canvas.physics.scale)
+        canvas.onCameraChanged?()
         canvas.wakeDisplayLink()
     }
 
@@ -6284,6 +6278,9 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UITapGestureRecognizer {
+            return (brush.tool == .pointer || canvasView?.isPencilContactActive == false) && canvasMenu == nil
+        }
         guard gestureRecognizer === canvasLongPress else { return true }
         guard let canvas = canvasView, overlayReadable, !overlayStore.hasPendingWrites,
               !canvas.isPencilContactActive, presentedViewController == nil, canvasMenu == nil,
@@ -6338,6 +6335,15 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
         guard canvasMenu != nil else { return }
         canvasMenu = nil
         canvasEditMenu.dismissMenu()
+    }
+
+    private func selectionDidTransform(label: String) {
+        selectionGeneration &+= 1
+        undoCoordinator.syncInkMutationIfCommitted(label: label)
+        overlayView.lassoScreenRect = canvasView?.querySelectionScreenRect()
+        syncUndoRedoState()
+        refreshSelectionOutputs()
+        canvasView?.wakeDisplayLink()
     }
 
     private func refreshSelectionOutputs() {
