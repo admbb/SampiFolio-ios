@@ -135,11 +135,26 @@ public final class FormulaModelStore: NSObject {
     }
 
     public func readMetadata() -> FormulaModelMetadata? {
-        guard let data = try? Data(contentsOf: metadataURL) else { return nil }
-        return try? JSONDecoder().decode(FormulaModelMetadata.self, from: data)
+        guard let data = try? Data(contentsOf: metadataURL),
+              let meta = try? JSONDecoder().decode(FormulaModelMetadata.self, from: data),
+              meta.modelID == modelID.rawValue else { return nil }
+        let names = [meta.onnxFileName, meta.tokenizerFileName] + (meta.decoderFileName.map { [$0] } ?? [])
+        guard names.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }),
+              Set(names).count == names.count else { return nil }
+        let sizes = [meta.onnxSizeBytes, meta.tokenizerSizeBytes] + (meta.decoderSizeBytes.map { [$0] } ?? [])
+        guard sizes.allSatisfy({ $0 > 0 && $0 <= Int64.max / 3 }) else { return nil }
+        return meta
     }
 
-    /// Bytes currently cached in `downloads/` for resumable transfer.
+    static func matchesContentRange(_ value: String?, offset: Int64, size: Int64) -> Bool {
+        guard let raw = value?.trimmingCharacters(in: .whitespaces), raw.lowercased().hasPrefix("bytes "),
+              offset >= 0, size > offset else { return false }
+        let parts = raw.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[1] == "*" || parts[1] == String(size) else { return false }
+        return parts[0] == "\(offset)-\(size - 1)"
+    }
+
+    /// Bytes currently cached for resumable transfer.
     public func partialDownloadedBytes() -> Int64 {
         let urls = modelID.allFiles.map { downloadsDirectoryURL.appendingPathComponent("\($0.fileName).part") }
         return urls.reduce(0) { sum, url in
@@ -177,6 +192,7 @@ public final class FormulaModelStore: NSObject {
         checkCancel: (() throws -> Void)? = nil,
         onProgress: ((Int64, Int64) -> Void)? = nil
     ) throws -> (sha256Hex: String, byteCount: Int64) {
+        guard chunkSize > 0 else { throw FormulaModelError.installFailed("校验分块大小必须大于零") }
         let total = fileSize(at: fileURL) ?? 0
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
@@ -188,7 +204,7 @@ public final class FormulaModelStore: NSObject {
         while true {
             try checkCancel?()
             let chunk = try autoreleasepool { () -> Data? in
-                try handle.read(upToCount: chunkSize)
+                try handle.read(upToCount: min(chunkSize, 8 * 1024 * 1024))
             }
             guard let data = chunk, !data.isEmpty else { break }
             hasher.update(data: data)
@@ -373,8 +389,7 @@ public final class FormulaModelStore: NSObject {
         stateLock.unlock()
 
         let files = modelID.allFiles
-        workQueue.async { [weak self] in
-            guard let self = self else { return }
+        workQueue.async { [self] in
             defer {
                 self.stateLock.lock()
                 self.activeDownloader = nil
@@ -427,7 +442,8 @@ public final class FormulaModelStore: NSObject {
 
                     for url in candidates {
                         try self.checkInterrupt()
-                        usedSourceHost = url.host ?? source.displayName
+                        let host = url.host ?? source.displayName
+                        usedSourceHost = host
                         let phase: FormulaDownloadProgress.Phase = spec.isTokenizer
                             ? .downloadingTokenizer
                             : (spec.isDecoder ? .downloadingDecoder : .downloadingModel)
@@ -438,7 +454,7 @@ public final class FormulaModelStore: NSObject {
                                 bytesCompleted: Self.fileSize(at: partURL) ?? 0,
                                 bytesTotal: spec.expectedSize,
                                 bytesPerSecond: 0,
-                                sourceHost: usedSourceHost
+                                sourceHost: host
                             ))
                         }
 
@@ -483,7 +499,7 @@ public final class FormulaModelStore: NSObject {
                                         bytesCompleted: done,
                                         bytesTotal: total,
                                         bytesPerSecond: 0,
-                                        sourceHost: usedSourceHost
+                                        sourceHost: host
                                     ))
                                 }
                             }
@@ -545,7 +561,7 @@ public final class FormulaModelStore: NSObject {
                 }
 
                 // Atomic installation
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [usedSourceHost] in
                     progress(FormulaDownloadProgress(
                         phase: .installing,
                         fileName: self.modelID.rawValue,
@@ -620,8 +636,7 @@ public final class FormulaModelStore: NSObject {
         stateLock.unlock()
         dl?.cancel()
         if deletePartial {
-            workQueue.async { [weak self] in
-                guard let self = self else { return }
+            workQueue.async { [self] in
                 try? self.fileManager.removeItem(at: self.downloadsDirectoryURL)
                 self.ensureBaseDirectories()
             }
@@ -650,8 +665,7 @@ public final class FormulaModelStore: NSObject {
         stateLock.unlock()
 
         let files = modelID.allFiles
-        workQueue.async { [weak self] in
-            guard let self = self else { return }
+        workQueue.async { [self] in
             defer {
                 self.stateLock.lock()
                 self.isOperationActive = false
@@ -705,9 +719,10 @@ public final class FormulaModelStore: NSObject {
                 decSource = nil
             }
 
-            var tokCandidates = [tokSpec.fileName, tokSpec.repoRelativePath, "tokenizer.json"]
+            var tokCandidates = [tokSpec.fileName, tokSpec.repoRelativePath]
             if self.modelID == .ppFormulaNetPlusM {
                 tokCandidates.append(contentsOf: [
+                    "tokenizer.json",
                     "PP-FormulaNet_plus-M_inference.yaml",
                     "inference.yml",
                     "inference.yaml",
@@ -885,8 +900,7 @@ public final class FormulaModelStore: NSObject {
 
     public func deleteModel(completion: @escaping (Result<Void, Error>) -> Void) {
         cancelDownload(deletePartial: false)
-        workQueue.async { [weak self] in
-            guard let self = self else { return }
+        workQueue.async { [self] in
             var deletionError: Error?
             self.onWillModifyInstalledModel?()
             do {
@@ -1177,23 +1191,6 @@ private final class ResumableFileDownloader: NSObject, URLSessionDataDelegate {
         }
     }
 
-    private static func parseContentRange(_ value: String?) -> (start: Int64, total: Int64?)? {
-        guard let value = value?.trimmingCharacters(in: .whitespaces),
-              value.lowercased().hasPrefix("bytes ") else { return nil }
-        let rest = value.dropFirst(6)
-        let slashParts = rest.split(separator: "/", maxSplits: 1)
-        guard slashParts.count == 2 else { return nil }
-        let dashParts = slashParts[0].split(separator: "-", maxSplits: 1)
-        guard dashParts.count == 2, let start = Int64(dashParts[0].trimmingCharacters(in: .whitespaces)) else {
-            return nil
-        }
-        let totalStr = slashParts[1].trimmingCharacters(in: .whitespaces)
-        let total = totalStr == "*" ? nil : Int64(totalStr)
-        return (start, total)
-    }
-
-    // MARK: URLSessionDataDelegate
-
     func urlSession(
         _ session: URLSession,
         dataTask: URLSessionDataTask,
@@ -1237,11 +1234,12 @@ private final class ResumableFileDownloader: NSObject, URLSessionDataDelegate {
         }
 
         var appendMode = false
-        if http.statusCode == 206, let cr = Self.parseContentRange(http.value(forHTTPHeaderField: "Content-Range")) {
+        if http.statusCode == 206, FormulaModelStore.matchesContentRange(
+            http.value(forHTTPHeaderField: "Content-Range"), offset: startOffset, size: expectedSize
+        ) {
             let newETag = http.value(forHTTPHeaderField: "ETag")
             let etagCompatible = !sameSourceURL || previousSidecar?.etag == nil || newETag == nil || previousSidecar?.etag == newETag
-            let totalCompatible = (cr.total == nil || cr.total == expectedSize)
-            if cr.start == startOffset && etagCompatible && totalCompatible {
+            if etagCompatible {
                 appendMode = true
                 totalBytes = expectedSize
             }
@@ -1258,6 +1256,11 @@ private final class ResumableFileDownloader: NSObject, URLSessionDataDelegate {
             } else {
                 finish(with: .failure(FormulaModelError.downloadFailed("续传范围与缓存不匹配，请切换下载源")))
             }
+            return
+        }
+        if !appendMode, http.expectedContentLength > 0, http.expectedContentLength != expectedSize {
+            completionHandler(.cancel)
+            finish(with: .failure(FormulaModelError.downloadFailed("响应长度与模型大小不符")))
             return
         }
         if !appendMode {
@@ -1339,6 +1342,10 @@ private final class ResumableFileDownloader: NSObject, URLSessionDataDelegate {
             } else {
                 finish(with: .failure(FormulaModelError.downloadFailed(error.localizedDescription)))
             }
+            return
+        }
+        guard bytesReceived == expectedSize else {
+            finish(with: .failure(FormulaModelError.downloadFailed("响应不完整，已保留分片以便续传")))
             return
         }
         do {

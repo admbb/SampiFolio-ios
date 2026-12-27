@@ -123,6 +123,12 @@ final class SFFFIBoundaryRegressionTests: XCTestCase {
         var outTokens = [Int64](repeating: 0, count: 8)
         var errBuf = [CChar](repeating: 0, count: 128)
 
+        let capacity = Int32(outTokens.count)
+        let noTokens = sf_p2t_run(fakeSession, dummyPixels, dummyPixels.count, 1, 1, 2, 0,
+                                  &outTokens, capacity, &errBuf, errBuf.count)
+        XCTAssertEqual(noTokens, -1)
+        XCTAssertFalse(String(cString: errBuf).isEmpty)
+        errBuf = [CChar](repeating: 0, count: 128)
         let rcHuge = sf_p2t_run(
             fakeSession,
             dummyPixels,

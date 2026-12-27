@@ -4,7 +4,8 @@ import SFModel
 import CSampiFolioCore
 @testable import SFStorage
 @testable import SFNetwork
-import SFOCRFeature
+@testable import SFOCRFeature
+import UIKit
 
 final class SFCompatibilityTests: XCTestCase {
     func testStructSizesMatchRustABI() {
@@ -113,6 +114,120 @@ final class SFCompatibilityTests: XCTestCase {
         XCTAssertFalse(CollabSecurityPolicy.isTrustedLocalHost("10.0.0.1.example"))
         XCTAssertFalse(CollabSecurityPolicy.isTrustedLocalHost("10..0.0.1"))
         XCTAssertFalse(CollabSecurityPolicy.isAllowedEndpoint(URL(string: "ws://public.example.com:8787/ws")!))
+    }
+
+    func testOCRFormulaRepairKeepsPairsAndClosesNestedEnvironments() {
+        let repair = UniMERNetTokenizer.postProcessFormula
+        XCTAssertEqual(repair(#"\left. \left(x\right)"#), #"\left(x\right)"#)
+        XCTAssertEqual(repair(#"\right)x\left("#), ")x(")
+        XCTAssertEqual(repair(#"\middle|x"#), "|x")
+        XCTAssertEqual(repair(#"\mathring\mathrm{A}"#), #"\mathring{\mathrm{A}}"#)
+        XCTAssertEqual(repair(#"\begin{array}{c}\begin{matrix}x"#),
+                       #"\begin{array}{c}\begin{matrix}x \end{matrix} \end{array}"#)
+        XCTAssertEqual(repair(#"\\begin{matrix}x"#), #"\\begin{matrix}x"#)
+    }
+
+    func testOCRTokenizerRejectsInvalidIDsAndBoundsDecode() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for value in ["true", "-1", "4.5", "500000", "null"] {
+            try Data(#"{"model":{"vocab":{"x":\#(value)}}}"#.utf8).write(to: url)
+            XCTAssertThrowsError(try UniMERNetTokenizer.load(from: url))
+        }
+        let token = String(repeating: "a", count: 33_000)
+        try JSONSerialization.data(withJSONObject: ["model": ["vocab": [token: 9]]]).write(to: url)
+        let tokenizer = try UniMERNetTokenizer.load(from: url)
+        XCTAssertEqual(tokenizer.decode(tokenIDs: [-1, 9, 2, 9]), token)
+        XCTAssertEqual(tokenizer.decode(tokenIDs: [9, 9]), "")
+    }
+
+    func testOCRIndentlessYAMLAddedTokens() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".yml")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let yaml = """
+        added_tokens:
+        - id: 10
+          content: '<skip>'
+          special: true
+        - content: 'y'
+          id: 11
+        model:
+          vocab:
+            'x': 9
+            'bad': 10
+        """
+        try Data(yaml.utf8).write(to: url)
+        let tokenizer = try UniMERNetTokenizer.load(from: url)
+        XCTAssertEqual(tokenizer.decode(tokenIDs: [9, 10, 11, 2, 9]), "xy")
+    }
+
+    func testOCROnlineModeAndStructuredContent() throws {
+        let text = OnlineOcrClient.prompts(mode: .text, custom: "formula")
+        XCTAssertFalse(text.user.contains("LaTeX"))
+        XCTAssertNotEqual(text.system, "formula")
+        XCTAssertEqual(OnlineOcrClient.prompts(mode: .formula, custom: "formula").system, "formula")
+        let parts = [["text": "```latex\r\n"], ["text": "$$x＋1$$\r\n```"]]
+        let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": parts]]]])
+        XCTAssertEqual(try OnlineOcrClient.parseResponse(data, mode: .formula), "x+1")
+        XCTAssertEqual(try OnlineOcrClient.parseResponse(data, mode: .text), "```latex\r\n$$x＋1$$\r\n```")
+        let truncated = #"{"choices":[{"finish_reason":"length","message":{"content":"x"}}]}"#
+        XCTAssertThrowsError(try OnlineOcrClient.parseResponse(Data(truncated.utf8), mode: .text))
+        XCTAssertThrowsError(try OnlineOcrClient.parseResponse(Data("{}".utf8), mode: .formula))
+    }
+
+    func testOCRRejectsUnsafeEndpointAndMismatchedRanges() {
+        for url in ["http://example.org", "https://u@example.org", "https://example.org/?key=1", "https://example.org/#abc"] {
+            XCTAssertNil(OnlineOcrClient.validatedBaseURL(url))
+        }
+        XCTAssertEqual(OnlineOcrClient.validatedBaseURL(" https://example.org/v1/ ")?.path, "/v1")
+        XCTAssertTrue(FormulaModelStore.matchesContentRange("bytes 4-9/10", offset: 4, size: 10))
+        XCTAssertTrue(FormulaModelStore.matchesContentRange("bytes 4-9/*", offset: 4, size: 10))
+        for range in ["bytes 3-9/10", "bytes 4-2/10", "bytes 4-9/no", "bytes 4-10/10", "bytes 4-9/11"] {
+            XCTAssertFalse(FormulaModelStore.matchesContentRange(range, offset: 4, size: 10))
+        }
+    }
+
+    @MainActor
+    func testOCREditSupersedesInFlightRecognitionAndQueuedRetry() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+        let vc = OCRResultViewController(sourceImage: image, mode: .formula)
+        var requests = 0
+        var pending: ((FormulaRecognitionOutcome) -> Void)?
+        vc.recognizeLocal = { _, _, completion in
+            requests += 1
+            pending = completion
+        }
+        vc.loadViewIfNeeded()
+        vc.switchMode(.text)
+        func editor(in view: UIView) -> UITextView? {
+            if let field = view as? UITextView { return field }
+            for child in view.subviews {
+                if let field = editor(in: child) { return field }
+            }
+            return nil
+        }
+        let field = try XCTUnwrap(editor(in: vc.view))
+        field.text = "手动修订"
+        vc.textViewDidChange(field)
+        let complete = try XCTUnwrap(pending)
+        complete(.visionText(text: "旧结果"))
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(field.text, "手动修订")
+    }
+
+    @MainActor
+    func testOCRImageOrientationAndBlankPreprocessing() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let blank = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 12), format: format).image { _ in }
+        let cg = try XCTUnwrap(blank.cgImage)
+        XCTAssertNil(UniMERNetPreprocessor.makeInputTensor(from: cg))
+        XCTAssertNil(Pix2TextPreprocessor.makeInputTensor(from: cg))
+        let rotated = UIImage(cgImage: cg, scale: 2, orientation: .right)
+        let upright = try XCTUnwrap(OCRResultViewController.uprightImage(rotated))
+        XCTAssertEqual(upright.width, 12)
+        XCTAssertEqual(upright.height, 24)
+        XCTAssertNil(OCRResultViewController.uprightImage(UIImage()))
     }
 
     func testTokenizerLoadsFromPartExtensionsAndYAMLFormats() throws {

@@ -208,7 +208,8 @@ public enum FormulaModelSpec {
     /// Validates a user-provided custom mirror URL.
     /// HTTPS is allowed for any valid host; plain HTTP is allowed ONLY for trusted LAN / loopback hosts.
     public static func isAllowedDownloadURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty else {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil, url.fragment == nil else {
             return false
         }
         if scheme == "https" { return true }

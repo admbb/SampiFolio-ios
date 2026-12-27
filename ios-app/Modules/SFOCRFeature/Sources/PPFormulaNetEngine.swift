@@ -113,8 +113,7 @@ public final class PPFormulaNetEngine {
         in cgImage: CGImage,
         completion: @escaping (Result<(latex: String, elapsedMs: Int), FormulaFallbackReason>) -> Void
     ) {
-        queue.async { [weak self] in
-            guard let self = self else { return }
+        queue.async { [self] in
             let start = CFAbsoluteTimeGetCurrent()
 
             guard let meta = self.store.readMetadata(),
@@ -176,7 +175,7 @@ public final class PPFormulaNetEngine {
                 let shapeInts = outInfo.shape.map { $0.intValue }
                 let seqLen: Int
                 if shapeInts.count == 2 && shapeInts[0] >= 1 && shapeInts[1] > 0 {
-                    seqLen = min(totalElems, shapeInts[1])
+                    seqLen = min(totalElems, shapeInts[1], FormulaModelSpec.maxNewTokens + 4)
                 } else {
                     seqLen = min(totalElems, FormulaModelSpec.maxNewTokens + 4)
                 }
@@ -403,42 +402,42 @@ public final class FormulaRecognitionService {
             }
             switch activeModel {
             case .ppFormulaNetPlusM:
-                formulaEngine.recognizeFormula(in: cgImage) { [weak self] result in
+                formulaEngine.recognizeFormula(in: cgImage) { [self] result in
                     switch result {
                     case .success(let out):
                         if out.latex.isEmpty {
-                            self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("模型返回空公式"), completion: completion)
+                            self.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("模型返回空公式"), completion: completion)
                         } else {
                             completion(.ppFormulaNet(latex: out.latex, elapsedMs: out.elapsedMs))
                         }
                     case .failure(let reason):
-                        self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
+                        self.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
                     }
                 }
             case .pix2textMFR15:
-                pix2textEngine.recognizeFormula(in: cgImage) { [weak self] result in
+                pix2textEngine.recognizeFormula(in: cgImage) { [self] result in
                     switch result {
                     case .success(let out):
                         if out.latex.isEmpty {
-                            self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("Pix2Text 返回空公式"), completion: completion)
+                            self.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("Pix2Text 返回空公式"), completion: completion)
                         } else {
                             completion(.pix2textMFR(latex: out.latex, elapsedMs: out.elapsedMs))
                         }
                     case .failure(let reason):
-                        self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
+                        self.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
                     }
                 }
             case .paddleOCRVL09B:
-                paddleVlEngine.recognizeFormula(in: cgImage) { [weak self] result in
+                paddleVlEngine.recognizeFormula(in: cgImage) { [self] result in
                     switch result {
                     case .success(let out):
                         if out.latex.isEmpty {
-                            self?.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("PaddleOCR-VL 返回空公式"), completion: completion)
+                            self.fallbackToVision(cgImage: cgImage, reason: .inferenceFailed("PaddleOCR-VL 返回空公式"), completion: completion)
                         } else {
                             completion(.paddleOCRVL(latex: out.latex, elapsedMs: out.elapsedMs))
                         }
                     case .failure(let reason):
-                        self?.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
+                        self.fallbackToVision(cgImage: cgImage, reason: reason, completion: completion)
                     }
                 }
             }

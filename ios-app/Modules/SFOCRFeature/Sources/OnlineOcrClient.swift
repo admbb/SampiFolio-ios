@@ -1,5 +1,6 @@
 import UIKit
 import SFNetwork
+import SFModel
 import SFUIKitDesign
 
 /// Multi-provider online multimodal OCR fallback aligned with Android `OnlineOcrClient.kt`
@@ -111,12 +112,31 @@ public enum OnlineOcrClient {
     }
 
     public static func recognize(image: UIImage) async throws -> String {
-        let provider = currentProvider
+        try await recognize(image: image, mode: .formula, provider: currentProvider)
+    }
+
+    static func validatedBaseURL(_ raw: String) -> URL? {
+        guard let url = URL(string: normalizeBaseURL(raw)), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }
+
+    static func prompts(mode: SFOCRMode, custom: String) -> (system: String, user: String) {
+        if mode == .text {
+            return ("Transcribe the image as plain text in its original language. Preserve line breaks.",
+                    "Output only the transcribed text.")
+        }
+        return (custom.isEmpty ? defaultSystemPrompt : custom, "Output only the LaTeX formula.")
+    }
+
+    static func recognize(image: UIImage, mode: SFOCRMode, provider: SFOnlineOCRProvider) async throws -> String {
+        try Task.checkCancellation()
         guard let apiKey = KeychainStore.read(key: keychainKey(for: provider)), !apiKey.isEmpty else {
             throw NSError(domain: "OnlineOCR", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先在「在线 OCR 设置」中填写 \(provider.displayName) 的 API Key"])
         }
         let rawBase = normalizeBaseURL(baseURL(for: provider))
-        guard let base = URL(string: rawBase), base.scheme?.lowercased() == "https", base.host != nil else {
+        guard let base = validatedBaseURL(rawBase) else {
             throw NSError(domain: "OnlineOCR", code: 2, userInfo: [NSLocalizedDescriptionKey: "在线 OCR 地址必须为有效 HTTPS URL"])
         }
         let endpointPath = provider == .gemini ? "v1beta/openai/chat/completions" : "chat/completions"
@@ -131,7 +151,7 @@ public enum OnlineOcrClient {
         }
         try Task.checkCancellation()
         let pixels = max(image.size.width, image.size.height) * image.scale
-        guard pixels.isFinite, pixels > 0, pixels <= 32768,
+        guard image.size.width > 0, image.size.height > 0, pixels.isFinite, pixels > 0, pixels <= 32768,
               image.size.width * image.size.height * image.scale * image.scale <= 64_000_000 else {
             throw NSError(domain: "OnlineOCR", code: 6, userInfo: [NSLocalizedDescriptionKey: "原图过大，请先裁切"])
         }
@@ -149,14 +169,14 @@ public enum OnlineOcrClient {
             throw NSError(domain: "OnlineOCR", code: 3, userInfo: [NSLocalizedDescriptionKey: "图片编码失败"])
         }
         let customPrompt = UserDefaults.standard.string(forKey: "sf.ai.customOcrPrompt")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let sysPrompt = customPrompt.isEmpty ? defaultSystemPrompt : customPrompt
+        let prompt = prompts(mode: mode, custom: customPrompt)
         let body: [String: Any] = [
-            "model": model,
+            "model": model(for: provider),
             "temperature": 0,
             "messages": [
-                ["role": "system", "content": sysPrompt],
+                ["role": "system", "content": prompt.system],
                 ["role": "user", "content": [
-                    ["type": "text", "text": "Output only the LaTeX formula."],
+                    ["type": "text", "text": prompt.user],
                     ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())"]]
                 ]]
             ]
@@ -193,13 +213,33 @@ public enum OnlineOcrClient {
             guard ProcessInfo.processInfo.systemUptime < deadline else { throw URLError(.timedOut) }
             data.append(byte)
         }
+        try Task.checkCancellation()
+        return try parseResponse(data, mode: mode)
+    }
+
+    static func parseResponse(_ data: Data, mode: SFOCRMode) throws -> String {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              let choice = choices.first, choice["finish_reason"] as? String != "length",
+              let message = choice["message"] as? [String: Any] else {
+            throw NSError(domain: "OnlineOCR", code: 5, userInfo: [NSLocalizedDescriptionKey: "在线 OCR 返回结果缺失或不完整"])
+        }
+        let parts = message["content"] as? [[String: Any]]
+        let raw = (message["content"] as? String) ?? parts?.compactMap { $0["text"] as? String }.joined() ?? ""
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .formula {
+            let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            if lines.count >= 3, let first = lines.first,
+               ["```", "```latex", "```tex", "```math"].contains(first.lowercased()),
+               lines.last == "```", !lines.dropFirst().dropLast().contains("```") {
+                text = lines.dropFirst().dropLast().joined(separator: "\n")
+            }
+            text = SFLatexSanitizer.sanitize(text)
+        }
+        guard !text.isEmpty else {
             throw NSError(domain: "OnlineOCR", code: 5, userInfo: [NSLocalizedDescriptionKey: "未能解析在线 OCR 返回结果"])
         }
-        return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text
     }
 }
 
@@ -303,10 +343,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
     private func save() {
         let p = selectedProvider()
         let normalizedURL = OnlineOcrClient.normalizeBaseURL(urlField.text ?? "")
-        guard let url = URL(string: normalizedURL),
-              url.scheme?.lowercased() == "https",
-              url.host != nil,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+        guard OnlineOcrClient.validatedBaseURL(normalizedURL) != nil else {
             statusLabel.textColor = .systemRed
             statusLabel.text = "请输入有效的 HTTPS Base URL（不含用户名/密码/查询参数）。"
             return

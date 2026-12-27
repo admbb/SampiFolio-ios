@@ -220,6 +220,12 @@ public final class UniMERNetTokenizer {
         return try loadFromInferenceYAML(data: data)
     }
 
+    private static func tokenID(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let id = Int(exactly: number), (0..<500_000).contains(id) else { return nil }
+        return id
+    }
+
     /// Parses `PostProcess.character_dict.fast_tokenizer_file` from `PP-FormulaNet_plus-M_inference.yml`.
     private static func loadFromInferenceYAML(data: Data) throws -> UniMERNetTokenizer {
         guard let content = String(data: data, encoding: .utf8) else {
@@ -282,7 +288,7 @@ public final class UniMERNetTokenizer {
             }
 
             if inAddedTokens {
-                if indent <= addedIndent {
+                if indent < addedIndent || (indent == addedIndent && !trimmed.hasPrefix("- ")) {
                     flushAddedToken()
                     inAddedTokens = false
                 } else {
@@ -319,7 +325,7 @@ public final class UniMERNetTokenizer {
                 if afterVocab.utf8.first == 0x7B { // '{'
                     if let obj = try? JSONSerialization.jsonObject(with: Data(afterVocab.utf8)) as? [String: Any] {
                         for (tok, rawID) in obj {
-                            if let id = (rawID as? NSNumber)?.intValue, id >= 0 {
+                            if let id = tokenID(rawID) {
                                 vocabPairs.append((id, tok))
                             }
                         }
@@ -389,7 +395,9 @@ public final class UniMERNetTokenizer {
         var vocabPairs: [(Int, String)] = []
         vocabPairs.reserveCapacity(vocab.count)
         for (tok, rawID) in vocab {
-            guard let id = (rawID as? NSNumber)?.intValue, id >= 0 else { continue }
+            guard let id = tokenID(rawID) else {
+                throw FormulaModelError.invalidTokenizer("词条 ID 无效")
+            }
             vocabPairs.append((id, tok))
             if id > maxID { maxID = id }
         }
@@ -397,8 +405,9 @@ public final class UniMERNetTokenizer {
         var addedPairs: [(Int, String)] = []
         if let added = root["added_tokens"] as? [[String: Any]] {
             for item in added {
-                guard let id = (item["id"] as? NSNumber)?.intValue,
-                      let content = item["content"] as? String, id >= 0 else { continue }
+                guard let id = tokenID(item["id"]), let content = item["content"] as? String else {
+                    throw FormulaModelError.invalidTokenizer("附加词条无效")
+                }
                 addedPairs.append((id, content))
                 if id > maxID { maxID = id }
                 if (item["special"] as? Bool) == true {
@@ -427,6 +436,8 @@ public final class UniMERNetTokenizer {
             guard rawID >= 0, Int(rawID) < idToToken.count else { continue }
             let token = idToToken[Int(rawID)]
             if token.isEmpty { continue }
+            // A malformed imported vocabulary may repeat a multi-megabyte token.
+            guard token.utf8.count <= 65_536 - bytes.count else { return "" }
             for scalar in token.unicodeScalars {
                 if let byte = Self.unicodeToByte[scalar] {
                     bytes.append(byte)
@@ -486,27 +497,34 @@ public final class UniMERNetTokenizer {
         return out
     }
 
-    /// Removes unbalanced `\left`/`\right`/`\middle` commands (with null `.` delimiters) when counts differ.
+    /// Removes unbalanced `\left`/`\right`/`\middle` commands (with null `.` delimiters) while preserving valid nested pairs.
     private static func fixLatexLeftRight(_ s: String) -> String {
         guard let cmdRegex = try? NSRegularExpression(pattern: #"\\(?:left|right|middle)(?![A-Za-z])"#) else {
             return s
         }
         let ns = s as NSString
         let matches = cmdRegex.matches(in: s, range: NSRange(location: 0, length: ns.length))
-        var balance = 0
-        for m in matches {
-            if isEscaped(ns, at: m.range.location) { continue }
-            let word = ns.substring(with: m.range)
-            if word == "\\left" { balance += 1 }
-            else if word == "\\right" { balance -= 1 }
+        var opens: [Int] = []
+        var remove = Set<Int>()
+        var middles: [Int: [Int]] = [:]
+        for (index, match) in matches.enumerated() {
+            if isEscaped(ns, at: match.range.location) { continue }
+            switch ns.substring(with: match.range) {
+            case "\\left": opens.append(index)
+            case "\\right":
+                if opens.popLast() == nil { remove.insert(index) }
+            default:
+                if let open = opens.last { middles[open, default: []].append(index) }
+                else { remove.insert(index) }
+            }
         }
-        if balance == 0 { return s }
-
-        // Drop unbalanced `\left`/`\right`/`\middle` keywords while preserving visible delimiters.
+        for open in opens {
+            remove.insert(open)
+            remove.formUnion(middles[open] ?? [])
+        }
         var out = s
-        for m in matches.reversed() {
-            guard !isEscaped(out as NSString, at: m.range.location),
-                  let range = Range(m.range, in: out) else { continue }
+        for index in remove.sorted(by: >) {
+            guard let range = Range(matches[index].range, in: out) else { continue }
             let after = range.upperBound
             if after < out.endIndex {
                 var p = after
@@ -530,31 +548,34 @@ public final class UniMERNetTokenizer {
     ]
 
     private static func fixLatexEnvironments(_ input: String) -> String {
-        var s = input
-        for env in envTypes {
-            let escaped = NSRegularExpression.escapedPattern(for: env)
-            let beginPat = "\\\\begin\\{\(escaped)\\}"
-            let endPat = "\\\\end\\{\(escaped)\\}"
-            guard let beginRe = try? NSRegularExpression(pattern: beginPat),
-                  let endRe = try? NSRegularExpression(pattern: endPat) else { continue }
-            let full = NSRange(s.startIndex..., in: s)
-            let beginCount = beginRe.numberOfMatches(in: s, range: full)
-            let endCount = endRe.numberOfMatches(in: s, range: full)
-            if beginCount > endCount {
-                s += String(repeating: " \\end{\(env)}", count: beginCount - endCount)
-            } else if endCount > beginCount {
-                let prefix = env == "array" ? "\\begin{array}{c} " : "\\begin{\(env)} "
-                s = String(repeating: prefix, count: endCount - beginCount) + s
+        let names = envTypes.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        guard let regex = try? NSRegularExpression(pattern: #"\\(begin|end)\{("# + names + #")\}"#) else { return input }
+        let ns = input as NSString
+        var opens: [String] = []
+        var missing: [String] = []
+        for match in regex.matches(in: input, range: NSRange(location: 0, length: ns.length)) {
+            if isEscaped(ns, at: match.range.location) { continue }
+            let name = ns.substring(with: match.range(at: 2))
+            if ns.substring(with: match.range(at: 1)) == "begin" {
+                opens.append(name)
+            } else if opens.last == name {
+                opens.removeLast()
+            } else if opens.isEmpty {
+                missing.append(name)
+            } else {
+                // Crossing environments are ambiguous. Do not invent additional wrappers.
+                return input
             }
         }
-        return s
+        let prefix = missing.reversed().map { $0 == "array" ? "\\begin{array}{c} " : "\\begin{\($0)} " }.joined()
+        return prefix + input + opens.reversed().map { " \\end{\($0)}" }.joined()
     }
 
     private static func fixMathringFontArguments(_ s: String) -> String {
         guard let re = try? NSRegularExpression(pattern: #"\\mathring(?!\s*\{)\s*(\\mathrm\s*\{[^{}]*\})"#) else {
             return s
         }
-        return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\\mathring{$1}")
+        return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: #"\\mathring{$1}"#)
     }
 
     private static func removeUpCommands(_ s: String) -> String {

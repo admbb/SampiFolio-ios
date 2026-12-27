@@ -10,7 +10,7 @@ import SFUIKitDesign
 public final class FormulaModelManagerViewController: UIViewController, UIDocumentPickerDelegate {
     private static let customMirrorDefaultsKey = "sf.ocr.ppformulanet.customMirrorURL"
     private static let comparisonOrder: [FormulaModelID] = [.pix2textMFR15, .ppFormulaNetPlusM, .paddleOCRVL09B]
-    private static let sideBySideWidthThreshold: CGFloat = 660
+    private static let sideBySideWidthThreshold: CGFloat = 900
 
     private enum ModelLifecycleState: Equatable {
         case notInstalled
@@ -224,7 +224,6 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         pollSessionResidency()
         guard opensDownloadSources else { return }
         opensDownloadSources = false
-        setDownloadSourcesExpanded(true, animated: true)
         scrollToDownloadSources()
     }
 
@@ -313,7 +312,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         topRow.alignment = .center
         topRow.spacing = 10
 
-        let badgeRow = UIStackView()
+        let badgeRow = SFAdaptiveActionStack()
+        badgeRow.minimumHorizontalWidth = 245
         badgeRow.axis = .horizontal
         badgeRow.spacing = 6
         badgeRow.alignment = .center
@@ -629,7 +629,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         mirrorField.keyboardType = .URL
         mirrorField.text = UserDefaults.standard.string(forKey: Self.customMirrorDefaultsKey)
 
-        let presetRow = UIStackView()
+        let presetRow = SFAdaptiveActionStack()
+        presetRow.minimumHorizontalWidth = 365
         presetRow.axis = .horizontal
         presetRow.spacing = 6
         presetRow.distribution = .fillEqually
@@ -887,6 +888,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
     }
 
     private func scrollToDownloadSources() {
+        setDownloadSourcesExpanded(true, animated: false)
         let firstSource = hfMirrorBtn.isHidden ? modelScopeBtn : hfMirrorBtn
         let target = firstSource.convert(firstSource.bounds, to: scroll)
         let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
@@ -902,6 +904,8 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             showAlert(title: "任务进行中", message: "请先暂停或等待当前模型操作完成。")
             return
         }
+        // A paused download's controls belong to the previously focused store.
+        if selectedModelID != modelID { progressCard.isHidden = true }
         selectedModelID = modelID
         refreshUI()
     }
@@ -912,18 +916,17 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
             return
         }
         focusModelForManagement(modelID)
-        if service.selectedModel == modelID {
+        if service.selectedModel == modelID && service.store(for: modelID).hasInstalledFiles {
             scrollToDownloadSources()
             return
         }
         let targetStore = service.store(for: modelID)
         if !targetStore.hasInstalledFiles || targetStore.readMetadata() == nil {
-            let previous = service.selectedModel
-            scrollToDownloadSources()
-            showAlert(
-                title: "无法切换首选模型",
-                message: "\(modelID.displayName) 尚未完整安装。\n已保留当前首选模型「\(previous.displayName)」。请先在下方下载或从本地文件夹导入完整权重。"
-            )
+            if targetStore.partialDownloadedBytes() > 0 {
+                startDownload(lastDownloadSources[modelID] ?? modelID.defaultSource)
+            } else {
+                scrollToDownloadSources()
+            }
             return
         }
         verifyAndSwitchActiveModel(to: modelID)
@@ -1195,10 +1198,14 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "确认删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
+            self.activeOperationModelID = targetModel
+            self.progressCard.isHidden = true
             self.setInteractiveControlsEnabled(false)
             targetStore.deleteModel { [weak self] result in
                 guard let self = self else { return }
+                self.activeOperationModelID = nil
                 self.setInteractiveControlsEnabled(true)
+                self.refreshUI()
                 switch result {
                 case .success:
                     self.transientStates[targetModel] = nil
@@ -1420,7 +1427,7 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
 
             // Action button state
             card.actionBtn.isEnabled = !busy
-            if isActive {
+            if isActive && installed {
                 card.actionBtn.setTitle("✓ 当前首选模型", for: .normal)
                 card.actionBtn.backgroundColor = SFDesignTokens.selectionFill
                 card.actionBtn.setTitleColor(SFDesignTokens.brandText, for: .normal)
@@ -1673,14 +1680,18 @@ public final class FormulaModelManagerViewController: UIViewController, UIDocume
         b.backgroundColor = bg
         b.layer.cornerRadius = SFDesignTokens.cornerControl
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: max(44, height)).isActive = true
+        let minimumHeight = b.heightAnchor.constraint(greaterThanOrEqualToConstant: max(44, height))
+        minimumHeight.priority = UILayoutPriority(999)
+        minimumHeight.isActive = true
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
     private func pin(_ child: UIView, to parent: UIView, inset: CGFloat) {
+        let bottom = child.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -inset)
+        if parent === progressCard { bottom.priority = UILayoutPriority(999) }
         NSLayoutConstraint.activate([
             child.topAnchor.constraint(equalTo: parent.topAnchor, constant: inset),
-            child.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -inset),
+            bottom,
             child.leadingAnchor.constraint(equalTo: parent.leadingAnchor, constant: inset),
             child.trailingAnchor.constraint(equalTo: parent.trailingAnchor, constant: -inset)
         ])
