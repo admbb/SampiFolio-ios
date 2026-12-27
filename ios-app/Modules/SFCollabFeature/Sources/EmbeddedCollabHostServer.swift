@@ -85,13 +85,48 @@ public final class EmbeddedCollabHostServer {
     private static let maxLiveStrokes = 64
     private static let maxPointsPerStroke = 4096
 
-    public private(set) var isRunning = false
-    public private(set) var isWebSocketReady = false
-    public private(set) var isHTTPViewerReady = false
-    public private(set) var currentNotebookEpoch: UInt64 = 1
-    public private(set) var info: HostInfo?
-    public private(set) var hostSecret: String = ""
-    public private(set) var viewToken: String = ""
+    // Network.framework mutates these values on queue. UI reads must not wait
+    // behind large relay frames, or race a listener shutdown.
+    private struct State {
+        var isRunning = false
+        var isWebSocketReady = false
+        var isHTTPViewerReady = false
+        var currentNotebookEpoch: UInt64 = 1
+        var info: HostInfo?
+        var hostSecret = ""
+        var viewToken = ""
+        var generation = UUID()
+    }
+    private let stateLock = NSLock()
+    private var state = State()
+    public private(set) var isRunning: Bool {
+        get { stateLock.withLock { state.isRunning } }
+        set { stateLock.withLock { state.isRunning = newValue } }
+    }
+    public private(set) var isWebSocketReady: Bool {
+        get { stateLock.withLock { state.isWebSocketReady } }
+        set { stateLock.withLock { state.isWebSocketReady = newValue } }
+    }
+    public private(set) var isHTTPViewerReady: Bool {
+        get { stateLock.withLock { state.isHTTPViewerReady } }
+        set { stateLock.withLock { state.isHTTPViewerReady = newValue } }
+    }
+    public private(set) var currentNotebookEpoch: UInt64 {
+        get { stateLock.withLock { state.currentNotebookEpoch } }
+        set { stateLock.withLock { state.currentNotebookEpoch = newValue } }
+    }
+    public private(set) var info: HostInfo? {
+        get { stateLock.withLock { state.info } }
+        set { stateLock.withLock { state.info = newValue } }
+    }
+    public private(set) var hostSecret: String {
+        get { stateLock.withLock { state.hostSecret } }
+        set { stateLock.withLock { state.hostSecret = newValue } }
+    }
+    public private(set) var viewToken: String {
+        get { stateLock.withLock { state.viewToken } }
+        set { stateLock.withLock { state.viewToken = newValue } }
+    }
     public var allowEdits: Bool {
         get { queue.sync { allowEditsState } }
         set {
@@ -107,6 +142,7 @@ public final class EmbeddedCollabHostServer {
     public var onStatusChanged: ((String) -> Void)?
     public var onMemberCountChanged: ((Int) -> Void)?
     public var onBrowserViewerCountChanged: ((Int) -> Void)?
+    var onStartFailed: ((String) -> Void)?
     public var onStarted: ((HostInfo) -> Void)?
     public var onStopped: (() -> Void)?
     public var onHTTPViewerStateChanged: ((Bool, HostInfo?, String?) -> Void)?
@@ -122,7 +158,7 @@ public final class EmbeddedCollabHostServer {
     private var httpTerminalFailure: String?
     private var clients: [UUID: ClientConn] = [:]
     private var roomCode: String = ""
-    private var hostMemberAssigned = false
+    private var httpConnections: [ObjectIdentifier: NWConnection] = [:]
     private var activeNotebookID: String = ""
     private var pages: [PageCacheKey: CachedPage] = [:]
     private var pageLRU: [PageCacheKey] = []
@@ -135,19 +171,20 @@ public final class EmbeddedCollabHostServer {
 
     public func start(port: UInt16 = defaultPort, httpPort: UInt16 = defaultHttpPort) {
         queue.async { [weak self] in
-            guard let self, !self.isRunning else { return }
+            guard let self, self.listener == nil else { return }
+            self.stateLock.withLock { self.state.generation = UUID() }
             let code = Self.generateSixDigitCode()
             self.roomCode = code
             self.hostSecret = Self.generateHostSecret()
             self.viewToken = Self.generateHostSecret()
-            self.hostMemberAssigned = false
             self.configuredPort = port
             self.configuredHTTPPort = httpPort
             self.isWebSocketReady = false
             self.isHTTPViewerReady = false
             self.didAnnounceStart = false
             self.httpTerminalFailure = nil
-            self.currentNotebookEpoch &+= 1
+            // RoomSync can configure the notebook before opening the room.
+            // Only switching notebooks invalidates the epoch it already holds.
             self.pages.removeAll()
             self.pageLRU.removeAll()
             self.activePageIndex = nil
@@ -164,7 +201,8 @@ public final class EmbeddedCollabHostServer {
             wsParams.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
             guard port > 0, let nwPort = NWEndpoint.Port(rawValue: port) else {
-                self.notifyStatus("端口无效：\(port)/\(httpPort)")
+                self.stopLocked()
+                self.notifyStartFailure("端口无效：\(port)/\(httpPort)")
                 return
             }
 
@@ -174,8 +212,8 @@ public final class EmbeddedCollabHostServer {
 
                 let hostInfo = self.buildHostInfoLocked(ip: Self.localIPv4Address() ?? "127.0.0.1")
 
-                wsListener.stateUpdateHandler = { [weak self] state in
-                    guard let self else { return }
+                wsListener.stateUpdateHandler = { [weak self, weak wsListener] state in
+                    guard let self, let wsListener, self.listener === wsListener else { return }
                     switch state {
                     case .ready:
                         self.isWebSocketReady = true
@@ -185,7 +223,7 @@ public final class EmbeddedCollabHostServer {
                         self.maybeAnnounceStartedLocked()
                     case .failed(let error):
                         self.stopLocked()
-                        self.notifyStatus("主机启动失败：\(error.localizedDescription)")
+                        self.notifyStartFailure("主机启动失败：\(error.localizedDescription)")
                     case .cancelled:
                         break
                     default:
@@ -193,15 +231,17 @@ public final class EmbeddedCollabHostServer {
                     }
                 }
 
-                wsListener.newConnectionHandler = { [weak self] connection in
-                    self?.acceptWS(connection)
+                wsListener.newConnectionHandler = { [weak self, weak wsListener] connection in
+                    guard let self, let wsListener, self.listener === wsListener else { connection.cancel(); return }
+                    self.acceptWS(connection)
                 }
 
                 self.listener = wsListener
                 wsListener.start(queue: self.queue)
                 self.startHTTPListenerLocked(httpPort: httpPort)
             } catch {
-                self.notifyStatus("无法监听 TCP \(port)：\(error.localizedDescription)")
+                self.stopLocked()
+                self.notifyStartFailure("无法监听 TCP \(port)：\(error.localizedDescription)")
             }
         }
     }
@@ -235,8 +275,8 @@ public final class EmbeddedCollabHostServer {
             httpTerminalFailure = "HTTP 端口无效：\(httpPort)"
             let currentInfo = info
             maybeAnnounceStartedLocked()
-            DispatchQueue.main.async { [weak self] in
-                self?.onHTTPViewerStateChanged?(false, currentInfo, "HTTP 端口无效：\(httpPort)")
+            deliver { server in
+                server.onHTTPViewerStateChanged?(false, currentInfo, "HTTP 端口无效：\(httpPort)")
             }
             return
         }
@@ -252,11 +292,14 @@ public final class EmbeddedCollabHostServer {
                     self.httpTerminalFailure = nil
                     let currentInfo = self.buildHostInfoLocked(ip: self.info?.lanIP ?? Self.localIPv4Address() ?? "127.0.0.1")
                     self.info = currentInfo
-                    self.maybeAnnounceStartedLocked()
-                    DispatchQueue.main.async {
-                        self.onHTTPViewerStateChanged?(true, currentInfo, nil)
-                        if self.isRunning {
-                            self.onStatusChanged?("主机运行中 · \(currentInfo.webViewerURLString)")
+                    guard self.didAnnounceStart else {
+                        self.maybeAnnounceStartedLocked()
+                        return
+                    }
+                    self.deliver { server in
+                        server.onHTTPViewerStateChanged?(true, currentInfo, nil)
+                        if server.isRunning {
+                            server.onStatusChanged?("主机运行中 · \(currentInfo.lanIP):\(currentInfo.httpPort)")
                         }
                     }
                 case .failed(let error):
@@ -265,17 +308,21 @@ public final class EmbeddedCollabHostServer {
                     self.httpListener?.cancel()
                     self.httpListener = nil
                     let currentInfo = self.info
-                    self.maybeAnnounceStartedLocked()
-                    DispatchQueue.main.async {
-                        self.onHTTPViewerStateChanged?(false, currentInfo, error.localizedDescription)
-                        self.onStatusChanged?("HTTP 观看端启动失败：\(error.localizedDescription)")
+                    guard self.didAnnounceStart else {
+                        self.maybeAnnounceStartedLocked()
+                        return
+                    }
+                    self.deliver { server in
+                        server.onHTTPViewerStateChanged?(false, currentInfo, error.localizedDescription)
+                        server.onStatusChanged?("HTTP 观看端启动失败：\(error.localizedDescription)")
                     }
                 default:
                     break
                 }
             }
-            hListener.newConnectionHandler = { [weak self] connection in
-                self?.acceptHTTP(connection)
+            hListener.newConnectionHandler = { [weak self, weak hListener] connection in
+                guard let self, let hListener, self.httpListener === hListener else { connection.cancel(); return }
+                self.acceptHTTP(connection)
             }
             self.httpListener = hListener
             hListener.start(queue: queue)
@@ -284,9 +331,9 @@ public final class EmbeddedCollabHostServer {
             httpTerminalFailure = error.localizedDescription
             let currentInfo = info
             maybeAnnounceStartedLocked()
-            DispatchQueue.main.async { [weak self] in
-                self?.onHTTPViewerStateChanged?(false, currentInfo, error.localizedDescription)
-                self?.onStatusChanged?("HTTP 观看端启动失败：\(error.localizedDescription)")
+            deliver { server in
+                server.onHTTPViewerStateChanged?(false, currentInfo, error.localizedDescription)
+                server.onStatusChanged?("HTTP 观看端启动失败：\(error.localizedDescription)")
             }
         }
     }
@@ -299,17 +346,16 @@ public final class EmbeddedCollabHostServer {
         info = currentInfo
         let httpReady = isHTTPViewerReady
         let httpErr = httpTerminalFailure
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.onStarted?(currentInfo)
-            self.onHTTPViewerStateChanged?(httpReady, currentInfo, httpErr)
+        deliver { server in
+            server.onStarted?(currentInfo)
+            server.onHTTPViewerStateChanged?(httpReady, currentInfo, httpErr)
             if httpReady {
-                self.onStatusChanged?("主机运行中 · \(currentInfo.webViewerURLString)")
+                server.onStatusChanged?("主机运行中 · \(currentInfo.lanIP):\(currentInfo.httpPort)")
             } else if let httpErr {
-                self.onStatusChanged?("房间已开启（网页观看服务未就绪：\(httpErr)）")
+                server.onStatusChanged?("房间已开启（网页观看服务未就绪：\(httpErr)）")
             }
-            self.onMemberCountChanged?(0)
-            self.onBrowserViewerCountChanged?(0)
+            server.onMemberCountChanged?(0)
+            server.onBrowserViewerCountChanged?(0)
         }
     }
 
@@ -324,17 +370,17 @@ public final class EmbeddedCollabHostServer {
     private func startNetworkPathMonitorLocked() {
         pathMonitor?.cancel()
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] _ in
-            guard let self, self.isRunning, !self.roomCode.isEmpty else { return }
+        monitor.pathUpdateHandler = { [weak self, weak monitor] _ in
+            guard let self, let monitor, self.pathMonitor === monitor, self.isRunning, !self.roomCode.isEmpty else { return }
             guard let freshIP = Self.localIPv4Address(),
                   let existing = self.info,
                   freshIP != existing.lanIP else { return }
             let updated = self.buildHostInfoLocked(ip: freshIP)
             self.info = updated
-            DispatchQueue.main.async {
-                self.onHostAddressChanged?(updated)
-                if self.isHTTPViewerReady {
-                    self.onStatusChanged?("网络地址已更新 · \(updated.webViewerURLString)")
+            self.deliver { server in
+                server.onHostAddressChanged?(updated)
+                if server.isHTTPViewerReady {
+                    server.onStatusChanged?("网络地址已更新 · \(updated.lanIP):\(updated.httpPort)")
                 }
             }
         }
@@ -385,11 +431,14 @@ public final class EmbeddedCollabHostServer {
     ) {
         queue.async { [weak self] in
             guard let self, self.isRunning, !self.roomCode.isEmpty else { return }
+            guard pageIndex >= 0, !jpegData.isEmpty else { return }
             if let expectedEpoch = notebookEpoch, expectedEpoch != self.currentNotebookEpoch {
                 return
             }
             let key = PageCacheKey(notebookID: self.activeNotebookID, epoch: self.currentNotebookEpoch, page: pageIndex)
             if let cached = self.pages[key], revision == cached.meta.rev {
+                self.pageLRU.removeAll { $0 == key }
+                self.pageLRU.append(key)
                 self.activePageIndex = pageIndex
                 return
             }
@@ -445,6 +494,7 @@ public final class EmbeddedCollabHostServer {
     }
 
     private func stopLocked() {
+        stateLock.withLock { state.generation = UUID() }
         resetTrafficCounters()
         let wasRunning = isRunning || listener != nil || httpListener != nil
         isRunning = false
@@ -458,7 +508,9 @@ public final class EmbeddedCollabHostServer {
         roomCode = ""
         hostSecret = ""
         viewToken = ""
-        hostMemberAssigned = false
+        allowEditsState = false
+        for connection in httpConnections.values { connection.cancel() }
+        httpConnections.removeAll()
         pages.removeAll()
         pageLRU.removeAll()
         activePageIndex = nil
@@ -474,11 +526,11 @@ public final class EmbeddedCollabHostServer {
         }
         clients.removeAll()
         if wasRunning {
-            DispatchQueue.main.async { [weak self] in
-                self?.onMemberCountChanged?(0)
-                self?.onBrowserViewerCountChanged?(0)
-                self?.onStopped?()
-                self?.onStatusChanged?("协作主机已停止")
+            deliver { server in
+                server.onMemberCountChanged?(0)
+                server.onBrowserViewerCountChanged?(0)
+                server.onStopped?()
+                server.onStatusChanged?("协作主机已停止")
             }
         }
     }
@@ -486,6 +538,8 @@ public final class EmbeddedCollabHostServer {
     // MARK: - HTTP 8788 Read-Only Viewer Server
 
     private func acceptHTTP(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        httpConnections[key] = connection
         let timeoutItem = DispatchWorkItem { [weak connection] in
             connection?.cancel()
         }
@@ -497,6 +551,7 @@ public final class EmbeddedCollabHostServer {
             case .ready:
                 self.readHTTPRequest(connection: connection, buffer: Data(), timeout: timeoutItem)
             case .failed, .cancelled:
+                self.httpConnections.removeValue(forKey: key)
                 timeoutItem.cancel()
             default:
                 break
@@ -579,19 +634,17 @@ public final class EmbeddedCollabHostServer {
                 sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data("not found".utf8), timeout: timeout)
                 return
             }
-            if let epochStr = queryParams["e"], let reqEpoch = UInt64(epochStr), reqEpoch != currentNotebookEpoch {
+            if let epochStr = queryParams["e"], UInt64(epochStr) != currentNotebookEpoch {
                 sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data("not found".utf8), timeout: timeout)
                 return
             }
             let key = PageCacheKey(notebookID: activeNotebookID, epoch: currentNotebookEpoch, page: pageIdx)
             if let cached = pages[key] {
-                if let revStr = queryParams["rev"], let reqRev = UInt64(revStr), reqRev != cached.meta.rev {
+                if let revStr = queryParams["rev"], UInt64(revStr) != cached.meta.rev {
                     sendHTTPResponse(connection: connection, status: "404 Not Found", contentType: "text/plain", cacheControl: "no-store", body: Data("not found".utf8), timeout: timeout)
                     return
                 }
-                let isPNG = cached.jpeg.count >= 4
-                    && cached.jpeg[0] == 0x89 && cached.jpeg[1] == 0x50
-                    && cached.jpeg[2] == 0x4E && cached.jpeg[3] == 0x47
+                let isPNG = cached.jpeg.starts(with: [0x89, 0x50, 0x4E, 0x47])
                 let mime = isPNG ? "image/png" : "image/jpeg"
                 sendHTTPResponse(connection: connection, status: "200 OK", contentType: mime, cacheControl: "private, no-store", body: cached.jpeg, timeout: timeout)
             } else {
@@ -642,20 +695,19 @@ public final class EmbeddedCollabHostServer {
 
     private func remove(_ client: ClientConn) {
         guard clients.removeValue(forKey: client.key) != nil else { return }
-        if client.isHost { hostMemberAssigned = false }
         client.connection.cancel()
         broadcastMembers()
     }
 
     private func receiveNext(from client: ClientConn) {
         client.connection.receiveMessage { [weak self, weak client] content, context, isComplete, error in
-            guard let self, let client else { return }
+            guard let self, let client, self.clients[client.key] === client else { return }
             self.recordTraffic(received: content?.count ?? 0)
             if error != nil {
                 self.remove(client)
                 return
             }
-            if isComplete, let data = content, !data.isEmpty {
+            if isComplete {
                 let isClose = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                     .flatMap { $0 as? NWProtocolWebSocket.Metadata }
                     .map { $0.opcode == .close } ?? false
@@ -663,7 +715,7 @@ public final class EmbeddedCollabHostServer {
                     self.remove(client)
                     return
                 }
-                if data.count <= CollabSecurityPolicy.maxMessageBytes,
+                if let data = content, !data.isEmpty, data.count <= CollabSecurityPolicy.maxMessageBytes,
                    let text = String(data: data, encoding: .utf8),
                    CollabSecurityPolicy.isValidJsonEnvelope(text) {
                     self.handleFrame(text: text, from: client)
@@ -721,8 +773,13 @@ public final class EmbeddedCollabHostServer {
             sender.didJoin = true
             // Require explicit hostSecret match (never auto-promote anonymous loopback clients).
             if !isWeb && !hostSecret.isEmpty && !providedSecret.isEmpty && Self.constantTimeEquals(providedSecret, hostSecret) {
+                // A reconnect may finish before TCP reports the old host lost.
+                // Evict the stale socket before announcing the replacement.
+                if let oldHost = clients.values.first(where: { $0.isHost }) {
+                    clients.removeValue(forKey: oldHost.key)
+                    oldHost.connection.cancel()
+                }
                 sender.isHost = true
-                hostMemberAssigned = true
             }
             var joined: [String: Any] = [
                 "type": "joined",
@@ -750,10 +807,14 @@ public final class EmbeddedCollabHostServer {
                         sendJSON(makePageMetaPayload(cached.meta), to: sender)
                     }
                 }
-                for entry in liveStrokes.values {
+                for seq in liveStrokeOrder {
+                    guard let entry = liveStrokes[seq] else { continue }
                     var copy = entry
                     copy.removeValue(forKey: "_ended")
                     sendJSON(copy, to: sender)
+                    if entry["_ended"] as? Bool == true {
+                        sendJSON(["type": "web_stroke_end", "seq": seq, "rev": Self.unsignedValue(entry["rev"]) ?? 0], to: sender)
+                    }
                 }
                 if let vp = lastViewportFrame {
                     sendJSON(vp, to: sender)
@@ -805,6 +866,7 @@ public final class EmbeddedCollabHostServer {
             guard sender.isHost else { return }
             if let seqVal = Self.unsignedValue(obj["seq"]) {
                 if var stored = liveStrokes[seqVal] {
+                    guard stored["_ended"] as? Bool != true else { return }
                     if let incoming = obj["points"] as? [[Any]] {
                         var existing = (stored["points"] as? [[Any]]) ?? []
                         let remaining = max(0, Self.maxPointsPerStroke - existing.count)
@@ -855,7 +917,10 @@ public final class EmbeddedCollabHostServer {
     }
 
     private func relay(_ obj: [String: Any], excluding excludedKey: UUID) {
+        // Web viewers receive the viewport and rendered events, never native
+        // sync vectors, WAL batches or original attachments.
         for (key, client) in clients where key != excludedKey && client.memberID != nil {
+            guard !client.isBrowserViewer || obj["type"] as? String == "viewport_sync" else { continue }
             sendJSON(obj, to: client)
         }
     }
@@ -889,9 +954,10 @@ public final class EmbeddedCollabHostServer {
             sendJSON(payload, to: client)
         }
         let count = joined.count
-        DispatchQueue.main.async { [weak self] in
-            self?.onMemberCountChanged?(count)
-            self?.onBrowserViewerCountChanged?(webCount)
+        let viewerCount = webCount
+        deliver { server in
+            server.onMemberCountChanged?(count)
+            server.onBrowserViewerCountChanged?(viewerCount)
         }
     }
 
@@ -908,9 +974,19 @@ public final class EmbeddedCollabHostServer {
         })
     }
 
-    private func notifyStatus(_ text: String) {
+    // A stopped or replaced room must not update the next room's UI.
+    private func deliver(_ callback: @escaping (EmbeddedCollabHostServer) -> Void) {
+        let generation = stateLock.withLock { state.generation }
         DispatchQueue.main.async { [weak self] in
-            self?.onStatusChanged?(text)
+            guard let self, self.stateLock.withLock({ self.state.generation == generation }) else { return }
+            callback(self)
+        }
+    }
+
+    private func notifyStartFailure(_ text: String) {
+        deliver { server in
+            server.onStartFailed?(text)
+            server.onStatusChanged?(text)
         }
     }
 
@@ -919,20 +995,20 @@ public final class EmbeddedCollabHostServer {
         listener?.cancel()
         httpListener?.cancel()
         clients.values.forEach { $0.connection.cancel() }
+        httpConnections.values.forEach { $0.cancel() }
     }
 
     // MARK: - Helpers
 
     private static func generateSixDigitCode() -> String {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let value = bytes.reduce(0 as UInt32) { ($0 << 8) | UInt32($1) }
-        return String(format: "%06d", value % 1_000_000)
+        String(format: "%06d", Int.random(in: 0..<1_000_000))
     }
 
     private static func generateHostSecret() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        }
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 

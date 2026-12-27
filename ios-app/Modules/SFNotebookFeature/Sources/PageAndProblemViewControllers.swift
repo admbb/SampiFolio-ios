@@ -72,11 +72,13 @@ public final class PageManagerSheetViewController: UIViewController {
     public var onDeletePage: ((Int) -> Void)?
     public var onToggleBookmark: ((Int) -> Void)?
     public var onSetBookmark: ((Int, Bool, @escaping (Bool) -> Void) -> Void)?
-    private var pendingBookmarks = Set<Int>()
+    private var pendingBookmarks: [Int: UUID] = [:]
     public var onInsertProblem: ((SFProblemMeta) -> Void)?
     public var onSwitchTab: ((Int) -> Void)?
 
     private var bookmarkFilterOnly = false
+    private let windowSize = 100
+    private var windowStart = 0
     private let listStack = UIStackView()
     private let filterSeg = UISegmentedControl(items: ["全部页面", "仅书签"])
     private var thumbBorderViews: [UIView] = []
@@ -86,6 +88,10 @@ public final class PageManagerSheetViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        pageCount = max(1, pageCount)
+        currentPageIndex = min(max(0, currentPageIndex), pageCount - 1)
+        bookmarkedPages = bookmarkedPages.filter { (0..<pageCount).contains($0) }
+        windowStart = (currentPageIndex / windowSize) * windowSize
         title = "页面管理（共 \(pageCount) 页）"
         SFDesignTokens.styleForm(view)
 
@@ -145,6 +151,7 @@ public final class PageManagerSheetViewController: UIViewController {
         filterSeg.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             self.bookmarkFilterOnly = (self.filterSeg.selectedSegmentIndex == 1)
+            self.windowStart = self.bookmarkFilterOnly ? 0 : (self.currentPageIndex / self.windowSize) * self.windowSize
             self.reloadPages()
         }, for: .valueChanged)
 
@@ -214,13 +221,26 @@ public final class PageManagerSheetViewController: UIViewController {
         for v in thumbBorderViews { v.layer.borderColor = sep }
     }
 
+    private func addWindowButton(_ title: String, start: Int) {
+        let button = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration(title, role: .secondary))
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.windowStart = start
+            self.reloadPages()
+            (self.listStack.superview as? UIScrollView)?.setContentOffset(.zero, animated: false)
+        }, for: .touchUpInside)
+        listStack.addArrangedSubview(button)
+    }
+
     private func reloadPages() {
         filterSeg.setTitle("仅书签 (\(bookmarkedPages.count))", forSegmentAt: 1)
         thumbBorderViews.removeAll()
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let all = Array(0..<max(1, pageCount))
-        let indices = bookmarkFilterOnly ? all.filter { bookmarkedPages.contains($0) } : all
-        if indices.isEmpty {
+        // Bound thumbnail requests and view creation for long imported PDFs.
+        let marks = bookmarkFilterOnly ? bookmarkedPages.sorted() : nil
+        let count = marks?.count ?? pageCount
+        guard count > 0 else {
             let empty = UILabel()
             empty.text = "暂无书签页面。点击星标即可收藏重点页。"
             empty.textColor = .secondaryLabel
@@ -229,7 +249,11 @@ public final class PageManagerSheetViewController: UIViewController {
             return
         }
 
-        for idx in indices {
+        windowStart = min(windowStart, ((count - 1) / windowSize) * windowSize)
+        let end = windowStart + min(windowSize, count - windowStart)
+        if windowStart > 0 { addWindowButton("上一组页面", start: windowStart - windowSize) }
+        for offset in windowStart..<end {
+            let idx = marks?[offset] ?? offset
             let row = UIStackView()
             row.spacing = 8
             row.alignment = .center
@@ -281,20 +305,25 @@ public final class PageManagerSheetViewController: UIViewController {
             starBtn.accessibilityLabel = bookmarkedPages.contains(idx) ? "移除第 \(idx + 1) 页书签" : "为第 \(idx + 1) 页添加书签"
             starBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
             starBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            starBtn.isEnabled = !pendingBookmarks.contains(idx)
+            starBtn.isEnabled = pendingBookmarks[idx] == nil
             starBtn.addAction(UIAction { [weak self, weak starBtn] _ in
-                guard let self,
-                      self.pendingBookmarks.insert(idx).inserted else { return }
+                guard let self, self.pendingBookmarks[idx] == nil else { return }
+                let request = UUID()
+                let book = self.notebookId
+                self.pendingBookmarks[idx] = request
                 starBtn?.isEnabled = false
                 let desired = !self.bookmarkedPages.contains(idx)
                 let finish: (Bool) -> Void = { [weak self] ok in
-                    guard let self else { return }
-                    self.pendingBookmarks.remove(idx)
-                    if ok {
-                        if desired { self.bookmarkedPages.insert(idx) }
-                        else { self.bookmarkedPages.remove(idx) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.pendingBookmarks[idx] == request else { return }
+                        self.pendingBookmarks[idx] = nil
+                        guard self.notebookId == book, idx < self.pageCount else { return }
+                        if ok {
+                            if desired { self.bookmarkedPages.insert(idx) }
+                            else { self.bookmarkedPages.remove(idx) }
+                        }
+                        self.reloadPages()
                     }
-                    self.reloadPages()
                 }
                 if let save = self.onSetBookmark { save(idx, desired, finish) }
                 else if let toggle = self.onToggleBookmark { toggle(idx); finish(true) }
@@ -324,8 +353,8 @@ public final class PageManagerSheetViewController: UIViewController {
             row.addArrangedSubview(menuButton)
             listStack.addArrangedSubview(row)
         }
+        if end < count { addWindowButton("下一组页面", start: end) }
     }
-
 
     private func promptJumpToPage() {
         let alert = SFGlassDialog(title: "跳转到页面", message: "输入页码（1–\(pageCount)）", preferredStyle: .alert)
@@ -386,6 +415,11 @@ public final class ProblemBankViewController: UIViewController {
         return cache
     }()
 
+    // Serialize problem edits from different windows and keep disk/JSON work
+    // off UIKit's main actor. A newer scope or refresh supersedes older reads.
+    private static let libraryQueue = DispatchQueue(label: "com.sampifolio.problems", qos: .userInitiated)
+    private var readID = UUID()
+    private var isLoading = false
     private var scope: Scope = .currentNotebook
     private var problems: [SFProblemMeta] = []
     private var searchText: String = ""
@@ -448,13 +482,6 @@ public final class ProblemBankViewController: UIViewController {
         super.viewDidLoad()
         title = "题库与错题本"
         SFDesignTokens.styleForm(view)
-        if notebookTitles.isEmpty {
-            for nb in library.loadNotebooks() {
-                notebookTitles[nb.id] = nb.title
-            }
-        }
-        reloadDataFromStore()
-
         let outerStack = UIStackView()
         outerStack.axis = .vertical
         outerStack.spacing = 10
@@ -481,8 +508,7 @@ public final class ProblemBankViewController: UIViewController {
 
         setupContentUI()
         rebuildStageChips()
-        rebuildTagChips()
-        reloadList()
+        reloadDataFromStore()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -522,7 +548,7 @@ public final class ProblemBankViewController: UIViewController {
                 let pm = PageManagerSheetViewController()
                 pm.showsTopSwitcher = false
                 pm.notebookId = notebookId
-                pm.pageCount = max(currentPageIndex + 1, 1)
+                pm.pageCount = min(max(0, currentPageIndex), Int(UInt32.max) - 1) + 1
                 pm.currentPageIndex = currentPageIndex
                 pm.onSelectPage = { [weak self] page in self?.onJumpToPage?(page) }
                 pm.onInsertProblem = { [weak self] meta in self?.onInsertProblem?(meta) }
@@ -830,16 +856,12 @@ public final class ProblemBankViewController: UIViewController {
                 self.scope = .currentNotebook
                 self.updateScopeMenu()
                 self.reloadDataFromStore()
-                self.rebuildTagChips()
-                self.reloadList()
             },
             UIAction(title: "全部笔记", state: scope == .allNotebooks ? .on : .off) { [weak self] _ in
                 guard let self else { return }
                 self.scope = .allNotebooks
                 self.updateScopeMenu()
                 self.reloadDataFromStore()
-                self.rebuildTagChips()
-                self.reloadList()
             }
         ])
     }
@@ -963,8 +985,17 @@ public final class ProblemBankViewController: UIViewController {
     }
 
     public func updateContext(notebook: String, page: Int) {
-        currentPageIndex = page
+        currentPageIndex = min(max(0, page), Int(UInt32.max) - 1)
         guard notebook != notebookId else { return }
+        if let manager = embeddedPageManager {
+            manager.willMove(toParent: nil)
+            manager.view.removeFromSuperview()
+            manager.removeFromParent()
+            embeddedPageManager = nil
+            contentContainer.isHidden = false
+            topSwitcherSeg?.selectedSegmentIndex = 1
+            title = "题库与错题本"
+        }
         notebookId = notebook
         selectedProblemIds.removeAll()
         refreshLibrary()
@@ -972,27 +1003,40 @@ public final class ProblemBankViewController: UIViewController {
 
     public func refreshLibrary() {
         guard isViewLoaded else { return }
-        notebookTitles.removeAll()
         reloadDataFromStore()
-        rebuildTagChips()
-        updateBatchBar()
-        reloadList()
     }
 
-    private static func selectionKey(_ item: SFProblemMeta) -> String {
+    private nonisolated static func selectionKey(_ item: SFProblemMeta) -> String {
         "\(item.notebookId.utf8.count):\(item.notebookId)\(item.id)"
     }
 
     private func reloadDataFromStore() {
-        switch scope {
-        case .currentNotebook:
-            problems = library.loadProblems(notebookId: notebookId)
-        case .allNotebooks:
-            problems = library.loadAllProblems()
-        }
-        // Keep notebook titles fresh when switching scopes
-        for nb in library.loadNotebooks() {
-            notebookTitles[nb.id] = nb.title
+        let request = UUID()
+        readID = request
+        let book = notebookId
+        let allBooks = scope == .allNotebooks
+        isLoading = true
+        problems.removeAll()
+        tagChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        reloadList()
+        Self.libraryQueue.async { [weak self, library] in
+            let titles = Dictionary(library.loadNotebooks().map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+            let items: [SFProblemMeta]
+            if allBooks {
+                items = library.loadAllProblems()
+            } else {
+                items = titles[book] == nil ? [] : library.loadProblems(notebookId: book)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.readID == request, self.notebookId == book, self.library === library else { return }
+                self.isLoading = false
+                self.notebookTitles = titles
+                self.problems = items
+                let available = Set(items.map(Self.selectionKey))
+                self.selectedProblemIds.removeAll { !available.contains($0) }
+                self.rebuildTagChips()
+                self.reloadList()
+            }
         }
     }
 
@@ -1023,7 +1067,7 @@ public final class ProblemBankViewController: UIViewController {
         normalFooterBar.isHidden = visible
         batchBar.isHidden = !visible
         batchCountLabel.text = "已选 \(selectedProblemIds.count) 题"
-        batchExportBtn.isEnabled = !selectedProblemIds.isEmpty
+        batchExportBtn.isEnabled = !isLoading && !selectedProblemIds.isEmpty
     }
 
     private func resetAllFilters() {
@@ -1031,7 +1075,7 @@ public final class ProblemBankViewController: UIViewController {
         filterMastery = nil
         filterDifficulty = nil
         filterFavoriteOnly = false
-        filterMistakeOnly = false
+        filterMistakeOnly = bankMode == .mistakes
         selectedTags.removeAll()
         searchDebounce?.cancel()
         searchText = ""
@@ -1071,6 +1115,10 @@ public final class ProblemBankViewController: UIViewController {
         ) { [weak self] in
             guard let self = self else { return }
             self.filterMistakeOnly.toggle()
+            if self.bankMode == .mistakes && !self.filterMistakeOnly {
+                self.bankMode = .all
+                self.modeSeg.selectedSegmentIndex = BankMode.all.rawValue
+            }
             self.rebuildStageChips()
             self.reloadList()
         }
@@ -1103,6 +1151,8 @@ public final class ProblemBankViewController: UIViewController {
                 tagSet.insert(t)
             }
         }
+        selectedTags.formIntersection(tagSet)
+        updateFilterToggleAppearance()
         let sortedTags = tagSet.sorted()
         if sortedTags.isEmpty {
             let hint = UILabel()
@@ -1203,6 +1253,11 @@ public final class ProblemBankViewController: UIViewController {
 
     private func reloadList() {
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if isLoading {
+            resultCountLabel.text = "正在加载题库…"
+            updateBatchBar()
+            return
+        }
         let items = filteredProblems()
         let scopeName = (scope == .currentNotebook) ? "当前本" : "全部笔记"
         resultCountLabel.text = "\(scopeName) · 共匹配 \(items.count) / \(problems.count) 题"
@@ -1538,6 +1593,11 @@ public final class ProblemBankViewController: UIViewController {
 
     private func makeSourceStatusButton(for item: SFProblemMeta) -> UIButton {
         let btn = SFDesignTokens.button()
+        guard item.pageIndex >= 0, item.pageIndex < Int(UInt32.max) else {
+            btn.setTitle("源页无效", for: .normal)
+            btn.isEnabled = false
+            return btn
+        }
         btn.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
         btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
 
@@ -1644,17 +1704,35 @@ public final class ProblemBankViewController: UIViewController {
         return UIMenu(children: actions)
     }
 
-    private func mutateProblem(id: String, inNotebook ownerNotebookId: String, _ transform: (inout SFProblemMeta) -> Void) {
-        let targetNb = ownerNotebookId.isEmpty ? notebookId : ownerNotebookId
-        var ownerList = library.loadProblems(notebookId: targetNb)
-        if let idx = ownerList.firstIndex(where: { $0.id == id }) {
-            transform(&ownerList[idx])
-            ownerList[idx].updatedAt = Date()
-            library.saveProblems(ownerList, notebookId: targetNb)
+    private func writeProblems(
+        in book: String,
+        completion: ((Bool) -> Void)? = nil,
+        edit: @escaping @Sendable (inout [SFProblemMeta]) -> Bool
+    ) {
+        Self.libraryQueue.async { [weak self, library] in
+            let active = library.loadNotebooks().contains { $0.id == book }
+            var list = active ? library.loadProblems(notebookId: book) : []
+            let saved = active && !library.isCatalogReadOnlyDueToCorruption
+                && edit(&list) && library.saveProblems(list, notebookId: book)
+            DispatchQueue.main.async { [weak self] in
+                completion?(saved)
+                guard let self, self.library === library else { return }
+                self.reloadDataFromStore()
+                if !saved && completion == nil {
+                    self.showInfo(title: "题目未更新", message: "题目可能已变更或笔记已移入回收站，请检查后重试。")
+                }
+            }
         }
-        reloadDataFromStore()
-        rebuildTagChips()
-        reloadList()
+    }
+
+    private func mutateProblem(id: String, inNotebook ownerNotebookId: String, _ transform: @escaping @Sendable (inout SFProblemMeta) -> Void) {
+        let target = ownerNotebookId.isEmpty ? notebookId : ownerNotebookId
+        writeProblems(in: target) { list in
+            guard let idx = list.firstIndex(where: { $0.id == id && $0.notebookId == target }) else { return false }
+            transform(&list[idx])
+            list[idx].updatedAt = Date()
+            return true
+        }
     }
 
     private func presentAddProblemEditor() {
@@ -1664,60 +1742,50 @@ public final class ProblemBankViewController: UIViewController {
             difficulty: 3,
             isMistake: filterMistakeOnly,
             stage: filterStage ?? .example,
-            pageIndex: currentPageIndex,
+            pageIndex: max(0, min(currentPageIndex, Int(UInt32.max) - 1)),
             answerHint: "",
             notebookId: notebookId,
             subject: "数学",
             tags: []
         )
-        let editor = ProblemEditorViewController(
-            problem: draft,
-            isNew: true,
-            localAssistant: localAssistant,
-            ocrRecognizer: ocrRecognizer,
-            imageLoader: { [weak self] fileName in
-                guard let self else { return nil }
-                return self.library.loadProblemImage(fileName: fileName)
-            }
-        ) { [weak self] saved in
-            guard let self, self.notebookId == draft.notebookId else { return }
-            var list = self.library.loadProblems(notebookId: self.notebookId)
-            var record = saved
-            record.notebookId = self.notebookId
-            record.updatedAt = Date()
-            list.insert(record, at: 0)
-            self.library.saveProblems(list, notebookId: self.notebookId)
-            self.reloadDataFromStore()
-            self.rebuildTagChips()
-            self.reloadList()
-        }
-        let nav = UINavigationController(rootViewController: editor)
-        present(nav, animated: true)
+        presentEditor(draft, isNew: true)
     }
 
     private func presentEditProblemEditor(_ item: SFProblemMeta) {
+        presentEditor(item, isNew: false)
+    }
+
+    // Legacy records without updatedAt acquire a fresh timestamp on decode.
+    // Compare persisted content so those records remain editable.
+    private nonisolated static func unchangedIndex(of item: SFProblemMeta, in list: [SFProblemMeta]) -> Int? {
+        list.firstIndex { candidate in
+            guard candidate.id == item.id else { return false }
+            var copy = candidate
+            copy.updatedAt = item.updatedAt
+            return copy == item
+        }
+    }
+
+    private func presentEditor(_ item: SFProblemMeta, isNew: Bool) {
+        let originalBook = notebookId
         let editor = ProblemEditorViewController(
             problem: item,
-            isNew: false,
+            isNew: isNew,
             localAssistant: localAssistant,
             ocrRecognizer: ocrRecognizer,
-            imageLoader: { [weak self] fileName in
-                guard let self else { return nil }
-                return self.library.loadProblemImage(fileName: fileName)
+            imageLoader: { [library] in library.loadProblemImage(fileName: $0) }
+        ) { [weak self] updated, finish in
+            guard let self, self.notebookId == originalBook else { finish(false); return }
+            self.writeProblems(in: item.notebookId, completion: finish) { list in
+                if isNew {
+                    guard !list.contains(where: { $0.id == item.id }) else { return false }
+                    list.insert(updated, at: 0)
+                } else {
+                    guard let idx = Self.unchangedIndex(of: item, in: list) else { return false }
+                    list[idx] = updated
+                }
+                return true
             }
-        ) { [weak self] updated in
-            guard let self = self else { return }
-            let targetNb = item.notebookId.isEmpty ? self.notebookId : item.notebookId
-            var list = self.library.loadProblems(notebookId: targetNb)
-            if let idx = list.firstIndex(where: { $0.id == item.id }) {
-                var record = updated
-                record.updatedAt = Date()
-                list[idx] = record
-                self.library.saveProblems(list, notebookId: targetNb)
-            }
-            self.reloadDataFromStore()
-            self.rebuildTagChips()
-            self.reloadList()
         }
         let nav = UINavigationController(rootViewController: editor)
         present(nav, animated: true)
@@ -1728,14 +1796,11 @@ public final class ProblemBankViewController: UIViewController {
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
-            let targetNb = item.notebookId.isEmpty ? self.notebookId : item.notebookId
-            var list = self.library.loadProblems(notebookId: targetNb)
-            list.removeAll { $0.id == item.id }
-            self.library.saveProblems(list, notebookId: targetNb)
-            self.selectedProblemIds.removeAll { $0 == Self.selectionKey(item) }
-            self.reloadDataFromStore()
-            self.rebuildTagChips()
-            self.reloadList()
+            self.writeProblems(in: item.notebookId) { list in
+                guard let idx = Self.unchangedIndex(of: item, in: list) else { return false }
+                list.remove(at: idx)
+                return true
+            }
         })
         present(alert, animated: true)
     }
@@ -1756,10 +1821,12 @@ public final class ProblemBankViewController: UIViewController {
             },
             maskedRegionsProvider: maskedRegionsProvider
         )
+        let book = notebookId
         preview.onSelectionUpdated = { [weak self] newOrder in
-            self?.selectedProblemIds = newOrder.map(Self.selectionKey)
-            self?.updateBatchBar()
-            self?.reloadList()
+            guard let self, self.notebookId == book else { return }
+            let available = Set(self.problems.map(Self.selectionKey))
+            self.selectedProblemIds = newOrder.map(Self.selectionKey).filter { available.contains($0) }
+            self.reloadList()
         }
         let nav = UINavigationController(rootViewController: preview)
         nav.modalPresentationStyle = .formSheet
@@ -1777,7 +1844,7 @@ public final class ProblemBankViewController: UIViewController {
 private final class ProblemEditorViewController: UIViewController {
     private var draft: SFProblemMeta
     private let isNew: Bool
-    private let onSave: (SFProblemMeta) -> Void
+    private let onSave: (SFProblemMeta, @escaping (Bool) -> Void) -> Void
 
     private let titleField = UITextField()
     private let subjectField = UITextField()
@@ -1794,10 +1861,9 @@ private final class ProblemEditorViewController: UIViewController {
     private let solutionView = UITextView()
 
     private let localAssistant: LocalAssistantService?
-    private let imageLoader: ((String) -> Data?)?
+    private let imageLoader: (@Sendable (String) -> Data?)?
     private let ocrRecognizer: LocalOCRRecognizer?
-    private var tagTask: Task<Void, Never>?
-    private var ocrTask: Task<Void, Never>?
+    private var assistantTask: Task<Void, Never>?
     private let tagButton: UIButton = {
         let config = SFDesignTokens.actionConfiguration("本地智能打标", role: .primary)
         return SFDesignTokens.button(configuration: config)
@@ -1819,8 +1885,8 @@ private final class ProblemEditorViewController: UIViewController {
         isNew: Bool,
         localAssistant: LocalAssistantService? = nil,
         ocrRecognizer: LocalOCRRecognizer? = nil,
-        imageLoader: ((String) -> Data?)? = nil,
-        onSave: @escaping (SFProblemMeta) -> Void
+        imageLoader: (@Sendable (String) -> Data?)? = nil,
+        onSave: @escaping (SFProblemMeta, @escaping (Bool) -> Void) -> Void
     ) {
         self.draft = problem
         self.isNew = isNew
@@ -1863,7 +1929,7 @@ private final class ProblemEditorViewController: UIViewController {
         masterySeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
         masterySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
 
-        diffSeg.selectedSegmentIndex = max(0, min(4, draft.difficulty - 1))
+        diffSeg.selectedSegmentIndex = max(1, min(5, draft.difficulty)) - 1
         diffSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
         diffSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
 
@@ -1961,9 +2027,18 @@ private final class ProblemEditorViewController: UIViewController {
         return row
     }
 
+    deinit { assistantTask?.cancel() }
+
+    private func cancelAssistant() {
+        assistantTask?.cancel()
+        assistantTask = nil
+        tagButton.isEnabled = true
+        ocrButton.isEnabled = true
+        tagStatusLabel.text = nil
+    }
+
     @objc private func cancelTapped() {
-        tagTask?.cancel()
-        ocrTask?.cancel()
+        cancelAssistant()
         dismiss(animated: true)
     }
 
@@ -1973,31 +2048,27 @@ private final class ProblemEditorViewController: UIViewController {
             tagStatusLabel.text = "题目未关联图片，无法识别文字。请先圈题或手动输入题干。"
             return
         }
-        tagTask?.cancel()
+        cancelAssistant()
         ocrButton.isEnabled = false
         tagStatusLabel.text = "正在识别图片文字…"
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            guard let data = self.imageLoader?(fileName), !data.isEmpty else {
-                await MainActor.run {
-                    self.ocrButton.isEnabled = true
-                    self.tagStatusLabel.text = "无法加载题目图片。"
-                }
+        let loader = imageLoader
+        assistantTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.ocrButton.isEnabled = true } }
+            let data = await Self.loadImage(fileName, loader: loader, compress: false)
+            guard !Task.isCancelled else { return }
+            guard let data, !data.isEmpty else {
+                self?.tagStatusLabel.text = "无法加载题目图片。"
                 return
             }
             let text = await recognizer(data)
-            await MainActor.run {
-                self.ocrButton.isEnabled = true
-                if let text, !text.isEmpty {
-                    self.applyOCRText(text)
-                    self.tagStatusLabel.text = "已识别并填入题干，请核对后保存。"
-                } else {
-                    self.tagStatusLabel.text = "未能识别出文字，请手动输入。"
-                }
+            guard !Task.isCancelled, let self else { return }
+            if let text, !text.isEmpty {
+                self.applyOCRText(text)
+                self.tagStatusLabel.text = "已识别并填入题干，请核对后保存。"
+            } else {
+                self.tagStatusLabel.text = "未能识别出文字，请手动输入。"
             }
         }
-        ocrTask = task
     }
 
     private func applyOCRText(_ text: String) {
@@ -2029,8 +2100,7 @@ private final class ProblemEditorViewController: UIViewController {
 
     @objc private func tagTapped() {
         guard let assistant = localAssistant else { return }
-        tagTask?.cancel()
-        ocrTask?.cancel()
+        cancelAssistant()
         tagButton.isEnabled = false
         tagStatusLabel.text = "正在分析…"
 
@@ -2043,10 +2113,16 @@ private final class ProblemEditorViewController: UIViewController {
         let imageFileName = draft.imageFileName
         let loader = imageLoader
 
-        let task = Task { [weak self] in
-            guard let self else { return }
-            // 后台：加载 + 压缩图片（不阻塞 UI）。
-            let imageData = self.prepareImageData(fileName: imageFileName, loader: loader)
+        assistantTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.tagButton.isEnabled = true } }
+            let availability = await assistant.availability()
+            guard !Task.isCancelled else { return }
+            guard availability.state.isUsable else {
+                self?.tagStatusLabel.text = availability.message
+                return
+            }
+            let imageData = await Self.loadImage(imageFileName, loader: loader, compress: true)
+            guard !Task.isCancelled else { return }
             let input = ProblemAssistantInput(
                 problemID: problemID,
                 notebookID: notebookID,
@@ -2057,63 +2133,42 @@ private final class ProblemEditorViewController: UIViewController {
                 imageData: imageData
             )
             guard !input.isEmpty else {
-                await MainActor.run {
-                    self.tagStatusLabel.text = "请先填写题干或关联题目图片，再进行智能打标。"
-                    self.tagButton.isEnabled = true
-                }
+                self?.tagStatusLabel.text = "请先填写题干或关联题目图片，再进行智能打标。"
                 return
             }
             do {
-                let availability = await assistant.availability()
-                guard availability.state.isUsable else {
-                    await MainActor.run {
-                        self.tagStatusLabel.text = availability.message
-                        self.tagButton.isEnabled = true
-                    }
-                    return
-                }
                 let suggestion = try await assistant.tagProblem(input)
-                await MainActor.run {
-                    self.tagButton.isEnabled = true
-                    self.tagStatusLabel.text = ""
-                    self.presentTagSuggestion(suggestion)
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    self.tagButton.isEnabled = true
-                    self.tagStatusLabel.text = ""
-                }
+                guard !Task.isCancelled, let self, self.viewIfLoaded?.window != nil else { return }
+                self.tagStatusLabel.text = ""
+                self.presentTagSuggestion(suggestion)
             } catch {
+                guard !Task.isCancelled else { return }
                 let message = (error as? LocalAssistantError)?.errorDescription ?? error.localizedDescription
-                await MainActor.run {
-                    self.tagButton.isEnabled = true
-                    self.tagStatusLabel.text = "打标失败：\(message)"
-                }
+                self?.tagStatusLabel.text = "打标失败：\(message)"
             }
         }
-        tagTask = task
     }
 
-    private func prepareImageData(fileName: String?, loader: ((String) -> Data?)?) -> Data? {
-        guard let fileName, !fileName.isEmpty,
-              let data = loader?(fileName),
-              let image = UIImage(data: data),
-              let cgImage = uprightCGImage(from: image) else { return nil }
-        return SFImagePreparer.jpegData(from: cgImage)
-    }
-
-    private func uprightCGImage(from image: UIImage) -> CGImage? {
-        if image.imageOrientation == .up, let cg = image.cgImage { return cg }
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: image.size))
-        }.cgImage
+    private nonisolated static func loadImage(_ fileName: String?, loader: (@Sendable (String) -> Data?)?, compress: Bool) async -> Data? {
+        guard let fileName, !fileName.isEmpty, !Task.isCancelled, let data = loader?(fileName) else { return nil }
+        guard compress else { return data }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: SFImagePreparer.defaultMaxLongEdge
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return SFImagePreparer.jpegData(from: image)
     }
 
     private func presentTagSuggestion(_ suggestion: ProblemTagSuggestion) {
-        let sheet = ProblemTaggingSheetViewController(suggestion: suggestion, existing: draft) { [weak self] applied in
+        // Respect manual edits made while the model was running.
+        var current = draft
+        current.title = titleField.text ?? ""
+        current.answerHint = hintField.text ?? ""
+        current.tags = parsedTags()
+        let sheet = ProblemTaggingSheetViewController(suggestion: suggestion, existing: current) { [weak self] applied in
             self?.applyTag(applied)
         }
         let nav = UINavigationController(rootViewController: sheet)
@@ -2121,13 +2176,17 @@ private final class ProblemEditorViewController: UIViewController {
         present(nav, animated: true)
     }
 
+    private func parsedTags() -> [String] {
+        (tagsField.text ?? "")
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "、" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     private func applyTag(_ applied: ProblemTaggingSheetViewController.AppliedFields) {
         if let title = applied.title { titleField.text = title }
         if !applied.tags.isEmpty {
-            let existingTags = (tagsField.text ?? "")
-                .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "、" })
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
+            let existingTags = parsedTags()
             var merged: [String] = []
             var seen: Set<String> = []
             for tag in existingTags + applied.tags where !seen.contains(tag) {
@@ -2137,23 +2196,19 @@ private final class ProblemEditorViewController: UIViewController {
             tagsField.text = merged.joined(separator: ", ")
         }
         if let difficulty = applied.difficulty {
-            diffSeg.selectedSegmentIndex = max(0, min(4, difficulty - 1))
+            diffSeg.selectedSegmentIndex = max(1, min(5, difficulty)) - 1
         }
         if let hint = applied.hint { hintField.text = hint }
     }
 
     @objc private func saveTapped() {
         let title = titleField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        draft.title = title.isEmpty ? (draft.isMistake ? "未命名错题" : "未命名题目") : title
+        draft.title = title.isEmpty ? (mistakeSwitch.isOn ? "未命名错题" : "未命名题目") : title
         let subject = subjectField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         draft.subject = subject.isEmpty ? "数学" : subject
 
-        let parsedTags = (tagsField.text ?? "")
-            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "、" })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        draft.tags = parsedTags
-        draft.knowledgeTag = parsedTags.first ?? "数学"
+        draft.tags = parsedTags()
+        draft.knowledgeTag = draft.tags.first ?? "数学"
         draft.topic = draft.knowledgeTag
 
         let stages = SFTeachingStage.allCases
@@ -2174,11 +2229,28 @@ private final class ProblemEditorViewController: UIViewController {
         draft.answerHint = hintField.text ?? ""
         draft.answer = answerField.text ?? ""
         draft.solution = solutionView.text ?? ""
-        draft.schemaVersion = 2
+        draft.schemaVersion = max(2, draft.schemaVersion)
         draft.updatedAt = Date()
 
-        onSave(draft)
-        dismiss(animated: true)
+        cancelAssistant()
+        navigationItem.rightBarButtonItem?.isEnabled = false
+        navigationItem.leftBarButtonItem?.isEnabled = false
+        navigationController?.isModalInPresentation = true
+        view.isUserInteractionEnabled = false
+        onSave(draft) { [weak self] saved in
+            guard let self else { return }
+            self.navigationController?.isModalInPresentation = false
+            if saved {
+                self.dismiss(animated: true)
+                return
+            }
+            self.view.isUserInteractionEnabled = true
+            self.navigationItem.rightBarButtonItem?.isEnabled = true
+            self.navigationItem.leftBarButtonItem?.isEnabled = true
+            let alert = SFGlassDialog(title: "保存失败", message: "请检查笔记、题目是否已变更或存储空间是否充足。已保留当前输入。", preferredStyle: .alert)
+            alert.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
+            self.present(alert, animated: true)
+        }
     }
 }
 
@@ -2200,6 +2272,9 @@ public final class HandoutPreviewSheetViewController: UIViewController {
     private let nextPageBtn = SFDesignTokens.button()
     private let orderStack = UIStackView()
 
+    private let previewQueue = DispatchQueue(label: "com.sampifolio.handout.preview", qos: .userInitiated)
+    private var previewWork: DispatchWorkItem?
+    private var previewID = UUID()
     private var currentPDFData = Data()
     private var previewPageIndex = 0
     private var totalPreviewPages = 1
@@ -2392,8 +2467,8 @@ public final class HandoutPreviewSheetViewController: UIViewController {
     private func regeneratePDF() {
         let options = currentOptions()
         securityBanner.text = options.isTeacherEdition
-            ? "教师版：包含参考答案、提示与解析。"
-            : "学生版安全保护：已彻底省略答案、提示与解析，并将题图栅格化为不透明位图，无法提取答案。"
+            ? (options.includeSolutions ? "教师版包含参考答案、提示与解析。" : "教师版包含参考答案与提示。")
+            : "学生版已省略答案、提示和解析字段。请检查题图中的答案是否已遮盖。"
         securityBanner.textColor = options.isTeacherEdition ? .secondaryLabel : SFDesignTokens.brandText
 
         currentPDFData = HandoutPDFGenerator.generatePDF(
@@ -2406,23 +2481,43 @@ public final class HandoutPreviewSheetViewController: UIViewController {
     }
 
     private func renderCurrentPreviewPage() {
+        previewWork?.cancel()
+        previewID = UUID()
+        previewImageView.image = nil
         guard let provider = CGDataProvider(data: currentPDFData as CFData),
-              let doc = CGPDFDocument(provider) else {
-            previewImageView.image = nil
+              let doc = CGPDFDocument(provider), doc.numberOfPages > 0 else {
             pageLabel.text = "预览生成失败"
+            prevPageBtn.isEnabled = false
+            nextPageBtn.isEnabled = false
             return
         }
-        totalPreviewPages = max(1, doc.numberOfPages)
+        totalPreviewPages = doc.numberOfPages
         previewPageIndex = max(0, min(previewPageIndex, totalPreviewPages - 1))
         pageLabel.text = "第 \(previewPageIndex + 1) / \(totalPreviewPages) 页"
         prevPageBtn.isEnabled = previewPageIndex > 0
         nextPageBtn.isEnabled = previewPageIndex + 1 < totalPreviewPages
 
-        guard let page = doc.page(at: previewPageIndex + 1) else { return }
+        let request = previewID
+        let index = previewPageIndex
+        let work = DispatchWorkItem { [weak self] in
+            let image = Self.renderPage(index, in: doc)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.previewID == request else { return }
+                self.previewWork = nil
+                self.previewImageView.image = image
+                if image == nil { self.pageLabel.text = "预览生成失败" }
+            }
+        }
+        previewWork = work
+        previewQueue.async(execute: work)
+    }
+
+    private nonisolated static func renderPage(_ index: Int, in doc: CGPDFDocument) -> UIImage? {
+        guard let page = doc.page(at: index + 1) else { return nil }
         let pageBox = page.getBoxRect(.mediaBox)
         let targetScale: CGFloat = 1.6
         let renderSize = CGSize(width: max(1, pageBox.width * targetScale), height: max(1, pageBox.height * targetScale))
-        previewImageView.image = SFDesignTokens.renderSRGBImage(size: renderSize, scale: 1.0, opaque: true) { cg in
+        return SFDesignTokens.renderSRGBImage(size: renderSize, scale: 1.0, opaque: true) { cg in
             UIColor.white.setFill()
             cg.fill(CGRect(origin: .zero, size: renderSize))
             cg.translateBy(x: 0, y: renderSize.height)
@@ -2467,7 +2562,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
             upBtn.setContentHuggingPriority(.required, for: .horizontal)
             upBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
             upBtn.addAction(UIAction { [weak self] _ in
-                guard let self = self, idx > 0 else { return }
+                guard let self, idx > 0, self.orderedProblems.indices.contains(idx), self.orderedProblems[idx] == item else { return }
                 self.orderedProblems.swapAt(idx, idx - 1)
                 self.onSelectionUpdated?(self.orderedProblems)
                 self.rebuildOrderList()
@@ -2481,7 +2576,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
             downBtn.setContentHuggingPriority(.required, for: .horizontal)
             downBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
             downBtn.addAction(UIAction { [weak self] _ in
-                guard let self = self, idx + 1 < self.orderedProblems.count else { return }
+                guard let self, idx + 1 < self.orderedProblems.count, self.orderedProblems[idx] == item else { return }
                 self.orderedProblems.swapAt(idx, idx + 1)
                 self.onSelectionUpdated?(self.orderedProblems)
                 self.rebuildOrderList()
@@ -2495,7 +2590,7 @@ public final class HandoutPreviewSheetViewController: UIViewController {
             rmBtn.widthAnchor.constraint(equalToConstant: 40).isActive = true
             rmBtn.heightAnchor.constraint(equalToConstant: 40).isActive = true
             rmBtn.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
+                guard let self, self.orderedProblems.indices.contains(idx), self.orderedProblems[idx] == item else { return }
                 self.orderedProblems.remove(at: idx)
                 self.onSelectionUpdated?(self.orderedProblems)
                 self.rebuildOrderList()
@@ -2519,22 +2614,42 @@ public final class HandoutPreviewSheetViewController: UIViewController {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: "..", with: "_")
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(safeTitle)-\(edition).pdf")
-        do {
-            try currentPDFData.write(to: fileURL, options: [.atomic])
-        } catch {
-            let err = SFGlassDialog(title: "导出失败", message: error.localizedDescription, preferredStyle: .alert)
-            err.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
-            present(err, animated: true)
-            return
+        // Two iPad windows can share identically named handouts concurrently.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fileURL = directory.appendingPathComponent("\(safeTitle.prefix(56))-\(edition).pdf")
+        let data = currentPDFData
+        let request = previewID
+        anchor.isUserInteractionEnabled = false
+        previewQueue.async { [weak self, weak anchor] in
+            let cleanup = {
+                DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: directory) }
+            }
+            let failure: String?
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                try data.write(to: fileURL, options: [.atomic])
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+            DispatchQueue.main.async { [weak self, weak anchor] in
+                anchor?.isUserInteractionEnabled = true
+                guard let self, let anchor, self.previewID == request, self.viewIfLoaded?.window != nil,
+                      self.presentedViewController == nil else { cleanup(); return }
+                if let failure {
+                    cleanup()
+                    let err = SFGlassDialog(title: "导出失败", message: failure, preferredStyle: .alert)
+                    err.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
+                    self.present(err, animated: true)
+                    return
+                }
+                let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+                activity.completionWithItemsHandler = { _, _, _, _ in cleanup() }
+                activity.popoverPresentationController?.sourceView = anchor
+                activity.popoverPresentationController?.sourceRect = anchor.bounds
+                self.present(activity, animated: true)
+            }
         }
-        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        if let pop = activity.popoverPresentationController {
-            pop.sourceView = anchor
-            pop.sourceRect = anchor.bounds
-        }
-        present(activity, animated: true)
     }
 }
 
@@ -2547,11 +2662,16 @@ public final class WebDavSettingsViewController: UIViewController {
     private let intervalSeg = UISegmentedControl(items: ["退后台自动备份", "每 15 分钟自动备份"])
     private let deltaAutoSwitch = UISwitch()
     private let deltaStatusLabel = UILabel()
+    private var requestControls: [UIControl] = []
+    private var requestInFlight = false
+    private var knownSyncSettings: [SFSyncAccountScope: Bool] = [:]
     private let lastBackupLabel = UILabel()
     private let statusLabel = UILabel()
     public var currentDeviceID: String?
     public var currentNotebookTitle: String = "当前笔记本"
-    public var isDeltaSyncEnabledForBook: Bool = false
+    public var isDeltaSyncEnabledForBook: Bool = false {
+        didSet { deltaAutoSwitch.isOn = isDeltaSyncEnabledForBook }
+    }
     public var onDeltaSyncEnabledChanged: ((Bool) -> Void)?
     public var onIncrementalSyncRequested: ((WebDavSyncClient, String, String) async -> SFSyncStatusSnapshot)?
     public var onOpenTrashRequested: (() -> Void)?
@@ -2592,9 +2712,16 @@ public final class WebDavSettingsViewController: UIViewController {
         passField.isSecureTextEntry = true
         SFDesignTokens.styleInput(passField)
         passField.inputAccessoryView = keyboardBar
-        urlField.addAction(UIAction { [weak self] _ in
-            self?.passField.text = nil
-        }, for: .editingChanged)
+        for field in [urlField, userField] {
+            field.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.passField.text = nil
+                self.isDeltaSyncEnabledForBook = self.accountScope.flatMap { self.knownSyncSettings[$0] } ?? false
+                self.deltaStatusLabel.text = "账号已变更，请核对凭据与自动同步设置。"
+                self.statusLabel.text = nil
+            }, for: .editingChanged)
+        }
+        if let scope = accountScope { knownSyncSettings[scope] = isDeltaSyncEnabledForBook }
         if let address = urlField.text, !address.isEmpty,
            let saved = KeychainStore.read(key: "webdav-password." + address) ??
                (UserDefaults.standard.string(forKey: "sf.webdav.url") == address &&
@@ -2613,6 +2740,10 @@ public final class WebDavSettingsViewController: UIViewController {
         autoSwitch.isOn = UserDefaults.standard.bool(forKey: "sf.webdav.autoBackup")
         autoSwitch.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
+            if self.autoSwitch.isOn && self.saveCredentials() == nil {
+                self.autoSwitch.isOn = false
+                return
+            }
             UserDefaults.standard.set(self.autoSwitch.isOn, forKey: "sf.webdav.autoBackup")
             self.intervalSeg.isEnabled = self.autoSwitch.isOn
             self.onAutoBackupPolicyChanged?()
@@ -2646,21 +2777,23 @@ public final class WebDavSettingsViewController: UIViewController {
         deltaAutoSwitch.isOn = isDeltaSyncEnabledForBook
         deltaAutoSwitch.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.deltaAutoSwitch.isOn {
+            let enable = self.deltaAutoSwitch.isOn
+            // The switch reflects committed state until the dialog is accepted.
+            self.deltaAutoSwitch.isOn = self.isDeltaSyncEnabledForBook
+            guard self.onDeltaSyncEnabledChanged != nil, !self.requestInFlight else { return }
+            if enable {
                 let preview = SFGlassDialog(
                     title: "启用双向增量同步？",
                     message: "将为「\(self.currentNotebookTitle)」启用 sync-v1 双向增量同步：仅交换新增笔迹、去重附件与回收站事件，同名不同 ID 不会互相覆盖。",
                     preferredStyle: .alert
                 )
-                preview.addAction(SFDialogAction(title: "取消", style: .cancel) { [weak self] _ in
-                    self?.deltaAutoSwitch.setOn(false, animated: true)
-                })
+                preview.addAction(SFDialogAction(title: "取消", style: .cancel))
                 preview.addAction(SFDialogAction(title: "启用", style: .default) { [weak self] _ in
-                    self?.onDeltaSyncEnabledChanged?(true)
+                    self?.commitDeltaSetting(true)
                 })
                 self.present(preview, animated: true)
             } else {
-                self.onDeltaSyncEnabledChanged?(false)
+                self.commitDeltaSetting(false)
             }
         }, for: .valueChanged)
 
@@ -2697,6 +2830,9 @@ public final class WebDavSettingsViewController: UIViewController {
             self?.promptMerge()
         }
 
+        requestControls = [urlField, userField, passField, testBtn, deltaSyncBtn, deltaAutoSwitch,
+                           openTrashBtn, backupBtn, listBtn, mergeBtn, autoSwitch]
+        setRequestInFlight(false)
         let stack = UIStackView(arrangedSubviews: [
             urlField, userField, passField,
             testBtn,
@@ -2732,22 +2868,47 @@ public final class WebDavSettingsViewController: UIViewController {
 
     @objc private func dismissKeyboard() { view.endEditing(true) }
 
+    private var accountScope: SFSyncAccountScope? {
+        let address = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let url = URL(string: address) else { return nil }
+        return SFSyncAccountScope(endpoint: url, username: userField.text ?? "")
+    }
+
+    private func commitDeltaSetting(_ enabled: Bool) {
+        // The application handler resolves the scope from saved credentials.
+        guard let handler = onDeltaSyncEnabledChanged, let (url, user, _) = saveCredentials() else { return }
+        handler(enabled)
+        knownSyncSettings[SFSyncAccountScope(endpoint: url, username: user)] = enabled
+        isDeltaSyncEnabledForBook = enabled
+    }
+
+    private func setRequestInFlight(_ busy: Bool) {
+        requestInFlight = busy
+        requestControls.forEach { $0.isEnabled = !busy }
+        intervalSeg.isEnabled = !busy && autoSwitch.isOn
+        deltaAutoSwitch.isEnabled = !busy && onDeltaSyncEnabledChanged != nil
+    }
+
     private func saveCredentials() -> (URL, String, String)? {
+        guard !requestInFlight else { return nil }
         let raw = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, (1...65535).contains(url.port ?? 443),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             statusLabel.text = "请输入有效的 WebDAV HTTPS 地址"
             return nil
         }
         let user = userField.text ?? ""
         let pass = passField.text ?? ""
+        let key = "webdav-password." + raw
+        let stored = pass.isEmpty ? KeychainStore.delete(key: key) : KeychainStore.save(key: key, value: pass)
+        guard stored else {
+            statusLabel.text = "无法更新钥匙串，未更改同步账号。"
+            return nil
+        }
         UserDefaults.standard.set(true, forKey: "sf.webdav.url.scoped")
         UserDefaults.standard.set(raw, forKey: "sf.webdav.url")
         UserDefaults.standard.set(user, forKey: "sf.webdav.user")
-        if !pass.isEmpty {
-            KeychainStore.save(key: "webdav-password." + raw, value: pass)
-        } else {
-            KeychainStore.delete(key: "webdav-password." + raw)
-        }
         return (url, user, pass)
     }
 
@@ -2755,8 +2916,11 @@ public final class WebDavSettingsViewController: UIViewController {
         guard let (url, user, pass) = saveCredentials() else { return }
         statusLabel.text = "正在检测 PROPFIND…"
         let client = WebDavSyncClient(endpoint: url)
-        Task { @MainActor in
+        setRequestInFlight(true)
+        Task { @MainActor [weak self] in
             let res = await client.checkReachability(username: user, password: pass)
+            guard let self else { return }
+            self.setRequestInFlight(false)
             switch res {
             case .reachable: statusLabel.text = "✅ 连接成功，可直接备份同步"
             case .authRequired: statusLabel.text = "⚠️ 服务器可达，但需要认证（401），请核对用户名/密码"
@@ -2778,15 +2942,18 @@ public final class WebDavSettingsViewController: UIViewController {
     }
 
     private func triggerIncrementalSync() {
-        guard let (url, user, pass) = saveCredentials() else { return }
         guard let handler = onIncrementalSyncRequested else {
             deltaStatusLabel.text = "当前上下文未配置增量同步处理器。"
             return
         }
+        guard let (url, user, pass) = saveCredentials() else { return }
         deltaStatusLabel.text = "状态：同步中…"
         let client = WebDavSyncClient(endpoint: url)
-        Task { @MainActor in
+        setRequestInFlight(true)
+        Task { @MainActor [weak self] in
             let snap = await handler(client, user, pass)
+            guard let self else { return }
+            self.setRequestInFlight(false)
             let phaseText: String
             switch snap.phase {
             case .offline: phaseText = "离线"
@@ -2802,35 +2969,41 @@ public final class WebDavSettingsViewController: UIViewController {
     }
 
     private func triggerBackup() {
-        guard let (url, user, pass) = saveCredentials() else { return }
         guard let handler = onBackupRequested else {
             statusLabel.text = "⚠️ 当前上下文未配置备份处理器，请从笔记页面打开 WebDAV 设置。"
             return
         }
+        guard let (url, user, pass) = saveCredentials() else { return }
         statusLabel.text = "正在上传 `.sfwal`…"
         let client = WebDavSyncClient(endpoint: url)
-        Task { @MainActor in
+        setRequestInFlight(true)
+        Task { @MainActor [weak self] in
             let msg = await handler(client, user, pass)
-            self.statusLabel.text = msg
-            let looksFailed = msg.contains("失败") || msg.contains("错误") || msg.contains("不可达") || msg.contains("无法") || msg.hasPrefix("❌") || msg.hasPrefix("⚠️")
-            if !looksFailed {
+            self?.setRequestInFlight(false)
+            self?.statusLabel.text = msg
+            guard UserDefaults.standard.string(forKey: "sf.webdav.url").flatMap({ URL(string: $0) }) == url,
+                  UserDefaults.standard.string(forKey: "sf.webdav.user") == user else { return }
+            if msg.hasPrefix("✅") {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "sf.webdav.lastBackupAt")
             }
             UserDefaults.standard.set(msg, forKey: "sf.webdav.lastBackupStatus")
-            self.refreshLastBackupLabel()
+            self?.refreshLastBackupLabel()
         }
     }
 
     private func listRemoteDevices() {
-        guard let (url, user, pass) = saveCredentials() else { return }
         guard let handler = onListDevicesRequested else {
             statusLabel.text = "⚠️ 当前上下文未配置远端设备列表处理器。"
             return
         }
+        guard let (url, user, pass) = saveCredentials() else { return }
         statusLabel.text = "正在拉取远端设备列表…"
         let client = WebDavSyncClient(endpoint: url)
-        Task { @MainActor in
+        setRequestInFlight(true)
+        Task { @MainActor [weak self] in
             let res = await handler(client, user, pass)
+            guard let self else { return }
+            self.setRequestInFlight(false)
             switch res {
             case .failure(let err):
                 self.statusLabel.text = "❌ 读取远端列表失败：\(err.localizedDescription)"
@@ -2839,16 +3012,13 @@ public final class WebDavSettingsViewController: UIViewController {
                     self.statusLabel.text = "远端尚无当前笔记本的设备备份。"
                     return
                 }
+                guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil else { return }
                 self.statusLabel.text = "共发现 \(devices.count) 台设备备份。"
                 let sheet = SFGlassDialog(title: "选择要合并的远端设备", message: "点选设备日志下载并 CRDT 合并到当前笔记本", preferredStyle: .actionSheet)
                 for id in devices {
                     let tag = (id == self.currentDeviceID) ? "（本机）" : ""
                     sheet.addAction(SFDialogAction(title: "\(id)\(tag)", style: .default) { [weak self] _ in
-                        guard let self = self, let mergeHandler = self.onMergeRequested else { return }
-                        self.statusLabel.text = "正在下载并合并 \(id)…"
-                        Task { @MainActor in
-                            self.statusLabel.text = await mergeHandler(client, user, pass, id)
-                        }
+                        self?.mergeDevice(id)
                     })
                 }
                 sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
@@ -2862,16 +3032,29 @@ public final class WebDavSettingsViewController: UIViewController {
         alert.addTextField { $0.placeholder = "设备 UUID"; $0.autocapitalizationType = .none }
         alert.addAction(SFDialogAction(title: "取消", style: .cancel))
         alert.addAction(SFDialogAction(title: "合并", style: .default) { [weak self, weak alert] _ in
-            guard let alert else { return }
-            guard let self = self, let id = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), UUID(uuidString: id) != nil,
-                  let (url, user, pass) = self.saveCredentials(), let handler = self.onMergeRequested else {
-                self?.statusLabel.text = "请输入有效的设备 UUID，并配置合并回调"
+            guard let id = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  UUID(uuidString: id) != nil else {
+                self?.statusLabel.text = "请输入有效的设备 UUID"
                 return
             }
-            self.statusLabel.text = "正在下载并合并…"
-            Task { @MainActor in self.statusLabel.text = await handler(WebDavSyncClient(endpoint: url), user, pass, id) }
+            self?.mergeDevice(id)
         })
         present(alert, animated: true)
+    }
+
+    private func mergeDevice(_ id: String) {
+        guard WALNotebookStore.isSafeIdentifier(id), let handler = onMergeRequested else {
+            statusLabel.text = "设备标识无效或未配置合并处理器。"
+            return
+        }
+        guard let (url, user, pass) = saveCredentials() else { return }
+        statusLabel.text = "正在下载并合并 \(id)…"
+        setRequestInFlight(true)
+        Task { @MainActor [weak self] in
+            let result = await handler(WebDavSyncClient(endpoint: url), user, pass, id)
+            self?.setRequestInFlight(false)
+            self?.statusLabel.text = result
+        }
     }
 
     private func makeBtn(_ title: String, role: SFDesignTokens.ActionRole, action: @escaping () -> Void) -> UIButton {

@@ -8,6 +8,9 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
     var onCodeScanned: ((String) -> Void)?
 
     private let captureSession = AVCaptureSession()
+    private let captureQueue = DispatchQueue(label: "com.sampifolio.collab.scanner")
+    private var isVisible = false
+    private var requestingAccess = false
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private let hintContainer = UIView()
     private let hintLabel = UILabel()
@@ -46,8 +49,14 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
             hintContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
             hintContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
+    }
 
-        requestCameraAndStart()
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        isVisible = true
+        guard !didEmit, !requestingAccess else { return }
+        if previewLayer != nil { startSession() }
+        else { requestCameraAndStart() }
     }
 
     override func viewDidLayoutSubviews() {
@@ -73,16 +82,13 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isVisible = false
         stopSession()
     }
 
     deinit {
         let session = captureSession
-        if session.isRunning {
-            DispatchQueue.global(qos: .utility).async {
-                session.stopRunning()
-            }
-        }
+        captureQueue.async { if session.isRunning { session.stopRunning() } }
     }
 
     private func requestCameraAndStart() {
@@ -90,8 +96,11 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
         case .authorized:
             configureSession()
         case .notDetermined:
+            requestingAccess = true
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
+                    self?.requestingAccess = false
+                    guard self?.isVisible == true else { return }
                     if granted {
                         self?.configureSession()
                     } else {
@@ -124,6 +133,10 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
             }
             captureSession.addOutput(output)
             output.setMetadataObjectsDelegate(self, queue: .main)
+            guard output.availableMetadataObjectTypes.contains(.qr) else {
+                showUnavailable("当前摄像头不支持二维码识别。")
+                return
+            }
             output.metadataObjectTypes = [.qr]
 
             let preview = AVCaptureVideoPreviewLayer(session: captureSession)
@@ -154,19 +167,21 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
                 preferredSize
             ])
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.captureSession.startRunning()
-            }
+            startSession()
         } catch {
             showUnavailable("启动相机失败：\(error.localizedDescription)")
         }
     }
 
+    // Always enqueue stop, even when a preceding start has not finished yet.
+    private func startSession() {
+        let session = captureSession
+        captureQueue.async { if !session.isRunning { session.startRunning() } }
+    }
+
     private func stopSession() {
-        guard captureSession.isRunning else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.captureSession.stopRunning()
-        }
+        let session = captureSession
+        captureQueue.async { if session.isRunning { session.stopRunning() } }
     }
 
     private func showUnavailable(_ message: String) {
@@ -178,7 +193,7 @@ final class CollabQRScannerViewController: UIViewController, AVCaptureMetadataOu
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        guard !didEmit,
+        guard isVisible, !didEmit,
               let readable = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               readable.type == .qr,
               let value = readable.stringValue,

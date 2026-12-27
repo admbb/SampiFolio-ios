@@ -170,7 +170,7 @@ public enum HandoutPDFGenerator {
         scale: CGFloat = 2.0
     ) -> UIImage {
         let baseSize = CGSize(width: max(1, image.size.width), height: max(1, image.size.height))
-        let clampedScale = max(1.0, min(scale, 3.0))
+        let clampedScale = scale.isFinite ? max(1.0, min(scale, 3.0)) : 1
         let drawBody: (CGContext) -> Void = { cg in
             let bounds = CGRect(origin: .zero, size: baseSize)
             UIColor.white.setFill()
@@ -181,18 +181,19 @@ public enum HandoutPDFGenerator {
                 let maskFill = SFDesignTokens.uiColor(argb: 0xFFF0F2F7, forceOpaque: true)
                 let maskBorder = SFDesignTokens.uiColor(argb: 0xFFC7D1E0, forceOpaque: true)
                 for norm in rects {
-                    let clampedX = max(0, min(1, norm.origin.x))
-                    let clampedY = max(0, min(1, norm.origin.y))
-                    let clampedMaxX = max(clampedX, min(1, norm.maxX))
-                    let clampedMaxY = max(clampedY, min(1, norm.maxY))
-                    let pixelRect = CGRect(
-                        x: clampedX * baseSize.width,
-                        y: clampedY * baseSize.height,
-                        width: (clampedMaxX - clampedX) * baseSize.width,
-                        height: (clampedMaxY - clampedY) * baseSize.height
-                    )
-                    guard pixelRect.width > 1, pixelRect.height > 1 else { continue }
-                    maskFill.setFill()
+                    guard norm.origin.x.isFinite, norm.origin.y.isFinite,
+                      norm.width.isFinite, norm.height.isFinite else { continue }
+                let clipped = norm.standardized.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                guard !clipped.isNull, !clipped.isEmpty else { continue }
+                // Round outwards in device pixels. Even a sub-point mask must
+                // cover its entire source area without a translucent edge.
+                let deviceRect = clipped.applying(CGAffineTransform(
+                    scaleX: baseSize.width * clampedScale, y: baseSize.height * clampedScale
+                )).integral
+                let pixelRect = deviceRect.applying(CGAffineTransform(
+                    scaleX: 1 / clampedScale, y: 1 / clampedScale
+                ))
+                maskFill.setFill()
                     cg.fill(pixelRect)
                     maskBorder.setStroke()
                     cg.setLineWidth(1.0)

@@ -25,6 +25,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         super.viewDidLoad()
         title = "纸张与画布"
         SFDesignTokens.styleForm(view)
+        currentOpacity = min(100, currentOpacity)
         let densityKey = "sf.paper.density.\(activeNotebookId)"
         let storedDensity = UserDefaults.standard.object(forKey: densityKey) as? Float ?? 1.0
         let hideGridKey = "sf.paper.hideGridInPdf.\(activeNotebookId)"
@@ -42,8 +43,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         let modeSeg = UISegmentedControl(items: SFCanvasMode.allCases.map(\.displayName))
         modeSeg.selectedSegmentIndex = Int(currentMode.rawValue)
         modeSeg.addAction(UIAction { [weak self, weak modeSeg] _ in
-            guard let modeSeg else { return }
-            guard let mode = SFCanvasMode(rawValue: UInt8(modeSeg.selectedSegmentIndex)) else { return }
+            guard let modeSeg, SFCanvasMode.allCases.indices.contains(modeSeg.selectedSegmentIndex) else { return }
+            let mode = SFCanvasMode.allCases[modeSeg.selectedSegmentIndex]
             self?.currentMode = mode
             self?.onSelectMode?(mode)
         }, for: .valueChanged)
@@ -101,11 +102,7 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
                 self.currentTheme = theme
                 self.refreshThemeSwatches()
                 self.paperGrid.reloadData()
-                if self.applyToWholeBook {
-                    self.onApplyWholeBook?(self.currentStyle, theme, self.currentOpacity)
-                } else {
-                    self.onSelectPaper?(self.currentStyle, theme, self.currentOpacity)
-                }
+                self.applyPaperSelection()
             }, for: .touchUpInside)
             themeRow.addArrangedSubview(tb)
         }
@@ -118,12 +115,14 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         opSlider.minimumValue = 0
         opSlider.maximumValue = 100
         opSlider.value = Float(currentOpacity)
+        opSlider.accessibilityLabel = "网格透明度"
         opSlider.addAction(UIAction { [weak self, weak opSlider] _ in
             guard let opSlider else { return }
             guard let self = self else { return }
-            self.currentOpacity = UInt8(opSlider.value.rounded())
+            guard opSlider.value.isFinite else { return }
+            self.currentOpacity = UInt8(min(100, max(0, opSlider.value.rounded())))
             opacityHeader.text = "网格透明度：\(self.currentOpacity)%"
-            self.onSelectPaper?(self.currentStyle, self.currentTheme, self.currentOpacity)
+            self.applyPaperSelection()
         }, for: .valueChanged)
         stack.addArrangedSubview(opSlider)
 
@@ -142,9 +141,11 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
 
         let scopeSeg = UISegmentedControl(items: ["仅当前页", "整本笔记"])
         scopeSeg.selectedSegmentIndex = 0
-        scopeSeg.addAction(UIAction { [weak self, weak scopeSeg] _ in
+        scopeSeg.addAction(UIAction { [weak self, weak scopeSeg, weak opSlider] _ in
             guard let scopeSeg else { return }
             self?.applyToWholeBook = (scopeSeg.selectedSegmentIndex == 1)
+            // Applying to the whole book writes every page, so commit on release.
+            opSlider?.isContinuous = scopeSeg.selectedSegmentIndex != 1
         }, for: .valueChanged)
         stack.addArrangedSubview(makeHeader("纸张作用范围"))
         stack.addArrangedSubview(scopeSeg)
@@ -265,8 +266,13 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
     }
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard SFPaperStyle.allCases.indices.contains(indexPath.item) else { return }
         currentStyle = SFPaperStyle.allCases[indexPath.item]
         collectionView.reloadData()
+        applyPaperSelection()
+    }
+
+    private func applyPaperSelection() {
         if applyToWholeBook {
             onApplyWholeBook?(currentStyle, currentTheme, currentOpacity)
         } else {

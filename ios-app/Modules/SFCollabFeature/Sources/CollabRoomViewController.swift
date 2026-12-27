@@ -1,4 +1,5 @@
 import UIKit
+import Darwin
 import Network
 import SFNetwork
 import SFUIKitDesign
@@ -98,7 +99,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private let client = CollabWebSocketClient()
     private let hostServer = EmbeddedCollabHostServer()
     private var resolvingService: NetService?
-    private var pendingServiceName: String?
+    private var ownsEmbeddedRoom = false
+    private var replacingSocket = false
+    private static let idleTimerOwners = NSHashTable<CollabRoomViewController>.weakObjects()
 
     // SFCustomPanelContentProviding
     public var usesCustomPanelHeader: Bool { true }
@@ -186,8 +189,6 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private var retryToken: String?
     private var connectionGeneration = UUID()
     private var isExternalRelayHost = false
-    private var lastHostMemberCount: Int?
-    private var lastWebViewers: Int = 0
     private var viewLoadedOnce = false
 
     public private(set) var permitRoomEdits = false
@@ -196,10 +197,12 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public var onConnected: ((String) -> Void)?
     public var onDisconnected: (() -> Void)?
 
-    public var isEmbeddedHostRunning: Bool { hostServer.isRunning }
-    public var isEmbeddedHTTPViewerReady: Bool { hostServer.isHTTPViewerReady }
+    public var isEmbeddedHostRunning: Bool { ownsEmbeddedRoom && hostServer.isRunning }
+    public var isEmbeddedHTTPViewerReady: Bool { isEmbeddedHostRunning && hostServer.isHTTPViewerReady }
     public var embeddedHostSecret: String? {
-        hostServer.isRunning && !hostServer.hostSecret.isEmpty ? hostServer.hostSecret : nil
+        guard ownsEmbeddedRoom, hostServer.isRunning else { return nil }
+        let secret = hostServer.hostSecret
+        return secret.isEmpty ? nil : secret
     }
 
     @discardableResult
@@ -235,7 +238,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     public func setExternalRelayHostActive(_ active: Bool, roomCode: String, viewToken: String = "") {
-        isExternalRelayHost = active && !hostServer.isRunning
+        isExternalRelayHost = active && !ownsEmbeddedRoom
         if isExternalRelayHost, let base = activeRelayHTTPBaseURL, roomCode.count == 6 {
             let trimmedBase = base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let tokenSuffix = viewToken.isEmpty ? "" : "?t=\(viewToken)"
@@ -247,7 +250,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             hostCopyBtn.isEnabled = true
             pairingCard.isHidden = false
             self.roomCode = roomCode
-        } else if !hostServer.isRunning {
+        } else if !ownsEmbeddedRoom {
             activePairingURL = nil
             qrImageView.image = nil
             hostCopyBtn.isEnabled = false
@@ -259,23 +262,26 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     /// Structured session confirmation from `RoomSync` (never parses status strings).
     public func updateSessionConnected(room: String, isHost: Bool, memberCount: Int?, webViewers: Int) {
+        cancelResolution()
         retryAttempt = 0
         reconnectEnabled = true
         retryWork?.cancel()
         retryWork = nil
         roomCode = room
-        lastWebViewers = webViewers
         if isHost {
-            lastHostMemberCount = memberCount ?? lastHostMemberCount
+            stopMemberPathMonitor()
             sessionState = .connectedHost(
                 room: room,
                 memberCount: memberCount,
                 webViewers: webViewers,
-                isEmbedded: hostServer.isRunning
+                isEmbedded: isEmbeddedHostRunning
             )
             modeSeg.selectedSegmentIndex = 1
             switchMode(animated: false)
         } else {
+            permitRoomEdits = false
+            modeSeg.selectedSegmentIndex = 0
+            switchMode(animated: false)
             sessionState = .connectedMember(room: room, memberCount: memberCount, webViewers: webViewers)
             startMemberPathMonitorIfNeeded()
         }
@@ -283,10 +289,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     /// Structured member count update from `RoomSync` `members` frame.
     public func updateMemberCount(_ count: Int, webViewers: Int) {
-        lastWebViewers = webViewers
         switch sessionState {
         case .connectedHost(let room, _, _, let embedded):
-            lastHostMemberCount = count
             sessionState = .connectedHost(room: room, memberCount: count, webViewers: webViewers, isEmbedded: embedded)
         case .connectedMember(let room, _, _):
             sessionState = .connectedMember(room: room, memberCount: count, webViewers: webViewers)
@@ -312,16 +316,16 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private func startMemberPathMonitorIfNeeded() {
         guard memberPathMonitor == nil else { return }
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             let sig = "\(path.status)|\(path.availableInterfaces.map(\.name).sorted().joined(separator: ","))|\(EmbeddedCollabHostServer.localIPv4Address() ?? "")"
-            DispatchQueue.main.async {
-                guard let self else { return }
+            DispatchQueue.main.async { [weak self, weak monitor] in
+                guard let self, let monitor, self.memberPathMonitor === monitor else { return }
                 let prev = self.lastObservedPathSignature
                 self.lastObservedPathSignature = sig
                 guard let prev, prev != sig, path.status == .satisfied else { return }
                 // Wi-Fi / DHCP transition (`P2-01`): re-resolve selected Bonjour room before reconnecting to stale IP.
                 if !self.hostServer.isRunning,
-                   self.reconnectEnabled || self.sessionState.isActive,
+                   self.reconnectEnabled,
                    let service = self.lastSelectedBonjourService,
                    !self.roomCode.isEmpty {
                     self.retryAttempt = 0
@@ -340,26 +344,59 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func reResolveBonjourServiceForReconnect(_ service: DiscoveredCollabService) {
-        resolvingService?.stop()
+        retryWork?.cancel()
+        retryWork = nil
+        cancelResolution()
         autoReconnectAfterResolve = true
-        pendingServiceName = service.name
         let netService = NetService(domain: service.domain, type: service.type, name: service.name)
         netService.delegate = self
         resolvingService = netService
         netService.resolve(withTimeout: 4.0)
     }
 
+    private func cancelResolution() {
+        autoReconnectAfterResolve = false
+        resolvingService?.delegate = nil
+        resolvingService?.stop()
+        resolvingService = nil
+    }
+
+    private func reconnect(to endpoint: URL) {
+        guard reconnectEnabled else { return }
+        // connect closes the old socket synchronously. RoomSync must reset,
+        // but that close must not schedule another connection to the old IP.
+        replacingSocket = true
+        defer { replacingSocket = false }
+        lastConnectedEndpoint = endpoint
+        if case .connectedMember = sessionState { sessionState = .connecting }
+        if !client.connect(to: endpoint, authToken: retryToken) {
+            disconnect()
+            sessionState = .failed(reason: "无法重新连接房间")
+        }
+    }
+
     private func retryLostConnection() {
-        guard reconnectEnabled, let endpoint = lastConnectedEndpoint, !roomCode.isEmpty else { return }
-        guard retryAttempt < 6 else {
-            cancelRetries()
-            sessionState = .failed(reason: "重连失败，请检查网络后重新加入")
-            return
+        guard reconnectEnabled, retryWork == nil, !autoReconnectAfterResolve,
+              let endpoint = lastConnectedEndpoint, !roomCode.isEmpty else { return }
+        if retryAttempt >= 6 {
+            if ownsEmbeddedRoom {
+                // Peers are still connected. Keep the End Room control available.
+                retryAttempt = 5
+            } else {
+                disconnect()
+                sessionState = .failed(reason: "重连失败，请检查网络后重新加入")
+                return
+            }
         }
         let generation = connectionGeneration
         let delay = min(16, 1 << retryAttempt)
         retryAttempt += 1
-        sessionState = hostServer.isRunning ? .reconnectingHost(room: roomCode, isEmbedded: true) : .connecting
+        switch sessionState {
+        case .connectedHost, .reconnectingHost:
+            sessionState = .reconnectingHost(room: roomCode, isEmbedded: ownsEmbeddedRoom)
+        default:
+            sessionState = ownsEmbeddedRoom ? .reconnectingHost(room: roomCode, isEmbedded: true) : .connecting
+        }
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.connectionGeneration == generation, self.reconnectEnabled else { return }
             self.retryWork = nil
@@ -367,10 +404,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                 self.reResolveBonjourServiceForReconnect(service)
                 return
             }
-            if !self.client.connect(to: endpoint, authToken: self.retryToken) {
-                self.cancelRetries()
-                self.sessionState = .failed(reason: "无法重新连接房间")
-            }
+            self.reconnect(to: endpoint)
         }
         retryWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: work)
@@ -378,8 +412,10 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     public func joinFailed(_ reason: String) {
         // Keep the embedded host server & connected peers alive if only the local loopback control socket timed out (`P2-02`).
-        if hostServer.isRunning, !roomCode.isEmpty, let port = hostServer.info?.port {
+        if ownsEmbeddedRoom, hostServer.isRunning, !roomCode.isEmpty, let port = hostServer.info?.port {
+            replacingSocket = true
             client.disconnect()
+            replacingSocket = false
             reconnectEnabled = true
             lastConnectedEndpoint = URL(string: "ws://127.0.0.1:\(port)/")
             sessionState = .reconnectingHost(room: roomCode, isEmbedded: true)
@@ -395,18 +431,20 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public func disconnect() {
         cancelRetries()
         stopMemberPathMonitor()
-        autoReconnectAfterResolve = false
+        cancelResolution()
         lastSelectedBonjourService = nil
-        resolvingService?.stop()
-        resolvingService = nil
+        ownsEmbeddedRoom = false
+        permitRoomEdits = false
+        hostAllowEdits.isOn = false
         sessionState = .disconnecting
         client.disconnect()
         hostServer.stop()
         lastConnectedEndpoint = nil
-        lastHostMemberCount = nil
-        lastWebViewers = 0
         roomCode = ""
         hostRetryHttpBtn.isHidden = true
+        hostRoomCodeLabel.text = "------"
+        hostAddressLabel.text = "准备中…"
+        hostStatusLabel.text = "协作已断开"
         setExternalRelayHostActive(false, roomCode: "")
         sessionState = .idle
         updateIdleTimer()
@@ -418,7 +456,12 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = hostServer.isRunning || isExternalRelayHost
+        if (ownsEmbeddedRoom && hostServer.isRunning) || isExternalRelayHost {
+            Self.idleTimerOwners.add(self)
+        } else {
+            Self.idleTimerOwners.remove(self)
+        }
+        UIApplication.shared.isIdleTimerDisabled = !Self.idleTimerOwners.allObjects.isEmpty
     }
 
     private static func formattedRoomCode(_ code: String) -> String {
@@ -710,6 +753,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         endpointField.inputAccessoryView = keyboardBar
         endpointField.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            self.cancelResolution()
+            self.lastSelectedBonjourService = nil
             self.tokenField.text = nil
             self.loadScopedToken(for: self.endpointField.text ?? "", into: self.tokenField)
             self.refreshTokenStatus()
@@ -803,10 +848,12 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
         // 4. Primary Join / Leave buttons (mutually exclusive)
         stylePrimaryCTA(joinBtn, title: "加入协作房间")
+        joinBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         joinBtn.addAction(UIAction { [weak self] _ in self?.connectManual() }, for: .touchUpInside)
 
         styleDestructiveCTA(leaveBtn, title: "断开协作连接")
         leaveBtn.isHidden = true
+        leaveBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         leaveBtn.addAction(UIAction { [weak self] _ in
             self?.disconnect()
             self?.statusLabel.text = "已断开协作连接"
@@ -1022,8 +1069,13 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostAllowEdits.isOn = false
         hostAllowEdits.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.hostServer.allowEdits = self.hostAllowEdits.isOn
-            self.permitRoomEdits = self.hostAllowEdits.isOn
+            let allowed = self.hostAllowEdits.isOn
+            self.permitRoomEdits = allowed
+            if self.ownsEmbeddedRoom {
+                self.hostServer.allowEdits = allowed
+            } else if self.isExternalRelayHost {
+                self.client.send(allowed ? #"{"type":"policy","edit":true}"# : #"{"type":"policy","edit":false}"#)
+            }
         }, for: .valueChanged)
         let editRow = makeFormRow(label: "允许其他成员修改笔记", control: hostAllowEdits)
 
@@ -1031,8 +1083,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         let qSeg = UISegmentedControl(items: CollabViewerQuality.allCases.map(\.displayName))
         qSeg.selectedSegmentIndex = CollabViewerQuality.current.rawValue
         qSeg.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        qSeg.addAction(UIAction { _ in
-            CollabViewerQuality.current = CollabViewerQuality(rawValue: qSeg.selectedSegmentIndex) ?? .standard
+        qSeg.addAction(UIAction { [weak qSeg] _ in
+            guard let qSeg, let quality = CollabViewerQuality(rawValue: qSeg.selectedSegmentIndex) else { return }
+            CollabViewerQuality.current = quality
         }, for: .valueChanged)
         let qTitle = UILabel()
         qTitle.text = "浏览器观看画质"
@@ -1072,6 +1125,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostContainer.addArrangedSubview(settingsCard)
 
         stylePrimaryCTA(hostToggleBtn, title: "创建协作房间")
+        hostToggleBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         hostToggleBtn.addAction(UIAction { [weak self] _ in self?.toggleHost() }, for: .touchUpInside)
         hostContainer.addArrangedSubview(hostToggleBtn)
 
@@ -1119,6 +1173,17 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     private func applySessionState() {
         updateTransferTimer()
+        hostModeBtn.isEnabled = !sessionState.isActive
+        hostRelayEndpointField.isEnabled = !sessionState.isActive
+        hostTokenField.isEnabled = !sessionState.isActive
+        endpointField.isEnabled = !sessionState.isActive
+        roomCodeField.isEnabled = !sessionState.isActive
+        tokenField.isEnabled = !sessionState.isActive
+        if case .connectedHost = sessionState {
+            hostAllowEdits.isEnabled = true
+        } else {
+            hostAllowEdits.isEnabled = !sessionState.isActive
+        }
         let isDark = traitCollection.userInterfaceStyle == .dark
         let successBg = isDark
             ? UIColor(red: 0x16 / 255.0, green: 0xA3 / 255.0, blue: 0x4A / 255.0, alpha: 0.22)
@@ -1152,7 +1217,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             badgeLabel.textColor = .label
             badgeLabel.text = "创建中…"
             joinBtn.isEnabled = false
-            stylePrimaryCTA(hostToggleBtn, title: "创建中…"); hostToggleBtn.isEnabled = false
+            styleDestructiveCTA(hostToggleBtn, title: "取消创建"); hostToggleBtn.isEnabled = true
             modeSeg.isEnabled = false
 
         case .connectedMember(_, let count, _):
@@ -1362,7 +1427,6 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         b.setTitleColor(SFDesignTokens.onActionFill, for: .normal)
         b.layer.cornerRadius = 23
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 46).isActive = true
     }
 
     private func styleDestructiveCTA(_ b: UIButton, title: String) {
@@ -1372,7 +1436,6 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         b.setTitleColor(SFDesignTokens.accentRose, for: .normal)
         b.layer.cornerRadius = 23
         b.layer.cornerCurve = .continuous
-        b.heightAnchor.constraint(equalToConstant: 46).isActive = true
     }
 
     // MARK: - Networking & Discovery
@@ -1388,7 +1451,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         client.onDisconnected = { [weak self] in
             guard let self else { return }
             self.onDisconnected?()
-            if case .disconnecting = self.sessionState { return }
+            guard !self.replacingSocket, self.sessionState != .disconnecting else { return }
             if self.reconnectEnabled {
                 self.retryLostConnection()
             } else if self.sessionState.isActive {
@@ -1398,9 +1461,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         client.onWarning = { [weak self] message in self?.showStatus(message) }
         client.onError = { [weak self] message in
             guard let self else { return }
-            if self.hostServer.isRunning {
-                self.sessionState = .reconnectingHost(room: self.roomCode, isEmbedded: true)
-                self.hostStatusLabel.text = message
+            if self.reconnectEnabled {
+                self.showStatus(message)
             } else {
                 self.sessionState = .failed(reason: message)
             }
@@ -1427,11 +1489,11 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func resolveAndPopulate(service: DiscoveredCollabService) {
-        resolvingService?.stop()
-        autoReconnectAfterResolve = false
+        guard !sessionState.isActive else { return }
+        cancelResolution()
         lastSelectedBonjourService = service
+        endpointField.text = nil
         tokenField.text = nil
-        pendingServiceName = service.name
         if service.name.hasPrefix("SampiFolio-"), service.name.count == 17 {
             roomCodeField.text = String(service.name.suffix(6))
         }
@@ -1455,14 +1517,11 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         if let addresses = sender.addresses {
             for addrData in addresses {
                 let ip = addrData.withUnsafeBytes { rawBuf -> String? in
-                    guard let base = rawBuf.baseAddress else { return nil }
-                    let sa = base.assumingMemoryBound(to: sockaddr.self)
-                    guard sa.pointee.sa_family == UInt8(AF_INET) else { return nil }
+                    guard rawBuf.count >= MemoryLayout<sockaddr_in>.size else { return nil }
+                    var address = rawBuf.loadUnaligned(as: sockaddr_in.self)
+                    guard address.sin_family == UInt8(AF_INET), Int(address.sin_len) == MemoryLayout<sockaddr_in>.size else { return nil }
                     var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    guard getnameinfo(
-                        sa, socklen_t(sa.pointee.sa_len), &hostBuffer, socklen_t(hostBuffer.count),
-                        nil, 0, NI_NUMERICHOST
-                    ) == 0 else { return nil }
+                    guard inet_ntop(AF_INET, &address.sin_addr, &hostBuffer, socklen_t(hostBuffer.count)) != nil else { return nil }
                     return String(cString: hostBuffer)
                 }
                 if let ip, CollabSecurityPolicy.isTrustedLocalHost(ip) {
@@ -1478,7 +1537,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
               let url = URL(string: "ws://\(host):\(port)/"),
               CollabSecurityPolicy.isAllowedEndpoint(url) else {
             if shouldAutoReconnect, let fallback = lastConnectedEndpoint, reconnectEnabled {
-                _ = client.connect(to: fallback, authToken: retryToken)
+                reconnect(to: fallback)
             } else {
                 statusLabel.text = "未能解析有效局域网地址"
             }
@@ -1487,12 +1546,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         endpointField.text = url.absoluteString
         refreshTokenStatus()
         if shouldAutoReconnect && !roomCode.isEmpty {
-            lastConnectedEndpoint = url
             statusLabel.text = "网络切换后已更新主机地址，正在重新加入房间…"
-            if !client.connect(to: url, authToken: retryToken) {
-                cancelRetries()
-                sessionState = .failed(reason: "无法重新连接房间")
-            }
+            reconnect(to: url)
             return
         }
         statusLabel.text = "已解析服务地址，核对房间码后点击加入"
@@ -1505,7 +1560,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         sender.stop()
         if resolvingService === sender { resolvingService = nil }
         if shouldAutoReconnect, let fallback = lastConnectedEndpoint, reconnectEnabled {
-            _ = client.connect(to: fallback, authToken: retryToken)
+            reconnect(to: fallback)
             return
         }
         statusLabel.text = "无法解析「\(sender.name)」地址，请手动输入或扫码加入"
@@ -1532,12 +1587,17 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func wireHostCallbacks() {
+        hostServer.onStartFailed = { [weak self] reason in
+            guard let self, self.ownsEmbeddedRoom else { return }
+            self.disconnect()
+            self.sessionState = .failed(reason: reason)
+        }
         hostServer.onStarted = { [weak self] info in
-            guard let self else { return }
-            self.applyEmbeddedHostPairingUI(info: info, httpReady: self.hostServer.isHTTPViewerReady, httpError: nil)
+            guard let self, self.ownsEmbeddedRoom, self.hostServer.isRunning else { return }
             self.roomCode = info.roomCode
             self.permitRoomEdits = self.hostAllowEdits.isOn
             self.cancelRetries()
+            self.reconnectEnabled = true
             self.sessionState = .creating
 
             if let localURL = URL(string: "ws://127.0.0.1:\(info.port)/") {
@@ -1548,38 +1608,27 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             }
         }
         hostServer.onHTTPViewerStateChanged = { [weak self] ready, info, errMsg in
-            guard let self, self.hostServer.isRunning, let info = info ?? self.hostServer.info else { return }
+            guard let self, self.ownsEmbeddedRoom, self.hostServer.isRunning, let info = info ?? self.hostServer.info else { return }
             self.applyEmbeddedHostPairingUI(info: info, httpReady: ready, httpError: errMsg)
         }
         hostServer.onHostAddressChanged = { [weak self] updatedInfo in
-            guard let self, self.hostServer.isRunning else { return }
+            guard let self, self.ownsEmbeddedRoom, self.hostServer.isRunning else { return }
             self.applyEmbeddedHostPairingUI(info: updatedInfo, httpReady: self.hostServer.isHTTPViewerReady, httpError: nil)
         }
-        hostServer.onStopped = { [weak self] in
-            guard let self else { return }
-            self.activePairingURL = nil
-            self.qrImageView.image = nil
-            self.hostCopyBtn.isEnabled = false
-            self.hostRetryHttpBtn.isHidden = true
-            self.pairingCard.isHidden = true
-            self.hostRoomCodeLabel.text = "------"
-            self.hostAddressLabel.text = "准备中…"
-            self.sessionState = .idle
-        }
         hostServer.onMemberCountChanged = { [weak self] count in
-            guard let self else { return }
-            self.lastHostMemberCount = count
+            guard let self, self.ownsEmbeddedRoom else { return }
             if case .connectedHost(let room, _, let viewers, let embedded) = self.sessionState {
                 self.sessionState = .connectedHost(room: room, memberCount: count, webViewers: viewers, isEmbedded: embedded)
             }
         }
         hostServer.onStatusChanged = { [weak self] text in
-            self?.hostStatusLabel.text = text
+            guard let self, self.ownsEmbeddedRoom else { return }
+            self.hostStatusLabel.text = text
         }
     }
 
     private func toggleHost() {
-        if hostServer.isRunning || isExternalRelayHost {
+        if sessionState.isActive {
             disconnect()
             return
         }
@@ -1587,6 +1636,9 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             let raw = hostRelayEndpointField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             connectManual(overrideEndpoint: raw, overrideCode: "", allowCreate: true)
         } else {
+            cancelResolution()
+            lastSelectedBonjourService = nil
+            ownsEmbeddedRoom = true
             sessionState = .creating
             hostServer.allowEdits = hostAllowEdits.isOn
             hostServer.start(port: EmbeddedCollabHostServer.defaultPort)
@@ -1594,6 +1646,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func presentQRScanner() {
+        guard !sessionState.isActive else { return }
         let scanner = CollabQRScannerViewController()
         scanner.onCodeScanned = { [weak self] payload in
             self?.applyJoinPayload(payload, autoConnect: true)
@@ -1619,7 +1672,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
            let data = trimmed.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let urlStr = dict["url"] as? String,
-           let url = URL(string: urlStr),
+           let url = URL(string: urlStr), url.query == nil,
            CollabSecurityPolicy.isAllowedEndpoint(url) {
             let room = (dict["room"] as? String) ?? ""
             guard room.isEmpty || (room.count == 6 && room.allSatisfy({ $0.isASCII && $0.isNumber })) else { return nil }
@@ -1630,6 +1683,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         guard let parsed = URLComponents(string: trimmed),
               let scheme = parsed.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
+              parsed.user == nil, parsed.password == nil,
               let host = parsed.host, !host.isEmpty else {
             return nil
         }
@@ -1640,8 +1694,14 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             return nil
         }
         let wsScheme = scheme == "https" ? "wss" : "ws"
-        let wsPortQuery = parsed.queryItems?.first(where: { $0.name == "ws" })?.value.flatMap { Int($0) }
-        let wsPort = wsPortQuery ?? parsed.port
+        let ports = parsed.queryItems?.filter { $0.name == "ws" } ?? []
+        var wsPort = parsed.port
+        if let item = ports.first {
+            guard ports.count == 1, let value = item.value, value.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let port = UInt16(value), port > 0 else { return nil }
+            wsPort = Int(port)
+        }
+        if let wsPort, !(1...65535).contains(wsPort) { return nil }
         var wsComps = URLComponents()
         wsComps.scheme = wsScheme
         wsComps.host = host
@@ -1658,10 +1718,13 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func applyJoinPayload(_ raw: String, autoConnect: Bool) {
+        guard !sessionState.isActive else { return }
         guard let parsed = Self.parseJoinPayload(raw) else {
             statusLabel.text = "未检测到有效的房间配对链接或二维码信息"
             return
         }
+        cancelResolution()
+        lastSelectedBonjourService = nil
         endpointField.text = parsed.wsURL
         roomCodeField.text = parsed.room
         tokenField.text = nil
@@ -1680,6 +1743,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     }
 
     private func connectManual(overrideEndpoint: String? = nil, overrideCode: String? = nil, allowCreate: Bool = false) {
+        guard !sessionState.isActive else { return }
         let raw = (overrideEndpoint ?? endpointField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let token = (allowCreate ? hostTokenField.text : tokenField.text)?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: raw),
@@ -1700,24 +1764,28 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                 return
             }
         }
+        if scheme == "wss" {
+            let key = "collab-token." + raw
+            let value = token ?? ""
+            let stored = value.isEmpty ? KeychainStore.delete(key: key) : KeychainStore.save(key: key, value: value)
+            guard stored else {
+                showStatus("无法更新钥匙串，请解锁设备后重试。")
+                return
+            }
+        }
+        if allowCreate { lastSelectedBonjourService = nil }
         if let service = lastSelectedBonjourService,
            service.name.hasPrefix("SampiFolio-"),
            service.name.suffix(6) != Substring(code) {
             lastSelectedBonjourService = nil
         }
         cancelRetries()
-        resolvingService?.stop()
-        resolvingService = nil
+        cancelResolution()
         retryToken = scheme == "wss" ? token : nil
         permitRoomEdits = allowCreate && hostAllowEdits.isOn
         roomCode = code
         UserDefaults.standard.set(true, forKey: "sf.collab.endpoint.scoped")
         UserDefaults.standard.set(raw, forKey: "sf.collab.endpoint")
-        if scheme == "wss", let t = token, !t.isEmpty {
-            KeychainStore.save(key: "collab-token." + raw, value: t)
-        } else if scheme == "wss" {
-            KeychainStore.delete(key: "collab-token." + raw)
-        }
         refreshTokenStatus()
         sessionState = allowCreate ? .creating : .connecting
         if client.connect(to: url, authToken: scheme == "wss" ? token : nil) {
@@ -1734,5 +1802,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         resolvingService?.stop()
         // Discovery and WebSocket owners cancel their own transports on release.
         hostServer.stop()
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = !CollabRoomViewController.idleTimerOwners.allObjects.isEmpty
+        }
     }
 }

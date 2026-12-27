@@ -70,7 +70,7 @@ final class ProblemTaggingSheetViewController: UIViewController {
         SFDesignTokens.styleInput(tagsField)
 
         if let difficulty = suggestion.difficulty {
-            diffSeg.selectedSegmentIndex = max(0, min(4, difficulty - 1))
+            diffSeg.selectedSegmentIndex = max(1, min(5, difficulty)) - 1
         }
         diffSeg.selectedSegmentTintColor = SFDesignTokens.selectionFill
         diffSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.brandText], for: .selected)
@@ -163,7 +163,7 @@ final class ProblemTaggingSheetViewController: UIViewController {
                 .filter { !$0.isEmpty }
             applied.tags = tags
         }
-        if diffToggle.isOn {
+        if diffToggle.isOn, (0..<5).contains(diffSeg.selectedSegmentIndex) {
             applied.difficulty = diffSeg.selectedSegmentIndex + 1
         }
         if hintToggle.isOn, let text = hintField.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {

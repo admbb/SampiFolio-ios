@@ -1,6 +1,6 @@
 import Foundation
 
-/// Embedded offline HTML5 classroom live viewer — byte-identical to `relay-server/web/viewer.html`.
+/// Embedded offline HTML5 classroom live viewer for the embedded host.
 enum CollabWebViewerHTML {
     static let content = ###"""
 <!doctype html>
@@ -149,7 +149,9 @@ enum CollabWebViewerHTML {
   const query = new URLSearchParams(location.search);
   const viewToken = query.get('t') || '';
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsPort = query.get('ws') || location.port;
+  const requestedPort = query.get('ws') || location.port;
+  const wsPort = /^[0-9]{1,5}$/.test(requestedPort) && +requestedPort > 0 && +requestedPort <= 65535
+    ? requestedPort : location.port;
   const hostWithPort = wsPort ? `${location.hostname}:${wsPort}` : location.hostname;
   const wsURL = `${wsProto}//${hostWithPort}/ws`;
   const clientId = 'web-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -296,7 +298,7 @@ enum CollabWebViewerHTML {
     if (meta.epoch != null && meta.epoch !== currentEpoch && currentEpoch !== 0) return;
     const rev = meta.rev ?? 0;
     const knownLoaded = loadedRevByPage.get(meta.page) ?? -1;
-    if (rev < knownLoaded) return;
+    if (rev < knownLoaded || rev < (latestRequestedRevByPage.get(meta.page) ?? -1)) return;
     const reqEpoch = currentEpoch;
     const reqSeq = ++imageLoadSeq;
     latestReqSeqByPage.set(meta.page, reqSeq);
@@ -313,7 +315,7 @@ enum CollabWebViewerHTML {
       const newestRequested = latestRequestedRevByPage.get(meta.page) ?? -1;
       const activeSeq = latestReqSeqByPage.get(meta.page) ?? -1;
       if (reqEpoch !== currentEpoch || meta.page !== currentPage || rev < alreadyLoaded || rev < newestRequested) return;
-      if (rev === newestRequested && reqSeq < activeSeq) return;
+      if (reqSeq !== activeSeq) return;
       pageW = Math.max(1, Math.round(meta.width || img.naturalWidth || 1190));
       pageH = Math.max(1, Math.round(meta.height || img.naturalHeight || 1684));
       lastImg = img;
@@ -351,15 +353,18 @@ enum CollabWebViewerHTML {
 
   function fetchPagesList() {
     if (!room) return;
+    const socket = ws;
     fetch(withToken(`/api/rooms/${encodeURIComponent(room)}/pages`), { cache: 'no-store' })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
-        if (!data || !Array.isArray(data.pages)) return;
+        if (socket !== ws || !data || !Array.isArray(data.pages)) return;
+        if (data.epoch < currentEpoch) return;
         if (typeof data.epoch === 'number' && data.epoch !== currentEpoch) {
           resetNotebookSession(data.epoch);
         }
         for (const p of data.pages) {
-          pageMetas.set(p.page, p);
+          if (p.epoch != null && p.epoch !== currentEpoch) continue;
+          if ((pageMetas.get(p.page)?.rev ?? -1) < p.rev) pageMetas.set(p.page, p);
         }
         updatePageButtons();
         if (followTeacher && pageMetas.has(currentPage) && !lastImg) {
@@ -559,6 +564,9 @@ enum CollabWebViewerHTML {
       return;
     }
     ws.onopen = () => {
+      // The host replays complete live strokes when a socket rejoins.
+      liveStrokes.clear();
+      laserTrail = [];
       retryMs = 1000;
       connDot.className = 'dot ok';
       ws.send(JSON.stringify({
@@ -579,6 +587,8 @@ enum CollabWebViewerHTML {
     };
     ws.onerror = () => { connDot.className = 'dot err'; };
     ws.onclose = () => {
+      ws = null;
+      latestReqSeqByPage.clear();
       connDot.className = 'dot err';
       scheduleReconnect();
     };
@@ -600,12 +610,13 @@ enum CollabWebViewerHTML {
         break;
       case 'web_notebook_reset': {
         const nextEpoch = typeof msg.epoch === 'number' ? msg.epoch : (currentEpoch + 1);
-        if (nextEpoch !== currentEpoch) {
+        if (nextEpoch > currentEpoch) {
           resetNotebookSession(nextEpoch);
         }
         break;
       }
       case 'web_page_meta': {
+        if (msg.epoch < currentEpoch) return;
         if (typeof msg.epoch === 'number' && msg.epoch !== currentEpoch) {
           resetNotebookSession(msg.epoch);
         }
@@ -617,13 +628,16 @@ enum CollabWebViewerHTML {
           height: msg.height || 1684,
           url: msg.url
         };
+        if (meta.rev < (pageMetas.get(meta.page)?.rev ?? -1)) return;
         pageMetas.set(meta.page, meta);
         hostPage = meta.page;
         updatePageButtons();
-        if (followTeacher || !lastImg) {
+        if (followTeacher) {
           if (currentPage !== meta.page) {
             currentPage = meta.page;
             lastImg = null;
+            baseCtx.clearRect(0, 0, pageW, pageH);
+            updatePageButtons();
           }
           loadPageSnapshot(meta);
         } else if (meta.page === currentPage) {
@@ -639,7 +653,7 @@ enum CollabWebViewerHTML {
           st = {
             page: msg.page | 0,
             seq,
-            rev: msg.rev | 0,
+            rev: Number(msg.rev ?? 0),
             tool: msg.tool || 'pen',
             color: msg.color || '#1f2937',
             alpha: msg.alpha ?? 1.0,
@@ -647,19 +661,22 @@ enum CollabWebViewerHTML {
             points: [],
             ended: false
           };
+          if (liveStrokes.size >= 64) liveStrokes.delete(liveStrokes.keys().next().value);
           liveStrokes.set(seq, st);
         }
+        if (st.ended) return;
         for (const p of msg.points) {
+          if (st.points.length >= 4096) break;
           if (Array.isArray(p) && p.length >= 2) st.points.push([p[0], p[1]]);
         }
-        if (msg.rev != null) st.rev = msg.rev | 0;
+        if (msg.rev != null) st.rev = Number(msg.rev ?? 0);
         break;
       }
       case 'web_stroke_end': {
         const st = liveStrokes.get(msg.seq);
         if (st) {
           st.ended = true;
-          if (msg.rev != null) st.rev = msg.rev | 0;
+          if (msg.rev != null) st.rev = Number(msg.rev ?? 0);
         }
         break;
       }
@@ -684,7 +701,7 @@ enum CollabWebViewerHTML {
         let pkt;
         try { pkt = JSON.parse(msg.body); } catch { break; }
         const vp = pkt && pkt.viewport;
-        if (!vp || !isFinite(vp.scale) || vp.scale < 0.1 || vp.scale > 8.0) break;
+        if (!vp || !Number.isFinite(vp.centerX) || !Number.isFinite(vp.centerY) || !Number.isFinite(vp.scale) || vp.scale < 0.1 || vp.scale > 8.0) break;
         hostViewport = vp;
         if (typeof vp.pageIndex === 'number') hostPage = vp.pageIndex;
         if (followTeacher) {

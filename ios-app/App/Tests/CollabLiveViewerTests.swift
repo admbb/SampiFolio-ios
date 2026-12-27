@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import CryptoKit
 import Network
 @testable import SFCollabFeature
@@ -52,6 +53,55 @@ final class CollabLiveViewerTests: XCTestCase {
         XCTAssertNil(CollabRoomViewController.parseJoinPayload("not a valid payload"))
     }
 
+    func testPairingRejectsAmbiguousPortsAndCredentials() {
+        for suffix in ["-1", "0", "65536", "oops", "8787&ws=8788", ""] {
+            XCTAssertNil(CollabRoomViewController.parseJoinPayload("http://127.0.0.1/r/123456?ws=\(suffix)"))
+        }
+        XCTAssertNil(CollabRoomViewController.parseJoinPayload("https://user:pass@relay.example/r/123456"))
+        let valid = CollabRoomViewController.parseJoinPayload("http://127.0.0.1:8788/r/012345?ws=65535&t=viewer")
+        XCTAssertEqual(valid?.wsURL, "ws://127.0.0.1:65535/")
+        XCTAssertEqual(valid?.room, "012345")
+    }
+
+    func testActiveSessionRejectsAnotherScanAndResetsPermissionOnDisconnect() throws {
+        let panel = CollabRoomViewController()
+        panel.loadViewIfNeeded()
+        func permission(in root: UIView) -> UISwitch? {
+            if let control = root as? UISwitch, control.accessibilityLabel == "允许成员编辑" { return control }
+            for child in root.subviews {
+                if let found = permission(in: child) { return found }
+            }
+            return nil
+        }
+        let toggle = try XCTUnwrap(permission(in: panel.view))
+        panel.updateSessionConnected(room: "123456", isHost: true, memberCount: 1, webViewers: 0)
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertTrue(panel.permitRoomEdits)
+        panel.applyJoinPayloadForTesting("http://127.0.0.1:8788/r/000001?ws=8787")
+        XCTAssertEqual(panel.roomCode, "123456")
+        panel.disconnect()
+        panel.updateMemberCount(99, webViewers: 99)
+        XCTAssertEqual(panel.sessionState, .idle)
+        XCTAssertFalse(panel.permitRoomEdits)
+        XCTAssertFalse(toggle.isOn)
+    }
+
+    func testInvalidHostPortFailsWithoutPublishingCredentials() async {
+        let server = EmbeddedCollabHostServer()
+        let failed = expectation(description: "startup failed")
+        server.onStartFailed = { _ in
+            XCTAssertTrue(Thread.isMainThread)
+            failed.fulfill()
+        }
+        server.start(port: 0, httpPort: 0)
+        await fulfillment(of: [failed], timeout: 3)
+        XCTAssertFalse(server.isRunning)
+        XCTAssertTrue(server.hostSecret.isEmpty)
+        XCTAssertTrue(server.viewToken.isEmpty)
+        XCTAssertNil(server.info)
+    }
+
     func testRoomSyncSkipsWebEventsWhenZeroViewers() {
         let vc = CollabRoomViewController()
         let sync = RoomSync(vc)
@@ -64,6 +114,7 @@ final class CollabLiveViewerTests: XCTestCase {
 
     func testEmbeddedHostServerHTTPAndWSIntegration() async throws {
         let server = EmbeddedCollabHostServer()
+        let configuredEpoch = server.switchNotebookSession(notebookID: "configured-before-start")
         let started = expectation(description: "embedded host started")
         var hostInfo: EmbeddedCollabHostServer.HostInfo?
         server.onStarted = { info in
@@ -74,6 +125,7 @@ final class CollabLiveViewerTests: XCTestCase {
         defer { server.stop() }
         await fulfillment(of: [started], timeout: 20)
         let info = try XCTUnwrap(hostInfo)
+        XCTAssertEqual(server.currentNotebookEpoch, configuredEpoch)
         XCTAssertEqual(info.httpPort, 18788)
         XCTAssertFalse(info.viewToken.isEmpty)
         XCTAssertTrue(info.webViewerURLString.contains(":18788/r/\(info.roomCode)?ws=18787&t=\(info.viewToken)"))
@@ -105,8 +157,8 @@ final class CollabLiveViewerTests: XCTestCase {
 
         // 5. Cached page -> 200 image/jpeg with private, no-store & rev check
         let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9])
-        server.updatePageSnapshot(pageIndex: 0, revision: 2, worldWidth: 1190, worldHeight: 1684, jpegData: jpeg)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        server.updatePageSnapshot(pageIndex: 0, revision: 2, worldWidth: 1190, worldHeight: 1684, jpegData: jpeg, notebookEpoch: configuredEpoch)
+        server.updatePageSnapshot(pageIndex: 0, revision: 1, worldWidth: 1, worldHeight: 1, jpegData: Data([0]), notebookEpoch: configuredEpoch)
 
         let wrongRevURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages/0?rev=1&t=\(info.viewToken)"))
         let (_, wrongRevResp) = try await URLSession.shared.data(from: wrongRevURL)
@@ -119,6 +171,18 @@ final class CollabLiveViewerTests: XCTestCase {
         XCTAssertTrue(cacheControl.contains("no-store"))
         XCTAssertFalse(cacheControl.contains("public"))
         XCTAssertEqual(pageData, jpeg)
+
+        for invalid in ["rev=oops", "e=-1"] {
+            let url = try XCTUnwrap(URL(string: authedPageURL.absoluteString + "&" + invalid))
+            let (_, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 404)
+        }
+        let sliced = Data([1, 2, 0x89, 0x50, 0x4E, 0x47, 0]).dropFirst(2)
+        server.updatePageSnapshot(pageIndex: 1, revision: 3, worldWidth: 1, worldHeight: 1, jpegData: sliced)
+        let pngURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages/1?t=\(info.viewToken)"))
+        let (png, pngResponse) = try await URLSession.shared.data(from: pngURL)
+        XCTAssertEqual(png, sliced)
+        XCTAssertEqual(pngResponse.mimeType, "image/png")
 
         // 6. Pages list JSON with valid token
         let listURL = try XCTUnwrap(URL(string: "http://127.0.0.1:18788/api/rooms/\(info.roomCode)/pages?t=\(info.viewToken)"))
@@ -204,6 +268,55 @@ final class CollabLiveViewerTests: XCTestCase {
         let (newPageData, newPageResp) = try await URLSession.shared.data(from: newPageURL)
         XCTAssertEqual((newPageResp as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(newPageData, jpegB)
+    }
+
+    func testRejoiningHostReplacesOldSocketAndWebViewerOnlyReceivesRenderedEvents() async throws {
+        let server = EmbeddedCollabHostServer()
+        let started = expectation(description: "host ready")
+        server.onStarted = { _ in started.fulfill() }
+        server.start(port: 18917, httpPort: 0)
+        defer { server.stop() }
+        await fulfillment(of: [started], timeout: 10)
+        let info = try XCTUnwrap(server.info)
+        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:18917/"))
+        func receive(_ socket: URLSessionWebSocketTask) async throws -> [String: Any] {
+            let reply = try await socket.receive()
+            guard case .string(let text) = reply else { throw URLError(.cannotDecodeContentData) }
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        }
+        let original = URLSession.shared.webSocketTask(with: url)
+        let replacement = URLSession.shared.webSocketTask(with: url)
+        let viewer = URLSession.shared.webSocketTask(with: url)
+        defer {
+            for socket in [original, replacement, viewer] { socket.cancel(with: .goingAway, reason: nil) }
+        }
+        for socket in [original, replacement] {
+            socket.resume()
+            try await socket.send(.string(#"{"type":"join","client":"ipad","room":"\#(info.roomCode)","hostSecret":"\#(server.hostSecret)"}"#))
+            let joined = try await receive(socket)
+            XCTAssertEqual(joined["host"] as? Bool, true)
+            let members = try await receive(socket)
+            let list = try XCTUnwrap(members["list"] as? [[String: String]])
+            XCTAssertEqual(list.map { $0["role"] ?? "" }, ["HOST"])
+        }
+        viewer.resume()
+        try await viewer.send(.string(#"{"type":"join","client":"web","room":"\#(info.roomCode)","viewToken":"\#(info.viewToken)"}"#))
+        let joined = try await receive(viewer)
+        XCTAssertEqual(joined["host"] as? Bool, false)
+        _ = try await receive(viewer) // members
+        _ = try await receive(viewer) // reset
+        try await replacement.send(.string(#"{"type":"sync_vector","body":"native-only"}"#))
+        try await replacement.send(.string(#"{"type":"room_asset","body":"native-only"}"#))
+        try await replacement.send(.string(#"{"type":"delta_batch","body":"native-only"}"#))
+        try await replacement.send(.string(#"{"type":"viewport_sync","body":"visible"}"#))
+        let visible = try await receive(viewer)
+        XCTAssertEqual(visible["type"] as? String, "viewport_sync")
+        try await replacement.send(.string(#"{"type":"policy","edit":true}"#))
+        let policy = try await receive(viewer)
+        XCTAssertEqual(policy["edit"] as? Bool, true)
+        server.stop()
+        XCTAssertFalse(server.allowEdits) // getter drains the server queue
+        XCTAssertFalse(server.isRunning)
     }
 
     func testP204ViewerHTMLIncludesEpochResetAndOutOfOrderImageGuard() {

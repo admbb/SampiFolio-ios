@@ -270,6 +270,25 @@ final class V23ColorPipelineTests: XCTestCase {
 
     // MARK: - Layer Color Space Tag
 
+    func testStudentHandoutCoversReversedAndSubpixelMasks() throws {
+        let source = try XCTUnwrap(SFDesignTokens.renderSRGBImage(
+            size: CGSize(width: 32, height: 32), scale: 1, opaque: true
+        ) { context in
+            context.setFillColor(UIColor.black.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        })
+        let image = HandoutPDFGenerator.flattenImage(source, maskingNormalizedRects: [
+            CGRect(x: 0.5, y: 1, width: -0.5, height: -1),
+            CGRect(x: 0.75, y: 0, width: 0.001, height: 1)
+        ], scale: 1)
+        let cg = try XCTUnwrap(image.cgImage)
+        let broad = try sampleRGBA(cg, x: 8, y: 16)
+        XCTAssertLessThanOrEqual(maxChannelError(broad, 0xFFF0F2F7), 1)
+        let thin = try sampleRGBA(cg, x: 24, y: 16)
+        XCTAssertGreaterThan(thin.r, 180)
+        XCTAssertEqual(try sampleRGBA(cg, x: 30, y: 16).r, 0)
+    }
+
     func testV23NamedSRGBColorSpaceAvailable() {
         XCTAssertNotNil(SFColorSpace.sRGB)
         XCTAssertTrue(SFColorSpace.isSRGB(SFColorSpace.sRGB))
