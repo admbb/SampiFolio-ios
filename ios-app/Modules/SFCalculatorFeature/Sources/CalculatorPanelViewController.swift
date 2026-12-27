@@ -597,7 +597,9 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
     }
 
     public static func sampleStepCount(plotWidthPoints: CGFloat, scale: CGFloat) -> Int {
-        min(640, max(160, Int((plotWidthPoints * max(1, scale) * 0.6).rounded())))
+        guard plotWidthPoints.isFinite, scale.isFinite else { return 160 }
+        let samples = (plotWidthPoints * max(1, scale) * 0.6).rounded()
+        return Int(min(640, max(160, samples)))
     }
 
     /// Computes a human-friendly grid step in `{0.5, 1, 2, 5} × 10^k` targeting ~46 pt spacing (preferred 36–56 pt).
@@ -746,7 +748,11 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
 
     /// Synchronously renders a crisp image at the requested point size and scale without requiring a window.
     public func renderOffscreen(size: CGSize, scale: CGFloat = 2.0) -> UIImage {
+        guard size.width.isFinite, size.height.isFinite, scale.isFinite else { return UIImage() }
         let targetSize = CGSize(width: max(20, size.width), height: max(20, size.height))
+        let pixelWidth = targetSize.width * max(1, scale)
+        let pixelHeight = targetSize.height * max(1, scale)
+        guard pixelWidth <= 16384, pixelHeight <= 16384, pixelWidth * pixelHeight <= 32_000_000 else { return UIImage() }
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1.0, scale)
         format.opaque = true
@@ -764,6 +770,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
     private func drawGraph(in ctx: CGContext, fullBounds: CGRect, scale: CGFloat, offscreen: Bool = false) {
         guard fullBounds.width > 12, fullBounds.height > 12,
               xMax.isFinite, xMin.isFinite, yMax.isFinite, yMin.isFinite,
+              (xMax - xMin).isFinite, (yMax - yMin).isFinite,
               xMax > xMin, yMax > yMin else { return }
 
         ctx.saveGState()
@@ -1057,7 +1064,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     private let outerScroll = UIScrollView()
 
     private var webReady = false
-    private var pendingLatex: String?
+    private var renderID = UUID()
     private var lastResultText: String?
     private var lastResultLatex: String?
 
@@ -1174,6 +1181,10 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
         angleSeg.selectedSegmentIndex = 0
         angleSeg.accessibilityLabel = "角度单位"
+        for field in [inputField, paramAField, paramBField] {
+            field.addAction(UIAction { [weak self] _ in self?.clearResult() }, for: .editingChanged)
+        }
+        angleSeg.addAction(UIAction { [weak self] _ in self?.clearResult() }, for: .valueChanged)
         angleSeg.heightAnchor.constraint(equalToConstant: 34).isActive = true
         angleSeg.widthAnchor.constraint(equalToConstant: 96).isActive = true
 
@@ -1362,6 +1373,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             updateOpButtonHighlights()
             runCalc(op: op, autoPlot: true)
         case .insert(let template, let cursorOffset):
+            clearResult()
             guard let range = inputField.selectedTextRange else {
                 inputField.text = (inputField.text ?? "") + template
                 return
@@ -1372,6 +1384,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                 inputField.selectedTextRange = inputField.textRange(from: pos, to: pos)
             }
         case .wrap(let prefix, let suffix, let emptyOffset):
+            clearResult()
             guard let range = inputField.selectedTextRange else {
                 inputField.text = (inputField.text ?? "") + prefix + suffix
                 return
@@ -1380,7 +1393,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
             let start = range.start
             let replacement = prefix + selected + suffix
             inputField.replace(range, withText: replacement)
-            let offset = selected.isEmpty ? emptyOffset : replacement.count
+            let offset = selected.isEmpty ? emptyOffset : replacement.utf16.count
             if let pos = inputField.position(from: start, offset: offset) {
                 inputField.selectedTextRange = inputField.textRange(from: pos, to: pos)
             }
@@ -1697,7 +1710,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
 
     private func performPlotOperation() {
         let exprs = plotExpressions()
-        guard !exprs.isEmpty else { return }
+        guard !exprs.isEmpty else { showError("请输入有效函数"); return }
         activeOpCode = -1
         updateOpButtonHighlights()
         opBadgeLabel.text = "绘函数"
@@ -1716,23 +1729,39 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         graphView.expressions = exprs
     }
 
+    private func clearResult() {
+        renderID = UUID()
+        lastResultText = nil
+        lastResultLatex = nil
+        resultWebView.alpha = 0
+        outputLabel.isHidden = false
+        outputLabel.text = nil
+        opBadgeLabel.text = nil
+        graphView.expressions = []
+        graphView.curveLabels = []
+        graphView.curveLatexLabels = []
+        graphView.dashedCurveIndices = []
+        graphView.shadedIntegralRange = nil
+    }
+
+    private func showError(_ message: String) {
+        clearResult()
+        outputLabel.textColor = .systemRed
+        outputLabel.text = message
+    }
+
     private func expression() -> String? {
         var expr = (inputField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expr.isEmpty else { showError("请输入表达式"); return nil }
         if let unsupported = SFMathSymbolItem.firstUnsupportedToken(in: expr) {
-            outputLabel.textColor = .systemRed
-            outputLabel.text = unsupported.unsupportedNote ?? "当前引擎暂不支持符号「\(unsupported.title)」"
-            resultWebView.alpha = 0
-            outputLabel.isHidden = false
+            showError(unsupported.unsupportedNote ?? "当前引擎暂不支持符号「\(unsupported.title)」")
             return nil
         }
         if angleSeg.selectedSegmentIndex == 1 {
             if case .success(let converted) = RustMathBridge.calculate(expr, op: 10) {
                 expr = converted
             } else {
-                outputLabel.textColor = .systemRed
-                outputLabel.text = "错误：无法转换角度表达式"
-                resultWebView.alpha = 0
-                outputLabel.isHidden = false
+                showError("错误：无法转换角度表达式")
                 return nil
             }
         }
@@ -1744,10 +1773,10 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         let parts = raw.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var out: [String] = []
         for p in parts.prefix(4) {
+            guard SFMathSymbolItem.firstUnsupportedToken(in: p) == nil else { return [] }
             if angleSeg.selectedSegmentIndex == 1 {
-                if case .success(let converted) = RustMathBridge.calculate(p, op: 10) {
-                    out.append(converted)
-                }
+                guard case .success(let converted) = RustMathBridge.calculate(p, op: 10) else { return [] }
+                out.append(converted)
             } else {
                 out.append(p)
             }
@@ -1811,8 +1840,14 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         activeOpCode = op
         updateOpButtonHighlights()
         opBadgeLabel.text = opTitle(for: op)
-        let a = Double(paramAField.text ?? "") ?? 0
-        let b = Double(paramBField.text ?? "") ?? 0
+        let needsInterval = [5, 6, 11].contains(op)
+        let needsPoint = needsInterval || op == 1 || op == 9
+        let a = needsPoint ? Double((paramAField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) : 0
+        let b = needsInterval ? Double((paramBField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) : 0
+        guard let a, let b, a.isFinite, b.isFinite else {
+            showError(needsInterval ? "请输入有效的区间端点 a、b" : "请输入有效的参数 a")
+            return
+        }
 
         switch RustMathBridge.calculate(expr, op: op, a: a, b: b) {
         case .success(let val):
@@ -1886,23 +1921,17 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                 }
             }
         case .failure(let err):
-            lastResultText = nil
-            lastResultLatex = nil
-            resultWebView.alpha = 0
-            outputLabel.isHidden = false
-            outputLabel.textColor = .systemRed
-            outputLabel.text = "错误: \(err)"
+            showError("错误: \(err)")
         }
     }
 
     private func renderKaTeX(_ latex: String) {
+        let requestID = UUID()
+        renderID = requestID
+        resultWebView.alpha = 0
+        outputLabel.isHidden = false
+        guard webReady else { return }
         let normalized = normalizeResultLatex(latex)
-        guard webReady else {
-            pendingLatex = normalized
-            resultWebView.alpha = 0
-            outputLabel.isHidden = false
-            return
-        }
         let isDark = traitCollection.userInterfaceStyle == .dark
         let color = isDark ? "#f1f5f9" : "#1d273b"
         let script = """
@@ -1912,7 +1941,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         return { ok: false };
         """
         resultWebView.callAsyncJavaScript(script, arguments: ["latex": normalized, "color": color], in: nil, in: .page) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.renderID == requestID else { return }
             if case .success(let raw) = result,
                let dict = raw as? [String: Any],
                let w = (dict["width"] as? NSNumber)?.doubleValue,
@@ -1930,6 +1959,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     private var lastRecovery = -Double.infinity
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        renderID = UUID()
         webReady = false
         resultWebView.alpha = 0
         outputLabel.isHidden = false
@@ -1945,8 +1975,7 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webReady = true
         webView.evaluateJavaScript("document.body.classList.add('preview');", completionHandler: nil)
-        if let latex = pendingLatex ?? lastResultLatex {
-            pendingLatex = nil
+        if let latex = lastResultLatex {
             renderKaTeX(latex)
         }
     }

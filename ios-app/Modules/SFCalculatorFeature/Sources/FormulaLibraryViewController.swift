@@ -646,17 +646,17 @@ public final class FormulaLibraryViewController: UIViewController, UIDocumentPic
 
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            let imported = try SFFormulaLibraryStore.importPackJSON(data)
-            rebuildData()
-            rebuildModuleChips()
-            reloadList()
-            showToast("已导入 \(imported.count) 条自定义公式")
-        } catch {
-            showToast("导入失败：\(error.localizedDescription)")
+        Task { [weak self] in
+            do {
+                let count = try await FormulaPackImporter.shared.load(url)
+                guard let self else { return }
+                self.rebuildData()
+                self.rebuildModuleChips()
+                self.reloadList()
+                self.showToast("已导入 \(count) 条自定义公式")
+            } catch {
+                self?.showToast("导入失败：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -1232,5 +1232,25 @@ private extension UIFont {
     func withTraits(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont {
         guard let descriptor = fontDescriptor.withSymbolicTraits(traits) else { return self }
         return UIFont(descriptor: descriptor, size: 0)
+    }
+}
+
+// Serialize the store's read/merge/write sequence across open library panels.
+private actor FormulaPackImporter {
+    static let shared = FormulaPackImporter()
+
+    func load(_ url: URL) throws -> Int {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let limit = SFFormulaLibraryStore.maximumPackBytes
+        var data = Data()
+        while data.count <= limit {
+            guard let chunk = try file.read(upToCount: min(65536, limit + 1 - data.count)),
+                  !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        return try SFFormulaLibraryStore.importPackJSON(data).count
     }
 }

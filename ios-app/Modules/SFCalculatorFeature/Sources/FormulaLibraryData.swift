@@ -431,7 +431,9 @@ public enum SFFormulaLibraryStore {
               let items = try? JSONDecoder().decode([SFFormulaEntry].self, from: data) else {
             return []
         }
-        return items
+        // Older or externally restored stores can contain duplicate IDs.
+        var seen = Set<String>()
+        return items.filter { !$0.id.hasPrefix("builtin:") && seen.insert($0.id).inserted }
     }
 
     public static func saveCustomEntries(_ entries: [SFFormulaEntry]) throws {
@@ -439,9 +441,11 @@ public enum SFFormulaLibraryStore {
         try data.write(to: customURL, options: .atomic)
     }
 
+    static let maximumPackBytes = 2 * 1024 * 1024
+
     /// Parses Android-compatible formula pack JSON (`{"version":1,"formulas":[...]}`).
     public static func importPackJSON(_ data: Data) throws -> [SFFormulaEntry] {
-        guard data.count <= 2 * 1024 * 1024,
+        guard data.count <= maximumPackBytes,
               let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               (root["version"] as? Int) == 1,
               let arr = root["formulas"] as? [[String: Any]],
