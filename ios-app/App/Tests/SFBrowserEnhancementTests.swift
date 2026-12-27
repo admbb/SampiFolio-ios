@@ -66,10 +66,14 @@ final class SFBrowserEnhancementTests: XCTestCase {
             XCTAssertEqual(crop.width, scale * 60)
             XCTAssertEqual(crop.height, scale * 40)
             let context = try XCTUnwrap(CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,
-                bytesPerRow: crop.width, space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+                bytesPerRow: crop.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
             let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
-            XCTAssertTrue((0..<(crop.width * crop.height)).allSatisfy { bytes[$0] == 255 })
+            XCTAssertTrue((0..<(crop.width * crop.height)).allSatisfy { index in
+                let pixel = index * 4
+                return bytes[pixel] >= 250 && bytes[pixel + 1] <= 5 && bytes[pixel + 2] <= 5 && bytes[pixel + 3] == 255
+            })
             for rect in [CGRect.zero, CGRect(x: 2, y: 0, width: 1, height: 1),
                          CGRect(x: 0, y: 0, width: 0.0001, height: 1)] {
                 XCTAssertNil(SFWebSnapshotCropper.cropNormalizedRegion(rect, from: image))
