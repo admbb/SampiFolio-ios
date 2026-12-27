@@ -1003,10 +1003,10 @@ extension SFFloatingToolWindow: UIPointerInteractionDelegate {
     public func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
         guard let handle = interaction.view else { return nil }
         if handle === leftEdgeHandle || handle === rightEdgeHandle {
-            return UIPointerStyle(shape: .beam(length: 20, axis: .vertical), constrainedAxes: [])
+            return UIPointerStyle(shape: .verticalBeam(length: 20), constrainedAxes: [])
         }
         if handle === bottomEdgeHandle {
-            return UIPointerStyle(shape: .beam(length: 20, axis: .horizontal), constrainedAxes: [])
+            return UIPointerStyle(shape: .horizontalBeam(length: 20), constrainedAxes: [])
         }
         let x = handle === leftResizeHandle ? handle.bounds.minX : handle.bounds.maxX - 18
         let target = CGRect(x: x, y: handle.bounds.maxY - 18, width: 18, height: 18)
