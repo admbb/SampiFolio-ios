@@ -283,7 +283,7 @@ final class V19V22WorkspaceTests: XCTestCase {
         XCTAssertEqual(browser.displayMode, .home)
     }
 
-    func testBrowserBookmarkStoreMainThreadReentrancyDoesNotDeadlock() throws {
+    func testBrowserBookmarkStoreMainThreadReentrancyDoesNotDeadlock() async throws {
         let suite = "org.sampifolio.tests.browser.reentrancy.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -298,9 +298,13 @@ final class V19V22WorkspaceTests: XCTestCase {
 
         let observer = NotificationCenter.default.addObserver(
             forName: .sfBrowserStoreDidChange,
-            object: store,
-            queue: .main
-        ) { _ in
+            // A pure Swift sender can bridge to different Objective-C boxes.
+            // Filter the original reference after unboxing, on the posting thread.
+            object: nil,
+            queue: nil
+        ) { note in
+            guard let sender = note.object as? SFBrowserBookmarkStore, sender === store else { return }
+            XCTAssertTrue(Thread.isMainThread)
             // Synchronously reading store inside the observer used to deadlock on queue.sync.
             let bookmarks = store.bookmarks
             let history = store.history
@@ -319,7 +323,8 @@ final class V19V22WorkspaceTests: XCTestCase {
         XCTAssertTrue(store.removeBookmark(id: added.id))
         store.clearHistory()
 
-        wait(for: [expected], timeout: 3.0)
+        XCTAssertEqual(notificationCount, 0, "Changes must be delivered asynchronously")
+        await fulfillment(of: [expected], timeout: 10)
         XCTAssertEqual(notificationCount, 5)
         XCTAssertEqual(latestBookmarksCount, initialBookmarkCount)
         XCTAssertEqual(latestHistoryCount, 0)

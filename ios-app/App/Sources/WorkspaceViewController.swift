@@ -2708,10 +2708,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             kind: .aiTutor,
             title: "AI 数学助教",
             minSize: CGSize(width: 280, height: 220),
-            onCloseCleanup: { [weak self] in
-                guard let self else { return }
-                let wid = SFFloatingWindowID(workspaceId: self.floatingWindows.workspaceId, kind: .aiTutor)
-                (self.floatingWindows.entries[wid]?.controller as? AITutorViewController)?.cancelPendingRequest()
+            onCloseCleanup: { controller in
+                (controller as? AITutorViewController)?.cancelPendingRequest()
             },
             onShellCreated: { shell, vc in
                 (vc as? AITutorViewController)?.attachHeader(to: shell)
@@ -4837,7 +4835,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         floatingWindows.openOrRecall(
             kind: .geogebra, title: "GeoGebra", defaultFrame: frame,
             minSize: CGSize(width: 352, height: 360),
-            onCloseCleanup: { [weak self] in
+            onCloseCleanup: { [weak self] _ in
                 self?.ggbImportRequest = UUID()
                 self?.geoReadToken = UUID()
                 self?.editingGeoGebraOrigin = nil
@@ -4856,10 +4854,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self?.picking = .ggb
                 self?.openFilePicker(types: [UTType(filenameExtension: "ggb") ?? .data, .data])
             }
-            gv.onCommitCardExport = { [weak self] editingCardID, image, pngData, ggbBase64, mode, aspectPreset, completion in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else {
-                        completion(false, "工作区已关闭")
+            gv.onCommitCardExport = { [weak self, weak gv] editingCardID, image, pngData, ggbBase64, mode, aspectPreset, completion in
+                DispatchQueue.main.async { [weak self, weak gv] in
+                    guard let self, let gv, self.geoWindowView === gv else {
+                        completion(false, "工作区或图形窗口已关闭")
                         return
                     }
                     self.handleGeoGebraCardExport(
@@ -4873,9 +4871,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     )
                 }
             }
-            gv.onCardExported = { [weak self] editingCardID, image, pngData, ggbBase64, mode, aspectPreset in
-                DispatchQueue.main.async { [weak self] in
-                    self?.handleGeoGebraCardExport(
+            gv.onCardExported = { [weak self, weak gv] editingCardID, image, pngData, ggbBase64, mode, aspectPreset in
+                DispatchQueue.main.async { [weak self, weak gv] in
+                    guard let self, let gv, self.geoWindowView === gv else { return }
+                    self.handleGeoGebraCardExport(
                         editingCardID: editingCardID,
                         image: image,
                         pngData: pngData,
@@ -4885,13 +4884,13 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     )
                 }
             }
-            gv.onSnapshotExported = { [weak self] image, pngData in
+            gv.onSnapshotExported = { [weak self, weak gv] image, pngData in
                 guard let self else { return }
                 let size = self.computeGeoGebraWorldSize(for: image, aspectPreset: GeoGebraAspectPreset.window.rawValue)
                 let card = SFImageCard(worldRect: CGRect(x: 140, y: 220, width: size.width, height: size.height), fileName: "ggb-snapshot-\(UUID().uuidString.prefix(6)).png", caption: "GeoGebra")
                 let revision = self.overlayRevision
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.overlayRevision == revision else { return }
+                DispatchQueue.main.async { [weak self, weak gv] in
+                    guard let self, let gv, self.geoWindowView === gv, self.overlayRevision == revision else { return }
                     self.insert(.image(card, pngData))
                 }
             }
@@ -4916,7 +4915,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             title: "浏览器",
             defaultFrame: initial,
             minSize: CGSize(width: 340, height: 320),
-            onCloseCleanup: { [weak self] in self?.browserWindowView = nil },
+            onCloseCleanup: { [weak self] _ in self?.browserWindowView = nil },
             onShellCreated: { shell, vc in
                 (vc.view as? FloatingBrowserWindowView)?.attachHeader(to: shell)
             }
@@ -5545,7 +5544,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                     self.slidevSession.setDisplayMode(.edgeTab)
                 }
             },
-            onCloseCleanup: { [weak self] in
+            onCloseCleanup: { [weak self] _ in
                 guard let self else { return }
                 self.slidevHostVC = nil
                 if self.slidevSession.state.displayMode != .closed {
