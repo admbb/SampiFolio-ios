@@ -69,6 +69,9 @@ public final class MovableToolDockView: UIView, UIGestureRecognizerDelegate {
     private let glassContent: UIView
     private let mainGlass = SFGlassMaterialView(interactive: false, shape: .capsule)
     public var insertAnchorView: UIView { insertGlass }
+    func revealUndo() {
+        if let undoBtn { scroll.scrollRectToVisible(undoBtn.convert(undoBtn.bounds, to: scroll), animated: false) }
+    }
     func revealGuideTool(_ tool: SFToolType) {
         guard let button = toolButtons[tool], button.isDescendant(of: scroll) else { return }
         scroll.scrollRectToVisible(button.convert(button.bounds, to: scroll), animated: false)

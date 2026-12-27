@@ -49,7 +49,9 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
         rimHighlightLayer.fillColor = UIColor.clear.cgColor
         layer.insertSublayer(dimMaskLayer, at: 0)
         layer.insertSublayer(rimHighlightLayer, above: dimMaskLayer)
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapBackground(_:))))
+        let backgroundTap = UITapGestureRecognizer(target: self, action: #selector(tapBackground(_:)))
+        backgroundTap.cancelsTouchesInView = false
+        addGestureRecognizer(backgroundTap)
         render()
         becomeFirstResponder()
     }

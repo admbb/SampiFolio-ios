@@ -106,6 +106,15 @@ final class SFOnboardingHelpViewController: UITableViewController, UISearchResul
             let action = self.open
             self.navigationController?.dismiss(animated: true) { action?(route) }
         })
+        let related = SFContextualTipID.allCases.filter {
+            $0.guide.destination == route && $0.guide.page.title != article.title
+        }
+        if !related.isEmpty {
+            stack.addArrangedSubview(SFGuideSurface.label("相关技巧", size: 16, bold: true))
+            for id in related {
+                stack.addArrangedSubview(SFGuideSurface.label(id.guide.page.detail, size: 14))
+            }
+        }
         let safe = detail.view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: safe.topAnchor), scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),

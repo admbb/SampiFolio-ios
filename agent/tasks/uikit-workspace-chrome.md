@@ -11,6 +11,13 @@
 - `ios-app/App/Sources/{AppDelegate.swift, SceneDelegate.swift, PresentationSceneDelegate.swift, WorkspaceViewController.swift, WorkspaceCoordinator.swift}`
 - `ios-app/App/Sources/Chrome/`
 
+## 新手指引
+
+- [工作区接入](../../ios-app/App/Sources/WorkspaceViewController.swift) 将各功能的事件和视图交给 [协调器](../../ios-app/App/Sources/Chrome/Onboarding/SFOnboardingCoordinator.swift)。浮窗按实例移除遮罩，通用教学和专属教学分次展示。功能模块只暴露锚点和回调。
+- [内容与路由](../../ios-app/App/Sources/Chrome/Onboarding/SFOnboardingCatalog.swift) 对应 [状态与节流](../../ios-app/App/Sources/Chrome/Onboarding/SFOnboardingStore.swift)。新增窗口时核对映射、真实控件、帮助入口、课堂静默和已掌握条件。
+- [动手练习](../../ios-app/App/Sources/Chrome/Onboarding/SFOnboardingPracticeController.swift) 使用独立引擎。只记录关卡和掌握状态，禁止接入正式笔记的 WAL、协作或同步。
+- [回归测试](../../ios-app/App/Tests/SFOnboardingTests.swift) 在 SampiFolioApp scheme 运行。自动指引在 XCTest 下关闭，首次安装和手势体验另见 [真机清单](../testing/ipad-device-acceptance.md)。
+
 ## 关键约束
 - 必读 [零 SwiftUI 规则](../rules/uikit-and-zero-swiftui.md) 与 [模块边界规则](../rules/architecture-boundaries.md)。
 - 主舞台浮层控件避免大面积无缓存实时模糊造成 120Hz 掉帧；仅对局部胶囊使用轻量 `UIVisualEffectView`。

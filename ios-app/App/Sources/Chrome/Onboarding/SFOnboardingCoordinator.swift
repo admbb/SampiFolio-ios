@@ -82,17 +82,27 @@ final class SFOnboardingCoordinator {
         }
         overlay.start(steps, finishText: id == nil ? "开始书写" : "知道了")
     }
+    func locate(_ id: SFContextualTipID, anchor: UIView) {
+        guard let workspace else { return }
+        let page = id.guide.page
+        let step = Step(page: page, anchor: { [weak anchor] in anchor }, shape: .pill, allowsCutoutPassThrough: true)
+        show([step], in: workspace.view, manual: true, id: nil)
+    }
     func request(_ id: SFMiniTourID) {
         requested = id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        // File and notebook selection can take longer than a panel transition.
+        let wait: TimeInterval = [SFMiniTourID.videoWindow, .refPdfWindow, .splitCompareView].contains(id) ? 120 : 2
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             if self?.requested == id { self?.requested = nil }
         }
     }
+    func cancelRequest() { requested = nil }
     func expanded(_ kind: SFFloatingWindowKind, _ window: SFFloatingToolWindow) {
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window, window.window != nil, !window.isHidden else { return }
             window.layoutIfNeeded()
             let id = SFMiniTourID.window(kind)
+            if self.requested != id && self.requested != .floatingShell { self.requested = nil }
             let shell = self.requested == .floatingShell ||
                 (self.requested == nil && self.store.shouldShowMiniTour(.floatingShell))
             let targets = shell ? [window.windowControlsAnchor, window.windowResizeAnchor] :
@@ -185,6 +195,10 @@ final class SFOnboardingCoordinator {
                (!root.isDescendant(of: modal.view) || modal.presentedViewController != nil) { return }
             let bubble = SFContextualTooltipView(frame: root.bounds)
             bubble.anchor = { [weak anchor] in anchor }
+            if id == .equalsAlignGuide {
+                guard workspace.alignmentRect(in: root) != nil else { return }
+                bubble.anchorRect = { [weak workspace] in workspace?.alignmentRect(in: $0) }
+            }
             bubble.dismiss = { [weak self, weak bubble] reason in
                 guard let self, let bubble, self.tip === bubble else { return }
                 self.tip = nil

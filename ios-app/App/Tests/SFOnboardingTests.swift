@@ -2,6 +2,9 @@ import XCTest
 import UIKit
 import SFUIKitDesign
 import SFStorage
+import SFInkCanvas
+import SFMetalRenderer
+import CSampiFolioCore
 @testable import SampiFolioApp
 
 @MainActor
@@ -160,6 +163,64 @@ final class SFOnboardingTests: XCTestCase {
         XCTAssertNotNil(surface?.superview)
         registry.forceClose(id)
         XCTAssertNil(surface?.superview)
+    }
+    func testPracticeUsesIndependentInkAndRecognizesFormulaResize() throws {
+        guard let context = MetalContext() else { throw XCTSkip("Metal unavailable") }
+        let key = "sf.practice.tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let store = SFOnboardingStore(defaults: defaults, testing: false)
+        var cfg = SFEngineConfig()
+        cfg.tile_pool_capacity = 256
+        cfg.max_live_vertices = UInt32(UnifiedBufferPool.maxLiveVertices)
+        cfg.max_compute_cubics = UInt32(UnifiedBufferPool.maxComputeCubics)
+        cfg.max_compute_styles = UInt32(UnifiedBufferPool.maxComputeStyles)
+        let original = try XCTUnwrap(sf_engine_create(cfg))
+        defer { sf_engine_destroy(original) }
+        let practice = try XCTUnwrap(SFOnboardingPracticeController(configuration: cfg, context: context, store: store))
+        practice.view.frame = CGRect(x: 0, y: 0, width: 860, height: 620)
+        practice.view.layoutIfNeeded()
+        let canvas = try XCTUnwrap(practice.view.subviews.compactMap { $0 as? CanvasMetalView }.first)
+        XCTAssertNotEqual(original, canvas.engine)
+        var request = SFFrameRequest()
+        request.viewport_w = 860
+        request.viewport_h = 480
+        request.camera_scale = 1
+        request.content_scale = 2
+        sf_engine_set_brush(canvas.engine, 6, 0, 0xFF000000, 2, 1)
+        for (i, phase) in [SF_SAMPLE_PHASE_BEGAN, SF_SAMPLE_PHASE_MOVED, SF_SAMPLE_PHASE_ENDED].enumerated() {
+            var sample = SFRawInputSample()
+            sample.x = Float(40 + i * 20)
+            sample.y = 60
+            sample.force = 0.7
+            sample.phase = UInt8(phase)
+            XCTAssertTrue(sf_input_push_sample(canvas.engine, sample))
+        }
+        _ = sf_engine_step_frame(canvas.engine, request)
+        canvas.onFrameRendered?()
+        XCTAssertEqual(store.practiceStep, 1)
+        canvas.onRequestUndoRedo?(true)
+        canvas.onRequestUndoRedo?(false)
+        XCTAssertEqual(store.practiceStep, 2)
+        XCTAssertFalse(sf_engine_can_undo(original))
+        XCTAssertEqual(store.state(.twoFingerUndoGesture), .mastered)
+        func findButton(_ root: UIView, _ name: String) -> UIButton? {
+            if let b = root as? UIButton, b.configuration?.title == name { return b }
+            for sub in root.subviews { if let button = findButton(sub, name) { return button } }
+            return nil
+        }
+        try XCTUnwrap(findButton(practice.view, "跳过")).sendActions(for: .touchUpInside)
+        canvas.onSmartShapeSnapped?(1)
+        XCTAssertEqual(store.practiceStep, 4)
+        XCTAssertEqual(store.state(.lassoSelectionActions), .unseen)
+        try XCTUnwrap(findButton(practice.view, "插入示例公式")).sendActions(for: .touchUpInside)
+        let overlay = try XCTUnwrap(practice.view.subviews.compactMap { $0 as? CanvasOverlayLayerView }.first)
+        XCTAssertEqual(overlay.selectedCardIndex, 0)
+        overlay.resizeCard(cornerTag: 3, phase: .began, translation: .zero)
+        overlay.resizeCard(cornerTag: 3, phase: .ended, translation: CGPoint(x: 40, y: 12))
+        XCTAssertEqual(store.practiceStep, 5)
+        XCTAssertEqual(store.state(.cardResizeAndRotate), .mastered)
+        XCTAssertFalse(sf_engine_can_undo(original))
     }
     func testNarrowAndWideTourCards() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 780, height: 640))

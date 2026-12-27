@@ -41,6 +41,7 @@ class SFGuideSurface: UIView {
     private let scroll = UIScrollView()
     private var contentWidth: NSLayoutConstraint!
     var anchor: () -> UIView? = { nil }
+    var anchorRect: ((UIView) -> CGRect?)?
     var widthLimit: CGFloat = 320
     var target: CGRect?
 
@@ -55,7 +56,7 @@ class SFGuideSurface: UIView {
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        contentWidth = stack.widthAnchor.constraint(equalToConstant: 1)
+        contentWidth = stack.widthAnchor.constraint(equalToConstant: 260)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
@@ -105,7 +106,7 @@ class SFGuideSurface: UIView {
         contentWidth.constant = w - 28
         let h = stack.systemLayoutSizeFitting(CGSize(width: w - 28, height: 0),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
-        let r = SFGuideLayout.visible(anchor(), in: self)?.insetBy(dx: -6, dy: -6)
+        let r = (anchorRect?(self) ?? SFGuideLayout.visible(anchor(), in: self))?.insetBy(dx: -6, dy: -6)
         let (frame, direction) = SFGuideLayout.place(CGSize(width: w, height: ceil(h) + 24), in: area, near: r)
         card.frame = frame
         scroll.frame = card.bounds.insetBy(dx: 14, dy: 12)
@@ -163,6 +164,13 @@ final class SFContextualTooltipView: SFGuideSurface {
         UIAccessibility.post(notification: .announcement, argument: text)
     }
     @objc private func timeout() { dismiss?(.read) }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            expiry?.invalidate()
+            dismiss?(.interrupted)
+        }
+    }
     override func willMove(toSuperview newSuperview: UIView?) {
         if newSuperview == nil { expiry?.invalidate() }
         super.willMove(toSuperview: newSuperview)

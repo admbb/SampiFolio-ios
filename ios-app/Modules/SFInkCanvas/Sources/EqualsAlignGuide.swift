@@ -35,6 +35,10 @@ public final class EqualsAlignGuideView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     public private(set) var alignmentCount = 0
+    public var activeAlignmentPoint: CGPoint? {
+        guard isAlive(now: CACurrentMediaTime()) else { return nil }
+        return currentTransform(CGPoint(x: anchorWorldX, y: anchorWorldY + 14))
+    }
     public func reset() {
         lastDash = nil
         anchorWorldX = .nan

@@ -8,6 +8,7 @@ import CSampiFolioCore
 
 /// No notebook, file store, undo coordinator, collaboration or export bindings.
 final class SFOnboardingPracticeController: UIViewController {
+    private let store: SFOnboardingStore
     private let canvas: CanvasMetalView
     private let overlay = CanvasOverlayLayerView()
     private let prompt = SFGuideSurface.label("", size: 16, bold: true)
@@ -27,7 +28,8 @@ final class SFOnboardingPracticeController: UIViewController {
         ("数学工具", "打开科学计算器，试算一道题。")
     ]
 
-    init?(configuration: SFEngineConfig, context: MetalContext) {
+    init?(configuration: SFEngineConfig, context: MetalContext, store: SFOnboardingStore? = nil) {
+        self.store = store ?? .shared
         guard let engine = sf_engine_create(configuration) else { return nil }
         guard let surface = CanvasMetalView(frame: CGRect(x: 0, y: 0, width: 320, height: 320), engine: engine, context: context) else {
             sf_engine_destroy(engine)
@@ -43,6 +45,8 @@ final class SFOnboardingPracticeController: UIViewController {
         view.backgroundColor = .systemBackground
         let exit = SFGuideSurface.action("退出练习") { [weak self] in self?.dismiss(animated: true) }
         let skip = SFGuideSurface.action("跳过") { [weak self] in self?.advance() }
+        skip.accessibilityIdentifier = "onboarding.practice.skip"
+        exit.accessibilityIdentifier = "onboarding.practice.exit"
         let row = UIStackView(arrangedSubviews: [prompt, skip, exit])
         row.alignment = .center
         tools.distribution = .fillEqually
@@ -81,6 +85,7 @@ final class SFOnboardingPracticeController: UIViewController {
                 self.undone = true
                 self.detail.text = "已撤销。现在用三指轻点画布重做。"
             } else if !undo && self.undone && sf_engine_redo(engine) {
+                self.store.record(.twoFingerUndoGesture, .mastered)
                 self.advance()
             }
             self.canvas.wakeDisplayLink()
@@ -104,12 +109,18 @@ final class SFOnboardingPracticeController: UIViewController {
             guard let self else { return }
             let changed = sf_engine_commit_selection_transform(self.canvas.engine, cancel)
             self.canvas.wakeDisplayLink()
-            if !cancel && changed > 0 && self.moved && self.step == 2 { self.advance() }
+            if !cancel && changed > 0 && self.moved && self.step == 2 {
+                self.store.record(.lassoSelectionActions, .mastered)
+                self.advance()
+            }
         }
         canvas.onSmartShapeSnapped = { [weak self] _ in
-            if self?.step == 3 { self?.advance() }
+            if let self, self.step == 3 {
+                self.store.record(.smartShapeHold, .mastered)
+                self.advance()
+            }
         }
-        step = max(0, min(5, SFOnboardingStore.shared.practiceStep))
+        step = max(0, min(5, store.practiceStep))
         render()
     }
     override func viewDidLayoutSubviews() {
@@ -129,7 +140,7 @@ final class SFOnboardingPracticeController: UIViewController {
     private func advance() {
         guard !closed, step < instructions.count else { return }
         step += 1
-        SFOnboardingStore.shared.practiceStep = step == instructions.count ? 0 : step
+        store.practiceStep = step == instructions.count ? 0 : step
         render()
     }
     private func render() {
@@ -137,7 +148,7 @@ final class SFOnboardingPracticeController: UIViewController {
         guard step < instructions.count else {
             prompt.text = "练习结束"
             detail.text = "退出后练习内容会清除，原笔记保持不变。"
-            SFOnboardingStore.shared.finishedGuide()
+            store.finishedGuide()
             return
         }
         prompt.text = "\(step + 1) / 6  " + instructions[step].0
@@ -190,6 +201,7 @@ final class SFOnboardingPracticeController: UIViewController {
         }
         overlay.onChange = { [weak self] _, card in
             guard let self, self.step == 4, card.rect.size != size else { return }
+            self.store.record(.cardResizeAndRotate, .mastered)
             self.advance()
         }
         canvas.wakeDisplayLink()

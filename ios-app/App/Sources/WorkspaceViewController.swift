@@ -3968,7 +3968,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 self.report("创建对照草稿失败：\(err.localizedDescription)")
             }
         })
-        sheet.addAction(SFDialogAction(title: "取消", style: .cancel))
+        sheet.addAction(SFDialogAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.onboardingCoordinator.cancelRequest()
+        })
         present(sheet, animated: true)
     }
 
@@ -5913,6 +5915,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        onboardingCoordinator.cancelRequest()
         imagePlacement = nil
         restorePickerChrome(after: controller)
     }
@@ -6518,7 +6521,13 @@ extension WorkspaceViewController: UIEditMenuInteractionDelegate {
 
 // MARK: - Onboarding adapter (feature modules only publish UIKit anchors)
 extension WorkspaceViewController {
-    var guideAlignmentAnchor: UIView { topLeftPill }
+    var guideAlignmentAnchor: UIView? { canvasView?.equalsGuide }
+    func alignmentRect(in surface: UIView) -> CGRect? {
+        guard let guide = canvasView?.equalsGuide, let point = guide.activeAlignmentPoint else { return nil }
+        let center = guide.convert(point, to: surface)
+        guard surface.bounds.contains(center) else { return nil }
+        return CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10)
+    }
     func prepareQuickTour() {
         if focusMode { toggleFocusMode() }
         if sidePanel.isShowing { sidePanel.hide() }
@@ -6625,8 +6634,15 @@ extension WorkspaceViewController {
         presentWorkspaceForm(help)
     }
     private func locateGuide(_ destination: SFGuideDestination) {
+        onboardingCoordinator.cancelRequest()
         switch destination {
-        case .手势, .工具栏: onboardingCoordinator.replayTourFromSettings()
+        case .手势:
+            prepareQuickTour()
+            dock.revealUndo()
+            onboardingCoordinator.locate(.twoFingerUndoGesture, anchor: dock.undoAnchorView ?? dock.toolsAnchorView)
+        case .工具栏:
+            prepareQuickTour()
+            onboardingCoordinator.locate(.dockDragEdge, anchor: dock.toolsAnchorView)
         case .画笔, .套索:
             if focusMode { toggleFocusMode() }
             dock.setToolPage(.primary, animated: false)
