@@ -14,7 +14,10 @@ use tracing::{info, warn};
 use crate::state::{AppState, EMPTY_ROOM_TTL};
 
 #[derive(Parser, Debug)]
-#[command(name = "sampifolio-relay", about = "SampiFolio LAN/WAN collaboration relay server")]
+#[command(
+    name = "sampifolio-relay",
+    about = "SampiFolio LAN/WAN collaboration relay server"
+)]
 struct Args {
     #[arg(long, env = "PORT", default_value_t = 8787)]
     port: u16,
@@ -23,7 +26,7 @@ struct Args {
     bind: String,
 }
 
-pub fn build_router(state: AppState) -> Router {
+fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(http_api::healthz))
         .route("/r/:room", get(http_api::serve_viewer))
@@ -38,19 +41,15 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 fn detect_lan_ipv4() -> String {
-    if let Ok(ip) = local_ip_address::local_ip() {
-        if let std::net::IpAddr::V4(v4) = ip {
-            let octets = v4.octets();
-            if !v4.is_loopback() && !(octets[0] == 169 && octets[1] == 254) {
-                return v4.to_string();
-            }
+    if let Ok(std::net::IpAddr::V4(v4)) = local_ip_address::local_ip() {
+        if !v4.is_loopback() && !v4.is_link_local() {
+            return v4.to_string();
         }
     }
     if let Ok(list) = local_ip_address::list_afinet_netifas() {
         for (_, ip) in list {
             if let std::net::IpAddr::V4(v4) = ip {
-                let octets = v4.octets();
-                if !v4.is_loopback() && !(octets[0] == 169 && octets[1] == 254) {
+                if !v4.is_loopback() && !v4.is_link_local() {
                     return v4.to_string();
                 }
             }
@@ -83,7 +82,10 @@ async fn main() {
         Ok(l) => l,
         Err(e) => {
             eprintln!("端口绑定失败 ({addr}): {e}");
-            eprintln!("请检查端口 {} 是否已被占用，或尝试 --port <其他端口>", args.port);
+            eprintln!(
+                "请检查端口 {} 是否已被占用，或尝试 --port <其他端口>",
+                args.port
+            );
             wait_on_windows_error();
             std::process::exit(1);
         }
@@ -158,7 +160,9 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         // Create room & grab secret + viewToken
-        let (room_arc, is_new) = state.create_or_get_room(Some("123456")).unwrap();
+        let (room_arc, is_new) = state
+            .create_or_get_room(Some("123456"), "127.0.0.1".parse().unwrap())
+            .unwrap();
         assert!(is_new);
         let (secret, view_token) = {
             let r = room_arc.read().await;
@@ -168,7 +172,11 @@ mod tests {
         // Missing room -> 404 (prevents room enumeration)
         let resp = app
             .clone()
-            .oneshot(Request::get("/api/rooms/999999/pages/0").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/api/rooms/999999/pages/0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -176,14 +184,22 @@ mod tests {
         // Missing/invalid viewToken on existing room -> 404
         let resp = app
             .clone()
-            .oneshot(Request::get("/api/rooms/123456/pages/0").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/api/rooms/123456/pages/0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
         let resp = app
             .clone()
-            .oneshot(Request::get("/api/rooms/123456/pages?t=wrong").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/api/rooms/123456/pages?t=wrong")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -311,7 +327,9 @@ mod tests {
             ))
             .await
             .unwrap();
-        let joined: Value = serde_json::from_str(&host_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let joined: Value =
+            serde_json::from_str(&host_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
         assert_eq!(joined["type"], "joined");
         assert_eq!(joined["host"], true);
         let room = joined["room"].as_str().unwrap().to_string();
@@ -322,9 +340,10 @@ mod tests {
         let _members = host_ws.next().await.unwrap().unwrap();
 
         // Attacker tries to hijack existing room with create:true -> MUST NOT become host
-        let (mut attacker_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
-            .await
-            .unwrap();
+        let (mut attacker_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+                .await
+                .unwrap();
         attacker_ws
             .send(Message::Text(
                 json!({"type":"join","room":room,"create":true,"id":"host1","name":"Attacker","client":"ipad"})
@@ -332,7 +351,16 @@ mod tests {
             ))
             .await
             .unwrap();
-        let atk_joined: Value = serde_json::from_str(&attacker_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let atk_joined: Value = serde_json::from_str(
+            &attacker_ws
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(atk_joined["type"], "joined");
         assert_eq!(atk_joined["host"], false);
         assert!(atk_joined.get("hostSecret").is_none());
@@ -351,10 +379,14 @@ mod tests {
             ))
             .await
             .unwrap();
-        let web_joined: Value = serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let web_joined: Value =
+            serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
         assert_eq!(web_joined["type"], "joined");
         assert_eq!(web_joined["host"], false);
-        let web_members: Value = serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let web_members: Value =
+            serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
         assert_eq!(web_members["webViewers"], 1);
 
         // Viewer tries to re-join as ipad/host and send policy -> MUST be ignored
@@ -366,7 +398,9 @@ mod tests {
             .await
             .unwrap();
         web_ws
-            .send(Message::Text(json!({"type":"policy","edit":true}).to_string()))
+            .send(Message::Text(
+                json!({"type":"policy","edit":true}).to_string(),
+            ))
             .await
             .unwrap();
 
@@ -378,16 +412,19 @@ mod tests {
             ))
             .await
             .unwrap();
-        let live_msg: Value = serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let live_msg: Value =
+            serde_json::from_str(&web_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
         assert_eq!(live_msg["type"], "web_stroke_live");
         assert_eq!(live_msg["seq"], 1);
 
         // Drop host: another client joining WITHOUT hostSecret must NOT auto-promote
         drop(host_ws);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let (mut guest_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
-            .await
-            .unwrap();
+        wait_for_clients(&state, &room, 2).await;
+        let (mut guest_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+                .await
+                .unwrap();
         guest_ws
             .send(Message::Text(
                 json!({"type":"join","room":room,"create":true,"id":"guest1","name":"Guest","client":"ipad"})
@@ -395,13 +432,16 @@ mod tests {
             ))
             .await
             .unwrap();
-        let g_joined: Value = serde_json::from_str(&guest_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let g_joined: Value =
+            serde_json::from_str(&guest_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
         assert_eq!(g_joined["host"], false);
 
         // Host reconnecting WITH hostSecret restores host role
-        let (mut host2_ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
-            .await
-            .unwrap();
+        let (mut host2_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+                .await
+                .unwrap();
         host2_ws
             .send(Message::Text(
                 json!({"type":"join","room":room,"create":false,"id":"host2","name":"iPad","client":"ipad","hostSecret":host_secret})
@@ -409,26 +449,236 @@ mod tests {
             ))
             .await
             .unwrap();
-        let h2_joined: Value = serde_json::from_str(&host2_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+        let h2_joined: Value =
+            serde_json::from_str(&host2_ws.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
         assert_eq!(h2_joined["host"], true);
 
         // Verify empty-room GC removes expired rooms
-        assert!(!state.read_owned_count_zero_check(&room).await);
+        assert_eq!(state.gc_empty_rooms(Duration::ZERO).await, 0);
         drop(host2_ws);
         drop(guest_ws);
         drop(attacker_ws);
         drop(web_ws);
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        let removed = state.gc_empty_rooms(Duration::from_millis(1)).await;
+        wait_for_clients(&state, &room, 0).await;
+        let removed = state.gc_empty_rooms(Duration::ZERO).await;
         assert_eq!(removed, 1);
     }
 
-    trait TestExt {
-        async fn read_owned_count_zero_check(&self, room: &str) -> bool;
+    async fn wait_for_clients(state: &AppState, code: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let room = state.get_room(code).unwrap();
+            while room.read().await.clients.len() != count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
-    impl TestExt for AppState {
-        async fn read_owned_count_zero_check(&self, room: &str) -> bool {
-            self.get_room(room).unwrap().read().await.clients.is_empty()
+
+    #[tokio::test]
+    async fn upload_auth_precedes_buffering_and_accepts_exact_limit() {
+        let state = AppState::new();
+        let (room, _) = state
+            .create_or_get_room(Some("123456"), "127.0.0.1".parse().unwrap())
+            .unwrap();
+        let secret = room.read().await.host_secret.clone();
+        let app = build_router(state);
+        let put = |key: &str, len| {
+            app.clone().oneshot(
+                Request::put("/api/rooms/123456/pages/0?rev=1")
+                    .header("x-host-secret", key)
+                    .body(Body::from(vec![0u8; len]))
+                    .unwrap(),
+            )
+        };
+        let max = state::MAX_PAGE_BYTES;
+        assert_eq!(
+            put("wrong", max + 1).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            put(&secret, max + 1).await.unwrap().status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(put(&secret, max).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(room.read().await.pages[&0].jpeg.len(), max);
+    }
+
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn send(ws: &mut Socket, data: Value) {
+        ws.send(Message::Text(data.to_string())).await.unwrap();
+    }
+
+    async fn receive(ws: &mut Socket) -> Value {
+        let next = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&next.into_text().unwrap()).unwrap()
+    }
+
+    async fn server(state: AppState) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                build_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn overlapping_host_reconnect_and_editor_forwarding() {
+        let state = AppState::new();
+        let url = server(state.clone()).await;
+        let (mut old, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        send(
+            &mut old,
+            json!({"type":"join","id":"host","create":true,"room":"123456"}),
+        )
+        .await;
+        let joined = receive(&mut old).await;
+        let (mut host, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        send(
+            &mut host,
+            json!({"type":"join","id":"host","hostSecret":joined["hostSecret"],"room":"123456"}),
+        )
+        .await;
+        let new = receive(&mut host).await;
+        assert_eq!(new["host"], true);
+        wait_for_clients(&state, "123456", 1).await;
+        let room = state.get_room("123456").unwrap();
+        assert_eq!(
+            room.read().await.host_client_id.as_deref(),
+            new["id"].as_str()
+        );
+        let (mut peer, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        send(
+            &mut peer,
+            json!({"type":"join","client":"web","room":"123456","viewToken":"bad"}),
+        )
+        .await;
+        assert_eq!(receive(&mut peer).await["type"], "error");
+        send(
+            &mut peer,
+            json!({"type":"join","room":"123456","id":"peer"}),
+        )
+        .await;
+        assert_eq!(receive(&mut peer).await["host"], false);
+        assert_eq!(receive(&mut peer).await["edit"], false);
+        send(&mut peer, json!({"type":"delta_batch","from":"spoof"})).await;
+        send(&mut peer, json!({"type":"sync_vector","from":"spoof"})).await;
+        for _ in 0..3 {
+            assert_eq!(receive(&mut host).await["type"], "members");
         }
+        let sync = receive(&mut host).await;
+        assert_eq!(sync["type"], "sync_vector");
+        assert_eq!(sync["from"], "peer");
+        send(&mut host, json!({"type":"policy","edit":true})).await;
+        assert_eq!(receive(&mut peer).await["edit"], true);
+        assert_eq!(receive(&mut host).await["edit"], true);
+        send(
+            &mut peer,
+            json!({"type":"room_asset","to":new["id"],"from":"spoof","data":"abc"}),
+        )
+        .await;
+        let asset = receive(&mut host).await;
+        assert_eq!(asset["from"], "peer");
+        assert_eq!(asset["data"], "abc");
+    }
+
+    #[tokio::test]
+    async fn excessive_join_attempts_release_connection_slot() {
+        let state = AppState::new();
+        let url = server(state.clone()).await;
+        let (mut client, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        for _ in 0..8 {
+            send(&mut client, json!({"type":"join","room":"bad"})).await;
+            assert_eq!(receive(&mut client).await["type"], "error");
+        }
+        send(&mut client, json!({"type":"join","room":"bad"})).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !state.ip_connections.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(state.get_room("bad").is_none());
+    }
+
+    #[tokio::test]
+    async fn viewer_replays_all_strokes_in_order_then_viewport() {
+        let state = AppState::new();
+        let (room, _) = state
+            .create_or_get_room(Some("123456"), "127.0.0.1".parse().unwrap())
+            .unwrap();
+        let token = {
+            let mut r = room.write().await;
+            r.upsert_page(1, 1, 100, 100, bytes::Bytes::from_static(b"test"))
+                .unwrap();
+            for seq in 0..state::MAX_LIVE_STROKES_PER_ROOM as u64 {
+                r.record_live_stroke(
+                    seq,
+                    json!({"type":"web_stroke_live","seq":seq,"points":[[1,2]]}),
+                    64,
+                );
+            }
+            r.record_viewport(&json!({"type":"viewport_sync","body":"{}"}).to_string());
+            r.view_token.clone()
+        };
+        let (mut viewer, _) = tokio_tungstenite::connect_async(server(state).await)
+            .await
+            .unwrap();
+        send(
+            &mut viewer,
+            json!({"type":"join","client":"web","t":token,"room":"123456"}),
+        )
+        .await;
+        for kind in ["joined", "members", "web_page_meta"] {
+            assert_eq!(receive(&mut viewer).await["type"], kind);
+        }
+        for seq in 0..state::MAX_LIVE_STROKES_PER_ROOM {
+            assert_eq!(receive(&mut viewer).await["seq"], seq);
+        }
+        assert_eq!(receive(&mut viewer).await["type"], "viewport_sync");
+    }
+
+    #[tokio::test]
+    async fn oversized_frame_releases_membership_and_ip_quota() {
+        let state = AppState::new();
+        let (mut ws, _) = tokio_tungstenite::connect_async(server(state.clone()).await)
+            .await
+            .unwrap();
+        send(
+            &mut ws,
+            json!({"type":"join","room":"123456","create":true}),
+        )
+        .await;
+        assert_eq!(receive(&mut ws).await["type"], "joined");
+        // The server may close as soon as it reads the frame header.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(Message::Binary(vec![0; state::MAX_WS_FRAME_BYTES + 1])),
+        )
+        .await
+        .unwrap();
+        wait_for_clients(&state, "123456", 0).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !state.ip_connections.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }

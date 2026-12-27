@@ -9,11 +9,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::time::{timeout, Duration, Instant};
 
 use crate::state::{
-    constant_time_eq, is_valid_room_code, AppState, ClientInfo, MAX_WS_FRAME_BYTES,
-    VIEWER_CHANNEL_CAP,
+    constant_time_eq, is_valid_room_code, AppState, ClientInfo, Outbox, MAX_WS_FRAME_BYTES,
 };
 
 pub struct OptionalClientIp(pub IpAddr);
@@ -51,6 +50,9 @@ pub async fn ws_handler(
     State(state): State<AppState>,
     OptionalClientIp(client_ip): OptionalClientIp,
 ) -> Response {
+    let Ok(slot) = state.connections.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     if !state.try_acquire_ip_conn(client_ip) {
         return (StatusCode::TOO_MANY_REQUESTS, "too many connections").into_response();
     }
@@ -59,34 +61,83 @@ pub async fn ws_handler(
         ip: client_ip,
     };
     ws.max_message_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, client_ip, guard))
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
+            handle_socket(socket, state, client_ip, guard).await;
+        })
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _guard: ConnGuard) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<String>(VIEWER_CHANNEL_CAP);
-
-    let send_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if ws_tx.send(Message::Text(msg)).await.is_err() {
+    let (tx, mut rx) = Outbox::new();
+    let writer = async {
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
+        heartbeat.tick().await;
+        loop {
+            let message = tokio::select! {
+                _ = heartbeat.tick() => Message::Ping(Vec::new()),
+                pending = rx.recv() => match pending {
+                    Some(item) => Message::Text(item.text.to_string()),
+                    None => break,
+                }
+            };
+            if !matches!(
+                timeout(Duration::from_secs(10), ws_tx.send(message)).await,
+                Ok(Ok(()))
+            ) {
                 break;
             }
         }
-    });
-
-    let mut did_join = false;
+    };
+    tokio::pin!(writer);
+    let mut deadline = Instant::now() + Duration::from_secs(15);
+    let mut attempts = 0;
+    let mut window = Instant::now();
+    let mut frames = 0;
+    let mut bytes = 0;
     let mut joined_room: Option<String> = None;
     let mut member_id: Option<String> = None;
-    let mut is_host = false;
+
     let mut is_web_viewer = false;
 
-    while let Some(Ok(msg)) = ws_rx.next().await {
+    loop {
+        let msg = tokio::select! {
+            biased;
+            _ = tx.stop.notified() => break,
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = &mut writer => break,
+            incoming = ws_rx.next() => match incoming {
+                Some(Ok(msg)) => msg,
+                _ => break,
+            }
+        };
+        if joined_room.is_some() {
+            deadline = Instant::now() + Duration::from_secs(90);
+        }
+        if window.elapsed() >= Duration::from_secs(1) {
+            window = Instant::now();
+            frames = 0;
+            bytes = 0;
+        }
+        frames += 1;
+        if frames > 512 {
+            break;
+        }
+        match &msg {
+            Message::Text(t) => bytes += t.len(),
+            Message::Binary(b) => bytes += b.len(),
+            _ => {}
+        }
+        if bytes > 4 * MAX_WS_FRAME_BYTES {
+            break;
+        }
         let text = match msg {
             Message::Text(t) => t,
             Message::Close(_) => break,
             _ => continue,
         };
-        if text.len() > MAX_WS_FRAME_BYTES {
+        if is_web_viewer {
             continue;
         }
         let Ok(mut obj) = serde_json::from_str::<Value>(&text) else {
@@ -97,8 +148,12 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
         };
 
         if msg_type == "join" {
-            if did_join || joined_room.is_some() {
+            if joined_room.is_some() {
                 continue;
+            }
+            attempts += 1;
+            if attempts > 8 {
+                break;
             }
             let create = obj.get("create").and_then(|v| v.as_bool()).unwrap_or(false);
             let req_room = obj
@@ -107,10 +162,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let client_kind = obj
-                .get("client")
-                .and_then(|v| v.as_str())
-                .unwrap_or("ipad");
+            let client_kind = obj.get("client").and_then(|v| v.as_str()).unwrap_or("ipad");
             let web = client_kind == "web";
 
             let (room_arc, is_new) = if create && !web {
@@ -119,27 +171,30 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
                 } else {
                     None
                 };
-                let would_create = target.is_none_or(|c| state.get_room(c).is_none());
-                if would_create && !state.try_record_room_creation(client_ip) {
-                    let _ = tx.try_send(json!({"type": "error", "message": "建房过于频繁，请稍后再试"}).to_string());
-                    continue;
-                }
-                match state.create_or_get_room(target) {
+                match state.create_or_get_room(target, client_ip) {
                     Ok(pair) => pair,
-                    Err(_) => {
-                        let _ = tx.try_send(json!({"type": "error", "message": "服务器房间已满"}).to_string());
+                    Err(message) => {
+                        tx.send(json!({"type":"error","message":message}).to_string().into());
                         continue;
                     }
                 }
             } else {
                 if !is_valid_room_code(&req_room) {
-                    let _ = tx.try_send(json!({"type": "error", "message": "房间码无效"}).to_string());
+                    tx.send(
+                        json!({"type": "error", "message": "房间码无效"})
+                            .to_string()
+                            .into(),
+                    );
                     continue;
                 }
                 match state.get_room(&req_room) {
                     Some(r) => (r, false),
                     None => {
-                        let _ = tx.try_send(json!({"type": "error", "message": "房间不存在"}).to_string());
+                        tx.send(
+                            json!({"type": "error", "message": "房间不存在"})
+                                .to_string()
+                                .into(),
+                        );
                         continue;
                     }
                 }
@@ -171,13 +226,21 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
             let mut room = room_arc.write().await;
 
             // Browser viewers must supply the room's read-only viewToken.
-            if web && (supplied_view_token.is_empty() || !constant_time_eq(supplied_view_token, &room.view_token)) {
-                let _ = tx.try_send(json!({"type": "error", "message": "观看凭证无效"}).to_string());
+            if web
+                && (supplied_view_token.is_empty()
+                    || !constant_time_eq(supplied_view_token, &room.view_token))
+            {
+                tx.send(
+                    json!({"type": "error", "message": "观看凭证无效"})
+                        .to_string()
+                        .into(),
+                );
                 continue;
             }
 
             // Host role is granted ONLY when creating a genuinely new room or presenting the valid hostSecret.
-            let has_valid_secret = !supplied_secret.is_empty() && constant_time_eq(supplied_secret, &room.host_secret);
+            let has_valid_secret =
+                !supplied_secret.is_empty() && constant_time_eq(supplied_secret, &room.host_secret);
             let becomes_host = !web && ((create && is_new) || has_valid_secret);
 
             // Server-authoritative member ID: never overwrite an existing client entry.
@@ -193,7 +256,12 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
             };
 
             if becomes_host {
-                room.host_client_id = Some(assigned_id.clone());
+                if let Some(old_id) = room.host_client_id.replace(assigned_id.clone()) {
+                    if let Some(old) = room.clients.get_mut(&old_id) {
+                        old.is_host = false;
+                        old.tx.stop.notify_one();
+                    }
+                }
             }
             room.clients.insert(
                 assigned_id.clone(),
@@ -217,7 +285,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
                 joined_payload["hostSecret"] = json!(room.host_secret);
                 joined_payload["viewToken"] = json!(room.view_token);
             }
-            let _ = tx.try_send(joined_payload.to_string());
+            tx.send(joined_payload.to_string().into());
 
             let members_msg = room.members_message();
             room.broadcast_all(&members_msg, None);
@@ -226,27 +294,22 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
             if web {
                 if let Some(active_page) = room.active_page {
                     if let Some(cached) = room.pages.get(&active_page) {
-                        let _ = tx.try_send(room.page_meta_message(&cached.meta));
+                        tx.send(room.page_meta_message(&cached.meta).into());
                     }
                 }
-                for st in room.live_strokes.values() {
-                    let _ = tx.try_send(st.to_string());
+                for seq in &room.live_stroke_order {
+                    tx.send(room.live_strokes[seq].data.to_string().into());
                 }
-                if let Some(vp) = &room.last_viewport {
-                    let _ = tx.try_send(vp.clone());
+                if let Some((vp, _)) = &room.last_viewport {
+                    tx.send(vp.clone());
                 }
             }
 
-            did_join = true;
+            deadline = Instant::now() + Duration::from_secs(90);
             joined_room = Some(room.code.clone());
             member_id = Some(assigned_id);
-            is_host = becomes_host;
-            is_web_viewer = web;
-            continue;
-        }
 
-        // Strict WEB_VIEWER read-only isolation: discard all write/control frames.
-        if is_web_viewer {
+            is_web_viewer = web;
             continue;
         }
 
@@ -259,10 +322,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
 
         match msg_type.as_str() {
             "policy" => {
-                if !is_host {
+                let mut room = room_arc.write().await;
+                if room.host_client_id.as_ref() != Some(sender_id) {
                     continue;
                 }
-                let mut room = room_arc.write().await;
                 if let Some(edit) = obj.get("edit").and_then(|v| v.as_bool()) {
                     room.allow_edits = edit;
                 }
@@ -277,7 +340,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
             }
             "delta_batch" | "room_asset" => {
                 let room = room_arc.read().await;
-                let can_write = is_host || room.allow_edits;
+                let can_write = room.host_client_id.as_ref() == Some(sender_id) || room.allow_edits;
                 if !can_write {
                     continue;
                 }
@@ -296,31 +359,31 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
                 drop(room);
             }
             "viewport_sync" => {
-                if !is_host {
-                    continue;
-                }
                 obj["from"] = json!(sender_id);
                 let out = obj.to_string();
                 let mut room = room_arc.write().await;
-                room.last_viewport = Some(out.clone());
+                if room.host_client_id.as_ref() != Some(sender_id) {
+                    continue;
+                }
+                room.record_viewport(&out);
                 room.broadcast_all(&out, Some(sender_id));
             }
             "web_stroke_live" | "web_stroke_end" | "web_laser" => {
-                if !is_host {
-                    continue;
-                }
                 let out = obj.to_string();
                 let mut room = room_arc.write().await;
+                if room.host_client_id.as_ref() != Some(sender_id) {
+                    continue;
+                }
                 if msg_type == "web_stroke_live" {
                     if let Some(seq) = obj.get("seq").and_then(|v| v.as_u64()) {
-                        room.record_live_stroke(seq, obj);
+                        room.record_live_stroke(seq, obj, out.len());
                     }
                 } else if msg_type == "web_stroke_end" {
                     if let Some(seq) = obj.get("seq").and_then(|v| v.as_u64()) {
                         if let Some(entry) = room.live_strokes.get_mut(&seq) {
-                            entry["_ended"] = json!(true);
-                            if let Some(rev) = obj.get("rev") {
-                                entry["rev"] = rev.clone();
+                            entry.data["_ended"] = json!(true);
+                            if let Some(rev) = obj["rev"].as_u64() {
+                                entry.data["rev"] = json!(rev);
                             }
                         }
                     }
@@ -344,6 +407,4 @@ async fn handle_socket(socket: WebSocket, state: AppState, client_ip: IpAddr, _g
             room.broadcast_all(&m, None);
         }
     }
-
-    send_task.abort();
 }
