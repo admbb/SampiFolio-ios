@@ -76,21 +76,13 @@ public final class SFMediaBlobStore: @unchecked Sendable {
         let norm = hash.lowercased()
         guard Self.isValidHash(norm) else { return nil }
         let key = norm as NSString
-        if let cached = memoryCache.object(forKey: key) {
-            let data = cached as Data
-            if verifyChecksum && Self.sha256Hex(data) != norm {
-                memoryCache.removeObject(forKey: key)
-                return nil
-            }
-            return data
+        // Integrity checks must inspect the durable copy, including after an
+        // external overwrite or deletion while this instance still has a cache.
+        if !verifyChecksum, let cached = memoryCache.object(forKey: key) {
+            return cached as Data
         }
         let target = blobsDir.appendingPathComponent(norm)
-        guard let data = try? Data(contentsOf: target),
-              !data.isEmpty,
-              data.count <= Self.maxBlobBytes else {
-            return nil
-        }
-        if verifyChecksum && Self.sha256Hex(data) != norm {
+        guard let data = Self.readBounded(target), Self.sha256Hex(data) == norm else {
             memoryCache.removeObject(forKey: key)
             return nil
         }
@@ -120,14 +112,30 @@ public final class SFMediaBlobStore: @unchecked Sendable {
         memoryCache.removeAllObjects()
     }
 
+    static func readBounded(_ url: URL) -> Data? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, (1...maxBlobBytes).contains(size),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: size + 1), data.count == size else { return nil }
+        return data
+    }
+
     private func writeAtomicallyIfMissing(data: Data, hash: String) throws {
+        let transactions = SFStorageTransactions.shared
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
+        transactions.mediaGeneration &+= 1
         let fm = FileManager.default
         let target = blobsDir.appendingPathComponent(hash)
-        let targetExists = fm.fileExists(atPath: target.path)
+        var directory: ObjCBool = false
+        let targetExists = fm.fileExists(atPath: target.path, isDirectory: &directory)
+        guard !directory.boolValue else { throw CocoaError(.fileWriteUnknown) }
         if targetExists,
-           let existing = try? Data(contentsOf: target),
-           existing.count == data.count,
-           Self.sha256Hex(existing) == hash {
+           let existing = Self.readBounded(target), existing == data {
+            // Reusing an old orphan gives its new WAL reference time to commit.
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
             return
         }
         try fm.createDirectory(at: blobsDir, withIntermediateDirectories: true)

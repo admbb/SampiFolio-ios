@@ -223,7 +223,7 @@ public struct SFTrashItem: Codable, Equatable, Identifiable {
     public func remainingDays(now: Date) -> Int {
         let secs = expiresAtUTC - now.timeIntervalSince1970
         guard secs > 0 else { return 0 }
-        return Int(ceil(secs / 86_400.0))
+        return Int(exactly: ceil(secs / 86_400.0)) ?? Int.max
     }
 
     public func isExpiringWithin24Hours(now: Date) -> Bool {
@@ -237,7 +237,7 @@ public struct SFTrashItem: Codable, Equatable, Identifiable {
     }
 }
 
-private struct SFTrashIndexFile: Codable {
+struct SFTrashIndexFile: Codable {
     var schemaVersion: Int = 1
     var highWaterUTC: TimeInterval = 0
     var items: [SFTrashItem] = []
@@ -300,8 +300,16 @@ public final class TrashStore {
     public var nowProvider: () -> Date
 
     private var index = SFTrashIndexFile()
-    public private(set) var isIndexReadOnlyDueToCorruption = false
-    public private(set) var clockAnomalyDetected = false
+    private var readOnly = false
+    private var clockAnomaly = false
+    public private(set) var isIndexReadOnlyDueToCorruption: Bool {
+        get { transactions.lock.withLock { readOnly } }
+        set { transactions.lock.withLock { readOnly = newValue } }
+    }
+    public private(set) var clockAnomalyDetected: Bool {
+        get { transactions.lock.withLock { clockAnomaly } }
+        set { transactions.lock.withLock { clockAnomaly = newValue } }
+    }
 
     public init(
         rootURL: URL? = nil,
@@ -311,7 +319,7 @@ public final class TrashStore {
         if let rootURL {
             self.rootURL = rootURL
         } else {
-            let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
             self.rootURL = base.appendingPathComponent("SampiFolioNotebooks", isDirectory: true)
         }
         self.trashDir = self.rootURL.appendingPathComponent("trash", isDirectory: true)
@@ -365,21 +373,41 @@ public final class TrashStore {
         return str
     }
 
-    private func loadRestoreTransactionsLocked() -> [String: SFRestoreTransaction] {
-        guard let data = try? Data(contentsOf: restoreIntentsURL),
-              let decoded = try? JSONDecoder().decode([String: SFRestoreTransaction].self, from: data) else {
+    private static func validArtifactName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && !name.contains("..") &&
+        !name.contains("/") && !name.contains("\\") && !name.utf8.contains(0)
+    }
+
+    private static func validItem(_ item: SFTrashItem) -> Bool {
+        WALNotebookStore.isSafeIdentifier(item.notebookID) && UInt32(exactly: item.originalPageIndex) != nil &&
+        [item.snapshotFileName, item.problemsSnapshotFileName, item.thumbnailFileName]
+            .compactMap { $0 }.allSatisfy(validArtifactName)
+    }
+
+    private func loadRestoreTransactionsLocked() -> [String: SFRestoreTransaction]? {
+        do {
+            let data = try Data(contentsOf: restoreIntentsURL)
+            let map = try JSONDecoder().decode([String: SFRestoreTransaction].self, from: data)
+            guard map.allSatisfy({ key, tx in
+                key == tx.deleteID && WALNotebookStore.isSafeIdentifier(tx.targetNotebookMeta.id)
+            }) else { return nil }
+            return map
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return [:]
+        } catch {
+            // Never discard an earlier durable engine receipt on a read failure.
+            return nil
         }
-        return decoded
     }
 
     @discardableResult
     private func saveRestoreTransactionsLocked(_ map: [String: SFRestoreTransaction]) -> Bool {
-        if map.isEmpty {
-            try? FileManager.default.removeItem(at: restoreIntentsURL)
-            return true
-        }
         do {
+            if map.isEmpty {
+                do { try FileManager.default.removeItem(at: restoreIntentsURL) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { return true }
+                return true
+            }
             try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(map)
             try data.write(to: restoreIntentsURL, options: [.atomic])
@@ -407,6 +435,10 @@ public final class TrashStore {
         }
         do {
             index = try JSONDecoder().decode(SFTrashIndexFile.self, from: data)
+            guard index.items.allSatisfy(Self.validItem),
+                  Set(index.items.map(\.deleteID)).count == index.items.count else {
+                throw SFTrashError.invalidIdentifier
+            }
             // Backfill legacy pending events ONLY when their trash item already carries an explicit non-local accountScope.
             // Truly unscoped legacy events stay isolated in pending-migration state until explicitly adopted.
             for idx in index.pendingLifecycleEvents.indices where index.pendingLifecycleEvents[idx].accountScope == nil {
@@ -500,6 +532,8 @@ public final class TrashStore {
                     notebookID: intent.notebookID, pageID: intent.pageID, title: "中断恢复",
                     deletedAtUTC: intent.createdAtUTC, snapshotFileName: intent.snapshotFileName,
                     observedDeleteIDs: [intent.deleteID])
+                guard Self.validItem(recovered), recovered.deleteID == intent.deleteID,
+                      recovered.notebookID == intent.notebookID else { return }
                 if recovered.kind == .notebook {
                     let library = NotebookLibraryStore(rootURL: rootURL)
                     let books = library.loadNotebooks()
@@ -532,11 +566,10 @@ public final class TrashStore {
     private func reconcilePendingRestoreTransactions() {
         transaction {
             guard !isIndexReadOnlyDueToCorruption else { return }
-            var map = loadRestoreTransactionsLocked()
-            guard !map.isEmpty else { return }
+            guard var map = loadRestoreTransactionsLocked(), !map.isEmpty else { return }
             let library = NotebookLibraryStore(rootURL: rootURL)
-            guard !library.isCatalogReadOnlyDueToCorruption else { return }
             let activeIDs = Set(library.loadNotebooks().map(\.id))
+            guard !library.isCatalogReadOnlyDueToCorruption else { return }
             var dirtyIndex = false
             var dirtyMap = false
 
@@ -556,11 +589,13 @@ public final class TrashStore {
                 if tx.kind == .notebook {
                     fullyCommitted = tx.catalogCommitted && activeIDs.contains(tx.targetNotebookMeta.id)
                 } else {
-                    fullyCommitted = tx.engineCommitted && (tx.catalogCommitted || activeIDs.contains(tx.targetNotebookMeta.id))
+                    fullyCommitted = tx.engineCommitted && activeIDs.contains(tx.targetNotebookMeta.id)
                 }
                 guard fullyCommitted else { continue }
                 let now = nowProvider().timeIntervalSince1970
                 index.items[idx].lifecycle = .restored
+                if tx.kind == .notebook { index.items[idx].notebookMeta = tx.targetNotebookMeta }
+                if let pageIndex = tx.restoredPageIndex { index.items[idx].originalPageIndex = pageIndex }
                 index.items[idx].updatedAtUTC = now
                 if item.syncState != .localOnly && item.syncState != .restorePendingConfirm {
                     index.items[idx].syncState = .pendingSync
@@ -761,7 +796,7 @@ public final class TrashStore {
     }
 
     public func snapshotData(for item: SFTrashItem) -> Data? {
-        guard let name = item.snapshotFileName, !name.contains("/"), !name.contains("..") else { return nil }
+        guard let name = item.snapshotFileName, Self.validArtifactName(name) else { return nil }
         let url = snapshotsDir.appendingPathComponent(name)
         guard let data = try? Data(contentsOf: url) else { return nil }
         if let expected = item.snapshotSHA256, !expected.isEmpty, Self.sha256Hex(data) != expected {
@@ -772,7 +807,7 @@ public final class TrashStore {
 
     /// Returns a validated local file URL for a trash thumbnail (Sendable-safe for async loading).
     public func thumbnailURL(for item: SFTrashItem) -> URL? {
-        guard let name = item.thumbnailFileName, !name.contains("/"), !name.contains("..") else { return nil }
+        guard let name = item.thumbnailFileName, Self.validArtifactName(name) else { return nil }
         return thumbsDir.appendingPathComponent(name)
     }
 
@@ -956,7 +991,8 @@ public final class TrashStore {
         flushAfterDelete: () -> Bool = { true },
         commitEngineDelete: () -> Bool
     ) -> Result<SFTrashItem, Error> {
-        guard WALNotebookStore.isSafeIdentifier(notebookID), !pageID.isEmpty, !snapshotJSON.isEmpty else {
+        guard WALNotebookStore.isSafeIdentifier(notebookID), WALNotebookStore.isSafeIdentifier(pageID),
+              UInt32(exactly: originalIndex) != nil, !snapshotJSON.isEmpty else {
             return .failure(SFTrashError.invalidIdentifier)
         }
         let result: Result<SFTrashItem, Error> = transaction {
@@ -1089,7 +1125,8 @@ public final class TrashStore {
                 return .failure(SFTrashError.catalogUnavailable)
             }
             if item.lifecycle == .restored {
-                if let already = existing.first(where: { $0.id == item.notebookID }) ?? item.notebookMeta {
+                let restoredID = item.notebookMeta?.id ?? item.notebookID
+                if let already = existing.first(where: { $0.id == restoredID }) ?? item.notebookMeta {
                     return .success(already)
                 }
                 return .failure(SFTrashError.catalogUnavailable)
@@ -1119,7 +1156,9 @@ public final class TrashStore {
                 archivedProblemsData = data
             }
 
-            var restoreMap = loadRestoreTransactionsLocked()
+            guard var restoreMap = loadRestoreTransactionsLocked() else {
+                return .failure(SFTrashError.catalogUnavailable)
+            }
             var tx: SFRestoreTransaction
             if let prior = restoreMap[deleteID], prior.kind == .notebook {
                 tx = prior
@@ -1129,9 +1168,14 @@ public final class TrashStore {
                     title: item.title,
                     subject: item.subject.isEmpty ? "数学" : item.subject
                 )
+                guard baseMeta.id == item.notebookID else { return .failure(SFTrashError.invalidIdentifier) }
                 let collides = existing.contains(where: { $0.id == baseMeta.id })
                 if collides {
                     let newID = "nb-restored-\(Self.stableToken(from: deleteID))"
+                    guard !existing.contains(where: { $0.id == newID }),
+                          let target = walStore.walURL(for: newID), !fm.fileExists(atPath: target.path),
+                          let problems = library.problemFileURL(notebookId: newID), !fm.fileExists(atPath: problems.path)
+                    else { return .failure(SFTrashError.duplicateIDBlocked) }
                     baseMeta = SFNotebookMeta(
                         id: newID,
                         title: Self.deduplicatedTitle(baseMeta.title, existingTitles: Set(existing.map(\.title))),
@@ -1170,8 +1214,11 @@ public final class TrashStore {
             }
 
             var meta = tx.targetNotebookMeta
-            let alreadyInCatalog = existing.contains(where: { $0.id == meta.id })
-            if !alreadyInCatalog {
+            let occupant = existing.first(where: { $0.id == meta.id })
+            if let occupant, !tx.catalogCommitted, occupant != meta {
+                return .failure(SFTrashError.duplicateIDBlocked)
+            }
+            if occupant == nil {
                 var clonedWalURL: URL?
                 var clonedCoverName: String?
                 var migratedProblemsURL: URL?
@@ -1182,16 +1229,19 @@ public final class TrashStore {
                 }
 
                 if tx.clonedFromCollision {
-                    let sourceWal: URL? = archivedWalURL ?? (item.snapshotFileName == nil ? walStore.walURL(for: item.notebookID) : nil)
-                    if let srcWal = sourceWal, fm.fileExists(atPath: srcWal.path) {
-                        guard let dstWal = walStore.walURL(for: meta.id) else {
-                            return .failure(SFTrashError.invalidIdentifier)
-                        }
+                    // A live file at the old ID belongs to the new occupant.
+                    if archivedWalURL == nil, let live = walStore.walURL(for: item.notebookID),
+                       fm.fileExists(atPath: live.path) {
+                        return .failure(SFTrashError.duplicateIDBlocked)
+                    }
+                    guard let target = walStore.walURL(for: meta.id), !fm.fileExists(atPath: target.path),
+                          let problems = library.problemFileURL(notebookId: meta.id), !fm.fileExists(atPath: problems.path)
+                    else { return .failure(SFTrashError.duplicateIDBlocked) }
+                    if let srcWal = archivedWalURL {
                         do {
-                            try WALNotebookStore.cloneWalRewritingNotebookID(from: srcWal, to: dstWal, newNotebookId: meta.id)
-                            clonedWalURL = dstWal
+                            try WALNotebookStore.cloneWalRewritingNotebookID(from: srcWal, to: target, newNotebookId: meta.id)
+                            clonedWalURL = target
                         } catch {
-                            try? fm.removeItem(at: dstWal)
                             restoreMap.removeValue(forKey: deleteID)
                             _ = saveRestoreTransactionsLocked(restoreMap)
                             return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
@@ -1200,14 +1250,22 @@ public final class TrashStore {
                     let origCoverName = item.notebookMeta?.customCoverImageName
                     if let srcCover = library.coverImageURL(fileName: origCoverName),
                        let data = try? Data(contentsOf: srcCover) {
+                        guard let destination = library.coverImageURL(fileName: "cover-\(meta.id).jpg"),
+                              !fm.fileExists(atPath: destination.path) else {
+                            rollbackClonedArtifacts()
+                            return .failure(SFTrashError.duplicateIDBlocked)
+                        }
                         if let saved = library.saveCoverImageData(data, for: meta.id) {
                             clonedCoverName = saved
                             meta.customCoverImageName = saved
                             tx.targetNotebookMeta = meta
                         }
                     }
-                    if let probData = archivedProblemsData,
-                       let decoded = try? JSONDecoder().decode([SFProblemMeta].self, from: probData) {
+                    if let probData = archivedProblemsData {
+                        guard let decoded = try? JSONDecoder().decode([SFProblemMeta].self, from: probData) else {
+                            rollbackClonedArtifacts()
+                            return .failure(SFTrashError.snapshotCorrupted)
+                        }
                         let rewritten = decoded.map { p -> SFProblemMeta in
                             var copy = p
                             copy.notebookId = meta.id
@@ -1223,16 +1281,29 @@ public final class TrashStore {
                     if let archivedWalURL,
                        let dstWal = walStore.walURL(for: meta.id) {
                         do {
-                            try WebDavSyncClient.replaceFileAtomically(from: archivedWalURL, to: dstWal)
+                            // A WAL that changed since deletion may hold more recent edits.
+                            if fm.fileExists(atPath: dstWal.path) {
+                                let expected = try item.snapshotSHA256 ?? Self.sha256FileHex(archivedWalURL)
+                                guard try Self.sha256FileHex(dstWal) == expected else {
+                                    return .failure(SFTrashError.duplicateIDBlocked)
+                                }
+                            } else {
+                                try WebDavSyncClient.replaceFileAtomically(from: archivedWalURL, to: dstWal)
+                            }
                         } catch {
                             return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
                         }
                     }
                     if let probData = archivedProblemsData,
-                       let dstProb = library.problemFileURL(notebookId: meta.id),
-                       !fm.fileExists(atPath: dstProb.path) {
+                       let dstProb = library.problemFileURL(notebookId: meta.id) {
                         do {
-                            try probData.write(to: dstProb, options: [.atomic])
+                            if fm.fileExists(atPath: dstProb.path) {
+                                guard try Data(contentsOf: dstProb) == probData else {
+                                    return .failure(SFTrashError.duplicateIDBlocked)
+                                }
+                            } else {
+                                try probData.write(to: dstProb, options: [.atomic])
+                            }
                         } catch {
                             return .failure(SFTrashError.snapshotWriteFailed(error.localizedDescription))
                         }
@@ -1259,6 +1330,7 @@ public final class TrashStore {
 
             let now = nowProvider().timeIntervalSince1970
             index.items[idx].lifecycle = .restored
+            index.items[idx].notebookMeta = meta
             index.items[idx].updatedAtUTC = now
             if index.items[idx].syncState != .localOnly && index.items[idx].syncState != .restorePendingConfirm {
                 index.items[idx].syncState = .pendingSync
@@ -1280,11 +1352,8 @@ public final class TrashStore {
             guard saveIndexLocked() else { return .failure(SFTrashError.catalogUnavailable) }
             restoreMap.removeValue(forKey: deleteID)
             _ = saveRestoreTransactionsLocked(restoreMap)
-            if let snap = item.snapshotFileName {
-                try? fm.removeItem(at: snapshotsDir.appendingPathComponent(snap))
-            }
-            if let prob = item.problemsSnapshotFileName {
-                try? fm.removeItem(at: snapshotsDir.appendingPathComponent(prob))
+            for name in [item.snapshotFileName, item.problemsSnapshotFileName].compactMap({ $0 }) {
+                _ = removeTrashArtifactEnsuringAbsentLocked(snapshotsDir.appendingPathComponent(name))
             }
             return .success(meta)
         }
@@ -1350,12 +1419,15 @@ public final class TrashStore {
                 return .success(.needsParentRestore(parentDeleteID: parentTrash.deleteID, parentNotebookID: item.notebookID))
             }
 
-            var restoreMap = loadRestoreTransactionsLocked()
+            guard var restoreMap = loadRestoreTransactionsLocked() else {
+                return .failure(SFTrashError.catalogUnavailable)
+            }
 
-            func finishRestore() -> Bool {
+            func finishRestore(at pageIndex: Int) -> Bool {
                 guard let position = index.items.firstIndex(where: { $0.deleteID == deleteID && $0.lifecycle == .trashed }) else { return false }
                 let now = nowProvider().timeIntervalSince1970
                 index.items[position].lifecycle = .restored
+                index.items[position].originalPageIndex = pageIndex
                 index.items[position].purgeHoldReason = nil
                 index.items[position].updatedAtUTC = now
                 if item.syncState != .localOnly && item.syncState != .restorePendingConfirm {
@@ -1384,6 +1456,9 @@ public final class TrashStore {
                     tx = prior
                 } else {
                     let newBookID = "nb-restored-\(Self.stableToken(from: deleteID))"
+                    guard !activeBooks.contains(where: { $0.id == newBookID }),
+                          !FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("\(newBookID).sfwal").path)
+                    else { return .failure(SFTrashError.duplicateIDBlocked) }
                     let recoveredMeta = SFNotebookMeta(
                         id: newBookID,
                         title: Self.deduplicatedTitle(item.subject.isEmpty ? "已恢复页面" : item.subject, existingTitles: Set(activeBooks.map(\.title))),
@@ -1414,8 +1489,11 @@ public final class TrashStore {
                     tx.engineCommitted = false
                 }
                 if !tx.engineCommitted {
-                    // Clean up any partial WAL from a previously failed engine commit before retrying.
-                    try? FileManager.default.removeItem(at: candidateWal)
+                    // An unknown or newly occupied WAL must never be deleted on retry.
+                    guard !activeBooks.contains(where: { $0.id == recoveredMeta.id }),
+                          !FileManager.default.fileExists(atPath: candidateWal.path) else {
+                        return .failure(SFTrashError.duplicateIDBlocked)
+                    }
                     if let commitToNewNotebook {
                         guard commitToNewNotebook(recoveredMeta, preparedSnap) else {
                             try? FileManager.default.removeItem(at: candidateWal)
@@ -1443,7 +1521,7 @@ public final class TrashStore {
                 restoreMap[deleteID] = tx
                 _ = saveRestoreTransactionsLocked(restoreMap)
 
-                guard finishRestore() else { return .failure(SFTrashError.catalogUnavailable) }
+                guard finishRestore(at: 0) else { return .failure(SFTrashError.catalogUnavailable) }
                 return .success(.restoredToNewNotebook(meta: recoveredMeta))
             }
 
@@ -1485,7 +1563,7 @@ public final class TrashStore {
             let alreadyPresentIdx = existingPageIndex?(item.notebookID, targetPageID)
             let insertedIndex: Int
             if let alreadyPresentIdx {
-                if let confirmDurabilityInParent, !confirmDurabilityInParent() {
+                guard UInt32(exactly: alreadyPresentIdx) != nil, confirmDurabilityInParent?() ?? true else {
                     return .failure(SFTrashError.engineCommitFailed)
                 }
                 insertedIndex = alreadyPresentIdx
@@ -1500,7 +1578,8 @@ public final class TrashStore {
                 insertedIndex = recordedIdx
             } else {
                 let preparedSnap = (targetPageID == item.pageID) ? snapJSON : Self.rewriteSnapshotPageID(snapJSON, to: targetPageID)
-                guard let idxInParent = intoEngine(item, preparedSnap) else {
+                guard let idxInParent = intoEngine(item, preparedSnap), UInt32(exactly: idxInParent) != nil,
+                      confirmDurabilityInParent?() ?? true else {
                     return .failure(SFTrashError.engineCommitFailed)
                 }
                 insertedIndex = idxInParent
@@ -1510,7 +1589,7 @@ public final class TrashStore {
                 _ = saveRestoreTransactionsLocked(restoreMap)
             }
 
-            guard finishRestore() else { return .failure(SFTrashError.catalogUnavailable) }
+            guard finishRestore(at: insertedIndex) else { return .failure(SFTrashError.catalogUnavailable) }
             return .success(.restoredInParent(notebookID: item.notebookID, pageIndex: insertedIndex))
         }
         if case .success = result { postDidChange() }
@@ -1543,7 +1622,9 @@ public final class TrashStore {
 
     private func removeTrashArtifactEnsuringAbsentLocked(_ url: URL) -> Bool {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { return true }
+        var directory: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &directory) else { return true }
+        guard !directory.boolValue else { return false }
         do {
             try fm.removeItem(at: url)
         } catch let err as CocoaError where err.code == .fileNoSuchFile {
@@ -1571,7 +1652,8 @@ public final class TrashStore {
             let otherTrashedSameID = index.items.contains(where: {
                 $0.kind == .notebook && $0.notebookID == item.notebookID && $0.deleteID != item.deleteID && $0.lifecycle == .trashed
             })
-            if !library.isCatalogReadOnlyDueToCorruption && !activeHasSameID && !otherTrashedSameID {
+            guard !library.isCatalogReadOnlyDueToCorruption else { return false }
+            if !activeHasSameID && !otherTrashedSameID {
                 if !library.permanentlyPurgeNotebookFiles(
                     id: item.notebookID,
                     preservingSharedBlobs: preserved,
@@ -1582,7 +1664,7 @@ public final class TrashStore {
             }
         }
         for name in [item.snapshotFileName, item.problemsSnapshotFileName].compactMap({ $0 }) {
-            if !name.contains("/"), !name.contains("..") {
+            if Self.validArtifactName(name) {
                 if !removeTrashArtifactEnsuringAbsentLocked(snapshotsDir.appendingPathComponent(name)) {
                     allClean = false
                 }
@@ -1636,6 +1718,7 @@ public final class TrashStore {
                 return .failure(SFTrashError.notFound)
             }
             let item = index.items[idx]
+            guard var restoreMap = loadRestoreTransactionsLocked() else { return .failure(SFTrashError.catalogUnavailable) }
             let isRetryOfPendingCleanup = (item.lifecycle == .purged && item.syncState != .pendingPurge && item.physicalCleanupPending == true)
             guard !isIndexReadOnlyDueToCorruption,
                   item.lifecycle == .trashed || (item.syncState == .pendingPurge && isRemotePurgeCommitted) || isRetryOfPendingCleanup else {
@@ -1666,9 +1749,11 @@ public final class TrashStore {
             index.items[idx].updatedAtUTC = now
             index.purgedDeleteIDs.insert(deleteID)
 
-            var restoreMap = loadRestoreTransactionsLocked()
-            if restoreMap.removeValue(forKey: deleteID) != nil {
-                _ = saveRestoreTransactionsLocked(restoreMap)
+            // Retain the restore receipt until the purge marker itself is durable.
+            func finishPurgeIntent() {
+                if restoreMap.removeValue(forKey: deleteID) != nil {
+                    _ = saveRestoreTransactionsLocked(restoreMap)
+                }
             }
 
             let isLocalOnlyItem = (item.syncState == .localOnly || item.syncState == .restorePendingConfirm)
@@ -1694,6 +1779,7 @@ public final class TrashStore {
                 index.items[idx].purgeHoldReason = "等待远端同步确认清除标记"
                 index.items[idx].physicalCleanupPending = true
                 guard saveIndexLocked() else { return .failure(SFTrashError.catalogUnavailable) }
+                finishPurgeIntent()
                 return .success(Void())
             }
 
@@ -1704,6 +1790,7 @@ public final class TrashStore {
             index.items[idx].physicalCleanupPending = true
             guard saveIndexLocked() else { return .failure(SFTrashError.catalogUnavailable) }
 
+            finishPurgeIntent()
             if performPhysicalCleanupLocked(
                 for: index.items[idx],
                 library: library,
@@ -1730,7 +1817,7 @@ public final class TrashStore {
         }
         let now = nowProvider()
         let candidates = transaction {
-            index.items.filter { $0.lifecycle == .trashed && $0.purgeHoldReason == nil && $0.isExpired(now: now) }
+            index.items.filter { $0.lifecycle == .trashed && !$0.isProtectedRecoveryHold && $0.purgeHoldReason == nil && $0.isExpired(now: now) }
         }
         var purged = 0
         for item in candidates {
@@ -1771,9 +1858,7 @@ public final class TrashStore {
                 if known.kind != event.kind || known.notebookID != event.notebookID || known.pageID != event.pageID {
                     return
                 }
-                if !known.accountScope.isEmpty, known.accountScope != "local",
-                   !effectiveScope.isEmpty, effectiveScope != "local",
-                   known.accountScope != effectiveScope {
+                if known.accountScope != effectiveScope {
                     return
                 }
             }
@@ -1846,6 +1931,7 @@ public final class TrashStore {
                     var restoredMeta: SFNotebookMeta? = index.items[idx].notebookMeta
                     // Consistently reconcile all observed prior `.trashed` generations on the same target (`P1-12`).
                     for i in index.items.indices where
+                        index.items[i].accountScope == effectiveScope &&
                         index.items[i].kind == event.kind &&
                         index.items[i].notebookID == event.notebookID &&
                         index.items[i].pageID == event.pageID &&
@@ -1868,7 +1954,9 @@ public final class TrashStore {
                             title: event.title.isEmpty ? index.items[idx].title : event.title,
                             subject: index.items[idx].subject.isEmpty ? "数学" : index.items[idx].subject
                         )
-                        if !library.loadNotebooks().contains(where: { $0.id == meta.id }),
+                        let active = library.loadNotebooks()
+                        guard !library.isCatalogReadOnlyDueToCorruption else { generation = nil; return }
+                        if !active.contains(where: { $0.id == meta.id }),
                            !library.insertRestoredNotebook(meta) { generation = nil; return }
                     }
                 } else { return }

@@ -125,6 +125,33 @@ mod tests {
     }
 
     #[test]
+    fn malformed_keys_do_not_replace_page_metadata() {
+        use crate::format::{encode_page_payload, OP_KIND_UPSERT_PAGE, RESERVED_PAGE_ELEMENT_ID};
+        let mut state = CrdtWalState::new();
+        let mut record = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(1, DeviceId::from_seed("page"), 1),
+                target_op_id: 0,
+                page_id: [2; 16],
+                op_kind: OP_KIND_UPSERT_PAGE,
+                payload_encoding: ENCODING_RAW,
+                flags: 0,
+            },
+            payload: encode_page_payload("pg", 1, 90, 0),
+        };
+        assert!(state.apply(record.clone()));
+        record.header.op_id.clock = 2;
+        record.payload[10] = b'x';
+        assert!(!state.apply(record.clone()));
+        record.header.op_kind = OP_KIND_ADD_STROKE;
+        record.payload =
+            encode_stroke_payload(&sample_stroke(RESERVED_PAGE_ELEMENT_ID, 2.0), 0).unwrap();
+        assert!(!state.apply(record));
+        assert_eq!(state.max_clock(), 1);
+        assert_eq!(state.len(), 1);
+    }
+
+    #[test]
     fn incomplete_stroke_does_not_displace_winner_or_advance_clock() {
         let mut state = CrdtWalState::new();
         let mut record = WalRecord {

@@ -59,6 +59,16 @@ final class SFLocalAssistantTests: XCTestCase {
         XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand("f(x)=<script>"))
     }
 
+    func testGeoGebraValidatesNestedCallsAndSingleStatements() {
+        for command in ["Circle(A,1)\nZoomIn(2)", "A = UnknownCommand[1]", "Point(A);Point(B)",
+                        "Line(A, B", "A=", "=x", "A = (1,2))", "Circle(A,RunClickScript(B))"] {
+            XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand(command), command)
+        }
+        for command in ["f(x)=sin(x)+sqrt(x)", "Circle(Midpoint(A,B),2)", "Text(\"(A)\", A)"] {
+            XCTAssertTrue(SFLocalAssistantValidator.isAllowedGeoGebraCommand(command), command)
+        }
+    }
+
     func testGeoGebraCommandRejectsOverlong() {
         let long = String(repeating: "a", count: SFLocalAssistantValidator.maxGGBCommandLength + 1)
         XCTAssertFalse(SFLocalAssistantValidator.isAllowedGeoGebraCommand(long))

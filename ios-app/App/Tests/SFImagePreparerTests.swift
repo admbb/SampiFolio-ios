@@ -30,6 +30,19 @@ final class SFImagePreparerTests: XCTestCase {
         return (image.width, image.height)
     }
 
+    func testInvalidBudgetsAndOverflowingBitmapSizes() throws {
+        let image = try XCTUnwrap(makeImage(width: 20, height: 10))
+        for edge in [CGFloat.nan, .infinity, -.infinity, 0, -1] {
+            XCTAssertNil(SFImagePreparer.jpegData(from: image, maxLongEdge: edge))
+        }
+        XCTAssertNil(SFImagePreparer.jpegData(from: image, quality: .nan))
+        let data = try XCTUnwrap(SFImagePreparer.jpegData(from: image, maxLongEdge: 9.9))
+        XCTAssertEqual(decodeDimensions(from: data)?.width, 9)
+        XCTAssertNil(SFColorSpace.makeSRGBContext(width: .max, height: 2))
+        XCTAssertNil(SFColorSpace.makeSRGBContext(width: 1, height: .max))
+        XCTAssertNil(SFColorSpace.makeBGRA8Image(data: Data(), width: 2, height: 2, bytesPerRow: .max))
+    }
+
     func testJpegDataScalesDownLongEdge() throws {
         guard let image = makeImage(width: 2000, height: 1000) else {
             throw XCTSkip("无法创建测试图像")

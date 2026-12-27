@@ -275,6 +275,130 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
 
     // MARK: - T01–T04, T09: Soft Delete Deduplication, Visibility, Full Restore & Conflict Non-Overwrite
 
+    func testCorruptCatalogCannotBeOverwrittenByFreshStoreAndImageSliceIsSafe() throws {
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let catalog = tempRoot.appendingPathComponent("catalog.json")
+        let bad = Data("{".utf8)
+        try bad.write(to: catalog)
+        XCTAssertFalse(library.saveNotebooks([]))
+        XCTAssertTrue(library.isCatalogReadOnlyDueToCorruption)
+        XCTAssertEqual(try Data(contentsOf: catalog), bad)
+        let book = SFNotebookMeta(id: "book", title: "book")
+        XCTAssertFalse(library.resetCorruptedCatalog(with: [book, book]))
+        XCTAssertTrue(library.isCatalogReadOnlyDueToCorruption)
+        XCTAssertTrue(library.resetCorruptedCatalog(with: [book]))
+        let slice = Data([0, 1, 0xff, 0xd8, 0xff, 0]).dropFirst(2)
+        XCTAssertEqual(library.saveProblemImage(slice, id: "image"), "image.jpg")
+        XCTAssertEqual(library.loadProblemImage(fileName: "image.jpg"), Data(slice))
+    }
+
+    func testInvalidWalClonePreservesDestination() throws {
+        let source = tempRoot.appendingPathComponent("source.sfwal")
+        let destination = tempRoot.appendingPathComponent("destination.sfwal")
+        let original = Data("preserve".utf8)
+        try original.write(to: destination)
+        for invalid in [Data([1]), Data(repeating: 0, count: 64),
+                        Data([0x53, 0x46, 0x57, 0x4c, 1]) + Data(repeating: 0, count: 59)] {
+            try invalid.write(to: source)
+            XCTAssertThrowsError(try WALNotebookStore.cloneWalRewritingNotebookID(
+                from: source, to: destination, newNotebookId: "copy"))
+            XCTAssertEqual(try Data(contentsOf: destination), original)
+            XCTAssertEqual(try Data(contentsOf: source), invalid)
+        }
+    }
+
+    func testCloneRejectsTruncatedBodyWithValidHeader() throws {
+        let source = tempRoot.appendingPathComponent("source.sfwal")
+        let target = tempRoot.appendingPathComponent("copy.sfwal")
+        var bytes = Data([0x53, 0x46, 0x57, 0x4c, 1]) + Data(repeating: 0, count: 55)
+        let crc = WALNotebookStore.crc32c(bytes).littleEndian
+        withUnsafeBytes(of: crc) { bytes.append(contentsOf: $0) }
+        bytes.append(contentsOf: [64, 0, 0, 0, 0, 0, 0, 0, 1])
+        try bytes.write(to: source)
+        XCTAssertThrowsError(try WALNotebookStore.cloneWalRewritingNotebookID(
+            from: source, to: target, newNotebookId: "copy"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    func testPageRestoreRequiresDurabilityOnFirstInsertAndProtectsOccupiedWAL() throws {
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let book = try library.createNotebookChecked(title: "book").get()
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let item = try trash.softDeletePage(notebookID: book.id, notebookTitle: book.title, pageID: "pg",
+            prevPageID: nil, nextPageID: nil, originalIndex: 2, snapshotJSON: #"{"pageId":"pg"}"#,
+            commitEngineDelete: { true }).get()
+        XCTAssertThrowsError(try trash.restorePage(deleteID: item.id, library: library,
+            confirmDurabilityInParent: { false }, intoEngine: { _, _ in 3 }).get())
+        XCTAssertEqual(trash.activeCount(), 1)
+        let token = item.id.lowercased().replacingOccurrences(of: "-", with: "").prefix(20)
+        let occupied = tempRoot.appendingPathComponent("nb-restored-\(token).sfwal")
+        let original = Data("different notebook".utf8)
+        try original.write(to: occupied)
+        XCTAssertThrowsError(try trash.restorePage(deleteID: item.id, library: library,
+            forceStandaloneNewNotebook: true, intoEngine: { _, _ in XCTFail(); return nil }).get())
+        XCTAssertEqual(try Data(contentsOf: occupied), original)
+        let result = try trash.restorePage(deleteID: item.id, library: library,
+            existingPageIndex: { _, _ in 3 }, confirmDurabilityInParent: { true },
+            intoEngine: { _, _ in XCTFail(); return nil }).get()
+        XCTAssertEqual(result, .restoredInParent(notebookID: book.id, pageIndex: 3))
+        XCTAssertEqual(try trash.restorePage(deleteID: item.id, library: library,
+            intoEngine: { _, _ in XCTFail(); return nil }).get(), result)
+    }
+
+    func testCursorRejectsInvalidPathsAndPreservesCorruption() throws {
+        let store = SFSyncCursorStore(rootURL: tempRoot)
+        let scope = SFSyncAccountScope(endpoint: FakeWebDavServer().endpoint, username: "u")
+        XCTAssertFalse(store.save(SFSyncBookCursor(), scope: scope, notebookID: "../../catalog"))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(scope)) as? [String: String])
+        json["scopeKey"] = "../.."
+        let unsafe = try JSONDecoder().decode(SFSyncAccountScope.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertFalse(store.save(SFSyncBookCursor(), scope: unsafe, notebookID: "catalog"))
+        XCTAssertTrue(store.save(SFSyncBookCursor(), scope: scope, notebookID: "safe"))
+        let url = tempRoot.appendingPathComponent("sync-cursors/\(scope.scopeKey)/safe.json")
+        try Data([123]).write(to: url)
+        XCTAssertFalse(store.save(SFSyncBookCursor(), scope: scope, notebookID: "safe"))
+        XCTAssertEqual(try Data(contentsOf: url), Data([123]))
+    }
+
+    func testUploadRejectsWrongBlobDigestBeforePublishingBatch() async throws {
+        let server = FakeWebDavServer()
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let status = await coordinator.synchronizeBook(notebookID: "book", deviceID: UUID(),
+            scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+            exportLocalDelta: { _, _, _ in (Data([1]), 5, 2, 1) }, mergeRemoteDelta: { _ in 0 },
+            localBlobsToUpload: [sha256(Data([2])): Data([3])])
+        if case .needsAttention(.corrupt, _) = status.phase {} else { XCTFail() }
+        XCTAssertTrue(server.files.isEmpty)
+        XCTAssertEqual(coordinator.cursorStore.load(scope: scope, notebookID: "book").uploadAckSeq, 0)
+    }
+
+    func testPendingBatchHeadIsRetriedEvenWithEmptyExport() async throws {
+        let server = FakeWebDavServer()
+        let library = NotebookLibraryStore(rootURL: tempRoot)
+        let trash = TrashStore(rootURL: tempRoot, defaults: defaults)
+        let coordinator = SFWebDavSyncCoordinator(rootURL: tempRoot)
+        let scope = SFSyncAccountScope(endpoint: server.endpoint, username: "u")
+        let device = UUID()
+        server.forceNextHeadPutStatus = 507
+        let failed = await coordinator.synchronizeBook(notebookID: "book", deviceID: device,
+            scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+            exportLocalDelta: { _, _, _ in (Data([1]), 5, 2, 1) }, mergeRemoteDelta: { _ in 0 })
+        if case .needsAttention(.storageFull, _) = failed.phase {} else { XCTFail() }
+        XCTAssertEqual(coordinator.cursorStore.load(scope: scope, notebookID: "book").uploadAckSeq, 0)
+        let retry = await coordinator.synchronizeBook(notebookID: "book", deviceID: device,
+            scope: scope, transport: server, username: "u", password: nil, trashStore: trash, library: library,
+            exportLocalDelta: { _, c, s in (Data(), c, s, 0) }, mergeRemoteDelta: { _ in 0 })
+        XCTAssertEqual(retry.phase, .synced)
+        let cursor = coordinator.cursorStore.load(scope: scope, notebookID: "book")
+        XCTAssertEqual(cursor.uploadAckSeq, 1)
+        XCTAssertEqual(cursor.uploadAckClock, 5)
+        XCTAssertEqual(cursor.uploadAckOpSeq, 2)
+    }
+
     func testV30SoftDeleteDedupVisibilityFullRestoreAndConflicts() throws {
         let lib = NotebookLibraryStore(rootURL: tempRoot)
         let wal = WALNotebookStore(documentsRoot: tempRoot)
@@ -785,6 +909,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
 
         let clonedRestored = try trash.restoreNotebook(deleteID: delNb1.deleteID, library: lib, walStore: wal).get()
         XCTAssertNotEqual(clonedRestored.id, nb1.id)
+        XCTAssertEqual(try trash.restoreNotebook(deleteID: delNb1.deleteID, library: lib, walStore: wal).get().id, clonedRestored.id)
         // Verify cloned WAL header notebook_id + CRC32C was rewritten so sf_wal_open accepts clonedRestored.id and recovers 2 pages!
         do {
             let engVerify = try XCTUnwrap(sf_engine_create(cfg))
@@ -948,6 +1073,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
             XCTFail("Expected storage attention when WAL durability proof is missing")
         }
         XCTAssertEqual(coordB.cursorStore.load(scope: scope, notebookID: book.id).remoteDevices[devA.uuidString]?.appliedSeq ?? 0, 0)
+        XCTAssertEqual(coordB.cursorStore.load(scope: scope, notebookID: book.id).pendingBlobHashes, [imgHash])
         XCTAssertEqual(storedBlobsOnB[imgHash], imgBytes, "Referenced blob was verified and persisted locally")
 
         // Next sync returns `.persisted` -> cursor advances to seq 1!
@@ -965,6 +1091,7 @@ final class V30TrashAndWebDavSyncTests: XCTestCase {
         )
         XCTAssertEqual(persistedSync.phase, .synced)
         XCTAssertEqual(coordB.cursorStore.load(scope: scope, notebookID: book.id).remoteDevices[devA.uuidString]?.appliedSeq, 1)
+        XCTAssertNil(coordB.cursorStore.load(scope: scope, notebookID: book.id).pendingBlobHashes)
         XCTAssertEqual(coordB.localSyncedBlobData(sha256: imgHash), imgBytes)
 
         // R18: Offline Device A performs D1 -> R1 -> D2 -> R2; Device B syncs ONCE and converges cleanly!

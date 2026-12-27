@@ -2,7 +2,7 @@
 //! and explicit mid-file corruption reporting (M4 fix).
 
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::{BufReader, ErrorKind, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -143,8 +143,10 @@ where
         .map_err(|e| format!("stat WAL failed: {e}"))?
         .len();
 
+    let mut input = BufReader::with_capacity(128 * 1024, &file);
     let mut hdr_buf = [0u8; WAL_HEADER_SIZE];
-    file.read_exact(&mut hdr_buf)
+    input
+        .read_exact(&mut hdr_buf)
         .map_err(|e| format!("read WAL header failed: {e}"))?;
     let header = WalFileHeader::decode(&hdr_buf)?;
 
@@ -156,9 +158,8 @@ where
     let mut prefix = [0u8; 8];
 
     while offset + 8 <= file_len {
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| format!("seek failed: {e}"))?;
-        file.read_exact(&mut prefix)
+        input
+            .read_exact(&mut prefix)
             .map_err(|e| format!("read WAL prefix at {offset}: {e}"))?;
         let frame_len = u32::from_le_bytes(prefix[0..4].try_into().unwrap()) as usize;
         let expected_crc = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
@@ -169,7 +170,8 @@ where
         }
         if offset + 8 + frame_len as u64 > file_len {
             let mut tail = vec![0; (file_len - offset - 8) as usize];
-            file.read_exact(&mut tail)
+            input
+                .read_exact(&mut tail)
                 .map_err(|e| format!("read torn tail: {e}"))?;
             check_torn_body(&tail)?;
             corrupted_offset = Some(offset);
@@ -177,7 +179,8 @@ where
             break;
         }
         let mut body = vec![0u8; frame_len];
-        file.read_exact(&mut body)
+        input
+            .read_exact(&mut body)
             .map_err(|e| format!("read WAL body at {offset}: {e}"))?;
         if crc32c(&body) != expected_crc {
             if offset + 8 + frame_len as u64 != file_len {
@@ -213,25 +216,33 @@ where
         // Keep `<wal>.corrupt-backup` for the first recovery; fall back to unique
         // timestamp/sequence suffixes so repeated torn-tail crashes never wedge recovery.
         let (backup_path, mut backup) = open_unique_corrupt_backup(path)?;
-        let mut original = OpenOptions::new()
-            .read(true)
-            .open(path)
-            .map_err(|e| format!("open WAL backup source failed: {e}"))?;
-        let copied = std::io::copy(&mut original, &mut backup)
-            .map_err(|e| format!("copy WAL backup failed: {e}"))?;
-        if copied != file_len || file.metadata().map_err(|e| e.to_string())?.len() != file_len {
-            return Err("WAL changed during recovery".into());
-        }
-        backup
-            .sync_all()
-            .map_err(|e| format!("sync WAL backup failed: {e}"))?;
+        let copy_result = (|| -> Result<(), String> {
+            // Read the exact handle that was scanned, even if the path is replaced.
+            file.rewind().map_err(|e| e.to_string())?;
+            let copied = std::io::copy(&mut file, &mut backup)
+                .map_err(|e| format!("copy WAL backup failed: {e}"))?;
+            if copied != file_len || file.metadata().map_err(|e| e.to_string())?.len() != file_len {
+                return Err("WAL changed during recovery".into());
+            }
+            backup
+                .sync_all()
+                .map_err(|e| format!("sync WAL backup failed: {e}"))?;
+            crate::writer::sync_dir(
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new(".")),
+            )
+        })();
         drop(backup);
-        drop(original);
-        prune_corrupt_backups(path, &backup_path, 3);
+        if let Err(error) = copy_result {
+            let _ = std::fs::remove_file(backup_path);
+            return Err(error);
+        }
         file.set_len(offset)
             .map_err(|e| format!("truncate torn WAL tail failed: {e}"))?;
-        file.sync_data()
+        file.sync_all()
             .map_err(|e| format!("sync truncated WAL failed: {e}"))?;
+        prune_corrupt_backups(path, &backup_path, 3);
     }
 
     Ok(StreamRecoveryMeta {
@@ -297,7 +308,16 @@ fn prune_corrupt_backups(wal_path: &Path, keep_newest: &Path, max_keep: usize) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(&prefix) {
+        let generated_suffix = name
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(time, seq)| {
+                [time, seq]
+                    .iter()
+                    .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            });
+        if (name != prefix && !generated_suffix) || !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
         let mtime = entry
@@ -326,6 +346,55 @@ mod tests {
     };
     use sf_protocol::crdt::{DeviceId, OpId};
     use std::io::Write;
+
+    #[test]
+    fn every_partial_frame_and_bad_tail_crc_preserve_the_prefix() {
+        let path = std::env::temp_dir().join(format!("sf-wal-tail-{}.wal", std::process::id()));
+        let mut bytes = WalFileHeader {
+            notebook_id: [8; 16],
+            created_at_ms: -1,
+            base_clock: 1,
+            flags: 0,
+        }
+        .encode()
+        .to_vec();
+        let mut rec = WalRecord {
+            header: OpHeader {
+                op_id: OpId::new(2, DeviceId::from_seed("tail"), 1),
+                target_op_id: 0,
+                page_id: [9; 16],
+                op_kind: OP_KIND_ERASE_TOMBSTONE,
+                payload_encoding: ENCODING_RAW,
+                flags: OP_FLAG_TOMBSTONE,
+            },
+            payload: encode_tombstone_payload("a", 5),
+        };
+        bytes.extend(rec.encode_frame());
+        let valid = bytes.len();
+        rec.header.op_id.clock = 3;
+        let mut tail = rec.encode_frame();
+        for n in 1..tail.len() {
+            bytes.truncate(valid);
+            bytes.extend(&tail[..n]);
+            std::fs::write(&path, &bytes).unwrap();
+            let report = recover_wal(&path, false).unwrap();
+            assert_eq!(report.valid_bytes, valid as u64);
+            assert_eq!(report.max_clock, 2);
+            assert_eq!(report.truncated_tail_bytes, n as u64);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        bytes.truncate(valid);
+        tail[8] ^= 1;
+        bytes.extend(tail);
+        std::fs::write(&path, &bytes).unwrap();
+        let report = recover_wal(&path, true).unwrap();
+        assert_eq!(report.records.len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes[..valid]);
+        let backup = path.with_extension("wal.corrupt-backup");
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        std::fs::remove_file(backup).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn repeated_torn_tail_recovery_creates_unique_backups() {
@@ -421,6 +490,8 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 2);
 
+        let unrelated = dir.join("data.wal.corrupt-backup.notes");
+        std::fs::write(&unrelated, b"keep").unwrap();
         // Recover 3 more times (5 total) -> backup count must stay capped at 3.
         for extra in 0..3u8 {
             OpenOptions::new()
@@ -433,6 +504,8 @@ mod tests {
             assert_eq!(r.truncated_tail_bytes, 3);
             assert_eq!(wal_path.metadata().unwrap().len(), valid_len);
         }
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
+        std::fs::remove_file(unrelated).unwrap();
         let backups_after: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())

@@ -367,6 +367,76 @@ final class SFMediaBlobStoreTests: XCTestCase {
         XCTAssertFalse(store.exists(hash: oldOrphanHash))
     }
 
+    func testVerificationBypassesWarmCacheAndRepairsDisk() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let data = Data("original".utf8)
+        let hash = try store.put(data)
+        let file = try XCTUnwrap(store.blobURL(for: hash))
+        try Data("modified".utf8).write(to: file, options: .atomic)
+        XCTAssertNil(store.load(hash: hash, verifyChecksum: true))
+        XCTAssertNil(store.load(hash: hash))
+        try store.putVerified(data, expectedHash: hash)
+        XCTAssertEqual(try Data(contentsOf: file), data)
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNil(store.load(hash: hash, verifyChecksum: true))
+    }
+
+    func testGCProtectsRecoveryFilesAndAbortsOnInvalidCursorOrConcurrentWrite() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let now = Date().addingTimeInterval(3600)
+        let orphan = try store.put(Data([0]))
+        var live: [String] = []
+        for name in ["book.sfsnap", "book.sfwal.corrupt-backup.1-0", "book.sfwal.precompact-backup"] {
+            let hash = try store.put(Data(name.utf8))
+            live.append(hash)
+            var data = Data(repeating: 32, count: 1_048_556)
+            data.append(Data("\"\(hash.uppercased())\"".utf8))
+            try data.write(to: tempRoot.appendingPathComponent(name))
+        }
+        let cursors = SFSyncCursorStore(rootURL: tempRoot)
+        let scope = SFSyncAccountScope(endpoint: try XCTUnwrap(URL(string: "https://example.invalid")), username: "a")
+        cursors.setNotebookEnabled(true, notebookID: "book", scope: scope)
+        let bad = tempRoot.appendingPathComponent("sync-cursors/broken.json")
+        try Data("{".utf8).write(to: bad)
+        let failed = SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store, gracePeriod: 0)
+        XCTAssertTrue(failed.abortedDueToScanError)
+        XCTAssertTrue(store.exists(hash: orphan))
+        try FileManager.default.removeItem(at: bad)
+        let raced = SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store, gracePeriod: 0) {
+            _ = try? store.put(Data([0]))
+            return now
+        }
+        XCTAssertTrue(raced.abortedDueToScanError)
+        XCTAssertTrue(store.exists(hash: orphan))
+        let report = SFMediaBlobGC.collectGarbage(rootURL: tempRoot, blobStore: store, gracePeriod: 0) { now }
+        XCTAssertEqual(report.deletedCount, 1)
+        XCTAssertNil(store.load(hash: orphan))
+        for h in live { XCTAssertTrue(store.exists(hash: h)) }
+    }
+
+    func testMixedAndroidAndOverlayBlobReferencesSurviveImportAndExport() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let raw = """
+        {"media_blobs":{"model":"AQID","preview":"BAUG"},"pages":[
+          {"images":[{"id":"x","blobKey":"preview"}],
+           "sfOverlay":{"cards":[{"geogebra":{"_0":{"id":"g","ggbAssetHash":"model"},"_1":""}}]}}
+        ]}
+        """
+        let normalized = try XCTUnwrap(SFMathnoteBlobCodec.externalizeMediaBlobsForImport(
+            mathnoteData: Data(raw.utf8), blobStore: store))
+        let model = SFMediaBlobStore.sha256Hex(Data([1, 2, 3]))
+        let preview = SFMediaBlobStore.sha256Hex(Data([4, 5, 6]))
+        let report = SFMathnoteBlobCodec.hydrateMediaBlobsForExportChecked(mathnoteJSON: normalized, blobStore: store)
+        XCTAssertTrue(report.isComplete)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(report.json.utf8)) as? [String: Any])
+        let table = try XCTUnwrap(root["media_blobs"] as? [String: String])
+        XCTAssertEqual(table[model], "AQID")
+        XCTAssertEqual(table[preview], "BAUG")
+        let pages = try XCTUnwrap(root["pages"] as? [[String: Any]])
+        let images = try XCTUnwrap(pages.first?["images"] as? [[String: Any]])
+        XCTAssertEqual(images.first?["blobKey"] as? String, preview)
+    }
+
     func testBlobReimportRepairsCorruption() throws {
         let store = SFMediaBlobStore(rootURL: tempRoot)
         let original = Data("valid-image-payload-for-self-heal".utf8)

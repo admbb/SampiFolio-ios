@@ -6,6 +6,7 @@ final class SFStorageTransactions: @unchecked Sendable {
     static let shared = SFStorageTransactions()
     let lock = NSRecursiveLock()
     var trashGeneration: UInt64 = 0
+    var mediaGeneration: UInt64 = 0
     var unreadableProblems = Set<URL>()
 }
 
@@ -31,8 +32,14 @@ public final class NotebookLibraryStore {
     public let problemImagesRootURL: URL
     private let catalogURL: URL
     private let problemsURL: URL
-    public private(set) var lastCatalogCorruptedBackupURL: URL?
-    public private(set) var isCatalogReadOnlyDueToCorruption = false
+    private var backupURL: URL?
+    private var readOnly = false
+    public var lastCatalogCorruptedBackupURL: URL? {
+        transactions.lock.withLock { backupURL }
+    }
+    public var isCatalogReadOnlyDueToCorruption: Bool {
+        transactions.lock.withLock { readOnly }
+    }
 
     public init(rootURL: URL? = nil, problemImagesURL: URL? = nil) {
         if let r = rootURL {
@@ -66,28 +73,39 @@ public final class NotebookLibraryStore {
         do {
             data = try Data(contentsOf: catalogURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            isCatalogReadOnlyDueToCorruption = false
-            lastCatalogCorruptedBackupURL = nil
+            readOnly = false
+            backupURL = nil
             let initial = [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
             saveNotebooks(initial)
             return initial
         } catch {
             preserveCorruptCatalogBackup()
-            isCatalogReadOnlyDueToCorruption = true
+            readOnly = true
             NSLog("NotebookLibraryStore: failed to read catalog.json: %@", error.localizedDescription)
             return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
         }
 
         do {
-            let list = try JSONDecoder().decode([SFNotebookMeta].self, from: data)
-            isCatalogReadOnlyDueToCorruption = false
+            let list = try Self.decodeCatalog(data)
+            readOnly = false
+            backupURL = nil
             return list
         } catch {
             let backupURL = preserveCorruptCatalogBackup()
-            isCatalogReadOnlyDueToCorruption = true
+            readOnly = true
             NSLog("NotebookLibraryStore: failed to decode catalog.json (backed up to %@): %@", backupURL?.lastPathComponent ?? "none", error.localizedDescription)
             return [SFNotebookMeta(id: "default-ipad-notebook", title: "数学讲义", subject: "高等数学", cover: .navy)]
         }
+    }
+
+    private static func validCatalog(_ list: [SFNotebookMeta]) -> Bool {
+        list.allSatisfy { WALNotebookStore.isSafeIdentifier($0.id) } && Set(list.map(\.id)).count == list.count
+    }
+
+    private static func decodeCatalog(_ data: Data) throws -> [SFNotebookMeta] {
+        let list = try JSONDecoder().decode([SFNotebookMeta].self, from: data)
+        guard validCatalog(list) else { throw SFNotebookCatalogError.catalogReadOnlyDueToCorruption }
+        return list
     }
 
     @discardableResult
@@ -97,7 +115,7 @@ public final class NotebookLibraryStore {
             return existing
         }
         let timestamp = Int(Date().timeIntervalSince1970)
-        let backupURL = rootURL.appendingPathComponent("catalog.json.corrupt-\(timestamp)")
+        let backupURL = rootURL.appendingPathComponent("catalog.json.corrupt-\(timestamp)-\(UUID().uuidString)")
         if !FileManager.default.fileExists(atPath: backupURL.path) {
             do {
                 try FileManager.default.copyItem(at: catalogURL, to: backupURL)
@@ -106,7 +124,7 @@ public final class NotebookLibraryStore {
                 return nil
             }
         }
-        lastCatalogCorruptedBackupURL = backupURL
+        self.backupURL = backupURL
         return backupURL
     }
 
@@ -121,6 +139,22 @@ public final class NotebookLibraryStore {
             )
             return false
         }
+        // A different instance may have loaded the damaged catalog, or it may
+        // have changed since our last read. Only explicit reset can replace it.
+        do {
+            _ = try Self.decodeCatalog(Data(contentsOf: catalogURL, options: .mappedIfSafe))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // First save.
+        } catch {
+            readOnly = true
+            preserveCorruptCatalogBackup()
+            return false
+        }
+        return writeCatalogLocked(list)
+    }
+
+    private func writeCatalogLocked(_ list: [SFNotebookMeta]) -> Bool {
+        guard Self.validCatalog(list) else { return false }
         do {
             let data = try JSONEncoder().encode(list)
             try data.write(to: catalogURL, options: [.atomic])
@@ -136,8 +170,10 @@ public final class NotebookLibraryStore {
     public func resetCorruptedCatalog(with list: [SFNotebookMeta]) -> Bool {
         transactions.lock.lock()
         defer { transactions.lock.unlock() }
-        isCatalogReadOnlyDueToCorruption = false
-        return saveNotebooks(list)
+        guard writeCatalogLocked(list) else { return false }
+        readOnly = false
+        backupURL = nil
+        return true
     }
 
     /// Creates and persists a new notebook entry, failing explicitly if catalog persistence does not succeed (`P1-01`).
@@ -298,7 +334,9 @@ public final class NotebookLibraryStore {
         var allRemoved = true
 
         func removeEnsuringAbsent(_ url: URL) {
-            guard fm.fileExists(atPath: url.path) else { return }
+            var directory: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &directory) else { return }
+            guard !directory.boolValue else { allRemoved = false; return }
             do {
                 try fm.removeItem(at: url)
             } catch let err as CocoaError where err.code == .fileNoSuchFile {
@@ -313,6 +351,7 @@ public final class NotebookLibraryStore {
             }
         }
 
+        let preservingSharedBlobs = preservingSharedBlobs.union(list.compactMap(\.customCoverImageName))
         let defaultCover = "cover-\(id).jpg"
         if !preservingSharedBlobs.contains(defaultCover), let coverURL = coverImageURL(fileName: defaultCover) {
             removeEnsuringAbsent(coverURL)
@@ -328,9 +367,15 @@ public final class NotebookLibraryStore {
         }
         let corruptPrefix = "\(id).sfwal.corrupt-backup"
         if let files = try? fm.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent.hasPrefix(corruptPrefix) {
-                removeEnsuringAbsent(file)
+            for file in files where file.lastPathComponent.hasPrefix(corruptPrefix + ".") {
+                let suffix = file.lastPathComponent.dropFirst(corruptPrefix.count + 1)
+                let parts = suffix.split(separator: "-", omittingEmptySubsequences: false)
+                if parts.count == 2 && parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) {
+                    removeEnsuringAbsent(file)
+                }
             }
+        } else {
+            allRemoved = false
         }
         if let file = problemURL(notebookId: id) {
             removeEnsuringAbsent(file)
@@ -359,11 +404,8 @@ public final class NotebookLibraryStore {
         let removed = list.filter { $0.id == id }
         list.removeAll { $0.id == id }
         guard saveNotebooks(list) else { return false }
-        for item in removed {
-            deleteCoverImage(fileName: item.customCoverImageName)
-        }
-        permanentlyPurgeNotebookFiles(id: id)
-        return true
+        guard let item = removed.first else { return false }
+        return permanentlyPurgeNotebookFiles(id: id, customCoverFileName: item.customCoverImageName)
     }
 
     public func problemFileURL(notebookId: String) -> URL? {
@@ -610,7 +652,7 @@ public final class NotebookLibraryStore {
     public func saveProblemImage(_ data: Data, id: String) -> String? {
         guard !data.isEmpty, WALNotebookStore.isSafeIdentifier(id) else { return nil }
         let ext: String
-        if data.count >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        if data.starts(with: [0xFF, 0xD8, 0xFF]) {
             ext = "jpg"
         } else {
             ext = "png"

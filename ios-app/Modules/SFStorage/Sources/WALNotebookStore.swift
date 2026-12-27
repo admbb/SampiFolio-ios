@@ -10,7 +10,7 @@ public final class WALNotebookStore {
         if let root = documentsRoot {
             self.documentsRoot = root
         } else {
-            let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
             self.documentsRoot = base.appendingPathComponent("SampiFolioNotebooks", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.documentsRoot, withIntermediateDirectories: true)
@@ -61,7 +61,8 @@ public final class WALNotebookStore {
 
     @discardableResult
     public func importMathnoteV2(engine: OpaquePointer, json: String) -> Bool {
-        json.withCString { sf_import_mathnote_v2(engine, $0) }
+        guard !json.utf8.contains(0) else { return false }
+        return json.withCString { sf_import_mathnote_v2(engine, $0) }
     }
 
     private static let crc32cTable: [UInt32] = {
@@ -120,7 +121,9 @@ public final class WALNotebookStore {
         to dstURL: URL,
         newNotebookId: String
     ) throws {
-        guard isSafeIdentifier(newNotebookId) else {
+        let source = try srcURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard isSafeIdentifier(newNotebookId), source.isRegularFile == true, source.isSymbolicLink != true,
+              srcURL.standardizedFileURL != dstURL.standardizedFileURL else {
             throw URLError(.badURL)
         }
         let fm = FileManager.default
@@ -133,26 +136,32 @@ public final class WALNotebookStore {
         let handle = try FileHandle(forUpdating: stagedURL)
         do {
             let hdrData = try handle.read(upToCount: 64) ?? Data()
-            if hdrData.count == 64 {
-                var hdr = Array(hdrData)
-                let magicMatches = hdr[0] == 0x53 && hdr[1] == 0x46 && hdr[2] == 0x57 && hdr[3] == 0x4C // "SFWL"
-                let version = UInt32(hdr[4]) | (UInt32(hdr[5]) << 8) | (UInt32(hdr[6]) << 16) | (UInt32(hdr[7]) << 24)
-                let expectedCRC = UInt32(hdr[60]) | (UInt32(hdr[61]) << 8) | (UInt32(hdr[62]) << 16) | (UInt32(hdr[63]) << 24)
-                if magicMatches && version == 1 && crc32c(hdr[0..<60]) == expectedCRC {
-                    let nb16 = notebookIDBytes16(newNotebookId)
-                    for i in 0..<16 {
-                        hdr[8 + i] = nb16[i]
-                    }
-                    let updatedCRC = crc32c(hdr[0..<60])
-                    hdr[60] = UInt8(updatedCRC & 0xFF)
-                    hdr[61] = UInt8((updatedCRC >> 8) & 0xFF)
-                    hdr[62] = UInt8((updatedCRC >> 16) & 0xFF)
-                    hdr[63] = UInt8((updatedCRC >> 24) & 0xFF)
-                    try handle.seek(toOffset: 0)
-                    try handle.write(contentsOf: Data(hdr))
-                    try handle.synchronize()
+            guard hdrData.count == 64 else { throw URLError(.cannotDecodeRawData) }
+            var hdr = Array(hdrData)
+            let checksum = hdrData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                raw.loadUnaligned(fromByteOffset: 60, as: UInt32.self).littleEndian
+            }
+            guard hdr.starts(with: [0x53, 0x46, 0x57, 0x4C, 1, 0, 0, 0]),
+                  crc32c(hdr[..<60]) == checksum else { throw URLError(.cannotDecodeRawData) }
+            // Validate the staged bytes before publishing the new identity.
+            while let prefix = try handle.read(upToCount: 8), !prefix.isEmpty {
+                guard prefix.count == 8 else { throw URLError(.cannotDecodeRawData) }
+                let (length, checksum) = prefix.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                    (Int(raw.loadUnaligned(as: UInt32.self).littleEndian),
+                     raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian)
+                }
+                guard (64...16 * 1024 * 1024).contains(length),
+                      let body = try handle.read(upToCount: length),
+                      body.count == length, crc32c(body) == checksum else {
+                    throw URLError(.cannotDecodeRawData)
                 }
             }
+            hdr.replaceSubrange(8..<24, with: notebookIDBytes16(newNotebookId))
+            let updatedCRC = crc32c(hdr[..<60]).littleEndian
+            withUnsafeBytes(of: updatedCRC) { hdr.replaceSubrange(60..<64, with: $0) }
+            try handle.seek(toOffset: 0)
+            try handle.write(contentsOf: Data(hdr))
+            try handle.synchronize()
             try handle.close()
         } catch {
             try? handle.close()
@@ -283,14 +292,25 @@ public final class WebDavSyncClient: WebDavTransport {
         return WebDavHeadResponse(exists: (200...299).contains(http.statusCode), statusCode: http.statusCode, etag: etag, contentLength: len)
     }
 
+    // Keep untrusted responses off the heap until their size is known.
+    private func boundedResponse(for request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
+        let (file, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200...299).contains(http.statusCode) else { return (Data(), http) }
+        guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+        return (try Data(contentsOf: file, options: .mappedIfSafe), http)
+    }
+
     public func get(remotePath: String, username: String?, password: String?) async throws -> WebDavGetResponse {
         guard let target = remoteURL(remotePath) else { throw URLError(.badURL) }
         var req = URLRequest(url: target)
         req.httpMethod = "GET"
         req.timeoutInterval = 60
         applyAuth(&req, username: username, password: password)
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        let limit = remotePath.hasSuffix("/manifest.json") ? 1_048_576 : 24 * 1024 * 1024
+        let (data, http) = try await boundedResponse(for: req, limit: limit)
         return WebDavGetResponse(statusCode: http.statusCode, data: data, etag: http.value(forHTTPHeaderField: "ETag"))
     }
 
@@ -325,7 +345,8 @@ public final class WebDavSyncClient: WebDavTransport {
 
     /// Distinguishes reachable (2xx), authRequired (401), and unreachable states (L6 fix).
     public func checkReachability(username: String? = nil, password: String? = nil) async -> WebDavReachability {
-        guard endpoint.scheme?.lowercased() == "https", endpoint.host != nil else { return .unreachable("HTTPS required") }
+        guard endpoint.scheme?.lowercased() == "https", endpoint.host != nil,
+              endpoint.user == nil, endpoint.password == nil else { return .unreachable("HTTPS required") }
         var req = URLRequest(url: endpoint)
         req.httpMethod = "PROPFIND"
         req.setValue("0", forHTTPHeaderField: "Depth")
@@ -490,36 +511,28 @@ public final class WebDavSyncClient: WebDavTransport {
         req.setValue("1", forHTTPHeaderField: "Depth")
         req.timeoutInterval = 20
         applyAuth(&req, username: username, password: password)
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, http) = try await boundedResponse(for: req, limit: 24 * 1024 * 1024)
         if http.statusCode == 404 { return [] }
         guard (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        let hrefs = WebDavPropfindParser.parseHrefs(data: data)
+        guard let hrefs = WebDavPropfindParser.parseHrefs(data: data) else {
+            throw URLError(.cannotParseResponse)
+        }
         let targetPath = Self.normalizedDirectoryPath(target.standardized.path)
         var seen = Set<String>()
         var names: [String] = []
         for rawHref in hrefs {
             let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let resolved = URL(string: trimmed, relativeTo: target)?.absoluteURL
-            let resolvedPath: String
-            let lastName: String
-            if let resolved = resolved {
-                resolvedPath = Self.normalizedDirectoryPath(resolved.standardized.path)
-                lastName = resolved.lastPathComponent
-            } else {
-                let decoded = trimmed.removingPercentEncoding ?? trimmed
-                resolvedPath = Self.normalizedDirectoryPath((decoded as NSString).standardizingPath)
-                lastName = (resolvedPath as NSString).lastPathComponent
-            }
-            guard resolvedPath != targetPath,
-                  !lastName.isEmpty,
-                  lastName != "/",
-                  seen.insert(lastName).inserted else { continue }
+            guard let resolved = URL(string: trimmed, relativeTo: target)?.absoluteURL.standardized,
+                  resolved.scheme?.lowercased() == target.scheme?.lowercased(),
+                  resolved.host?.lowercased() == target.host?.lowercased(),
+                  (resolved.port ?? 443) == (target.port ?? 443),
+                  Self.normalizedDirectoryPath(resolved.deletingLastPathComponent().path) == targetPath else { continue }
+            let lastName = resolved.lastPathComponent
+            guard !lastName.isEmpty, ![".", "..", "/"].contains(lastName),
+                  !lastName.contains("/"), seen.insert(lastName).inserted else { continue }
             names.append(lastName)
         }
         return names.sorted()
@@ -618,6 +631,7 @@ public final class WebDavSyncClient: WebDavTransport {
 
         var deduplicated = false
         let existingHead = try await head(remotePath: blobPath, username: username, password: password)
+        guard existingHead.exists || existingHead.statusCode == 404 else { throw URLError(.badServerResponse) }
         if existingHead.exists {
             if let remoteLen = existingHead.contentLength, remoteLen != byteCount {
                 throw URLError(.cannotDecodeRawData)
@@ -642,7 +656,8 @@ public final class WebDavSyncClient: WebDavTransport {
             } else if putResp.statusCode == 400 || putResp.statusCode == 501 {
                 // Fallback for WebDAV servers that reject If-None-Match on PUT: re-check HEAD before uploading immutable snapshot.
                 let recheck = try await head(remotePath: blobPath, username: username, password: password)
-                if recheck.exists {
+                guard recheck.exists || recheck.statusCode == 404 else { throw URLError(.badServerResponse) }
+            if recheck.exists {
                     if let remoteLen = recheck.contentLength, remoteLen != byteCount {
                         throw URLError(.cannotDecodeRawData)
                     }
@@ -654,7 +669,6 @@ public final class WebDavSyncClient: WebDavTransport {
                 throw URLError(.badServerResponse)
             }
         }
-        UserDefaults.standard.set(hash, forKey: lastHashKey)
 
         let manifest = BackupManifest(
             notebookId: notebookId,
@@ -668,6 +682,7 @@ public final class WebDavSyncClient: WebDavTransport {
         try JSONEncoder().encode(manifest).write(to: tmp, options: .atomic)
         // Upload manifest strictly after blob upload/verification succeeds so readers never observe a 404 or mismatched blob.
         try await uploadFile(localURL: tmp, remotePath: "notebooks/\(notebookId)/manifest.json", username: username, password: password)
+        UserDefaults.standard.set(hash, forKey: lastHashKey)
         return (manifest, deduplicated)
     }
 
@@ -740,12 +755,13 @@ private final class WebDavPropfindParser: NSObject, XMLParserDelegate {
     private var currentHref: String?
     private var hrefs: [String] = []
 
-    static func parseHrefs(data: Data) -> [String] {
+    static func parseHrefs(data: Data) -> [String]? {
         let delegate = WebDavPropfindParser()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.delegate = delegate
-        guard parser.parse() else { return [] }
+        parser.shouldResolveExternalEntities = false
+        guard parser.parse() else { return nil }
         return delegate.hrefs
     }
 

@@ -140,7 +140,17 @@ impl WalRecord {
         if self.payload.len() > MAX_FRAME_LEN - OP_HEADER_SIZE {
             return Err("WAL frame exceeds size limit".into());
         }
+        let key = element_id(&self.payload)?;
         match self.header.op_kind {
+            OP_KIND_UPSERT_PAGE | OP_KIND_DELETE_PAGE if key != RESERVED_PAGE_ELEMENT_ID => {
+                return Err("invalid page metadata key".into());
+            }
+            OP_KIND_UPDATE_NOTEBOOK_META if key != RESERVED_DOC_ELEMENT_ID => {
+                return Err("invalid document metadata key".into());
+            }
+            OP_KIND_ADD_STROKE if key.starts_with('$') => {
+                return Err("reserved stroke key".into());
+            }
             OP_KIND_ADD_STROKE if self.header.flags & OP_FLAG_TOMBSTONE == 0 => {
                 decode_stroke_payload(&self.payload)?;
             }
@@ -159,16 +169,22 @@ impl WalRecord {
     }
 
     pub fn encode_frame(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.append_frame(&mut out);
+        out
+    }
+
+    pub(crate) fn append_frame(&self, out: &mut Vec<u8>) {
+        let start = out.len();
         let frame_len = OP_HEADER_SIZE + self.payload.len();
-        let mut out = Vec::with_capacity(8 + frame_len);
+        out.reserve(8 + frame_len);
         out.extend_from_slice(&(frame_len as u32).to_le_bytes());
         let hdr = self.header.encode();
         out.extend_from_slice(&[0; 4]);
         out.extend_from_slice(&hdr);
         out.extend_from_slice(&self.payload);
-        let sum = crc32c(&out[8..]);
-        out[4..8].copy_from_slice(&sum.to_le_bytes());
-        out
+        let sum = crc32c(&out[start + 8..]);
+        out[start + 4..start + 8].copy_from_slice(&sum.to_le_bytes());
     }
 }
 
@@ -342,6 +358,10 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
     if count > MAX_POINTS_PER_STROKE {
         return Err("stroke point count exceeds limit".into());
     }
+    let minimum_bytes = if style_flags & 8 != 0 { 8 } else { 4 };
+    if count > (data.len() - pos) / minimum_bytes {
+        return Err("truncated stroke points".into());
+    }
     // Cap initial allocation to prevent memory amplification from crafted WAL frames (M5 fix).
     let mut points = Vec::with_capacity(count.min(4096));
     let (mut qx, mut qy, mut qp, mut qt) = (0i64, 0i64, 0i64, 0i64);
@@ -409,24 +429,30 @@ pub fn decode_stroke_payload(data: &[u8]) -> Result<(i64, InkStroke), String> {
 
 pub fn encode_tombstone_payload(element_id: &str, timestamp_ms: i64) -> Vec<u8> {
     let bytes = element_id.as_bytes();
+    // Preserve the infallible API but never wrap a wire length onto another CRDT key.
+    let Ok(len) = u16::try_from(bytes.len()) else {
+        return Vec::new();
+    };
     let mut out = Vec::with_capacity(10 + bytes.len());
     out.extend_from_slice(&timestamp_ms.to_le_bytes());
-    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(bytes);
     out
 }
 
 pub fn decode_element_id_from_payload(payload: &[u8]) -> Result<String, String> {
+    element_id(payload).map(str::to_owned)
+}
+
+fn element_id(payload: &[u8]) -> Result<&str, String> {
     if payload.len() < 10 {
         return Err("truncated payload".into());
     }
     let id_len = u16::from_le_bytes(payload[8..10].try_into().unwrap()) as usize;
-    if payload.len() < 10 + id_len {
+    if id_len == 0 || payload.len() < 10 + id_len {
         return Err("truncated element id".into());
     }
-    core::str::from_utf8(&payload[10..10 + id_len])
-        .map(String::from)
-        .map_err(|_| "invalid element id utf8".into())
+    core::str::from_utf8(&payload[10..10 + id_len]).map_err(|_| "invalid element id utf8".into())
 }
 
 /// Reserved CRDT `element_id` for document-level metadata ops (`OP_KIND_UPDATE_NOTEBOOK_META`, N7 fix).
@@ -475,11 +501,14 @@ pub fn encode_page_payload(
 ) -> Vec<u8> {
     let key = RESERVED_PAGE_ELEMENT_ID.as_bytes();
     let id_bytes = page_id.as_bytes();
+    let Ok(len) = u16::try_from(id_bytes.len()) else {
+        return Vec::new();
+    };
     let mut out = Vec::with_capacity(14 + key.len() + id_bytes.len());
     out.extend_from_slice(&timestamp_ms.to_le_bytes());
     out.extend_from_slice(&(key.len() as u16).to_le_bytes());
     out.extend_from_slice(key);
-    out.extend_from_slice(&(id_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(id_bytes);
     out.push(paper_style);
     out.push(paper_opacity.min(100));
@@ -514,6 +543,24 @@ pub fn decode_page_payload(payload: &[u8]) -> Result<(i64, String, u8, u8), Stri
 #[cfg(test)]
 mod radius_tests {
     use super::*;
+    #[test]
+    fn length_overflow_cannot_alias_a_shorter_element() {
+        let oversized = "a".repeat(65537);
+        assert!(decode_element_id_from_payload(&encode_tombstone_payload(&oversized, 0)).is_err());
+        assert!(decode_page_payload(&encode_page_payload(&oversized, 1, 100, 0)).is_err());
+        let boundary = "z".repeat(65535);
+        assert_eq!(
+            decode_element_id_from_payload(&encode_tombstone_payload(&boundary, 1)).unwrap(),
+            boundary
+        );
+        assert_eq!(
+            decode_page_payload(&encode_page_payload(&boundary, 1, 100, 1))
+                .unwrap()
+                .1,
+            boundary
+        );
+    }
+
     #[test]
     fn radius_extension_is_optional_bounded_and_round_trips() {
         let mut stroke = InkStroke {

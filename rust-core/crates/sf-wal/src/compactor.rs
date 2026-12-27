@@ -33,7 +33,7 @@ pub fn write_compacted_snapshot(
     let tmp = std::path::PathBuf::from(name);
     let file = File::create_new(&tmp).map_err(|e| format!("create tmp snapshot failed: {e}"))?;
     let write_res: Result<usize, String> = (move || {
-        let mut file = file;
+        let mut file = std::io::BufWriter::with_capacity(128 * 1024, file);
         let header = WalFileHeader {
             notebook_id,
             created_at_ms,
@@ -43,13 +43,19 @@ pub fn write_compacted_snapshot(
         file.write_all(&header.encode())
             .map_err(|e| format!("write snapshot header failed: {e}"))?;
         let mut count = 0usize;
+        let mut frame = Vec::new();
         for rec in state.all_records() {
             rec.validate_frame()?;
-            file.write_all(&rec.encode_frame())
+            frame.clear();
+            rec.append_frame(&mut frame);
+            file.write_all(&frame)
                 .map_err(|e| format!("write snapshot record failed: {e}"))?;
             count += 1;
         }
-        file.sync_all()
+        file.flush()
+            .map_err(|e| format!("flush snapshot failed: {e}"))?;
+        file.get_ref()
+            .sync_all()
             .map_err(|e| format!("sync snapshot failed: {e}"))?;
         Ok(count)
     })();
@@ -85,6 +91,34 @@ pub fn load_snapshot(path: &Path) -> Result<(WalFileHeader, Vec<WalRecord>), Str
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn v1_snapshot_fixture_rewrites_byte_for_byte_including_tombstone() {
+        // Frozen little-endian header, prefix and tombstone. CRCs independently
+        // calculated with the bitwise Castagnoli polynomial, not encode_frame.
+        let hex = concat!(
+            "5346574c0100000007070707070707070707070707070707d6ffffffffffffff",
+            "7b000000000000000100000000000000000000000000000000000000c512dbe1",
+            "4d00000005d0c26f030303030303030303030303030303037b00000000000000",
+            "0500000000000000000000000000000004040404040404040404040404040404",
+            "02000000010000000c000000000000000300616263"
+        );
+        let fixture: Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let path = std::env::temp_dir().join(format!("sf-v1-{}.sfsnap", std::process::id()));
+        std::fs::write(&path, &fixture).unwrap();
+        let (header, records) = load_snapshot(&path).unwrap();
+        assert_eq!(header.base_clock, 123);
+        assert_eq!(header.created_at_ms, -42);
+        let mut state = CrdtWalState::new();
+        assert_eq!(state.merge_records(records), 1);
+        assert_eq!(state.live_records().count(), 0);
+        write_compacted_snapshot(&path, [7; 16], -42, &state).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), fixture);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn failed_snapshot_rename_cleans_tmp_file() {

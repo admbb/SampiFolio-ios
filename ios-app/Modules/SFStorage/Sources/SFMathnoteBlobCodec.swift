@@ -27,6 +27,20 @@ public struct SFMathnoteExportReport: Equatable {
 /// Keeps exported `.mathnote` archives self-contained for Android MathBoard Studio parity while
 /// stripping media payloads out of `PageOverlay` JSON into `SFMediaBlobStore` on import.
 public enum SFMathnoteBlobCodec {
+    private static func decodedBlob(_ encoded: String) -> Data? {
+        let limit = SFMediaBlobStore.maxBlobBytes
+        guard !encoded.isEmpty, encoded.utf8.count <= limit * 2 else { return nil }
+        let maxEncoded = ((limit + 2) / 3) * 4
+        if encoded.utf8.count <= maxEncoded, let bytes = Data(base64Encoded: encoded), !bytes.isEmpty {
+            return bytes
+        }
+        // Allow MIME whitespace in older exports, but never silently discard arbitrary bytes.
+        let normalized = encoded.utf8.filter { $0 != 32 && $0 != 9 && $0 != 10 && $0 != 13 }
+        guard normalized.count <= maxEncoded, let data = Data(base64Encoded: Data(normalized)),
+              !data.isEmpty, data.count <= limit else { return nil }
+        return data
+    }
+
     /// Hydrates top-level `media_blobs` with Base64 bytes loaded from `blobStore` for every valid
     /// `assetHash` referenced by `sfOverlay.cards` across all pages.
     public static func hydrateMediaBlobsForExport(
@@ -48,11 +62,31 @@ public enum SFMathnoteBlobCodec {
             return SFMathnoteExportReport(json: mathnoteJSON)
         }
 
-        var mediaBlobs = (root["media_blobs"] as? [String: String]) ?? [:]
+        var mediaBlobs = (root["media_blobs"] as? [String: Any]) ?? [:]
         var changed = false
         var missingHashes = Set<String>()
         var corruptedHashes = Set<String>()
         var affectedPages = Set<Int>()
+
+        var checked = Set<String>()
+        func hydrate(_ hash: String, page: Int) {
+            guard SFMediaBlobStore.isValidHash(hash) else { return }
+            if checked.insert(hash).inserted {
+                if let encoded = mediaBlobs[hash] as? String, let bytes = decodedBlob(encoded),
+                   SFMediaBlobStore.sha256Hex(bytes) == hash { return }
+                if let bytes = blobStore.load(hash: hash, verifyChecksum: true) {
+                    mediaBlobs[hash] = bytes.base64EncodedString()
+                    changed = true
+                } else if mediaBlobs[hash] != nil || blobStore.exists(hash: hash) {
+                    corruptedHashes.insert(hash)
+                } else {
+                    missingHashes.insert(hash)
+                }
+            }
+            if missingHashes.contains(hash) || corruptedHashes.contains(hash) {
+                affectedPages.insert(page)
+            }
+        }
 
         for pIdx in pages.indices {
             var page = pages[pIdx]
@@ -72,35 +106,18 @@ public enum SFMathnoteBlobCodec {
                             if field == "assetHash", let cardID = model["id"] as? String {
                                 referencedInPage[cardID] = hash
                             }
-                            var existingValid = false
-                            if let existingB64 = mediaBlobs[hash],
-                               let existingBytes = Data(base64Encoded: existingB64, options: .ignoreUnknownCharacters),
-                               !existingBytes.isEmpty,
-                               SFMediaBlobStore.sha256Hex(existingBytes) == hash {
-                                existingValid = true
-                            }
-                            if !existingValid {
-                                if let bytes = blobStore.load(hash: hash, verifyChecksum: true) {
-                                    mediaBlobs[hash] = bytes.base64EncodedString()
-                                    changed = true
-                                } else {
-                                    if blobStore.exists(hash: hash) {
-                                        corruptedHashes.insert(hash)
-                                    } else {
-                                        missingHashes.insert(hash)
-                                    }
-                                    affectedPages.insert(pIdx + 1)
-                                }
-                            }
+                            hydrate(hash, page: pIdx + 1)
                         }
                     }
                 }
             }
 
-            if var images = page["images"] as? [[String: Any]], !referencedInPage.isEmpty {
+            if var images = page["images"] as? [[String: Any]] {
                 for iIdx in images.indices {
                     var img = images[iIdx]
                     let existingKey = (img["blobKey"] as? String) ?? ""
+                    if let hash = img["assetHash"] as? String { hydrate(hash.lowercased(), page: pIdx + 1) }
+                    hydrate(existingKey.lowercased(), page: pIdx + 1)
                     if existingKey.isEmpty,
                        let id = img["id"] as? String,
                        let hash = referencedInPage[id] {
@@ -150,21 +167,19 @@ public enum SFMathnoteBlobCodec {
         }
 
         var keyToBlob: [String: (hash: String, count: Int)] = [:]
-        var externalizedKeys = Set<String>()
 
         func ingestTable(_ tableName: String) {
-            guard var table = root[tableName] as? [String: Any] else { return }
+            guard let table = root[tableName] as? [String: Any] else { return }
             var remaining: [String: Any] = [:]
             for (key, value) in table {
                 guard let b64 = value as? String,
-                      let bytes = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
-                      !bytes.isEmpty,
+                      let bytes = decodedBlob(b64), keyToBlob[key] == nil,
+                      !SFMediaBlobStore.isValidHash(key.lowercased()) || SFMediaBlobStore.sha256Hex(bytes) == key.lowercased(),
                       let hash = try? blobStore.put(bytes) else {
                     remaining[key] = value
                     continue
                 }
                 keyToBlob[key] = (hash, bytes.count)
-                externalizedKeys.insert(key)
             }
             if !remaining.isEmpty {
                 root[tableName] = remaining
@@ -188,9 +203,14 @@ public enum SFMathnoteBlobCodec {
                                   var model = args["_0"] as? [String: Any] else {
                                 continue
                             }
+                            if let refKey = model["ggbAssetHash"] as? String, let mapped = keyToBlob[refKey] {
+                                model["ggbAssetHash"] = mapped.hash
+                                model["ggbByteCount"] = mapped.count
+                                args["_0"] = model
+                                card[kind] = args
+                            }
                             if let inlineB64 = args["_1"] as? String, !inlineB64.isEmpty,
-                               let bytes = Data(base64Encoded: inlineB64, options: .ignoreUnknownCharacters),
-                               !bytes.isEmpty,
+                               let bytes = decodedBlob(inlineB64),
                                let hash = try? blobStore.put(bytes) {
                                 model["assetHash"] = hash
                                 model["assetByteCount"] = bytes.count
@@ -209,7 +229,8 @@ public enum SFMathnoteBlobCodec {
                     }
                     overlay["cards"] = cards
                     page["sfOverlay"] = overlay
-                } else if var images = page["images"] as? [[String: Any]] {
+                }
+                if var images = page["images"] as? [[String: Any]] {
                     for iIdx in images.indices {
                         var item = images[iIdx]
                         if let existingHash = (item["assetHash"] as? String)?.lowercased(),
@@ -223,8 +244,7 @@ public enum SFMathnoteBlobCodec {
                                 item["blobKey"] = mapped.hash
                                 images[iIdx] = item
                             } else if !SFMediaBlobStore.isValidHash(blobKey.lowercased()),
-                                      let bytes = Data(base64Encoded: blobKey, options: .ignoreUnknownCharacters),
-                                      !bytes.isEmpty,
+                                      let bytes = decodedBlob(blobKey),
                                       let hash = try? blobStore.put(bytes) {
                                 item["assetHash"] = hash
                                 item["assetByteCount"] = bytes.count
@@ -240,7 +260,6 @@ public enum SFMathnoteBlobCodec {
             root["pages"] = pages
         }
 
-        _ = externalizedKeys
         guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]) else {
             return nil
         }

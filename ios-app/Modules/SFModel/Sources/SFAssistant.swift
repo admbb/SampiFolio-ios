@@ -401,8 +401,8 @@ public enum SFLocalAssistantValidator {
             guard !value.isEmpty, !seen.contains(value) else { continue }
             seen.insert(value)
             topics.append(value)
+            if topics.count == maxTopics { break }
         }
-        if topics.count > maxTopics { topics = Array(topics.prefix(maxTopics)) }
         s.topics = topics
 
         if let d = s.difficulty {
@@ -425,8 +425,8 @@ public enum SFLocalAssistantValidator {
             guard let value, !seen.contains(value) else { continue }
             seen.insert(value)
             points.append(value)
+            if points.count == maxKeyPoints { break }
         }
-        if points.count > maxKeyPoints { points = Array(points.prefix(maxKeyPoints)) }
         s.keyPoints = points
         return s
     }
@@ -444,8 +444,8 @@ public enum SFLocalAssistantValidator {
             let c = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !c.isEmpty, c.count <= maxGGBCommandLength, isAllowedGeoGebraCommand(c) else { continue }
             commands.append(c)
+            if commands.count == maxGGBCommands { break }
         }
-        if commands.count > maxGGBCommands { commands = Array(commands.prefix(maxGGBCommands)) }
         s.ggbCommands = commands
         return s
     }
@@ -457,36 +457,56 @@ public enum SFLocalAssistantValidator {
         let lower = s.lowercased()
         if forbiddenSubstrings.contains(where: { lower.contains($0) }) { return false }
 
-        // Named command like `Circle((0,0),1)` or `Point(...)` → the command family must be whitelisted.
-        if let commandName = leadingGeoGebraCommandName(in: s) {
-            return allowedGeoGebraCommands.contains(commandName)
+        // A whitelisted outer command must not hide a second command or a script.
+        guard s.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+              !s.contains(";"), !s.contains("\\") else { return false }
+        let parts = s.split(separator: "=", omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return false }
+        let assignment = parts.count == 2
+        if assignment {
+            let lhs = parts[0].trimmingCharacters(in: .whitespaces)
+            guard lhs.range(of: #"^\p{L}[\p{L}\p{N}_]*(?:\(\p{L}[\p{L}\p{N}_]*\))?$"#,
+                            options: .regularExpression) != nil else { return false }
         }
-        // Otherwise treat as an assignment expression (`A=(1,2)`, `f(x)=x^2`) — allowed only if it
-        // declares a plain identifier / function and passed the blacklist above.
-        return looksLikeAssignmentExpression(s)
+        let expression = parts[parts.count - 1].trimmingCharacters(in: .whitespaces)
+        guard !expression.isEmpty else { return false }
+        var closing: [Character] = []
+        var quoted = false
+        var word = ""
+        var sawCommand = false
+        for ch in expression {
+            if sawCommand && closing.isEmpty { return false }
+            if ch == "\"" { quoted.toggle(); word = ""; continue }
+            if quoted || ch.isWhitespace { continue }
+            if ch.isLetter || ch.isNumber || ch == "_" {
+                word.append(ch)
+                continue
+            }
+            if ch == "(" || ch == "[" || ch == "{" {
+                if !assignment && closing.isEmpty {
+                    guard !sawCommand, expression.hasPrefix(word),
+                          allowedGeoGebraCommands.contains(word.lowercased()) else { return false }
+                    sawCommand = true
+                } else if word.first?.isLetter == true {
+                    let name = word.lowercased()
+                    guard allowedGeoGebraCommands.contains(name) || mathFunctions.contains(name)
+                            || word.count == 1 else { return false }
+                }
+                closing.append(ch == "(" ? ")" : (ch == "[" ? "]" : "}"))
+            } else if ch == ")" || ch == "]" || ch == "}" {
+                guard closing.popLast() == ch else { return false }
+            } else if !assignment && closing.isEmpty {
+                return false
+            }
+            word = ""
+        }
+        return !quoted && closing.isEmpty && (assignment || (sawCommand && word.isEmpty))
     }
 
-    private static func leadingGeoGebraCommandName(in s: String) -> String? {
-        // A GeoGebra command starts at the beginning and is followed by `(` or `[`.
-        guard let first = s.first, first.isLetter, first.isUppercase else { return nil }
-        var name = ""
-        for ch in s {
-            if ch == "(" || ch == "[" { break }
-            if ch.isWhitespace || ch == "=" { return nil }
-            name.append(ch)
-        }
-        return name.isEmpty ? nil : name.lowercased()
-    }
-
-    private static func looksLikeAssignmentExpression(_ s: String) -> Bool {
-        guard s.contains("=") else { return false }
-        guard let lhs = s.split(separator: "=", maxSplits: 1).first else { return false }
-        let name = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = name.first, first.isLetter else { return false }
-        // Allow letters, digits, underscore and the function parenthesis `(...)`.
-        let allowed = CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: "_()"))
-        return !name.isEmpty && name.unicodeScalars.allSatisfy { allowed.contains($0) }
-    }
+    private static let mathFunctions: Set<String> = [
+        "sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "exp", "abs",
+        "ln", "log", "floor", "ceil", "round", "sinh", "cosh", "tanh"
+    ]
 
     // MARK: Helpers
 

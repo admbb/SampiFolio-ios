@@ -92,6 +92,13 @@ impl AsyncWalWriter {
                     sync_dir(parent)?;
                 }
             }
+        } else {
+            // Opening must never silently append behind a damaged tail, or repair
+            // an unrelated notebook. Destructive recovery is an explicit operation.
+            let meta = crate::reader::replay_wal_streaming(path, false, |_| Ok(()))?;
+            if meta.header.notebook_id != header.notebook_id || meta.corrupted_offset.is_some() {
+                return Err("WAL identity mismatch or incomplete tail; original preserved".into());
+            }
         }
 
         let mut writer = Self::spawn_with_file(file)?;
@@ -155,7 +162,7 @@ impl AsyncWalWriter {
                             if thread_poisoned.load(Ordering::Acquire) {
                                 continue;
                             }
-                            batch.extend_from_slice(&rec.encode_frame());
+                            rec.append_frame(&mut batch);
                             // Coalesce immediately available appends into one write syscall.
                             while batch.len() < 512 * 1024 {
                                 let Ok(extra) = rx.try_recv() else { break };
@@ -163,7 +170,7 @@ impl AsyncWalWriter {
                                     WriterMsg::Append(r) => {
                                         pending.fetch_sub(r.payload.len(), Ordering::Relaxed);
                                         if !thread_poisoned.load(Ordering::Acquire) {
-                                            batch.extend_from_slice(&r.encode_frame());
+                                            r.append_frame(&mut batch);
                                         }
                                     }
                                     WriterMsg::Flush(ack) => {
@@ -174,6 +181,7 @@ impl AsyncWalWriter {
                                             &thread_poisoned,
                                             &thread_err,
                                         );
+                                        deadline = None;
                                         let _ = ack.send(res);
                                         break;
                                     }
@@ -216,6 +224,7 @@ impl AsyncWalWriter {
                                 &thread_poisoned,
                                 &thread_err,
                             );
+                            deadline = None;
                             let _ = ack.send(res);
                         }
                         WriterMsg::Shutdown => {
@@ -414,6 +423,46 @@ mod tests {
             },
             payload: encode_tombstone_payload("s1", clock as i64),
         }
+    }
+
+    #[test]
+    fn reopen_rejects_foreign_or_damaged_files_without_modifying_them() {
+        let path = std::env::temp_dir().join(format!("sf-reopen-{}.wal", std::process::id()));
+        let hdr = WalFileHeader {
+            notebook_id: [2; 16],
+            created_at_ms: 0,
+            base_clock: 0,
+            flags: 0,
+        };
+        let mut bytes = hdr.encode().to_vec();
+        bytes.extend(sample_record(1).encode_frame());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(AsyncWalWriter::open(
+            &path,
+            WalFileHeader {
+                notebook_id: [3; 16],
+                ..hdr
+            }
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        for bad in [vec![1, 2], [bytes.as_slice(), &[8, 9]].concat(), {
+            let mut v = bytes.clone();
+            v[70] ^= 1;
+            v
+        }] {
+            std::fs::write(&path, &bad).unwrap();
+            assert!(AsyncWalWriter::open(&path, hdr).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let writer = AsyncWalWriter::open(&path, hdr).unwrap();
+        writer.append_transactional(sample_record(2)).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        bytes.extend(sample_record(2).encode_frame());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

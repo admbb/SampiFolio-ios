@@ -22,9 +22,6 @@ public final class SFMediaBlobGC {
     public static let defaultGracePeriod: TimeInterval = 24 * 60 * 60
 
     private static let chunkSize = 1_048_576
-    private static let overlapSize = 160
-    private static let assetHashNeedle = Array("\"assetHash\"".utf8)
-
     public static func collectGarbage(
         rootURL: URL,
         blobStore: SFMediaBlobStore,
@@ -34,6 +31,14 @@ public final class SFMediaBlobGC {
     ) -> SFMediaBlobGCReport {
         var report = SFMediaBlobGCReport()
         let fm = FileManager.default
+        let transactions = SFStorageTransactions.shared
+        let generations = transactions.lock.withLock { (transactions.mediaGeneration, transactions.trashGeneration) }
+        guard gracePeriod.isFinite, gracePeriod >= 0,
+              blobStore.blobsDir.standardizedFileURL.path == rootURL.appendingPathComponent("sync-blobs").standardizedFileURL.path,
+              (try? blobStore.blobsDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
+            report.abortedDueToScanError = true
+            return report
+        }
         var liveHashes = Set<String>()
 
         for raw in extraLiveHashes {
@@ -43,7 +48,7 @@ public final class SFMediaBlobGC {
             }
         }
 
-        // 1. Scan all active .sfwal files directly inside rootURL.
+        // 1. Recovery copies and compacted snapshots may be the last owners of a blob.
         guard let rootEntries = try? fm.contentsOfDirectory(
             at: rootURL,
             includingPropertiesForKeys: [.isRegularFileKey],
@@ -53,8 +58,11 @@ public final class SFMediaBlobGC {
             return report
         }
 
-        for url in rootEntries where url.pathExtension.lowercased() == "sfwal" {
-            guard scanFile(at: url, mode: .assetHashField, into: &liveHashes) else {
+        for url in rootEntries {
+            let name = url.lastPathComponent.lowercased()
+            guard name.hasSuffix(".sfwal") || name.hasSuffix(".sfsnap") ||
+                  name.hasSuffix(".sfwal.precompact-backup") || name.contains(".sfwal.corrupt-backup") else { continue }
+            guard scanFile(at: url, into: &liveHashes) else {
                 report.abortedDueToScanError = true
                 return report
             }
@@ -68,14 +76,27 @@ public final class SFMediaBlobGC {
                 return report
             }
             for url in files {
-                guard scanFile(at: url, mode: .assetHashField, into: &liveHashes) else {
+                if url.lastPathComponent == "index.json" {
+                    guard let data = try? Data(contentsOf: url),
+                          let index = try? JSONDecoder().decode(SFTrashIndexFile.self, from: data) else {
+                        report.abortedDueToScanError = true
+                        return report
+                    }
+                    for item in index.items where item.lifecycle == .trashed || item.physicalCleanupPending == true {
+                        for raw in item.referencedBlobHashes where SFMediaBlobStore.isValidHash(raw.lowercased()) {
+                            liveHashes.insert(raw.lowercased())
+                        }
+                    }
+                    continue
+                }
+                guard scanFile(at: url, into: &liveHashes) else {
                     report.abortedDueToScanError = true
                     return report
                 }
             }
         }
 
-        // 3. Scan all .json files under rootURL/sync-cursors/ (pendingBlobHashes + fallback hex scan).
+        // 3. Both account preferences and book cursors can be present here.
         let cursorsDir = rootURL.appendingPathComponent("sync-cursors", isDirectory: true)
         if fm.fileExists(atPath: cursorsDir.path) {
             guard let files = regularFilesRecursively(in: cursorsDir, fm: fm) else {
@@ -87,31 +108,50 @@ public final class SFMediaBlobGC {
                     report.abortedDueToScanError = true
                     return report
                 }
-                if let cursor = try? JSONDecoder().decode(SFSyncBookCursor.self, from: data),
-                   let pending = cursor.pendingBlobHashes {
-                    for h in pending {
-                        let norm = h.lowercased()
-                        if SFMediaBlobStore.isValidHash(norm) {
-                            liveHashes.insert(norm)
-                        }
+                if url.deletingLastPathComponent().standardizedFileURL.path == cursorsDir.standardizedFileURL.path,
+                   url.lastPathComponent.hasPrefix("enabled-") {
+                    guard (try? JSONDecoder().decode([String].self, from: data)) != nil else {
+                        report.abortedDueToScanError = true
+                        return report
                     }
+                    continue
                 }
-                extractAnyHex64Hashes(from: data, into: &liveHashes)
+                guard let cursor = try? JSONDecoder().decode(SFSyncBookCursor.self, from: data) else {
+                    report.abortedDueToScanError = true
+                    return report
+                }
+                for raw in cursor.pendingBlobHashes ?? [] {
+                    let hash = raw.lowercased()
+                    guard SFMediaBlobStore.isValidHash(hash) else {
+                        report.abortedDueToScanError = true
+                        return report
+                    }
+                    liveHashes.insert(hash)
+                }
             }
         }
 
         report.liveHashCount = liveHashes.count
 
+        // Scan without holding the store lock. A concurrent writer invalidates
+        // this pass instead of racing deletion with a newly published reference.
+        let now = nowProvider()
+        transactions.lock.lock()
+        defer { transactions.lock.unlock() }
+        guard generations == (transactions.mediaGeneration, transactions.trashGeneration) else {
+            report.abortedDueToScanError = true
+            return report
+        }
         // 4. Sweep unreferenced blobs older than gracePeriod.
         guard let blobEntries = try? fm.contentsOfDirectory(
             at: blobStore.blobsDir,
             includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else {
+            report.abortedDueToScanError = true
             return report
         }
 
-        let now = nowProvider()
         for url in blobEntries {
             let name = url.lastPathComponent
             guard SFMediaBlobStore.isValidHash(name) else { continue }
@@ -141,11 +181,8 @@ public final class SFMediaBlobGC {
             }
         }
 
+        if report.deletedCount > 0 { blobStore.purgeMemoryCache() }
         return report
-    }
-
-    private enum ScanMode {
-        case assetHashField
     }
 
     private static func regularFilesRecursively(in dir: URL, fm: FileManager) -> [URL]? {
@@ -173,89 +210,32 @@ public final class SFMediaBlobGC {
         return didFail ? nil : results
     }
 
-    private static func scanFile(at url: URL, mode: ScanMode, into out: inout Set<String>) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+    // Match quoted digests across arbitrary chunk boundaries, including both
+    // GeoGebra fields, arrays of references and JSON with long whitespace.
+    private static func scanFile(at url: URL, into out: inout Set<String>) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        var carry: [UInt8] = []
+        var carry = Data()
         do {
             while let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
-                var buffer = carry
-                buffer.reserveCapacity(carry.count + chunk.count)
-                buffer.append(contentsOf: chunk)
-                switch mode {
-                case .assetHashField:
-                    extractAssetHashes(from: buffer, needle: assetHashNeedle, into: &out)
-                    extractAssetHashes(from: buffer, needle: Array("\"ggbAssetHash\"".utf8), into: &out)
-                }
-                if buffer.count > overlapSize {
-                    carry = Array(buffer[(buffer.count - overlapSize)...])
-                } else {
-                    carry = buffer
+                carry.append(chunk)
+                let end = carry.count - 65
+                if end > 0 {
+                    carry.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+                        for i in 0..<end where buffer[i] == 34 && buffer[i + 65] == 34 {
+                            let bytes = buffer[(i + 1)..<(i + 65)]
+                            guard bytes.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { continue }
+                            out.insert(String(decoding: bytes, as: UTF8.self).lowercased())
+                        }
+                    }
+                    carry = Data(carry.suffix(65))
                 }
             }
             return true
         } catch {
             return false
-        }
-    }
-
-    private static func isHexByte(_ b: UInt8) -> Bool {
-        (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66) || (b >= 0x41 && b <= 0x46)
-    }
-
-    private static func extractAssetHashes(from bytes: [UInt8], needle: [UInt8], into out: inout Set<String>) {
-        let n = bytes.count
-        let m = needle.count
-        guard n >= m + 67 else { return }
-
-        var i = 0
-        while i <= n - m {
-            var matched = true
-            for j in 0..<m where bytes[i + j] != needle[j] {
-                matched = false
-                break
-            }
-            if matched {
-                var p = i + m
-                while p < n && (bytes[p] == 0x20 || bytes[p] == 0x09 || bytes[p] == 0x0A || bytes[p] == 0x0D) { p += 1 }
-                if p < n && bytes[p] == 0x3A { // ':'
-                    p += 1
-                    while p < n && (bytes[p] == 0x20 || bytes[p] == 0x09 || bytes[p] == 0x0A || bytes[p] == 0x0D) { p += 1 }
-                    if p < n && bytes[p] == 0x22 { // '"'
-                        p += 1
-                        if p + 64 <= n {
-                            var ok = true
-                            for k in 0..<64 where !isHexByte(bytes[p + k]) {
-                                ok = false
-                                break
-                            }
-                            if ok, let str = String(bytes: bytes[p..<(p + 64)], encoding: .ascii) {
-                                out.insert(str.lowercased())
-                                i = p + 64
-                                continue
-                            }
-                        }
-                    }
-                }
-            }
-            i += 1
-        }
-    }
-
-    private static func extractAnyHex64Hashes(from data: Data, into out: inout Set<String>) {
-        let bytes = Array(data)
-        let n = bytes.count
-        var i = 0
-        while i < n {
-            if isHexByte(bytes[i]) {
-                let start = i
-                while i < n && isHexByte(bytes[i]) { i += 1 }
-                if i - start == 64, let str = String(bytes: bytes[start..<i], encoding: .ascii) {
-                    out.insert(str.lowercased())
-                }
-            } else {
-                i += 1
-            }
         }
     }
 }

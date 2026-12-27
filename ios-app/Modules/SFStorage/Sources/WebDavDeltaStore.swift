@@ -206,39 +206,51 @@ public struct SFSyncStatusSnapshot: Equatable {
 
 public final class SFSyncCursorStore {
     private let baseDir: URL
-    private let queue = DispatchQueue(label: "org.sampifolio.sync.cursor")
+    private let transactions = SFStorageTransactions.shared
 
     public init(rootURL: URL) {
         self.baseDir = rootURL.appendingPathComponent("sync-cursors", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
     }
 
-    private func fileURL(scope: SFSyncAccountScope, notebookID: String) -> URL {
+    private func fileURL(scope: SFSyncAccountScope, notebookID: String) -> URL? {
+        guard WALNotebookStore.isSafeIdentifier(scope.scopeKey),
+              WALNotebookStore.isSafeIdentifier(notebookID) else { return nil }
         let dir = baseDir.appendingPathComponent(scope.scopeKey, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("\(notebookID).json")
     }
 
     public func load(scope: SFSyncAccountScope, notebookID: String) -> SFSyncBookCursor {
-        queue.sync {
-            let url = fileURL(scope: scope, notebookID: notebookID)
-            let data: Data
+        loadChecked(scope: scope, notebookID: notebookID) ?? SFSyncBookCursor()
+    }
+
+    fileprivate func loadChecked(scope: SFSyncAccountScope, notebookID: String) -> SFSyncBookCursor? {
+        transactions.lock.withLock {
+            guard let url = fileURL(scope: scope, notebookID: notebookID) else { return nil }
             do {
-                data = try Data(contentsOf: url)
+                let data = try Data(contentsOf: url)
+                let cursor = try JSONDecoder().decode(SFSyncBookCursor.self, from: data)
+                guard Self.isValid(cursor) else { throw URLError(.cannotDecodeRawData) }
+                return cursor
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 return SFSyncBookCursor()
             } catch {
                 preserveCorruptBackup(at: url)
-                NSLog("SFSyncCursorStore: failed to read %@: %@", url.lastPathComponent, error.localizedDescription)
-                return SFSyncBookCursor()
+                return nil
             }
-            do {
-                return try JSONDecoder().decode(SFSyncBookCursor.self, from: data)
-            } catch {
-                preserveCorruptBackup(at: url)
-                NSLog("SFSyncCursorStore: failed to decode %@: %@", url.lastPathComponent, error.localizedDescription)
-                return SFSyncBookCursor()
-            }
+        }
+    }
+
+    private static func isValid(_ cursor: SFSyncBookCursor) -> Bool {
+        guard cursor.epoch > 0, cursor.uploadAckSeq >= 0, cursor.uploadAckSeq < Int.max else { return false }
+        if let pending = cursor.pendingUpload {
+            guard SFMediaBlobStore.isValidHash(pending.hash),
+                  (pending.clock, pending.opSeq) > (cursor.uploadAckClock, cursor.uploadAckOpSeq) else { return false }
+        }
+        return cursor.remoteDevices.allSatisfy { key, remote in
+            WALNotebookStore.isSafeIdentifier(key) && remote.epoch > 0 &&
+            remote.appliedSeq >= 0 && remote.appliedSeq < Int.max
         }
     }
 
@@ -251,10 +263,13 @@ public final class SFSyncCursorStore {
 
     @discardableResult
     public func save(_ cursor: SFSyncBookCursor, scope: SFSyncAccountScope, notebookID: String) -> Bool {
-        queue.sync {
+        transactions.lock.withLock {
             do {
+                guard Self.isValid(cursor), let url = fileURL(scope: scope, notebookID: notebookID),
+                      loadChecked(scope: scope, notebookID: notebookID) != nil else { return false }
                 let data = try JSONEncoder().encode(cursor)
-                try data.write(to: fileURL(scope: scope, notebookID: notebookID), options: [.atomic])
+                try data.write(to: url, options: [.atomic])
+                transactions.mediaGeneration &+= 1
                 return true
             } catch {
                 NSLog("SFSyncCursorStore: save failed: %@", error.localizedDescription)
@@ -264,23 +279,30 @@ public final class SFSyncCursorStore {
     }
 
     public func enabledNotebookIDs(scope: SFSyncAccountScope) -> Set<String> {
-        queue.sync {
+        transactions.lock.withLock {
+            guard WALNotebookStore.isSafeIdentifier(scope.scopeKey) else { return [] }
             let url = baseDir.appendingPathComponent("enabled-\(scope.scopeKey).json")
             guard let data = try? Data(contentsOf: url),
                   let arr = try? JSONDecoder().decode([String].self, from: data) else {
                 return []
             }
-            return Set(arr)
+            return Set(arr.filter(WALNotebookStore.isSafeIdentifier))
         }
     }
 
     public func setNotebookEnabled(_ enabled: Bool, notebookID: String, scope: SFSyncAccountScope) {
-        queue.sync {
+        transactions.lock.withLock {
             let url = baseDir.appendingPathComponent("enabled-\(scope.scopeKey).json")
-            var current: Set<String> = []
-            if let data = try? Data(contentsOf: url),
-               let arr = try? JSONDecoder().decode([String].self, from: data) {
-                current = Set(arr)
+            guard WALNotebookStore.isSafeIdentifier(scope.scopeKey),
+                  WALNotebookStore.isSafeIdentifier(notebookID) else { return }
+            var current: Set<String>
+            do {
+                current = Set(try JSONDecoder().decode([String].self, from: Data(contentsOf: url)))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                current = []
+            } catch {
+                preserveCorruptBackup(at: url)
+                return
             }
             if enabled { current.insert(notebookID) } else { current.remove(notebookID) }
             if let out = try? JSONEncoder().encode(Array(current).sorted()) {
@@ -300,27 +322,27 @@ public final class SFWebDavSyncCoordinator {
         var keys = Set<String>()
     }
     private static let flights = Flights()
-    public private(set) var lastStatus = SFSyncStatusSnapshot()
+    private let statusLock = NSLock()
+    private var storedStatus = SFSyncStatusSnapshot()
+    public private(set) var lastStatus: SFSyncStatusSnapshot {
+        get { statusLock.withLock { storedStatus } }
+        set { statusLock.withLock { storedStatus = newValue } }
+    }
+    private let mediaStore: SFMediaBlobStore
 
     public init(rootURL: URL) {
         self.cursorStore = SFSyncCursorStore(rootURL: rootURL)
+        self.mediaStore = SFMediaBlobStore(rootURL: rootURL)
         self.blobsDir = rootURL.appendingPathComponent("sync-blobs", isDirectory: true)
         try? FileManager.default.createDirectory(at: self.blobsDir, withIntermediateDirectories: true)
     }
 
     public func localSyncedBlobURL(sha256: String) -> URL? {
-        let norm = sha256.lowercased()
-        guard norm.count == 64, norm.allSatisfy({ $0.isHexDigit }) else { return nil }
-        return blobsDir.appendingPathComponent(norm)
+        mediaStore.blobURL(for: sha256)
     }
 
     public func localSyncedBlobData(sha256: String) -> Data? {
-        guard let url = localSyncedBlobURL(sha256: sha256),
-              let data = try? Data(contentsOf: url),
-              Self.sha256Hex(data) == sha256.lowercased() else {
-            return nil
-        }
-        return data
+        mediaStore.load(hash: sha256, verifyChecksum: true)
     }
 
     /// Causally merges per-device lifecycle streams while preserving each device's internal sequence
@@ -445,6 +467,7 @@ public final class SFWebDavSyncCoordinator {
             exportLocalDelta: exportLocalDelta,
             mergeRemoteDeltaConfirmed: { data in
                 let applied = try await mergeRemoteDelta(data)
+                guard applied >= 0 else { return .retryNeeded("合并未确认") }
                 return applied > 0 ? .persisted(appliedCount: applied) : .alreadyPresent
             },
             localBlobsToUpload: localBlobsToUpload,
@@ -488,14 +511,19 @@ public final class SFWebDavSyncCoordinator {
         var status = SFSyncStatusSnapshot(phase: .syncing, pendingCount: trashStore.pendingLifecycleEvents(accountScope: scope.scopeKey).count)
         let devString = deviceID.uuidString
         let devBytes = withUnsafeBytes(of: deviceID.uuid) { Array($0) }
-        var cursor = cursorStore.load(scope: scope, notebookID: notebookID)
+        guard var cursor = cursorStore.loadChecked(scope: scope, notebookID: notebookID),
+              !trashStore.isIndexReadOnlyDueToCorruption else {
+            status.phase = .needsAttention(.corrupt, "同步游标或回收站索引不可用")
+            lastStatus = status
+            return status
+        }
 
         // 1. Account-level shelf lifecycle sync (always precedes content merge so deletes are never resurrected).
         do {
             let accountDevicesDir = "sync-v1/account/devices/"
             let accountDevs = try await transport.listDirectory(remotePath: accountDevicesDir, username: username, password: password)
             var incomingStreams: [[SFShelfLifecycleEvent]] = []
-            for remoteDev in accountDevs.sorted() where remoteDev != devString {
+            for remoteDev in accountDevs.sorted() where remoteDev != devString && WALNotebookStore.isSafeIdentifier(remoteDev) {
                 let headPath = "\(accountDevicesDir)\(remoteDev)/shelf-head.json"
                 let resp = try await transport.get(remotePath: headPath, username: username, password: password)
                 if resp.statusCode == 404 { continue }
@@ -583,29 +611,40 @@ public final class SFWebDavSyncCoordinator {
             return status
         }
 
+        var confirmedBlobs = Set<String>()
         func ensureRemoteBlobsRestored(_ rawHashes: [String]) async throws -> SFSyncPhase? {
             guard !rawHashes.isEmpty else { return nil }
             var normalized: [String] = []
             var seen = Set<String>()
             for raw in rawHashes {
                 let h = raw.lowercased()
-                guard h.count == 64, h.allSatisfy({ $0.isHexDigit }) else {
+                guard SFMediaBlobStore.isValidHash(h) else {
                     return .needsAttention(.corrupt, "批次关联资源哈希格式无效")
                 }
                 if seen.insert(h).inserted {
                     normalized.append(h)
                 }
             }
-            var pendingSet = Set(cursor.pendingBlobHashes ?? [])
-            for h in normalized {
-                let alreadyAvailable = (hasLocalBlob?(h) == true) || (localSyncedBlobData(sha256: h) != nil)
-                if alreadyAvailable {
-                    pendingSet.remove(h)
-                    continue
+            // Pin the entire set until the WAL merge is durable. A failed
+            // download or merge must leave the receipt intact for GC and retry.
+            let pending = Set(cursor.pendingBlobHashes ?? []).union(normalized).sorted()
+            if cursor.pendingBlobHashes != pending {
+                cursor.pendingBlobHashes = pending
+                guard cursorStore.save(cursor, scope: scope, notebookID: notebookID) else {
+                    return .needsAttention(.storage, "无法保存待下载资源列表")
                 }
-                if pendingSet.insert(h).inserted {
-                    cursor.pendingBlobHashes = Array(pendingSet).sorted()
-                    _ = cursorStore.save(cursor, scope: scope, notebookID: notebookID)
+            }
+            for h in normalized where confirmedBlobs.insert(h).inserted {
+                if hasLocalBlob?(h) == true { continue }
+                if let local = localSyncedBlobData(sha256: h) {
+                    if let storeRemoteBlob {
+                        do {
+                            guard try storeRemoteBlob(h, local) else {
+                                return .needsAttention(.storage, "本地资源尚未确认")
+                            }
+                        } catch { return .needsAttention(.storage, error.localizedDescription) }
+                    }
+                    continue
                 }
                 let blobResp = try await transport.get(remotePath: "blobs/\(h)", username: username, password: password)
                 if blobResp.statusCode == 404 {
@@ -616,16 +655,12 @@ public final class SFWebDavSyncCoordinator {
                     return .needsAttention(c.0, c.1)
                 }
                 status.downloadedBytes += blobResp.data.count
-                guard Self.sha256Hex(blobResp.data) == h else {
-                    return .needsAttention(.corrupt, "远端关联资源摘要校验失败（\(h.prefix(12))）")
-                }
-                if let targetURL = localSyncedBlobURL(sha256: h) {
-                    do {
-                        try FileManager.default.createDirectory(at: blobsDir, withIntermediateDirectories: true)
-                        try blobResp.data.write(to: targetURL, options: [.atomic])
-                    } catch {
-                        return .needsAttention(.storage, "无法保存关联资源（\(h.prefix(12))）：\(error.localizedDescription)")
-                    }
+                do {
+                    try mediaStore.putVerified(blobResp.data, expectedHash: h)
+                } catch is SFMediaBlobError {
+                    return .needsAttention(.corrupt, "远端关联资源校验失败")
+                } catch {
+                    return .needsAttention(.storage, error.localizedDescription)
                 }
                 if let storeRemoteBlob {
                     do {
@@ -637,11 +672,7 @@ public final class SFWebDavSyncCoordinator {
                     }
                 }
                 status.blobsDownloaded += 1
-                pendingSet.remove(h)
-                cursor.pendingBlobHashes = pendingSet.isEmpty ? nil : Array(pendingSet).sorted()
-                _ = cursorStore.save(cursor, scope: scope, notebookID: notebookID)
             }
-            cursor.pendingBlobHashes = pendingSet.isEmpty ? nil : Array(pendingSet).sorted()
             return nil
         }
 
@@ -656,7 +687,7 @@ public final class SFWebDavSyncCoordinator {
             }
             let bookDevicesDir = "sync-v1/books/\(notebookID)/devices/"
             let remoteDevs = try await transport.listDirectory(remotePath: bookDevicesDir, username: username, password: password)
-            for remoteDev in remoteDevs where remoteDev != devString {
+            for remoteDev in remoteDevs where remoteDev != devString && WALNotebookStore.isSafeIdentifier(remoteDev) {
                 let headPath = "\(bookDevicesDir)\(remoteDev)/head.json"
                 let headResp = try await transport.get(remotePath: headPath, username: username, password: password)
                 if headResp.statusCode == 404 { continue }
@@ -669,7 +700,8 @@ public final class SFWebDavSyncCoordinator {
                 status.downloadedBytes += headResp.data.count
                 guard let head = try? JSONDecoder().decode(SFDeviceHead.self, from: headResp.data),
                       head.formatVersion == 1, head.deviceID == remoteDev,
-                      head.latestSeq >= 0, head.latestSeq < Int.max,
+                      head.epoch > 0, head.latestSeq >= 0, head.latestSeq < Int.max,
+                      head.latestSeq == 0 || SFMediaBlobStore.isValidHash(head.latestBatchSHA256),
                       head.accountScopeKey == scope.scopeKey,
                       head.notebookID == notebookID else {
                     status.phase = .needsAttention(.corrupt, "远端设备 head 校验失败")
@@ -722,7 +754,7 @@ public final class SFWebDavSyncCoordinator {
                               batch.seq == seq,
                               batch.prevBatchSHA256 == devCursor.lastBatchSHA256,
                               let raw = Data(base64Encoded: batch.walDeltaBase64),
-                              raw.count == batch.walByteLength,
+                              !raw.isEmpty, raw.count == batch.walByteLength,
                               Self.sha256Hex(raw) == batch.walSHA256 else {
                             return nil
                         }
@@ -761,6 +793,9 @@ public final class SFWebDavSyncCoordinator {
                         lastStatus = status
                         return status
                     }
+                    let mergedHashes = Set(batchBlobs.map { $0.lowercased() })
+                    let remaining = (cursor.pendingBlobHashes ?? []).filter { !mergedHashes.contains($0.lowercased()) }
+                    cursor.pendingBlobHashes = remaining.isEmpty ? nil : remaining
                     devCursor.appliedSeq = seq
                     devCursor.lastBatchSHA256 = batchEnvelopeSHA
                     cursor.remoteDevices[remoteDev] = devCursor
@@ -779,22 +814,49 @@ public final class SFWebDavSyncCoordinator {
         }
 
         // 3. Export strictly local delta in capacity-bounded batches (0 B when unchanged -> skip batch & head upload completely, `S02`, `P1-09`).
+        var uploadedBlobHashes: [String] = []
         var didUploadBlobsInCycle = false
         var batchIterations = 0
-        while batchIterations < 64 {
+        while true {
             let localDelta = await exportLocalDelta(devBytes, cursor.uploadAckClock, cursor.uploadAckOpSeq)
-            guard localDelta.recordCount > 0, !localDelta.data.isEmpty,
-                  (localDelta.lastClock, localDelta.lastSeq) > (cursor.uploadAckClock, cursor.uploadAckOpSeq) else {
-                break
+            let hasNewDelta = localDelta.recordCount > 0 && !localDelta.data.isEmpty &&
+                (localDelta.lastClock, localDelta.lastSeq) > (cursor.uploadAckClock, cursor.uploadAckOpSeq)
+            guard hasNewDelta || cursor.pendingUpload != nil else { break }
+            guard batchIterations < 64 else {
+                status.pendingCount += 1
+                status.phase = .needsAttention(.network, "仍有增量批次待同步")
+                lastStatus = status
+                return status
+            }
+            guard localDelta.data.count <= 18 * 1024 * 1024 else {
+                status.phase = .needsAttention(.storage, "增量批次超出接收上限")
+                lastStatus = status
+                return status
             }
             batchIterations += 1
             do {
                 // Content-addressed blob dedup: upload each unique blob ONLY if HEAD says missing (`S04`).
-                var uploadedBlobHashes: [String] = []
-                if !didUploadBlobsInCycle {
+                if hasNewDelta && !didUploadBlobsInCycle {
                     for (hash, blobData) in localBlobsToUpload.sorted(by: { $0.key < $1.key }) {
+                        guard SFMediaBlobStore.isValidHash(hash), !blobData.isEmpty,
+                              blobData.count <= SFMediaBlobStore.maxBlobBytes, Self.sha256Hex(blobData) == hash else {
+                            status.phase = .needsAttention(.corrupt, "本地资源校验失败")
+                            lastStatus = status
+                            return status
+                        }
                         let blobPath = "blobs/\(hash)"
                         let headResp = try await transport.head(remotePath: blobPath, username: username, password: password)
+                        guard headResp.exists || headResp.statusCode == 404 else {
+                            let failure = Self.classifyHTTP(headResp.statusCode)
+                            status.phase = .needsAttention(failure.0, failure.1)
+                            lastStatus = status
+                            return status
+                        }
+                        if headResp.exists, let size = headResp.contentLength, size != blobData.count {
+                            status.phase = .needsAttention(.corrupt, "远端资源长度不符")
+                            lastStatus = status
+                            return status
+                        }
                         if !headResp.exists {
                             let putBlob = try await transport.put(
                                 data: blobData,
@@ -807,7 +869,14 @@ public final class SFWebDavSyncCoordinator {
                             if (200...299).contains(putBlob.statusCode) {
                                 status.uploadedBytes += blobData.count
                                 status.blobsUploaded += 1
-                            } else if putBlob.statusCode != 412 {
+                            } else if putBlob.statusCode == 412 {
+                                let concurrent = try await transport.get(remotePath: blobPath, username: username, password: password)
+                                guard (200...299).contains(concurrent.statusCode), concurrent.data == blobData else {
+                                    status.phase = .needsAttention(.corrupt, "无法确认并发上传的资源")
+                                    lastStatus = status
+                                    return status
+                                }
+                            } else {
                                 let c = Self.classifyHTTP(putBlob.statusCode)
                                 status.phase = .needsAttention(c.0, c.1)
                                 lastStatus = status
@@ -844,6 +913,11 @@ public final class SFWebDavSyncCoordinator {
                 let prior = try await transport.get(remotePath: batchPath, username: username, password: password)
                 let receipt: SFSyncBookCursor.PendingUpload
                 if prior.statusCode == 404 {
+                    guard hasNewDelta, batchData.count <= 24 * 1024 * 1024 else {
+                        status.phase = .needsAttention(.gapDetected, "待提交批次缺失或超出接收上限")
+                        lastStatus = status
+                        return status
+                    }
                     receipt = .init(hash: Self.sha256Hex(batchData), clock: localDelta.lastClock, opSeq: localDelta.lastSeq)
                     cursor.pendingUpload = receipt
                     guard cursorStore.save(cursor, scope: scope, notebookID: notebookID) else {
@@ -945,6 +1019,7 @@ public final class SFWebDavSyncCoordinator {
                     lastStatus = status
                     return status
                 }
+                if !hasNewDelta { break }
                 if receipt.clock == localDelta.lastClock && receipt.opSeq == localDelta.lastSeq {
                     status.logicalRecordsUploaded += localDelta.recordCount
                 } else {

@@ -870,9 +870,9 @@ public enum SFColorSpace {
         alphaInfo: CGImageAlphaInfo = .premultipliedLast,
         byteOrder32Little: Bool = false
     ) -> CGContext? {
-        guard width > 0, height > 0, let srgb = sRGB else { return nil }
+        guard width > 0, width <= Int.max / 4, height > 0, let srgb = sRGB else { return nil }
         let bpr = bytesPerRow ?? (width * 4)
-        guard bpr >= width * 4 else { return nil }
+        guard bpr >= width * 4, bpr <= Int.max / height else { return nil }
         let bitmapInfo = alphaInfo.rawValue | (byteOrder32Little ? CGBitmapInfo.byteOrder32Little.rawValue : 0)
         return CGContext(
             data: data,
@@ -892,8 +892,8 @@ public enum SFColorSpace {
         bytesPerRow: Int,
         shouldInterpolate: Bool = false
     ) -> CGImage? {
-        guard let srgb = sRGB, width > 0, height > 0, bytesPerRow >= width * 4,
-              data.count >= bytesPerRow * height,
+        guard let srgb = sRGB, width > 0, width <= Int.max / 4, height > 0,
+              bytesPerRow >= width * 4, bytesPerRow <= data.count / height,
               let provider = CGDataProvider(data: data as CFData) else {
             return nil
         }

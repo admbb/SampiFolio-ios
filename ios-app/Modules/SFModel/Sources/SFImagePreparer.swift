@@ -20,9 +20,10 @@ public enum SFImagePreparer {
     ) -> Data? {
         let width = CGFloat(source.width)
         let height = CGFloat(source.height)
-        guard width > 0, height > 0 else { return nil }
+        guard width > 0, height > 0, maxLongEdge.isFinite, maxLongEdge >= 1,
+              (0...1).contains(quality) else { return nil }
 
-        let scale = min(1.0, maxLongEdge / max(width, height))
+        let scale = min(1.0, maxLongEdge.rounded(.down) / max(width, height))
         let newW = max(1, Int((width * scale).rounded()))
         let newH = max(1, Int((height * scale).rounded()))
 
