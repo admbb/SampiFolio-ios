@@ -145,7 +145,7 @@ public enum SFBrowserURLPolicy {
         } else {
             portPart = ""
         }
-        var path = comps.path
+        var path = comps.percentEncodedPath
         while path.count > 1 && path.hasSuffix("/") {
             path.removeLast()
         }
@@ -158,15 +158,17 @@ public enum SFBrowserURLPolicy {
     public static func isSensitiveURL(_ urlString: String) -> Bool {
         guard let comps = URLComponents(string: urlString) else { return true }
         if comps.user != nil || comps.password != nil { return true }
-        if let items = comps.queryItems {
-            for item in items {
-                let name = item.name.lowercased()
-                if sensitiveQueryKeys.contains(name) || name.hasSuffix("_token") {
-                    return true
-                }
-            }
+        func sensitive(_ name: String) -> Bool {
+            let key = name.lowercased()
+            return sensitiveQueryKeys.contains(key) || key.hasSuffix("_token")
         }
-        return false
+        if comps.queryItems?.contains(where: { sensitive($0.name) }) == true { return true }
+        // OAuth fragments and hash-router queries are also persisted in the absolute URL.
+        guard let fragment = comps.percentEncodedFragment else { return false }
+        return fragment.split(whereSeparator: { $0 == "?" || $0 == "&" }).contains { field in
+            let key = String(field.prefix { $0 != "=" })
+            return field.contains("=") && sensitive(key.removingPercentEncoding ?? key)
+        }
     }
 
     public static func isSafeHTTPURL(_ url: URL) -> Bool {
@@ -205,7 +207,7 @@ public enum SFBrowserInputParser {
            !trimmed[..<colon].contains("/"),
            !trimmed[..<colon].contains(".") {
             let scheme = String(trimmed[..<colon]).lowercased()
-            if scheme != "http" && scheme != "https" {
+            if scheme != "http" && scheme != "https" && scheme != "localhost" {
                 return .unsupportedScheme("不支持 \(scheme): 协议")
             }
         }
@@ -256,7 +258,10 @@ public final class SFBrowserBookmarkStore {
 
         if let hData = defaults.data(forKey: SFBrowserBookmark.historyDefaultsKey),
            let hList = try? JSONDecoder().decode([SFBrowserHistoryItem].self, from: hData) {
-            historyCache = Array(hList.prefix(8))
+            historyCache = Array(hList.lazy.filter {
+                SFBrowserURLPolicy.canonicalKey(for: $0.urlString) != nil &&
+                !SFBrowserURLPolicy.isSensitiveURL($0.urlString)
+            }.prefix(8))
         } else {
             historyCache = []
         }

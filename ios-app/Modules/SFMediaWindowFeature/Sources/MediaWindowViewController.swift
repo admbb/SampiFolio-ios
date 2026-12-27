@@ -151,8 +151,7 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
     }
 
     private static func isAllowedWebURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "https" || scheme == "http"
+        SFBrowserURLPolicy.isSafeHTTPURL(url)
     }
 
     private var lastRecovery = -Double.infinity
@@ -190,16 +189,14 @@ public final class MediaWindowViewController: UIViewController, WKNavigationDele
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
         showError("页面加载失败：\(error.localizedDescription)")
         updateNavButtons()
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
         showError("无法打开页面：\(error.localizedDescription)")
         updateNavButtons()
-    }
-
-    deinit {
-        webView?.navigationDelegate = nil
     }
 }

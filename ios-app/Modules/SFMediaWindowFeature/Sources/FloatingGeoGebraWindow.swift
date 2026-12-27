@@ -308,10 +308,9 @@ public struct GeoGebraPlotRectReport: Equatable {
         }
         let genDouble = genNum.doubleValue
         guard vw.isFinite, vh.isFinite, x.isFinite, y.isFinite, w.isFinite, h.isFinite, genDouble.isFinite,
-              genDouble >= 0 else {
+              genDouble >= 0, let generation = Int(exactly: genDouble) else {
             return nil
         }
-        let generation = genNum.intValue
         if valid {
             guard vw > 0, vh > 0, w >= 24, h >= 24 else { return nil }
         }
@@ -868,8 +867,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         transientHideWorkItem?.cancel()
         resizeDebounceWorkItem?.cancel()
         pendingCardExport?.timeoutWork?.cancel()
-        cleanupPendingExportFile()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "sfGeoBridge")
+        if let url = pendingExportTempURL { try? FileManager.default.removeItem(at: url) }
+        // The content controller is private to this web view and owns only a weak proxy.
+        NotificationCenter.default.removeObserver(self)
     }
 
     /// Attaches this GeoGebra view's single-row header into the shared B1 floating shell (V9 §8.1).
@@ -1160,8 +1160,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func updateEditingUI() {
-        pendingCardExport?.timeoutWork?.cancel()
-        pendingCardExport = nil
+        invalidateCardExport()
         insertBtn.showsMenuAsPrimaryAction = false
         insertBtn.menu = editingCardID == nil ? nil : UIMenu(children: [
             UIAction(title: "更新原卡片") { [weak self] _ in self?.requestCardExport(saveAsNew: false) },
@@ -1460,7 +1459,13 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         }
     }
 
+    private func invalidateCardExport() {
+        pendingCardExport?.timeoutWork?.cancel()
+        pendingCardExport = nil
+    }
+
     private func recoverHost() {
+        templateRequest = UUID()
         if pendingCardLoad == nil, let editingCardID, let recoveryFile {
             pendingCardLoad = PendingCardLoad(cardID: editingCardID, mode: currentMode, file: recoveryFile)
         }
@@ -1468,8 +1473,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         pendingFile = pendingFile ?? recoveryFile
         isGeoReady = false
         snapshotTag = nil
-        pendingCardExport?.timeoutWork?.cancel()
-        pendingCardExport = nil
+        invalidateCardExport()
         pendingTemplateNames.removeAll()
         pendingExportRequests.removeAll()
         activePlotReport = nil
@@ -1482,6 +1486,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard self.webView === webView else { return }
+        invalidateCardExport()
+        snapshotTag = nil
         isGeoReady = false
         let now = CACurrentMediaTime()
         guard now - lastRecovery > 15 else {
@@ -1499,6 +1506,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        slowLoadWorkItem?.cancel()
+        isGeoReady = false
         activePlotReport = nil
         updateCropGuideFrameAndVisibility()
         showBanner("离线引擎加载失败", isError: true, autoHide: false)
@@ -1515,6 +1525,12 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
 
     public func setMode(_ mode: String) {
         guard modes.contains(mode) else { return }
+        guard isGeoReady else {
+            pendingMode = mode
+            return
+        }
+        invalidateCardExport()
+        contentRevision &+= 1
         snapshotTag = nil
         activePlotReport = nil
         updateCropGuideFrameAndVisibility()
@@ -1548,9 +1564,25 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadTemplate(_ key: String, mode: String) {
+        guard isGeoReady, modes.contains(mode),
+              ["parabola", "trig", "tangent", "area", "triangle", "circle", "ellipse", "solid", "cone"].contains(key) else { return }
         clearEditingCard()
+        contentRevision &+= 1
+        if mode != currentMode {
+            isGeoReady = false
+            activePlotReport = nil
+            updateCropGuideFrameAndVisibility()
+            scheduleSlowLoadNotice()
+        }
         selectMode(mode)
-        webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.loadBuiltinTemplate('\(key)', '\(mode)');", completionHandler: nil)
+        let requestID = templateRequest
+        webView.callAsyncJavaScript("window.SampiFolioGeo.loadBuiltinTemplate(key, mode);",
+            arguments: ["key": key, "mode": mode], in: nil, in: .page) { [weak self] result in
+            if case .failure = result, self?.templateRequest == requestID {
+                self?.slowLoadWorkItem?.cancel()
+                self?.showBanner("模板加载失败，请重试", isError: true, autoHide: false)
+            }
+        }
     }
 
     public func loadCardForEditing(cardID: String, ggbBase64: String, mode: String, aspectPreset: String? = nil) {
@@ -1590,9 +1622,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         isGeoReady = false
         selectMode(request.mode)
         scheduleSlowLoadNotice()
+        let requestID = templateRequest
         webView.callAsyncJavaScript("return window.SampiFolioGeo.loadGgbWithMode(mode, file, null);",
             arguments: ["mode": request.mode, "file": request.file], in: nil, in: .page) { [weak self] result in
-            if case .failure = result, let self {
+            if case .failure = result, let self, self.templateRequest == requestID {
                 let now = CACurrentMediaTime()
                 if now - self.lastRecovery > 15 {
                     self.lastRecovery = now
@@ -1606,6 +1639,8 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func clearEditingCard() {
+        invalidateCardExport()
+        pendingMode = nil
         pendingCardLoad = nil
         snapshotTag = nil
         recoveryFile = nil
@@ -1736,8 +1771,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
             showBanner("构造文件过大", isError: true)
             return
         }
-        templateRequest = UUID()
-        snapshotTag = nil
+        guard !base64.isEmpty else { return }
+        let requestedMode = pendingMode
+        clearEditingCard()
+        pendingMode = requestedMode
         recoveryFile = base64
         contentRevision &+= 1
         guard isGeoReady else {
@@ -1769,11 +1806,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func confirmResetBoard() {
-        guard let presenter = onRequestPresenter?() ?? findViewController() else {
-            clearEditingCard()
-            webView.evaluateJavaScript("window.SampiFolioGeo && window.SampiFolioGeo.resetBoard();", completionHandler: nil)
-            return
-        }
+        guard let presenter = onRequestPresenter?() ?? findViewController() else { return }
         let alert = SFGlassDialog(
             title: "重置画布？",
             message: "将清除当前 GeoGebra 构造，取消可保留原图。",
@@ -1852,7 +1885,7 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
               let list = try? JSONDecoder().decode([CustomTemplate].self, from: data) else {
             return []
         }
-        return list
+        return list.filter { UUID(uuidString: $0.id) != nil && $0.fileName == "\($0.id).ggb.b64" }
     }
 
     private func saveCustomTemplates(_ list: [CustomTemplate]) {
@@ -2276,7 +2309,7 @@ public final class VideoPlayerWindowView: UIView {
             self?.seekSlider.value = 1
         }
 
-        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+        itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if observed.status == .failed {
@@ -2287,8 +2320,18 @@ public final class VideoPlayerWindowView: UIView {
                 }
             }
         }
+    }
 
-        player.play()
+    private var resumeOnAttach = true
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            resumeOnAttach = player.rate != 0
+            player.pause()
+        } else if resumeOnAttach {
+            player.play()
+        }
     }
 
     @available(*, unavailable)

@@ -6,6 +6,7 @@ import WebKit
 public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
     public static let scheme = "sampifolio-ggb"
     private let rootDirectory: URL?
+    @MainActor private var jobs: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     public init(bundle: Bundle = .main) {
         if let dir = bundle.url(forResource: "geogebra", withExtension: nil) {
@@ -16,22 +17,39 @@ public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
         super.init()
     }
 
-    public func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+    @MainActor public func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let root = rootDirectory,
               let url = urlSchemeTask.request.url, url.scheme == Self.scheme, url.host == "local" else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
+        let id = ObjectIdentifier(urlSchemeTask as AnyObject)
+        jobs[id]?.cancel()
+        jobs[id] = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = await Self.readAsset(root: root, url: url)
+            guard !Task.isCancelled, let self else { return }
+            defer { self.jobs[id] = nil }
+            switch result {
+            case .failure(let error):
+                urlSchemeTask.didFailWithError(error)
+            case .success(let data):
+                Self.deliver(data, url: url, to: urlSchemeTask)
+            }
+        }
+    }
+
+    // Only immutable URLs and data cross the actor boundary. WebKit callbacks stay on main.
+    private nonisolated static func readAsset(root: URL, url: URL) async -> Result<Data, URLError> {
+        let root = root.resolvingSymlinksInPath()
         let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let relative = rawPath.isEmpty ? "geogebra_host.html" : rawPath
-        let target = root.appendingPathComponent(relative).standardizedFileURL
-        guard target.path.hasPrefix(root.path + "/") || target.path == root.path else {
-            urlSchemeTask.didFailWithError(URLError(.noPermissionsToReadFile))
-            return
+        let target = root.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
+        guard target.path.hasPrefix(root.path + "/") else {
+            return .failure(URLError(.noPermissionsToReadFile))
         }
-        guard var data = try? Data(contentsOf: target) else {
-            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
-            return
+        guard !Task.isCancelled, var data = try? Data(contentsOf: target, options: .mappedIfSafe) else {
+            return .failure(URLError(.fileDoesNotExist))
         }
         if target.lastPathComponent == "geogebra_host.html", let html = String(data: data, encoding: .utf8) {
             // The bundled runtime needs inline scripts/styles, WASM and blob workers; remote origins remain blocked.
@@ -44,7 +62,11 @@ public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
                 data = Data((csp + "\n" + html).utf8)
             }
         }
-        let mime = Self.mimeType(for: target.pathExtension.lowercased())
+        return .success(data)
+    }
+
+    @MainActor private static func deliver(_ data: Data, url: URL, to urlSchemeTask: WKURLSchemeTask) {
+        let mime = mimeType(for: url.path.isEmpty || url.path == "/" ? "html" : url.pathExtension.lowercased())
         let textual = mime.hasPrefix("text/") || mime.contains("javascript") || mime.contains("json")
         let headers = ["Content-Type": textual ? mime + "; charset=utf-8" : mime,
                        "Content-Length": String(data.count)]
@@ -54,11 +76,15 @@ public final class OfflineGeoGebraSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         urlSchemeTask.didReceive(response)
+        guard !Task.isCancelled else { return }
         urlSchemeTask.didReceive(data)
+        guard !Task.isCancelled else { return }
         urlSchemeTask.didFinish()
     }
 
-    public func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+    @MainActor public func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        jobs.removeValue(forKey: ObjectIdentifier(urlSchemeTask as AnyObject))?.cancel()
+    }
 
     public static func hostURL() -> URL {
         URL(string: "\(scheme)://local/geogebra_host.html")!

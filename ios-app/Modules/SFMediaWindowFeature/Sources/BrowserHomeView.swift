@@ -2,7 +2,7 @@ import UIKit
 import SFUIKitDesign
 
 /// Native start page for the built-in browser floating window (V21 §42.2).
-/// Displays centered search entry, responsive favorites grid (3/4/5 columns), and recent visits card (max 4).
+/// Displays centered search entry, responsive favorites grid (1–5 columns), and recent visits card (max 4).
 public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UITextFieldDelegate {
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
@@ -263,23 +263,26 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
     }
 
     private func updateFavGridMetrics(force: Bool) {
-        let availW = max(200, bounds.width - 36)
+        let availW = max(1, bounds.width - 36)
         if !force && abs(availW - lastGridWidth) < 1 { return }
         lastGridWidth = availW
         let cols: Int
-        if availW < 480 { cols = 3 }
+        if availW < 178 { cols = 1 }
+        else if availW < 272 { cols = 2 }
+        else if availW < 480 { cols = 3 }
         else if availW < 660 { cols = 4 }
         else { cols = 5 }
         let spacing: CGFloat = 10
         let cellW = floor((availW - spacing * CGFloat(cols - 1)) / CGFloat(cols))
         let cellH: CGFloat = 92
-        favLayout.itemSize = CGSize(width: max(84, cellW), height: cellH)
+        favLayout.itemSize = CGSize(width: cellW, height: cellH)
         let rows = bookmarks.isEmpty ? 0 : Int(ceil(Double(bookmarks.count) / Double(cols)))
         favHeightConstraint.constant = rows == 0 ? 0 : (CGFloat(rows) * cellH + CGFloat(max(0, rows - 1)) * spacing)
         favLayout.invalidateLayout()
     }
 
     public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        guard textField.markedTextRange == nil else { return false }
         textField.resignFirstResponder()
         onSubmitQuery?(textField.text ?? "")
         return true
@@ -298,6 +301,7 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
     }
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard bookmarks.indices.contains(indexPath.item) else { return }
         let bm = bookmarks[indexPath.item]
         if let url = URL(string: bm.urlString) {
             onSelectURL?(url)
@@ -305,6 +309,7 @@ public final class BrowserHomeView: UIView, UICollectionViewDataSource, UICollec
     }
 
     public func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        guard bookmarks.indices.contains(indexPath.item) else { return nil }
         let bm = bookmarks[indexPath.item]
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(title: bm.title, children: [
