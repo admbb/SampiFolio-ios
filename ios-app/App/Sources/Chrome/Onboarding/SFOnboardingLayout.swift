@@ -63,8 +63,10 @@ class SFGuideSurface: UIView {
         backing.layer.cornerRadius = 20
         backing.layer.borderWidth = 0.75
         backing.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        card.contentView.addSubview(backing)
-        card.contentView.addSubview(scroll)
+        // Glass adapts its content style to the dimmed canvas. Keep the reading
+        // surface and controls together in the host appearance above the effect.
+        addSubview(backing)
+        addSubview(scroll)
         scroll.addSubview(stack)
         stack.axis = .vertical
         stack.spacing = 8
@@ -99,6 +101,7 @@ class SFGuideSurface: UIView {
     static func action(_ title: String, filled: Bool = false, _ block: @escaping () -> Void) -> UIButton {
         var config = filled ? UIButton.Configuration.filled() : .plain()
         config.title = title
+        if filled { config.baseForegroundColor = .white }
         config.cornerStyle = .capsule
         config.baseBackgroundColor = SFDesignTokens.brandAccent
         config.buttonSize = .small
@@ -113,8 +116,11 @@ class SFGuideSurface: UIView {
         target = nil
         layer.cornerRadius = superview?.layer.cornerRadius ?? 0
         let area = bounds.inset(by: safeAreaInsets).insetBy(dx: 16, dy: 12)
-        guard area.width > 40, area.height > 32 else { card.isHidden = true; arrow.path = nil; return }
-        card.isHidden = false
+        let tooSmall = area.width <= 40 || area.height <= 32
+        card.isHidden = tooSmall
+        backing.isHidden = tooSmall
+        scroll.isHidden = tooSmall
+        guard !tooSmall else { arrow.path = nil; return }
         let w = min(widthLimit, area.width)
         contentWidth.constant = w - 28
         let h = stack.systemLayoutSizeFitting(CGSize(width: w - 28, height: 0),
@@ -130,11 +136,11 @@ class SFGuideSurface: UIView {
             }
         }
         card.frame = frame
-        backing.frame = card.bounds
+        backing.frame = frame
         backing.backgroundColor = UIColor.secondarySystemGroupedBackground.withAlphaComponent(
             UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.91)
         backing.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
-        scroll.frame = card.bounds.insetBy(dx: 14, dy: 12)
+        scroll.frame = frame.insetBy(dx: 14, dy: 12)
         target = direction == .none ? nil : r
         arrow.path = nil
         guard let target else { return }

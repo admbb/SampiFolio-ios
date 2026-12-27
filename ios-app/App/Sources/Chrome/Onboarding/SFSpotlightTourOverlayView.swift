@@ -82,8 +82,16 @@ final class SFSpotlightTourOverlayView: SFGuideSurface {
         let short = bounds.height < 260 && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let title = Self.label(step.page.title, size: short ? 15 : 17, bold: true)
         stack.spacing = short ? 3 : 8
-        let header = UIStackView(arrangedSubviews: [badge, UIView(), skip])
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [badge, spacer, skip])
         if short {
+            spacer.removeFromSuperview()
+            title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            title.adjustsFontSizeToFitWidth = true
+            title.minimumScaleFactor = 0.8
+            title.numberOfLines = 1
             header.insertArrangedSubview(title, at: 1)
             header.spacing = 5
         }
