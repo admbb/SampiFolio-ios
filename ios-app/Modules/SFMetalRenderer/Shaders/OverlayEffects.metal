@@ -20,7 +20,8 @@ vertex HoverVaryings hover_reticle_vs(
 ) {
     float2 corner = float2((vid & 2u) ? 1.0 : -1.0, (vid & 1u) ? 1.0 : -1.0);
     float r = max(ov.hover_radius, 0.5);
-    float2 world = float2(ov.hover_world_pos) + corner * (r * 1.35);
+    float extent = ov.hover_altitude < 0.0 ? max(1.35f, 1.0f + 3.0f / max(r * cam.scale, 0.01f)) : 1.35f;
+    float2 world = float2(ov.hover_world_pos) + corner * (r * extent);
     float2 screen = world * cam.scale + float2(cam.offset);
     float2 vp = max(float2(cam.viewport_size), float2(1.0));
     float2 ndc = float2(
@@ -30,7 +31,7 @@ vertex HoverVaryings hover_reticle_vs(
 
     HoverVaryings out;
     out.position = float4(ndc, 0.0, 1.0);
-    out.local = corner * 1.35;
+    out.local = corner * extent;
     out.color = float4(ov.color);
     out.mode = ov.hover_altitude;
     return out;
@@ -44,8 +45,11 @@ fragment float4 hover_reticle_fs(HoverVaryings in [[stage_in]]) {
 
     if (in.mode < 0.0) {
         // Eraser: clean, subtle hollow ring matching Apple Notes.
-        float ring = 1.0 - smoothstep(0.055, 0.055 + aa, abs(d - 0.92));
-        a = ring * in.color.a;
+        float px = max(fwidth(d), 0.00001f);
+        float ring = 1.0 - smoothstep(0.45 * px, 1.25 * px, abs(d - 1.0));
+        float halo = 0.45 * (1.0 - smoothstep(0.25 * px, 1.25 * px, abs(d - 1.0 - 1.4 * px)));
+        rgb = mix(rgb, 1.0 - rgb, halo * (1.0 - ring) / max(ring + halo * (1.0 - ring), 0.0001f));
+        a = (ring + halo * (1.0 - ring)) * in.color.a;
     } else {
         // Ink preview: faint, tiny dot tinted with current brush color.
         float fill = 1.0 - smoothstep(0.88 - aa, 0.88 + aa, d);

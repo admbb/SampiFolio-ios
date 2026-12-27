@@ -146,13 +146,23 @@ final class WorkspaceOverlayStore {
                 card.assetByteCount = data.count
                 next.cards[idx] = .image(card, Data())
                 newBlobs.append((hash: hash, name: card.fileName, data: data))
-            case .geogebra(var card, let data) where !data.isEmpty:
-                let hash = try blobStore.put(data)
-                card.assetHash = hash
-                card.assetByteCount = data.count
-                next.cards[idx] = .geogebra(card, Data())
+            case .geogebra(var card, let data):
                 let baseName = card.title.isEmpty ? "geogebra" : card.title
-                newBlobs.append((hash: hash, name: "\(baseName).png", data: data))
+                if !data.isEmpty {
+                    let hash = try blobStore.put(data)
+                    card.assetHash = hash
+                    card.assetByteCount = data.count
+                    newBlobs.append((hash, "\(baseName).png", data))
+                }
+                if !card.ggbBase64.isEmpty {
+                    let bytes = Data(card.ggbBase64.utf8)
+                    let hash = try blobStore.put(bytes)
+                    card.ggbAssetHash = hash
+                    card.ggbByteCount = bytes.count
+                    card.ggbBase64 = ""
+                    newBlobs.append((hash, "\(baseName).ggb.b64", bytes))
+                }
+                next.cards[idx] = .geogebra(card, Data())
             default:
                 continue
             }
@@ -171,9 +181,16 @@ final class WorkspaceOverlayStore {
                 card.assetHash = placeholderHash
                 card.assetByteCount = data.count
                 preview.cards[idx] = .image(card, Data())
-            case .geogebra(var card, let data) where !data.isEmpty:
-                card.assetHash = placeholderHash
-                card.assetByteCount = data.count
+            case .geogebra(var card, let data):
+                if !data.isEmpty {
+                    card.assetHash = placeholderHash
+                    card.assetByteCount = data.count
+                }
+                if !card.ggbBase64.isEmpty {
+                    card.ggbAssetHash = placeholderHash
+                    card.ggbByteCount = card.ggbBase64.utf8.count
+                    card.ggbBase64 = ""
+                }
                 preview.cards[idx] = .geogebra(card, Data())
             default:
                 continue
@@ -304,7 +321,23 @@ final class WorkspaceOverlayStore {
         }
     }
 
+    static func duplicatedOverlay(_ raw: String) -> String? {
+        if raw == "{}" || raw.isEmpty { return raw }
+        guard var overlay = try? JSONDecoder().decode(PageOverlay.self, from: Data(raw.utf8)),
+              overlay.valid else { return nil }
+        if overlay.cards.isEmpty { return raw }
+        overlay.cards = overlay.cards.map { cloneCard($0, offsetBy: 0) }
+        guard let bytes = try? JSONEncoder().encode(overlay), bytes.count <= 1_048_576 else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     static func cloneCard(_ card: OverlayCard, offsetBy delta: CGFloat) -> OverlayCard {
+        var copy = copyWithNewID(card, offsetBy: delta)
+        copy.rotationDegrees = card.rotationDegrees
+        return copy
+    }
+
+    private static func copyWithNewID(_ card: OverlayCard, offsetBy delta: CGFloat) -> OverlayCard {
         switch card {
         case .text(let v):
             return .text(SFTextCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), text: v.text, colorARGB: v.colorARGB, fontSize: v.fontSize, bgColorARGB: v.bgColorARGB))
@@ -329,6 +362,8 @@ final class WorkspaceOverlayStore {
                     title: v.title,
                     mode: v.mode,
                     ggbBase64: v.ggbBase64,
+                    ggbAssetHash: v.ggbAssetHash,
+                    ggbByteCount: v.ggbByteCount,
                     aspectPreset: v.aspectPreset,
                     updatedAt: v.updatedAt,
                     assetHash: v.assetHash,
@@ -337,7 +372,11 @@ final class WorkspaceOverlayStore {
                 payload
             )
         case .graph(let v):
-            return .graph(SFGraphCard(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), title: v.title, expressions: v.expressions))
+            return .graph(SFGraphCard(
+                worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), title: v.title,
+                expressions: v.expressions, curveLabels: v.curveLabels, curveLatexLabels: v.curveLatexLabels,
+                dashedCurveIndices: v.dashedCurveIndices, shadedIntegral: v.shadedIntegral, viewport: v.viewport
+            ))
         case .tape(let v):
             return .tape(SFTapeMask(worldRect: v.worldRect.offsetBy(dx: delta, dy: delta), revealed: v.revealed, label: v.label))
         case .formula(let v):

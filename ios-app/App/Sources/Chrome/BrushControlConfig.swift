@@ -307,7 +307,7 @@ enum SFBrushWidthScale {
 
     static let penSteps: [Float] = [1, 2, 4, 8, 20]
     static let highlighterSteps: [Float] = [8, 12, 18, 26, 36]
-    static let precisionEraserSteps: [Float] = [6, 12, 20, 32, 48]
+    static let precisionEraserSteps: [Float] = [8, 16, 26, 40, 56]
 
     static func steps(for tool: SFToolType) -> [Float] {
         switch tool {

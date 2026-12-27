@@ -113,6 +113,10 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
         XCTAssertEqual(image.caption, "A")
         let geo = SFGeoGebraCard(worldRect: rect, mode: "geometry", ggbBase64: "YQ==", aspectPreset: "square")
         XCTAssertTrue(clip.copy(.geogebra(geo, png)))
+        let fresh = SFCanvasClipboard(board: board)
+        guard case .card(.geogebra(let restored, _))? = fresh.read() else { return XCTFail("Lost construction") }
+        XCTAssertEqual(restored.ggbBase64, geo.ggbBase64)
+        XCTAssertNotEqual(restored.id, geo.id)
         guard case .card(.geogebra(let pastedGeo, let preview))? = clip.read() else { return XCTFail("Expected construction") }
         XCTAssertEqual(pastedGeo.ggbBase64, geo.ggbBase64)
         XCTAssertEqual(pastedGeo.mode, geo.mode)
@@ -137,10 +141,14 @@ final class CanvasMenuAndFormulaLODTests: XCTestCase {
         XCTAssertEqual(SFCanvasClipboard.placedRect(size: rect.size, center: .zero, page: nil).minX, -90)
     }
 
-    func testFingerOnlyMenuAndHitPrecedence() {
+    func testPointerMenuAndHitPrecedence() {
+        XCTAssertTrue(WorkspaceViewController.acceptsCanvasTouch(.indirectPointer, tap: true, pointerTool: false))
+        XCTAssertTrue(WorkspaceViewController.acceptsCanvasTouch(.pencil, tap: true, pointerTool: true))
+        XCTAssertFalse(WorkspaceViewController.acceptsCanvasTouch(.pencil, tap: true, pointerTool: false))
+        XCTAssertFalse(WorkspaceViewController.acceptsCanvasTouch(.pencil, tap: false, pointerTool: true))
         let host = WorkspaceViewController()
         let press = WorkspaceViewController.makeCanvasLongPress(target: host)
-        XCTAssertEqual(press.allowedTouchTypes, [NSNumber(value: UITouch.TouchType.direct.rawValue)])
+        XCTAssertEqual(press.allowedTouchTypes, [UITouch.TouchType.direct, .indirectPointer].map { NSNumber(value: $0.rawValue) })
         XCTAssertFalse(press.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)))
         XCTAssertEqual(press.minimumPressDuration, 0.42, accuracy: 0.001)
         XCTAssertEqual(press.allowableMovement, 12)

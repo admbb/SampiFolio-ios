@@ -18,6 +18,43 @@ final class SFMediaBlobStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: tempRoot)
     }
 
+    func testGeoModelCopyIsolationAndExport() throws {
+        let store = SFMediaBlobStore(rootURL: tempRoot)
+        let model = String(repeating: "YQAA", count: 153_600)
+        let geo = SFGeoGebraCard(worldRect: CGRect(x: 10, y: 20, width: 300, height: 240), ggbBase64: model)
+        let inline = PageOverlay(cards: [.geogebra(geo, Data([1, 2, 3]))])
+        let result = try WorkspaceOverlayStore.externalizeMediaIfNeeded(inline, using: store)
+        var page = result.page
+        XCTAssertEqual(result.newBlobs.count, 2)
+        guard case .geogebra(let original, _) = page.cards[0] else { return XCTFail() }
+        let hash = try XCTUnwrap(original.ggbAssetHash)
+        XCTAssertTrue(original.ggbBase64.isEmpty)
+        XCTAssertEqual(store.load(hash: hash), Data(model.utf8))
+        for _ in 0..<5 {
+            let copy = WorkspaceOverlayStore.cloneCard(page.cards[0], offsetBy: 0)
+            page.cards.append(copy)
+        }
+        XCTAssertEqual(Set(page.cards.map(\.cardID)).count, 6)
+        XCTAssertEqual(page.referencedAssetHashes().count, 2)
+        XCTAssertLessThan(try JSONEncoder().encode(page).count, 16_384)
+        guard case .geogebra(var copy, _) = page.cards[1] else { return XCTFail() }
+        copy.ggbBase64 = "Yg=="
+        page.cards[1] = .geogebra(copy, Data([4, 5]))
+        let changed = try WorkspaceOverlayStore.externalizeMediaIfNeeded(page, using: store).page
+        XCTAssertEqual(changed.cards[0], result.page.cards[0])
+        XCTAssertEqual(changed.referencedAssetHashes().count, 4)
+        let overlay = String(decoding: try JSONEncoder().encode(changed), as: UTF8.self)
+        let newPageJSON = try XCTUnwrap(WorkspaceOverlayStore.duplicatedOverlay(overlay))
+        let newPage = try JSONDecoder().decode(PageOverlay.self, from: Data(newPageJSON.utf8))
+        XCTAssertTrue(Set(newPage.cards.map(\.cardID)).isDisjoint(with: changed.cards.map(\.cardID)))
+        XCTAssertEqual(newPage.referencedAssetHashes(), changed.referencedAssetHashes())
+        let json = "{\"pages\":[{\"sfOverlay\":\(overlay)}],\"media_blobs\":{}}"
+        let archive = SFMathnoteBlobCodec.hydrateMediaBlobsForExport(mathnoteJSON: json, blobStore: store)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(archive.utf8)) as? [String: Any])
+        let table = try XCTUnwrap(root["media_blobs"] as? [String: String])
+        XCTAssertEqual(table[hash], Data(model.utf8).base64EncodedString())
+    }
+
     func testPutLoadDeduplicationAndVerification() throws {
         let store = SFMediaBlobStore(rootURL: tempRoot)
         let bytes = Data(repeating: 0xAB, count: 4096)

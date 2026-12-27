@@ -111,7 +111,7 @@ pub struct GpuDrawQuad {
     pub texture_id: u32,      // bound texture slot
     pub kind: u32,            // 0 = tile, 1 = formula, 2 = image, 3 = card
     pub opacity: f32,
-    pub _pad: u32,
+    pub rotation_rad: f32,
 }
 const _: () = assert!(size_of::<GpuDrawQuad>() == 64);
 

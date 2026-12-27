@@ -54,6 +54,7 @@ pub struct TileSlot {
     pub slot_index: u32,
     pub generation: u64,
     pub ready_generation: u64,
+    allocation_generation: u64,
     pub has_baked_content: bool,
     pub dirty: bool,
     pub in_flight: bool,
@@ -169,9 +170,11 @@ impl SparseTileManager {
                     .unwrap_or(self.capacity - 1)
             }
         };
+        let allocation_generation = next_generation();
         let slot = TileSlot {
             slot_index,
-            generation: next_generation(),
+            generation: allocation_generation,
+            allocation_generation,
             ready_generation: 0,
             has_baked_content: false,
             dirty: true,
@@ -229,6 +232,28 @@ impl SparseTileManager {
         self.dirty_queue.retain(|k| k.page_index != page);
     }
 
+    pub fn advance_tile_ready_generation(
+        &mut self,
+        key: TileKey,
+        index: u32,
+        version: u64,
+    ) -> bool {
+        let Some(slot) = self.entries.get_mut(&key) else {
+            return false;
+        };
+        if slot.slot_index != index
+            || version < slot.allocation_generation
+            || version <= slot.ready_generation
+            || version >= slot.generation
+        {
+            return false;
+        }
+        slot.has_baked_content = true;
+        slot.ready_generation = version;
+        slot.last_used_frame = self.frame_counter;
+        self.enqueue_dirty(key);
+        true
+    }
     pub fn mark_ready(&mut self, key: TileKey) {
         if let Some(slot) = self.entries.get_mut(&key) {
             slot.has_baked_content = true;
@@ -420,6 +445,30 @@ impl SparseTileManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_bake_advances_without_clearing_newer_dirt() {
+        let mut mgr = SparseTileManager::new(16);
+        let key = TileKey {
+            page_index: 0,
+            layer_kind: LAYER_STATIC_INK,
+            lod_level: 0,
+            tile_x: 0,
+            tile_y: 0,
+        };
+        let slot = mgr.acquire_slot(key);
+        let i = slot.slot_index;
+        let v = slot.generation;
+        mgr.invalidate_world_rect(0, [0., 0., 10., 10.]);
+        assert!(!mgr.advance_tile_ready_generation(key, i + 1, v));
+        assert!(!mgr.advance_tile_ready_generation(key, i, v - 1));
+        assert!(mgr.advance_tile_ready_generation(key, i, v));
+        let updated = mgr.get(&key).unwrap();
+        assert!(updated.dirty && updated.has_baked_content && updated.ready_generation == v);
+        assert!(!mgr.advance_tile_ready_generation(key, i, v));
+        mgr.mark_ready(key);
+        assert!(!mgr.get(&key).unwrap().dirty);
+    }
 
     #[test]
     fn coarse_lod_fallback_and_lru_eviction() {

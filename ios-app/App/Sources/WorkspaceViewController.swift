@@ -681,7 +681,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         blankTap.cancelsTouchesInView = false
         blankTap.delaysTouchesBegan = false
         blankTap.delaysTouchesEnded = false
-        blankTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        blankTap.allowedTouchTypes = [UITouch.TouchType.direct, .indirectPointer, .pencil].map { NSNumber(value: $0.rawValue) }
         blankTap.delegate = self
         canvas.addGestureRecognizer(blankTap)
         for gesture in canvas.gestureRecognizers ?? [] where gesture is UIPinchGestureRecognizer || gesture is UIPanGestureRecognizer {
@@ -796,10 +796,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             guard let canvas = self.canvasView else { return }
             if case .formula(let item) = card,
                let index = canvas.compositor.formulas.firstIndex(where: { $0.id == item.id }) {
-                canvas.compositor.formulas[index].worldRect = item.worldRect
+                canvas.compositor.formulas[index] = item
             } else if let item = card.underInkCard(blobStore: self.blobStore),
                       let index = canvas.compositor.underInkCards.firstIndex(where: { $0.id == item.id }) {
                 canvas.compositor.underInkCards[index].worldRect = item.worldRect
+                canvas.compositor.underInkCards[index].rotationRadians = item.rotationRadians
             }
             canvas.wakeDisplayLink()
         }
@@ -3031,9 +3032,42 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func duplicatePage(at source: Int) {
         guard let eng = engine else { return }
+        let result = sf_engine_page_overlay(eng, UInt32(source))
+        defer { sf_string_free(result.ptr) }
+        guard result.ok, let ptr = result.ptr else { report("无法读取原页"); return }
+        let raw = String(cString: ptr)
+        let book = activeNotebookId
+        let sourceID = pageIDString(at: source)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let copy = WorkspaceOverlayStore.duplicatedOverlay(raw)
+            DispatchQueue.main.async {
+                guard let self, self.activeNotebookId == book, let engine = self.engine,
+                      self.pageIDString(at: source) == sourceID else { return }
+                let check = sf_engine_page_overlay(engine, UInt32(source))
+                defer { sf_string_free(check.ptr) }
+                guard check.ok, let current = check.ptr, String(cString: current) == raw else {
+                    self.report("原页已变更，请重新复制")
+                    return
+                }
+                guard let copy else {
+                    self.report("卡片数据无效或超过单页容量，已保留原页")
+                    return
+                }
+                self.finishPageDuplication(source, cloned: copy == raw ? nil : copy)
+            }
+        }
+    }
+
+    private func finishPageDuplication(_ source: Int, cloned: String?) {
+        guard let eng = engine else { return }
         let id = UUID().uuidString
         let idx = id.withCString { sf_engine_duplicate_page(eng, UInt32(source), $0) }
         if idx >= 0 {
+            if let cloned, !cloned.withCString({ sf_engine_set_page_overlay(eng, UInt32(idx), $0) }) {
+                let removed = sf_engine_delete_page(eng, UInt32(idx))
+                report(removed ? "复制卡片失败，已撤回新页" : "复制卡片失败，请检查新页和存储空间")
+                return
+            }
             thumbnailService.invalidateNotebook(activeNotebookId)
             switchPage(to: Int(idx))
         } else {
@@ -3295,6 +3329,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 case .image(let c, _):
                     if let h = c.assetHash { extraHashes.insert(h.lowercased()) }
                 case .geogebra(let c, _):
+                    if let h = c.ggbAssetHash { extraHashes.insert(h.lowercased()) }
                     if let h = c.assetHash { extraHashes.insert(h.lowercased()) }
                 default:
                     break
@@ -3717,8 +3752,14 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    static func acceptsCanvasTouch(_ type: UITouch.TouchType, tap: Bool, pointerTool: Bool) -> Bool {
+        type == .direct || type == .indirectPointer || (type == .pencil && tap && pointerTool)
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard touch.type == .direct, let view = touch.view else { return false }
+        guard let view = touch.view,
+              Self.acceptsCanvasTouch(touch.type, tap: gestureRecognizer is UITapGestureRecognizer,
+                                      pointerTool: brush.tool == .pointer) else { return false }
         if gestureRecognizer === canvasLongPress {
             return view === canvasView || overlayView.acceptsCanvasMenuTouch(view)
         }
@@ -4553,7 +4594,40 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private var geoReadToken = UUID()
+
     private func openGeoGebraCardForEditing(_ item: SFGeoGebraCard) {
+        let token = UUID()
+        geoReadToken = token
+        guard item.ggbBase64.isEmpty else {
+            presentGeoCard(item, model: item.ggbBase64)
+            return
+        }
+        guard let hash = item.ggbAssetHash, SFMediaBlobStore.isValidHash(hash) else {
+            showToast("该卡片缺少模型数据，无法加载")
+            return
+        }
+        let store = blobStore
+        let book = activeNotebookId
+        let page = pageIDString(at: Int(canvasView?.currentPageIndex ?? 0))
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let bytes = store.load(hash: hash, verifyChecksum: true)
+            let model = bytes.flatMap { String(data: $0, encoding: .utf8) }
+            DispatchQueue.main.async {
+                guard let self, self.geoReadToken == token, self.activeNotebookId == book,
+                      self.pageIDString(at: Int(self.canvasView?.currentPageIndex ?? 0)) == page else { return }
+                guard let model, !model.isEmpty, model.utf8.count <= 2_500_000,
+                      item.ggbByteCount == nil || item.ggbByteCount == bytes?.count else {
+                    self.roomSync.requestMissingAssets([hash])
+                    self.showToast("模型缺失或损坏，已请求同步，请稍后重试")
+                    return
+                }
+                self.presentGeoCard(item, model: model)
+            }
+        }
+    }
+
+    private func presentGeoCard(_ item: SFGeoGebraCard, model: String) {
         let currentIdx = Int(canvasView?.currentPageIndex ?? 0)
         editingGeoGebraOrigin = GeoGebraCardOrigin(
             notebookId: activeNotebookId,
@@ -4561,9 +4635,17 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             cardId: item.id
         )
         openOfflineGeoGebraWindow(initialCommands: nil)
-        geoWindowView?.loadCardForEditing(
+        if geoWindowView == nil {
+            geoWindowView = floatingWindows.entries[geoWindowID]?.controller?.view as? GeoGebraWindowView
+        }
+        guard let geoWindowView else {
+            editingGeoGebraOrigin = nil
+            showToast("无法打开 GeoGebra 浮窗")
+            return
+        }
+        geoWindowView.loadCardForEditing(
             cardID: item.id,
-            ggbBase64: item.ggbBase64,
+            ggbBase64: model,
             mode: item.mode,
             aspectPreset: item.aspectPreset
         )
@@ -4606,6 +4688,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
                 existing.mode = mode
                 existing.ggbBase64 = ggbBase64
+                existing.ggbAssetHash = nil
+                existing.ggbByteCount = nil
+                existing.assetHash = nil
+                existing.assetByteCount = nil
                 existing.aspectPreset = aspectPreset
                 existing.updatedAt = Date().timeIntervalSince1970
                 let oldRect = existing.worldRect
@@ -4761,6 +4847,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             minSize: CGSize(width: 352, height: 360),
             onCloseCleanup: { [weak self] in
                 self?.ggbImportRequest = UUID()
+                self?.geoReadToken = UUID()
                 self?.editingGeoGebraOrigin = nil
                 self?.geoWindowView = nil
             },
@@ -6184,7 +6271,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 extension WorkspaceViewController: UIEditMenuInteractionDelegate {
     static func makeCanvasLongPress(target: WorkspaceViewController) -> UILongPressGestureRecognizer {
         let press = UILongPressGestureRecognizer(target: target, action: #selector(WorkspaceViewController.showCanvasMenu(_:)))
-        press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        press.allowedTouchTypes = [UITouch.TouchType.direct, .indirectPointer].map { NSNumber(value: $0.rawValue) }
         press.numberOfTouchesRequired = 1
         press.minimumPressDuration = 0.42
         press.allowableMovement = 12

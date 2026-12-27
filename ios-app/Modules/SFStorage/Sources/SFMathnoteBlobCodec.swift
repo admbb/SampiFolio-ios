@@ -64,33 +64,33 @@ public enum SFMathnoteBlobCodec {
                 for card in cards {
                     for kind in ["image", "geogebra"] {
                         guard let args = card[kind] as? [String: Any],
-                              let model = args["_0"] as? [String: Any],
-                              let rawHash = model["assetHash"] as? String else {
-                            continue
-                        }
-                        let hash = rawHash.lowercased()
-                        guard SFMediaBlobStore.isValidHash(hash) else { continue }
-                        if let cardID = model["id"] as? String {
-                            referencedInPage[cardID] = hash
-                        }
-                        var existingValid = false
-                        if let existingB64 = mediaBlobs[hash],
-                           let existingBytes = Data(base64Encoded: existingB64, options: .ignoreUnknownCharacters),
-                           !existingBytes.isEmpty,
-                           SFMediaBlobStore.sha256Hex(existingBytes) == hash {
-                            existingValid = true
-                        }
-                        if !existingValid {
-                            if let bytes = blobStore.load(hash: hash, verifyChecksum: true) {
-                                mediaBlobs[hash] = bytes.base64EncodedString()
-                                changed = true
-                            } else {
-                                if blobStore.exists(hash: hash) {
-                                    corruptedHashes.insert(hash)
+                              let model = args["_0"] as? [String: Any] else { continue }
+                        for field in ["assetHash", "ggbAssetHash"] {
+                            guard let rawHash = model[field] as? String else { continue }
+                            let hash = rawHash.lowercased()
+                            guard SFMediaBlobStore.isValidHash(hash) else { continue }
+                            if field == "assetHash", let cardID = model["id"] as? String {
+                                referencedInPage[cardID] = hash
+                            }
+                            var existingValid = false
+                            if let existingB64 = mediaBlobs[hash],
+                               let existingBytes = Data(base64Encoded: existingB64, options: .ignoreUnknownCharacters),
+                               !existingBytes.isEmpty,
+                               SFMediaBlobStore.sha256Hex(existingBytes) == hash {
+                                existingValid = true
+                            }
+                            if !existingValid {
+                                if let bytes = blobStore.load(hash: hash, verifyChecksum: true) {
+                                    mediaBlobs[hash] = bytes.base64EncodedString()
+                                    changed = true
                                 } else {
-                                    missingHashes.insert(hash)
+                                    if blobStore.exists(hash: hash) {
+                                        corruptedHashes.insert(hash)
+                                    } else {
+                                        missingHashes.insert(hash)
+                                    }
+                                    affectedPages.insert(pIdx + 1)
                                 }
-                                affectedPages.insert(pIdx + 1)
                             }
                         }
                     }

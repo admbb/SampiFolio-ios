@@ -20,6 +20,10 @@
       "sf_symbols_version": "SF Symbols 1.0"
     },
     {
+      "name": "arrow.trianglehead.2.clockwise.rotate.90",
+      "sf_symbols_version": "Optional with arrow.clockwise fallback"
+    },
+    {
       "name": "arrow.triangle.2.circlepath",
       "sf_symbols_version": "SF Symbols 1.0"
     },

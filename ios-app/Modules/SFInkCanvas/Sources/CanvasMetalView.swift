@@ -1040,7 +1040,7 @@ public final class CanvasMetalView: UIView {
             turnCos: lastTurnCos,
             config: cachedInkFeel
         )
-        if predictedLimit > 0, let predicted = event?.predictedTouches(for: touch) {
+        if activeTool != .eraser, predictedLimit > 0, let predicted = event?.predictedTouches(for: touch) {
             for p in predicted.prefix(predictedLimit) {
                 pushTouchSample(p, phase: UInt8(SF_SAMPLE_PHASE_MOVED), extraFlags: UInt8(SF_SAMPLE_FLAG_IS_PREDICTED))
             }
@@ -1266,7 +1266,12 @@ public final class CanvasMetalView: UIView {
         if (extraFlags & UInt8(SF_SAMPLE_FLAG_IS_PREDICTED)) == 0 {
             latestTouchTimestamp = safeTs
         }
-        let pushed = sf_input_push_sample(engine, sample)
+        var pushed = sf_input_push_sample(engine, sample)
+        if !pushed && terminal && activeTool == .eraser {
+            // Reserved ring capacity can still be exhausted by control samples.
+            sf_engine_flush_input(engine)
+            pushed = sf_input_push_sample(engine, sample)
+        }
         if !pushed && (phase == UInt8(SF_SAMPLE_PHASE_BEGAN)
             || phase == UInt8(SF_SAMPLE_PHASE_ENDED)
             || phase == UInt8(SF_SAMPLE_PHASE_CANCELLED)) {

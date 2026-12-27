@@ -289,6 +289,11 @@ final class PageThumbnailService {
     private static func drawCards(_ cards: [OverlayCard], blobStore: SFMediaBlobStore?, in ctx: CGContext) {
         for card in cards {
             let rect = card.rect
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.rotate(by: card.radians)
+            ctx.translateBy(x: -rect.midX, y: -rect.midY)
             switch card {
             case .text(let t):
                 if ((t.bgColorARGB >> 24) & 0xFF) > 0 {
@@ -317,12 +322,9 @@ final class PageThumbnailService {
                 let dh = img.size.height * s
                 img.draw(in: CGRect(x: rect.midX - dw * 0.5, y: rect.midY - dh * 0.5, width: dw, height: dh))
             case .graph(let g):
-                let size = CGSize(width: max(40, rect.width), height: max(40, rect.height))
-                let gv = GraphViewportView(frame: CGRect(origin: .zero, size: size))
-                gv.expressions = g.expressions
-                gv.curveLabels = g.expressions.count > 1 ? g.expressions : g.expressions.first.map { ["f(x) = \($0)"] }
-                let img = gv.renderOffscreen(size: size, scale: 2.0)
-                img.draw(in: rect)
+                let gv = GraphViewportView(frame: CGRect(origin: .zero, size: rect.size))
+                gv.apply(card: g)
+                gv.drawCard(in: rect)
             case .formula(let f):
                 if ((f.bgColorARGB >> 24) & 0xFF) > 0 {
                     let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)

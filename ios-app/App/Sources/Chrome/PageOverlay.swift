@@ -13,12 +13,23 @@ struct PageOverlay: Codable, Equatable {
     var valid: Bool {
         cards.count <= 512 && cards.allSatisfy { card in
             let rect = card.rect
-            guard abs(rect.origin.x) <= 1e8, abs(rect.origin.y) <= 1e8,
+            guard card.rotationDegrees.isFinite, abs(rect.origin.x) <= 1e8, abs(rect.origin.y) <= 1e8,
                   (1...8192).contains(rect.width), (1...8192).contains(rect.height) else { return false }
             switch card {
             case .text(let v): return (1...512).contains(v.fontSize)
             case .formula(let v): return (1...512).contains(v.fontSize)
-            case .graph(let v): return v.expressions.count <= 32 && v.expressions.allSatisfy { $0.utf8.count <= 2048 }
+            case .graph(let v):
+                for strings in [v.expressions, v.curveLabels ?? [], v.curveLatexLabels ?? []] {
+                    guard strings.count <= 32, strings.allSatisfy({ $0.utf8.count <= 2048 }) else { return false }
+                }
+                if let indices = v.dashedCurveIndices {
+                    guard indices.count <= 32, indices.allSatisfy({ v.expressions.indices.contains($0) }) else { return false }
+                }
+                if let shade = v.shadedIntegral {
+                    guard shade.a.isFinite, shade.b.isFinite, (shade.b - shade.a).isFinite,
+                          shade.expression.utf8.count <= 2048 else { return false }
+                }
+                return v.viewport?.isValid ?? true
             case .image(let v, let data):
                 if let h = v.assetHash {
                     return SFMediaBlobStore.isValidHash(h) && data.count <= SFMediaBlobStore.maxBlobBytes
@@ -27,9 +38,10 @@ struct PageOverlay: Codable, Equatable {
             case .geogebra(let v, let data):
                 let hasValidInline = !data.isEmpty && data.count <= SFMediaBlobStore.maxBlobBytes
                 let hasValidHash = v.assetHash.map(SFMediaBlobStore.isValidHash) == true
-                return !v.ggbBase64.isEmpty
-                    && v.ggbBase64.utf8.count <= 2_500_000
-                    && (hasValidInline || hasValidHash)
+                let modelValid = v.ggbBase64.isEmpty
+                    ? v.ggbAssetHash.map(SFMediaBlobStore.isValidHash) == true
+                    : v.ggbBase64.utf8.count <= 2_500_000
+                return modelValid && (hasValidInline || hasValidHash)
             default: return true
             }
         }
@@ -43,7 +55,11 @@ struct PageOverlay: Codable, Equatable {
             let candidate: String?
             switch card {
             case .image(let v, _): candidate = v.assetHash
-            case .geogebra(let v, _): candidate = v.assetHash
+            case .geogebra(let v, _):
+                candidate = v.assetHash
+                if let h = v.ggbAssetHash?.lowercased(), SFMediaBlobStore.isValidHash(h), seen.insert(h).inserted {
+                    result.append(h)
+                }
             default: candidate = nil
             }
             if let raw = candidate?.lowercased(),
@@ -64,11 +80,38 @@ enum OverlayCard: Codable, Equatable {
     case tape(SFTapeMask)
     case formula(SFFormulaItem)
 
+    var rotationDegrees: Double {
+        get {
+            switch self {
+            case .image(let v, _): return v.rotationDegrees
+            case .geogebra(let v, _): return v.rotationDegrees
+            case .graph(let v): return v.rotationDegrees
+            case .text(let v): return v.rotationDegrees
+            case .formula(let v): return v.rotationDegrees
+            case .tape(let v): return v.rotationDegrees
+            }
+        }
+        set {
+            switch self {
+            case .image(var v, let d): v.rotationDegrees = newValue; self = .image(v, d)
+            case .geogebra(var v, let d): v.rotationDegrees = newValue; self = .geogebra(v, d)
+            case .graph(var v): v.rotationDegrees = newValue; self = .graph(v)
+            case .text(var v): v.rotationDegrees = newValue; self = .text(v)
+            case .formula(var v): v.rotationDegrees = newValue; self = .formula(v)
+            case .tape(var v): v.rotationDegrees = newValue; self = .tape(v)
+            }
+        }
+    }
+
+    var radians: CGFloat { CGFloat(rotationDegrees) * .pi / 180 }
+
     func croppedImage(_ result: SFImageCrop.Result) -> OverlayCard? {
         guard case .image(var card, _) = self else { return nil }
         let rect = SFImageCrop.map(result.rect, into: card.worldRect)
         guard rect.width >= 1, rect.height >= 1 else { return nil }
-        card.worldRect = rect
+        let delta = CGPoint(x: rect.midX - card.worldRect.midX, y: rect.midY - card.worldRect.midY)
+        let rotated = delta.applying(CGAffineTransform(rotationAngle: radians))
+        card.worldRect = rect.offsetBy(dx: rotated.x - delta.x, dy: rotated.y - delta.y)
         card.assetHash = nil
         card.assetByteCount = nil
         card.fileName = (card.fileName as NSString).deletingPathExtension + "." + result.suffix
@@ -152,7 +195,20 @@ enum OverlayCard: Codable, Equatable {
             case .text(var v): v.text = newValue; self = .text(v)
             case .image(var v, let data): v.caption = newValue; self = .image(v, data)
             case .geogebra(var v, let data): v.title = newValue; self = .geogebra(v, data)
-            case .graph(var v): v.expressions = newValue.split(separator: ";").map(String.init); self = .graph(v)
+            case .graph(var v):
+                guard newValue != v.expressions.joined(separator: ";") else { return }
+                let expressions = newValue.split(separator: ";")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                guard expressions != v.expressions else { return }
+                // A manually replaced function no longer describes the saved calculus result.
+                v.expressions = expressions
+                v.title = expressions.joined(separator: "; ")
+                v.curveLabels = nil
+                v.curveLatexLabels = nil
+                v.dashedCurveIndices = nil
+                v.shadedIntegral = nil
+                self = .graph(v)
             case .tape(var v): v.label = newValue; self = .tape(v)
             case .formula(var v): v.latex = newValue; self = .formula(v)
             }
@@ -164,6 +220,12 @@ enum OverlayCard: Codable, Equatable {
     /// paper/PDF; `.image` keeps its PNG alpha channel. Externalized cards defer disk I/O
     /// to `UnderInkCardTextureCache`'s background decode queue.
     func underInkCard(blobStore: SFMediaBlobStore?) -> SFUnderInkCard? {
+        var card = rasterCard(blobStore: blobStore)
+        card?.rotationRadians = Float(radians)
+        return card
+    }
+
+    private func rasterCard(blobStore: SFMediaBlobStore?) -> SFUnderInkCard? {
         switch self {
         case .geogebra(let v, let data):
             if !data.isEmpty {

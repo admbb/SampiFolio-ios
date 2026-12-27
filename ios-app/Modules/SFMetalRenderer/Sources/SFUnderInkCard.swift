@@ -16,6 +16,7 @@ public struct SFUnderInkCard: Equatable {
     public let id: String
     /// World-space placement; the only field that mutates during drag / pinch.
     public var worldRect: CGRect
+    public var rotationRadians: Float = 0
     /// PNG / JPEG payload backing the card (empty when externalized behind `imageDataProvider`).
     public let imageData: Data
     /// Optional lazy loader executed on the decode background queue (never on the main thread).
@@ -50,6 +51,7 @@ public struct SFUnderInkCard: Equatable {
     public static func == (lhs: SFUnderInkCard, rhs: SFUnderInkCard) -> Bool {
         lhs.id == rhs.id
             && lhs.worldRect == rhs.worldRect
+            && lhs.rotationRadians == rhs.rotationRadians
             && lhs.imageData == rhs.imageData
             && lhs.contentKey == rhs.contentKey
             && lhs.opaqueBackdrop == rhs.opaqueBackdrop

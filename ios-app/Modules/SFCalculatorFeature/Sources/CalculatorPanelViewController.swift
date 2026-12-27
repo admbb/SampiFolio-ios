@@ -265,10 +265,52 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         didSet { if xMax != oldValue { invalidateCache(); setNeedsDisplay() } }
     }
     public var yMin: Double = -5 {
-        didSet { if yMin != oldValue { setNeedsDisplay() } }
+        didSet { if yMin != oldValue { invalidateCache(); setNeedsDisplay() } }
     }
     public var yMax: Double = 5 {
-        didSet { if yMax != oldValue { setNeedsDisplay() } }
+        didSet { if yMax != oldValue { invalidateCache(); setNeedsDisplay() } }
+    }
+
+    private static func named(_ expression: String, index: Int) -> String {
+        let names = ["f", "g", "h"]
+        let name = names.indices.contains(index) ? names[index] : "f_\(index + 1)"
+        return "\(name)(x) = \(expression)"
+    }
+
+    static func labels(for expressions: [String], custom: [String]? = nil) -> [String] {
+        expressions.enumerated().map { index, expression in
+            if let custom, custom.indices.contains(index),
+               !custom[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return custom[index]
+            }
+            return named(expression, index: index)
+        }
+    }
+
+    public func makeCard(worldRect: CGRect) -> SFGraphCard {
+        SFGraphCard(
+            worldRect: worldRect, title: expressions.joined(separator: "; "), expressions: expressions,
+            curveLabels: Self.labels(for: expressions, custom: curveLabels),
+            curveLatexLabels: curveLatexLabels,
+            dashedCurveIndices: dashedCurveIndices.isEmpty ? nil : dashedCurveIndices.sorted(),
+            shadedIntegral: shadedIntegralRange.map { SFShadedIntegral(expression: $0.expression, a: $0.a, b: $0.b) },
+            viewport: SFGraphViewport(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax)
+        )
+    }
+
+    public func apply(card: SFGraphCard) {
+        // Reset absent fields as well, so a reused view cannot leak an earlier construction.
+        let range = card.viewport.flatMap { $0.isValid ? $0 : nil }
+            ?? SFGraphViewport(xMin: -5, xMax: 5, yMin: -5, yMax: 5)
+        xMin = range.xMin
+        xMax = range.xMax
+        yMin = range.yMin
+        yMax = range.yMax
+        expressions = card.expressions
+        curveLabels = Self.labels(for: expressions, custom: card.curveLabels)
+        curveLatexLabels = card.curveLatexLabels
+        dashedCurveIndices = Set(card.dashedCurveIndices ?? [])
+        shadedIntegralRange = card.shadedIntegral.map { (expression: $0.expression, a: $0.a, b: $0.b) }
     }
 
     private var cacheKey: SampleCacheKey?
@@ -296,6 +338,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
     }
 
     private func invalidateCache() {
+        integralCacheKey = nil
         cacheKey = nil
         cachedCurves.removeAll()
     }
@@ -418,7 +461,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
                 } else {
                     converted = expr
                 }
-                latex = (shownExprs.count == 1) ? "f(x) = \(converted)" : converted
+                latex = Self.named(converted, index: idx)
             }
             return (SFLatexSanitizer.sanitize(latex), pal[idx % pal.count], dashedCurveIndices.contains(idx))
         }
@@ -689,6 +732,18 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         cachedCurves = sampled
     }
 
+    /// Draw directly into the caller's UIKit graphics context. This keeps PDF curves
+    /// vector-based and avoids allocating a full-card bitmap for a small thumbnail.
+    public func drawCard(in rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), rect.width > 0, rect.height > 0 else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: rect.minX, y: rect.minY)
+        let local = CGRect(origin: .zero, size: rect.size)
+        ctx.clip(to: local)
+        drawGraph(in: ctx, fullBounds: local, scale: 2, offscreen: true)
+    }
+
     /// Synchronously renders a crisp image at the requested point size and scale without requiring a window.
     public func renderOffscreen(size: CGSize, scale: CGFloat = 2.0) -> UIImage {
         let targetSize = CGSize(width: max(20, size.width), height: max(20, size.height))
@@ -697,7 +752,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         format.opaque = true
         return UIGraphicsImageRenderer(size: targetSize, format: format).image { rendererCtx in
             let ctx = rendererCtx.cgContext
-            drawGraph(in: ctx, fullBounds: CGRect(origin: .zero, size: targetSize), scale: max(1.0, scale))
+            drawGraph(in: ctx, fullBounds: CGRect(origin: .zero, size: targetSize), scale: max(1.0, scale), offscreen: true)
         }
     }
 
@@ -706,7 +761,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         drawGraph(in: ctx, fullBounds: bounds, scale: effectiveRenderScale)
     }
 
-    private func drawGraph(in ctx: CGContext, fullBounds: CGRect, scale: CGFloat) {
+    private func drawGraph(in ctx: CGContext, fullBounds: CGRect, scale: CGFloat, offscreen: Bool = false) {
         guard fullBounds.width > 12, fullBounds.height > 12,
               xMax.isFinite, xMin.isFinite, yMax.isFinite, yMin.isFinite,
               xMax > xMin, yMax > yMin else { return }
@@ -766,7 +821,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         if let integral = shadedIntegralRange {
             let lo = min(integral.a, integral.b)
             let hi = max(integral.a, integral.b)
-            if lo.isFinite, hi.isFinite, hi - lo > 1e-6 {
+            if lo.isFinite, hi.isFinite, (hi - lo).isFinite, hi - lo > 1e-6 {
                 let key = IntegralCacheKey(expression: integral.expression, a: lo, b: hi)
                 if integralCacheKey != key {
                     let count = 96
@@ -775,7 +830,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
                     let yJump = max(1e-3, (yMax - yMin) * 1.15)
                     var prevY: Double?
                     for i in 0...count {
-                        let x = lo + (hi - lo) * Double(i) / Double(count)
+                        let x = lo + (hi - lo) * (Double(i) / Double(count))
                         if let y = evalPoint(integral.expression, x: x) {
                             if let py = prevY, abs(y - py) > yJump {
                                 pts.append(nil)
@@ -902,7 +957,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
         }
 
         // Top-left legend fallback (skipped when the KaTeX WKWebView legend is live).
-        let showCGLegend = !(legendHasRenderedContent && legendContainer != nil && window != nil)
+        let showCGLegend = offscreen || !(legendHasRenderedContent && legendContainer != nil && window != nil)
         let shownExprs = Array(expressions.prefix(4)).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if showCGLegend && !shownExprs.isEmpty && plotRect.width >= 90 && plotRect.height >= 70 {
             let z = max(0.1, contentZoomScale)
@@ -914,12 +969,7 @@ public final class GraphViewportView: UIView, WKNavigationDelegate {
             let padY: CGFloat = 4 * z
             let barW: CGFloat = 16 * z
             let gap: CGFloat = 6 * z
-            let labelTexts = shownExprs.enumerated().map { i, expr -> String in
-                if let custom = curveLabels, custom.indices.contains(i), !custom[i].isEmpty {
-                    return custom[i]
-                }
-                return expr
-            }
+            let labelTexts = Self.labels(for: shownExprs, custom: curveLabels)
             let maxTextW = labelTexts.reduce(CGFloat(0)) { acc, s in
                 max(acc, (s as NSString).size(withAttributes: [.font: legendFont]).width)
             }
@@ -1486,9 +1536,9 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         }
         let insertGraphBtn = makeCapsuleButton(title: "插入图像卡", primary: true) { [weak self] in
             guard let self else { return }
-            let exprs = self.graphView.expressions.isEmpty ? self.plotExpressions() : self.graphView.expressions
-            guard !exprs.isEmpty else { return }
-            self.onInsertGraphCard?(SFGraphCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240), title: exprs.joined(separator: "; "), expressions: exprs))
+            if self.graphView.expressions.isEmpty { self.performPlotOperation() }
+            guard !self.graphView.expressions.isEmpty else { return }
+            self.onInsertGraphCard?(self.graphView.makeCard(worldRect: CGRect(x: 140, y: 260, width: 380, height: 240)))
             if !self.isEmbedded { self.dismiss(animated: true) }
         }
 
@@ -1651,16 +1701,15 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
         activeOpCode = -1
         updateOpButtonHighlights()
         opBadgeLabel.text = "绘函数"
-        let latexList = exprs.count == 1
-            ? ["f(x) = \(toLatex(exprs[0]))"]
-            : exprs.map { toLatex($0) }
+        let labels = GraphViewportView.labels(for: exprs)
+        let latexList = GraphViewportView.labels(for: exprs.map { toLatex($0) })
         let displayLatex = latexList.joined(separator: ",\\quad ")
         lastResultText = exprs.joined(separator: "; ")
         lastResultLatex = displayLatex
         outputLabel.textColor = .label
-        outputLabel.text = exprs.count == 1 ? "f(x) = \(exprs[0])" : lastResultText
+        outputLabel.text = labels.joined(separator: "; ")
         renderKaTeX(displayLatex)
-        graphView.curveLabels = exprs.count > 1 ? exprs : ["f(x) = \(exprs[0])"]
+        graphView.curveLabels = labels
         graphView.curveLatexLabels = latexList
         graphView.dashedCurveIndices = []
         graphView.shadedIntegralRange = nil
@@ -1831,10 +1880,8 @@ public final class CalculatorPanelViewController: UIViewController, WKNavigation
                     let list = plotExpressions()
                     graphView.dashedCurveIndices = []
                     graphView.shadedIntegralRange = nil
-                    graphView.curveLabels = list.count > 1 ? list : (list.first.map { ["f(x) = \($0)"] })
-                    graphView.curveLatexLabels = list.count > 1
-                        ? list.map { toLatex($0) }
-                        : list.first.map { ["f(x) = \(toLatex($0))"] }
+                    graphView.curveLabels = GraphViewportView.labels(for: list)
+                    graphView.curveLatexLabels = GraphViewportView.labels(for: list.map { toLatex($0) })
                     graphView.expressions = list
                 }
             }

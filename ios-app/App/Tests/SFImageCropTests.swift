@@ -97,6 +97,12 @@ final class SFImageCropTests: XCTestCase {
         before = try WorkspaceOverlayStore.externalizeMediaIfNeeded(before, using: store).page
         let original = try XCTUnwrap(SFImageCrop.upright(png))
         let cropped = try XCTUnwrap(SFImageCrop.encode(original, region: CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.6)))
+        var rotated = before.cards[0]
+        rotated.rotationDegrees = 90
+        let rotatedCrop = try XCTUnwrap(rotated.croppedImage(cropped))
+        XCTAssertEqual(rotatedCrop.rotationDegrees, 90)
+        XCTAssertEqual(rotatedCrop.rect.midX, rect.midX, accuracy: 0.001)
+        XCTAssertEqual(rotatedCrop.rect.midY, rect.midY, accuracy: 0.001)
         let pixels = try XCTUnwrap(UIImage(data: cropped.data)?.cgImage)
         XCTAssertEqual(pixels.width, 100)
         XCTAssertEqual(pixels.height, 60)

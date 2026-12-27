@@ -165,6 +165,11 @@ vertex QuadVaryings tile_quad_vs(
     float4 uvr = float4(quad.uv_rect);
 
     float2 world = wr.xy + corner * wr.zw;
+    if (quad.rotation_rad != 0.0f) {
+        float2 d = (corner - 0.5f) * wr.zw;
+        float c = cos(quad.rotation_rad), s = sin(quad.rotation_rad);
+        world = wr.xy + 0.5f * wr.zw + float2(c*d.x - s*d.y, s*d.x + c*d.y);
+    }
     float2 screen = world * cam.scale + float2(cam.offset);
     float2 vp = max(float2(cam.viewport_size), float2(1.0));
     float2 ndc = float2(

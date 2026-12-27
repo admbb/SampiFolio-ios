@@ -184,7 +184,8 @@ public final class SFMediaBlobGC {
                 buffer.append(contentsOf: chunk)
                 switch mode {
                 case .assetHashField:
-                    extractAssetHashes(from: buffer, into: &out)
+                    extractAssetHashes(from: buffer, needle: assetHashNeedle, into: &out)
+                    extractAssetHashes(from: buffer, needle: Array("\"ggbAssetHash\"".utf8), into: &out)
                 }
                 if buffer.count > overlapSize {
                     carry = Array(buffer[(buffer.count - overlapSize)...])
@@ -202,8 +203,7 @@ public final class SFMediaBlobGC {
         (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66) || (b >= 0x41 && b <= 0x46)
     }
 
-    private static func extractAssetHashes(from bytes: [UInt8], into out: inout Set<String>) {
-        let needle = assetHashNeedle
+    private static func extractAssetHashes(from bytes: [UInt8], needle: [UInt8], into out: inout Set<String>) {
         let n = bytes.count
         let m = needle.count
         guard n >= m + 67 else { return }

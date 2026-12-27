@@ -95,7 +95,7 @@ final class GeoGebraCardView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
         let badgePt = convert(point, to: badgeButton)
-        if badgeButton.point(inside: badgePt, with: event) {
+        if !badgeButton.isHidden && badgeButton.point(inside: badgePt, with: event) {
             return badgeButton
         }
         guard allowBodyHit else { return nil }
@@ -147,7 +147,170 @@ private final class PencilRoute {
     }
 }
 
+private final class CardRotateHandleView: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -8, dy: -8).contains(point)
+    }
+
+    func style(active: Bool) {
+        backgroundColor = active ? SFDesignTokens.brandAccent : SFDesignTokens.surfaceElevated
+        tintColor = active ? .white : SFDesignTokens.brandAccent
+        SFDesignTokens.setBorder(self, color: SFDesignTokens.hairlineBorder, width: 0.5)
+    }
+}
+
 final class CanvasOverlayLayerView: UIView {
+    private let rotateHandle = CardRotateHandleView(frame: CGRect(x: 0, y: 0, width: 28, height: 28))
+    private let rotationHUD = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    private let angleLabel = UILabel()
+    private let impact = UIImpactFeedbackGenerator(style: .light)
+    private var rotation: (index: Int, center: CGPoint, polar: CGFloat, card: OverlayCard)?
+    private var snapped: Double?
+    private var movingCard: Int?
+
+    private func installRotation() {
+        rotateHandle.isHidden = true
+        rotateHandle.accessibilityLabel = "旋转卡片，双击复位"
+        rotateHandle.layer.cornerRadius = 14
+        rotateHandle.layer.shadowOpacity = 0.15
+        rotateHandle.layer.shadowOffset = CGSize(width: 0, height: 2)
+        rotateHandle.layer.shadowRadius = 3
+        let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        let symbol = UIImage(systemName: "arrow.trianglehead.2.clockwise.rotate.90", withConfiguration: config)
+            ?? UIImage(systemName: "arrow.clockwise", withConfiguration: config)
+        rotateHandle.setImage(symbol, for: .normal)
+        rotateHandle.style(active: false)
+        SFDesignTokens.applyNoPlatterHover(to: rotateHandle)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(rotateCard(_:)))
+        pan.maximumNumberOfTouches = 1
+        rotateHandle.addGestureRecognizer(pan)
+        let reset = UITapGestureRecognizer(target: self, action: #selector(resetAngle))
+        reset.numberOfTapsRequired = 2
+        rotateHandle.addGestureRecognizer(reset)
+        addSubview(rotateHandle)
+        rotationHUD.isUserInteractionEnabled = false
+        rotationHUD.alpha = 0
+        rotationHUD.bounds.size = CGSize(width: 58, height: 26)
+        rotationHUD.layer.cornerRadius = 13
+        rotationHUD.clipsToBounds = true
+        angleLabel.frame = rotationHUD.bounds
+        angleLabel.textAlignment = .center
+        angleLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        rotationHUD.contentView.addSubview(angleLabel)
+        addSubview(rotationHUD)
+    }
+
+    private func layoutRotation(_ view: UIView) {
+        let t = view.transform
+        let zoom = hypot(t.a, t.b)
+        guard zoom > 0 else { return }
+        let distance = view.bounds.height * zoom / 2 + 26
+        func point(_ d: CGFloat) -> CGPoint {
+            CGPoint(x: view.center.x - d * t.b / zoom, y: view.center.y + d * t.a / zoom)
+        }
+        let safe = bounds.inset(by: safeAreaInsets).insetBy(dx: 22, dy: 22)
+        func usable(_ p: CGPoint) -> Bool {
+            safe.contains(p) && (cardBar.isHidden || !cardBar.frame.insetBy(dx: -23, dy: -23).contains(p))
+        }
+        let sign: CGFloat = usable(point(distance)) ? 1 : -1
+        var position = point(sign * distance)
+        if !usable(position) {
+            position.x = max(safe.minX, min(safe.maxX, position.x))
+            position.y = max(safe.minY, min(safe.maxY, position.y))
+            if !cardBar.isHidden && cardBar.frame.insetBy(dx: -23, dy: -23).contains(position) {
+                position.y = cardBar.frame.minY - 24 >= safe.minY ? cardBar.frame.minY - 24 : cardBar.frame.maxY + 24
+            }
+        }
+        rotateHandle.center = position
+        rotateHandle.isHidden = false
+        bringSubviewToFront(rotateHandle)
+        let hud = point(sign * (distance + 36))
+        rotationHUD.center = CGPoint(x: max(30, min(bounds.width - 30, hud.x)), y: max(16, min(bounds.height - 16, hud.y)))
+        bringSubviewToFront(rotationHUD)
+    }
+
+    static func snappedAngle(_ degrees: Double) -> (angle: Double, snapped: Bool) {
+        let a = normalizedCardAngle(degrees)
+        let target = (a / 45).rounded() * 45
+        return abs(a - target) <= 3.5 ? (target, true) : (a, false)
+    }
+
+    @objc private func resetAngle() {
+        guard let i = selectedCardIndex, canEditCards, rotation == nil, cards[i].rotationDegrees != 0 else { return }
+        var card = cards[i]
+        card.rotationDegrees = 0
+        onChange?(i, card)
+    }
+
+    @objc private func rotateCard(_ gesture: UIPanGestureRecognizer) {
+        let p = gesture.location(in: self)
+        if gesture.state == .began {
+            guard let i = selectedCardIndex, canEditCards, cardResize == nil, movingCard == nil else { return }
+            let center = cardViews[i].center
+            let delta = gesture.translation(in: self)
+            rotation = (i, center, atan2(p.y - delta.y - center.y, p.x - delta.x - center.x), cards[i])
+            cardBar.isHidden = true
+            rotateHandle.style(active: true)
+            impact.prepare()
+        }
+        guard let start = rotation else { return }
+        if gesture.state == .cancelled || gesture.state == .failed {
+            finishRotation(restore: true)
+            return
+        }
+        let polar = atan2(p.y - start.center.y, p.x - start.center.x)
+        let result = Self.snappedAngle(start.card.rotationDegrees + Double(polar - start.polar) * 180 / .pi)
+        var card = start.card
+        card.rotationDegrees = result.angle
+        let target: Double? = result.snapped ? (abs(result.angle) == 180 ? 180 : result.angle) : nil
+        if target != nil && snapped != target { impact.impactOccurred() }
+        snapped = target
+        let view = cardViews[start.index]
+        let scale = hypot(view.transform.a, view.transform.b)
+        view.transform = CGAffineTransform(rotationAngle: card.radians).scaledBy(x: scale, y: scale)
+        layoutCardHandles(view)
+        layoutRotation(view)
+        angleLabel.text = "\(Int(result.angle.rounded()))°"
+        angleLabel.textColor = result.snapped ? SFDesignTokens.brandAccent : .label
+        rotationHUD.alpha = 1
+        if gesture.state == .ended {
+            finishRotation(restore: false)
+            onChange?(start.index, card)
+        } else {
+            onLiveChange?(start.index, card)
+        }
+    }
+
+    private func finishRotation(restore: Bool) {
+        guard let start = rotation else { return }
+        rotation = nil
+        snapped = nil
+        rotateHandle.style(active: false)
+        UIView.animate(withDuration: 0.16) { self.rotationHUD.alpha = 0 }
+        if restore {
+            let view = cardViews[start.index]
+            let scale = hypot(view.transform.a, view.transform.b)
+            view.transform = CGAffineTransform(rotationAngle: start.card.radians).scaledBy(x: scale, y: scale)
+            onLiveChange?(start.index, start.card)
+        }
+        updateCardBar()
+    }
+
+    private func layoutCardHandles(_ view: UIView) {
+        for (corner, handle) in cardCornerHandles {
+            handle.isHidden = false
+            handle.center = view.convert(corner.point(in: view.bounds), to: self)
+            handle.transform = CGAffineTransform(rotationAngle: atan2(view.transform.b, view.transform.a))
+        }
+    }
+
+    private func unrotatedFrame(_ view: UIView) -> CGRect {
+        let scale = hypot(view.transform.a, view.transform.b)
+        let size = CGSize(width: view.bounds.width * scale, height: view.bounds.height * scale)
+        return CGRect(x: view.center.x - size.width / 2, y: view.center.y - size.height / 2,
+                      width: size.width, height: size.height)
+    }
+
     private var cards: [OverlayCard] = []
     private var cardViews: [UIView] = []
     var onEdit: ((Int) -> Void)?
@@ -268,7 +431,9 @@ final class CanvasOverlayLayerView: UIView {
             arcLayer.lineWidth = active ? 3.6 : 2.8
             CATransaction.commit()
             UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.transform = active ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
+                let angle = atan2(self.transform.b, self.transform.a)
+                let zoom: CGFloat = active ? 1.12 : 1
+                self.transform = CGAffineTransform(rotationAngle: angle).scaledBy(x: zoom, y: zoom)
             }
         }
     }
@@ -299,6 +464,7 @@ final class CanvasOverlayLayerView: UIView {
     private(set) var selectedCardIndex: Int? {
         didSet {
             if selectedCardIndex != oldValue {
+                finishRotation(restore: true)
                 cancelCardResize()
                 updateInteractions()
             }
@@ -323,6 +489,7 @@ final class CanvasOverlayLayerView: UIView {
         lassoBox.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(moveLasso(_:))))
         lassoBar.translatesAutoresizingMaskIntoConstraints = true
         addSubview(lassoBox)
+        installRotation()
 
         for corner in LassoCorner.allCases {
             let handle = CornerArcHandleView(corner: corner)
@@ -580,7 +747,7 @@ final class CanvasOverlayLayerView: UIView {
     func menuTarget(at point: CGPoint) -> CanvasMenuTarget {
         for index in cardViews.indices.reversed() {
             let body = cardViews[index]
-            guard !body.isHidden, body.alpha > 0.01, body.frame.contains(point) else { continue }
+            guard !body.isHidden, body.alpha > 0.01, body.bounds.contains(body.convert(point, from: self)) else { continue }
             switch cards[index] {
             case .text, .formula, .geogebra: return .card(index, editable: true)
             case .image, .graph: return .card(index, editable: false)
@@ -668,7 +835,7 @@ final class CanvasOverlayLayerView: UIView {
     func handleCanvasTapIfNeeded(at point: CGPoint) -> Bool {
         for i in cardViews.indices.reversed() {
             let body = cardViews[i]
-            guard !body.isHidden, body.alpha > 0.01, body.frame.contains(point) else { continue }
+            guard !body.isHidden, body.alpha > 0.01, body.bounds.contains(body.convert(point, from: self)) else { continue }
             if canEditCards {
                 selectedCardIndex = i
                 return true
@@ -701,13 +868,6 @@ final class CanvasOverlayLayerView: UIView {
         }
     }
 
-    private func supportsCornerResize(_ card: OverlayCard) -> Bool {
-        switch card {
-        case .text, .formula, .image: return true
-        default: return false
-        }
-    }
-
     @objc private func resizeSelectedCard(_ gesture: UIPanGestureRecognizer) {
         guard let tag = gesture.view?.tag else { return }
         resizeCard(cornerTag: tag, phase: gesture.state, translation: gesture.translation(in: self))
@@ -716,10 +876,11 @@ final class CanvasOverlayLayerView: UIView {
     func resizeCard(cornerTag: Int, phase: UIGestureRecognizer.State, translation: CGPoint) {
         guard let corner = LassoCorner(rawValue: cornerTag) else { return }
         if phase == .began {
-            guard cardResize == nil, canEditCards, let i = selectedCardIndex, cards.indices.contains(i),
-                  supportsCornerResize(cards[i]), cards[i].rect.width > 0, cards[i].rect.height > 0 else { return }
-            let frame = cardViews[i].frame
+            guard rotation == nil, movingCard == nil, cardResize == nil, canEditCards, let i = selectedCardIndex, cards.indices.contains(i),
+                  cardViews.indices.contains(i), cards[i].rect.width > 0, cards[i].rect.height > 0 else { return }
+            let frame = unrotatedFrame(cardViews[i])
             guard frame.width > 0, frame.height > 0 else { return }
+            rotateHandle.isHidden = true
             cardResize = CardResize(index: i, corner: corner, frame: frame, card: cards[i], scale: max(0.001, lastScale))
             cardCornerHandles[corner]?.setActive(true)
             cardBar.isHidden = true
@@ -730,24 +891,35 @@ final class CanvasOverlayLayerView: UIView {
             cancelCardResize()
             return
         }
+        let translation = translation.applying(CGAffineTransform(rotationAngle: -start.card.radians))
         let frame = start.frame
         let minimum = max(24, 20 * start.scale)
         let minFactor = max(0.2, minimum / min(frame.width, frame.height))
         let sx = max(minimum, frame.width + (corner.left ? -translation.x : translation.x)) / frame.width
         let sy = max(minimum, frame.height + (corner.top ? -translation.y : translation.y)) / frame.height
-        let factor = min(6, max(minFactor, (sx + sy) / 2))
-        let preview = corner.scaled(frame, by: factor)
+        let maxFactor = min(6, 8192 / max(start.card.rect.width, start.card.rect.height))
+        let factor = min(maxFactor, max(minFactor, (sx + sy) / 2))
+        func anchored(_ rect: CGRect) -> CGRect {
+            let scaled = corner.scaled(rect, by: factor)
+            let shift = CGPoint(x: scaled.midX - rect.midX, y: scaled.midY - rect.midY)
+            let rotated = shift.applying(CGAffineTransform(rotationAngle: start.card.radians))
+            return scaled.offsetBy(dx: rotated.x - shift.x, dy: rotated.y - shift.y)
+        }
+        let preview = anchored(frame)
         var updated = start.card
-        updated.rect = corner.scaled(start.card.rect, by: factor)
+        updated.rect = anchored(start.card.rect)
         let view = cardViews[start.index]
         view.center = CGPoint(x: preview.midX, y: preview.midY)
-        let zoom = start.scale * factor
-        view.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+        let zoom = preview.width / max(0.001, view.bounds.width)
+        view.transform = CGAffineTransform(rotationAngle: start.card.radians).scaledBy(x: zoom, y: zoom)
         styleResizableCard(view)
-        layoutHandles(cardCornerHandles, around: preview, hidden: false)
+        layoutCardHandles(view)
         if phase == .ended {
             cardResize = nil
             cardCornerHandles[corner]?.setActive(false)
+            if let graph = view as? GraphViewportView {
+                layoutGraph(graph, size: preview.size, scale: start.scale, angle: updated.radians)
+            }
             onChange?(start.index, updated)
             updateCardBar()
         } else {
@@ -760,23 +932,25 @@ final class CanvasOverlayLayerView: UIView {
         cardResize = nil
         cardCornerHandles[start.corner]?.setActive(false)
         let view = cardViews[start.index]
-        view.bounds.size = start.card.rect.size
+        if !(view is GraphViewportView) { view.bounds.size = start.card.rect.size }
         view.center = CGPoint(x: start.frame.midX, y: start.frame.midY)
-        view.transform = CGAffineTransform(scaleX: start.scale, y: start.scale)
+        let zoom = start.frame.width / max(0.001, view.bounds.width)
+        view.transform = CGAffineTransform(rotationAngle: start.card.radians).scaledBy(x: zoom, y: zoom)
         if restoreLiveCard { onLiveChange?(start.index, start.card) }
         updateCardBar()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        rotateHandle.style(active: rotation != nil)
         lassoBox.layer.borderColor = SFDesignTokens.accent.withAlphaComponent(0.55).resolvedColor(with: traitCollection).cgColor
-        if let i = selectedCardIndex, cardViews.indices.contains(i), supportsCornerResize(cards[i]) {
+        if let i = selectedCardIndex, cardViews.indices.contains(i) {
             styleResizableCard(cardViews[i])
         }
     }
 
     private func styleResizableCard(_ view: UIView) {
-        let zoom = max(0.001, abs(view.transform.a))
+        let zoom = max(0.001, hypot(view.transform.a, view.transform.b))
         view.layer.cornerCurve = .circular
         view.layer.cornerRadius = 10 / zoom
         view.layer.borderWidth = 1 / zoom
@@ -909,11 +1083,15 @@ final class CanvasOverlayLayerView: UIView {
                 NSNumber(value: UITouch.TouchType.direct.rawValue),
                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
             ]
+        for recognizer in rotateHandle.gestureRecognizers ?? [] { recognizer.allowedTouchTypes = allowedTypes }
         for (i, v) in cardViews.enumerated() {
             let selected = canEditCards && selectedCardIndex == i
             if case .geogebra = cards[i] {
                 v.isUserInteractionEnabled = true
-                (v as? GeoGebraCardView)?.allowBodyHit = selected
+                if let geo = v as? GeoGebraCardView {
+                    geo.allowBodyHit = selected
+                    geo.badgeButton.isHidden = selected
+                }
             } else {
                 v.isUserInteractionEnabled = selected
             }
@@ -928,6 +1106,8 @@ final class CanvasOverlayLayerView: UIView {
 
     func display(_ items: [OverlayCard]) {
         // The compositor already contains the replacement page. Do not replay the old formula.
+        finishRotation(restore: false)
+        movingCard = nil
         cancelCardResize(restoreLiveCard: false)
         if let i = selectedCardIndex, !items.indices.contains(i) || cards[i].cardID != items[i].cardID {
             selectedCardIndex = nil
@@ -976,8 +1156,7 @@ final class CanvasOverlayLayerView: UIView {
                 v = geoCard
             case .graph(let g):
                 let graph = GraphViewportView(frame: .zero)
-                graph.expressions = g.expressions
-                graph.curveLabels = g.expressions.count > 1 ? g.expressions : g.expressions.first.map { ["f(x) = \($0)"] }
+                graph.apply(card: g)
                 v = graph
             case .tape(let t):
                 let label = UILabel()
@@ -1045,30 +1224,33 @@ final class CanvasOverlayLayerView: UIView {
         }
     }
 
+    // During a corner drag scale the existing layer. Redraw at the new resolution on release.
+    private func layoutGraph(_ graph: GraphViewportView, size: CGSize, scale: CGFloat, angle: CGFloat) {
+        let factor = max(1, max(size.width, size.height) / 2400)
+        let target = CGSize(width: size.width / factor, height: size.height / factor)
+        if graph.bounds.size != target {
+            graph.bounds = CGRect(origin: .zero, size: target)
+            graph.setNeedsDisplay()
+        }
+        graph.transform = CGAffineTransform(rotationAngle: angle).scaledBy(x: factor, y: factor)
+        graph.contentZoomScale = max(0.1, scale / factor)
+    }
+
     func position(worldToScreen: (CGPoint) -> CGPoint, scale: CGFloat) {
         let origin = worldToScreen(.zero)
-        if lastScale != scale || lastWorldOrigin != origin { cancelCardResize() }
+        if lastScale != scale || lastWorldOrigin != origin { finishRotation(restore: true); cancelCardResize() }
         lastScale = scale
         lastWorldOrigin = origin
         for (index, v) in cardViews.enumerated() {
-            if cardResize?.index == index { continue }
+            if cardResize?.index == index || rotation?.index == index || movingCard == index { continue }
             let r = cards[index].rect
-            let center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
+            v.center = worldToScreen(CGPoint(x: r.midX, y: r.midY))
             if let graph = v as? GraphViewportView {
-                // Keep GraphViewportView transform = .identity at normal zoom so curves/axes/legend redraw crisply (V19 §35.2).
-                let targetW = max(20, r.width * scale)
-                let targetH = max(20, r.height * scale)
-                let cap: CGFloat = 2400
-                let factor = max(1.0, max(targetW / cap, targetH / cap))
-                graph.bounds = CGRect(origin: .zero, size: CGSize(width: targetW / factor, height: targetH / factor))
-                graph.center = center
-                graph.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
-                graph.contentZoomScale = max(0.1, scale / factor)
-                graph.setNeedsDisplay()
+                let size = CGSize(width: r.width * scale, height: r.height * scale)
+                layoutGraph(graph, size: size, scale: scale, angle: cards[index].radians)
             } else {
                 v.bounds = CGRect(origin: .zero, size: r.size)
-                v.center = center
-                v.transform = CGAffineTransform(scaleX: scale, y: scale)
+                v.transform = CGAffineTransform(rotationAngle: cards[index].radians).scaledBy(x: scale, y: scale)
             }
         }
         updateCardBar()
@@ -1102,10 +1284,11 @@ final class CanvasOverlayLayerView: UIView {
     }
 
     private func updateCardBar() {
-        if cardResize != nil { return }
+        if cardResize != nil || rotation != nil || movingCard != nil { return }
+        rotateHandle.isHidden = true
         let selected = canEditCards ? selectedCardIndex : nil
-        if let i = selected, cards.indices.contains(i), supportsCornerResize(cards[i]) {
-            layoutHandles(cardCornerHandles, around: cardViews[i].frame, hidden: false)
+        if let i = selected, cards.indices.contains(i) {
+            layoutCardHandles(cardViews[i])
         } else {
             layoutHandles(cardCornerHandles, around: .zero, hidden: true)
         }
@@ -1113,19 +1296,14 @@ final class CanvasOverlayLayerView: UIView {
             if case .formula(let item) = cards[i], item.bgColorARGB >> 24 == 0 {
                 v.backgroundColor = selected == i ? SFDesignTokens.accent.withAlphaComponent(0.045) : .clear
             }
-            if selected == i && supportsCornerResize(cards[i]) {
+            if selected == i {
                 styleResizableCard(v)
-            } else if selected == i {
-                v.layer.borderWidth = 2
-                SFDesignTokens.setBorder(v, color: SFDesignTokens.accent, width: v.layer.borderWidth)
             } else if v is GeoGebraCardView {
                 v.layer.borderWidth = 1
                 SFDesignTokens.setBorder(v, color: SFDesignTokens.hairlineBorder, width: v.layer.borderWidth)
             } else {
-                if supportsCornerResize(cards[i]) {
-                    v.layer.cornerRadius = 10
-                    v.layer.cornerCurve = .continuous
-                }
+                v.layer.cornerRadius = 10
+                v.layer.cornerCurve = .continuous
                 v.layer.borderWidth = 0
             }
         }
@@ -1174,17 +1352,21 @@ final class CanvasOverlayLayerView: UIView {
         let y = max(safeTop, min(safeBottom, preferredY))
         cardBar.frame = CGRect(x: x, y: y, width: width, height: height)
         bringSubviewToFront(cardBar)
+        layoutRotation(cardViews[idx])
     }
 
     @objc private func transformCard(_ gesture: UIGestureRecognizer) {
-        guard cardResize == nil, canEditCards, let v = gesture.view, selectedCardIndex == v.tag, cards.indices.contains(v.tag) else { return }
+        guard rotation == nil, cardResize == nil, canEditCards, let v = gesture.view, selectedCardIndex == v.tag, cards.indices.contains(v.tag) else { return }
         var card = cards[v.tag]
         if gesture.state == .began {
-            original = v.frame
+            original = unrotatedFrame(v)
+            movingCard = v.tag
+            rotateHandle.isHidden = true
             cardBar.isHidden = true
             v.layer.borderWidth = 2
             SFDesignTokens.setBorder(v, color: tintColor, width: v.layer.borderWidth)
         }
+        guard movingCard == v.tag else { return }
         var r = original
         if let pan = gesture as? UIPanGestureRecognizer {
             let delta = pan.translation(in: self)
@@ -1206,38 +1388,28 @@ final class CanvasOverlayLayerView: UIView {
         case .began, .changed:
             v.center = CGPoint(x: r.midX, y: r.midY)
             if let graph = v as? GraphViewportView {
-                let cap: CGFloat = 2400
-                let factor = max(1.0, max(r.width / cap, r.height / cap))
-                graph.bounds.size = CGSize(width: max(20, r.width / factor), height: max(20, r.height / factor))
-                graph.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
-                graph.contentZoomScale = max(0.1, lastScale / factor)
-                graph.setNeedsDisplay()
+                layoutGraph(graph, size: r.size, scale: lastScale, angle: card.radians)
             } else {
                 v.bounds.size = CGSize(width: r.width / lastScale, height: r.height / lastScale)
             }
-            if selectedCardIndex == v.tag && supportsCornerResize(card) {
+            if selectedCardIndex == v.tag {
                 styleResizableCard(v)
-                layoutHandles(cardCornerHandles, around: v.frame, hidden: false)
+                layoutCardHandles(v)
             }
             if gesture.state == .changed {
                 card.rect = liveWorldRect
                 onLiveChange?(v.tag, card)
             }
         case .ended:
+            movingCard = nil
             card.rect = liveWorldRect
             onChange?(v.tag, card)
             updateCardBar()
         default:
+            movingCard = nil
             v.layer.borderWidth = 0
             if let graph = v as? GraphViewportView {
-                let targetW = max(20, card.rect.width * lastScale)
-                let targetH = max(20, card.rect.height * lastScale)
-                let cap: CGFloat = 2400
-                let factor = max(1.0, max(targetW / cap, targetH / cap))
-                graph.bounds.size = CGSize(width: targetW / factor, height: targetH / factor)
-                graph.transform = factor > 1.0 ? CGAffineTransform(scaleX: factor, y: factor) : .identity
-                graph.contentZoomScale = max(0.1, lastScale / factor)
-                graph.setNeedsDisplay()
+                layoutGraph(graph, size: original.size, scale: lastScale, angle: card.radians)
             } else {
                 v.bounds.size = card.rect.size
             }
@@ -1251,6 +1423,11 @@ final class CanvasOverlayLayerView: UIView {
     /// Temporarily hides selection chrome (`lassoBox`, corner handles, `lassoBar`, `cardBar`)
     /// while executing a snapshot closure so exported or OCR/AI images never capture UI borders.
     func withChromeHidden<T>(_ body: () -> T) -> T {
+        let hidden = rotateHandle.isHidden
+        let hudHidden = rotationHUD.isHidden
+        rotateHandle.isHidden = true
+        rotationHUD.isHidden = true
+        defer { rotateHandle.isHidden = hidden; rotationHUD.isHidden = hudHidden }
         let savedHandles = cardCornerHandles.mapValues(\.isHidden)
         for handle in cardCornerHandles.values { handle.isHidden = true }
         let selected = selectedCardIndex.flatMap { cardViews.indices.contains($0) ? cardViews[$0] : nil }

@@ -457,9 +457,19 @@
           lastPlotKey = "";
           loadingFile = true;
           emitInvalidPlotRect(true);
+          // Some runtime builds never call back for a failed same-mode load.
+          // Remount once. A later selection supersedes this epoch.
+          const remount = function () {
+            if (epoch !== generation || !loadingFile) return;
+            loadingFile = false;
+            api = null;
+            mountGeoGebra(mode, b64, loaded);
+          };
+          const watchdog = setTimeout(remount, 12000);
           try {
             api.setBase64(b64, function () {
-              if (epoch !== generation) return;
+              clearTimeout(watchdog);
+              if (epoch !== generation || !loadingFile) return;
               loadingFile = false;
               notify("ready", currentMode);
               installPlotObservers();
@@ -467,8 +477,8 @@
               loaded();
             });
           } catch (e) {
-            api = null;
-            notify("error", String(e));
+            clearTimeout(watchdog);
+            remount();
           }
         } else {
           mountGeoGebra(mode, b64, loaded);

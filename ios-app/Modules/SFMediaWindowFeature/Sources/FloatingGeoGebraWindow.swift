@@ -763,6 +763,12 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     private var pendingExportRequests: Set<String> = []
     private var pendingExportTempURL: URL?
     private var writingExport = false
+    private struct PendingCardLoad {
+        let cardID: String
+        let mode: String
+        let file: String
+    }
+    private var pendingCardLoad: PendingCardLoad?
     private var pendingFile: String?
     private static let maxPayload = 16 * 1024 * 1024
     private var recoveryFile: String?
@@ -785,6 +791,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     public var showAspectGuideForTesting: Bool { showAspectGuide }
     public var currentAspectPresetForTesting: GeoGebraAspectPreset { currentAspectPreset }
     public func layoutHeaderForTesting(shellWidth: CGFloat) { layoutHeader(shellWidth: shellWidth) }
+    public var pendingCardForTesting: (id: String, mode: String, model: String)? {
+        pendingCardLoad.map { ($0.cardID, $0.mode, $0.file) }
+    }
     public func setGeoReadyForTesting(_ ready: Bool) { isGeoReady = ready }
 
     private var isGeoReady = false {
@@ -1452,6 +1461,9 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     private func recoverHost() {
+        if pendingCardLoad == nil, let editingCardID, let recoveryFile {
+            pendingCardLoad = PendingCardLoad(cardID: editingCardID, mode: currentMode, file: recoveryFile)
+        }
         pendingMode = pendingMode ?? currentMode
         pendingFile = pendingFile ?? recoveryFile
         isGeoReady = false
@@ -1542,6 +1554,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
     }
 
     public func loadCardForEditing(cardID: String, ggbBase64: String, mode: String, aspectPreset: String? = nil) {
+        guard !ggbBase64.isEmpty else {
+            showBanner("该卡片缺少模型数据，无法加载", isError: true)
+            return
+        }
         guard ggbBase64.utf8.count <= Self.maxPayload else {
             showBanner("构造文件过大", isError: true)
             return
@@ -1555,22 +1571,42 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         }
         updateEditingUI()
         let targetMode = modes.contains(mode) ? mode : "graphing"
-        if isGeoReady {
-            if targetMode != currentMode {
-                pendingFile = ggbBase64
-                setMode(targetMode)
-            } else {
-                pendingFile = nil
-                loadGgbBase64(ggbBase64)
+        pendingMode = nil
+        pendingFile = nil
+        pendingCommands.removeAll()
+        let request = PendingCardLoad(cardID: cardID, mode: targetMode, file: ggbBase64)
+        pendingCardLoad = request
+        if isGeoReady { startCardLoad(request) }
+    }
+
+    private func startCardLoad(_ request: PendingCardLoad) {
+        pendingCardLoad = nil
+        pendingMode = nil
+        pendingFile = nil
+        recoveryFile = request.file
+        editingCardID = request.cardID
+        activePlotReport = nil
+        contentRevision &+= 1
+        isGeoReady = false
+        selectMode(request.mode)
+        scheduleSlowLoadNotice()
+        webView.callAsyncJavaScript("return window.SampiFolioGeo.loadGgbWithMode(mode, file, null);",
+            arguments: ["mode": request.mode, "file": request.file], in: nil, in: .page) { [weak self] result in
+            if case .failure = result, let self {
+                let now = CACurrentMediaTime()
+                if now - self.lastRecovery > 15 {
+                    self.lastRecovery = now
+                    self.recoverHost()
+                } else {
+                    self.slowLoadWorkItem?.cancel()
+                    self.showBanner("构造加载失败，请重试", isError: true, autoHide: false)
+                }
             }
-        } else {
-            pendingMode = targetMode
-            pendingFile = ggbBase64
-            selectMode(targetMode)
         }
     }
 
     public func clearEditingCard() {
+        pendingCardLoad = nil
         snapshotTag = nil
         recoveryFile = nil
         pendingFile = nil
@@ -1956,6 +1992,10 @@ public final class GeoGebraWindowView: UIView, WKScriptMessageHandler, WKNavigat
         }
         if type == "ready" {
             slowLoadWorkItem?.cancel()
+            if let request = pendingCardLoad {
+                startCardLoad(request)
+                return
+            }
             isGeoReady = true
             selectMode(payload)
             hideBanner()

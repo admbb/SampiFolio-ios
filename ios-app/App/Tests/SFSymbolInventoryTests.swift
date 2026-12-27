@@ -125,6 +125,8 @@ final class SFSymbolInventoryTests: XCTestCase {
     ]
 
     func testSymbolsResolveOnCurrentSystem() {
+        XCTAssertNotNil(UIImage(systemName: "arrow.trianglehead.2.clockwise.rotate.90")
+            ?? UIImage(systemName: "arrow.clockwise"))
         for name in iOS16Symbols {
             XCTAssertNotNil(UIImage(systemName: name), "Missing SF Symbol: \(name)")
         }

@@ -80,19 +80,20 @@ public final class ComputeBakeScheduler {
         }
         var displaced: [MTLTexture] = []
         for t in tiles {
-            guard current(t) else {
-                tilePool.recycleStagingTexture(t.stagingTexture)
-                continue
-            }
+            let complete = current(t)
             guard Int(t.slotIndex) < tilePool.capacity else {
                 tilePool.recycleStagingTexture(t.stagingTexture)
                 sf_engine_requeue_bake(engine, t.pageIndex, t.lod, t.tx, t.ty)
                 continue
             }
+            guard complete || sf_engine_commit_tile_partial(engine, t.pageIndex, t.lod, t.tx, t.ty, t.slotIndex, t.expectedGeneration) else {
+                tilePool.recycleStagingTexture(t.stagingTexture)
+                continue
+            }
             if let old = tilePool.swapTexture(t.stagingTexture, intoSlot: Int(t.slotIndex)) {
                 displaced.append(old)
             }
-            sf_engine_mark_tile_ready(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty)
+            if complete { sf_engine_mark_tile_ready(engine, t.pageIndex, SF_LAYER_STATIC_INK, t.lod, t.tx, t.ty) }
         }
         return displaced
     }

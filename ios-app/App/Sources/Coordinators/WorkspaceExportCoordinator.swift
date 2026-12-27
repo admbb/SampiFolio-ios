@@ -358,6 +358,12 @@ final class WorkspaceExportCoordinator {
     private static func drawOverlayCardsForPDF(_ cards: [OverlayCard]) {
         for card in cards {
             let rect = card.rect
+            guard let ctx = UIGraphicsGetCurrentContext() else { return }
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            ctx.translateBy(x: rect.midX, y: rect.midY)
+            ctx.rotate(by: card.radians)
+            ctx.translateBy(x: -rect.midX, y: -rect.midY)
             switch card {
             case .formula:
                 continue
@@ -376,10 +382,8 @@ final class WorkspaceExportCoordinator {
                 continue
             case .graph(let g):
                 let gv = GraphViewportView(frame: CGRect(origin: .zero, size: rect.size))
-                gv.expressions = g.expressions
-                gv.curveLabels = g.expressions.count > 1 ? g.expressions : g.expressions.first.map { ["f(x) = \($0)"] }
-                let img = gv.renderOffscreen(size: rect.size, scale: 2.0)
-                img.draw(in: rect)
+                gv.apply(card: g)
+                gv.drawCard(in: rect)
             case .tape(let mask):
                 if mask.revealed { continue }
                 UIColor(red: 0.996, green: 0.875, blue: 0.560, alpha: 0.96).setFill()

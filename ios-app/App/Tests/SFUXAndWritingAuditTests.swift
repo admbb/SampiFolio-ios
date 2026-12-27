@@ -61,6 +61,140 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         XCTAssertEqual(zoomScale, 2.0, accuracy: 0.001)
     }
 
+    func testEveryCardHasFourCornersAndRotationWithOneCommit() throws {
+        let r = CGRect(x: 200, y: 240, width: 200, height: 100)
+        let cards: [OverlayCard] = [
+            .text(SFTextCard(worldRect: r, text: "A")),
+            .formula(SFFormulaItem(worldRect: r, latex: "x^2")),
+            .image(SFImageCard(worldRect: r, fileName: "test.png"), Data()),
+            .geogebra(SFGeoGebraCard(worldRect: r, ggbBase64: "YQ=="), Data()),
+            .graph(SFGraphCard(worldRect: r, expressions: ["x^2"])),
+            .tape(SFTapeMask(worldRect: r))
+        ]
+        for card in cards {
+            let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 900, height: 700))
+            overlay.editingCards = true
+            for tag in 0..<4 {
+                overlay.display([card])
+                overlay.position(worldToScreen: { $0 }, scale: 1)
+                let body = try XCTUnwrap(overlay.cardViewsForTesting.first)
+                let geo = body as? GeoGebraCardView
+                body.layoutIfNeeded()
+                XCTAssertTrue(overlay.handleCanvasTapIfNeeded(at: CGPoint(x: r.midX, y: r.midY)))
+                let handles = overlay.subviews.filter { $0.accessibilityLabel == "拖动等比缩放卡片" }
+                XCTAssertEqual(handles.filter { !$0.isHidden }.count, 4)
+                XCTAssertTrue(overlay.subviews.contains { $0.accessibilityLabel == "旋转卡片，双击复位" && !$0.isHidden })
+                if let geo {
+                    XCTAssertTrue(geo.badgeButton.isHidden)
+                    XCTAssertFalse(geo.hitTest(geo.badgeButton.center, with: nil) === geo.badgeButton)
+                }
+                var commits: [OverlayCard] = []
+                var live: OverlayCard?
+                overlay.onChange = { _, value in commits.append(value) }
+                overlay.onLiveChange = { _, value in live = value }
+                let delta = CGPoint(x: tag % 2 == 0 ? -100 : 100, y: tag < 2 ? -50 : 50)
+                overlay.resizeCard(cornerTag: tag, phase: .began, translation: .zero)
+                overlay.resizeCard(cornerTag: tag, phase: .changed, translation: delta)
+                XCTAssertTrue(commits.isEmpty)
+                XCTAssertEqual(live?.rect.width, 300)
+                if let geo { XCTAssertTrue(geo.badgeButton.isHidden) }
+                overlay.resizeCard(cornerTag: tag, phase: .ended, translation: delta)
+                XCTAssertEqual(commits.count, 1)
+                let expected = CGRect(x: tag % 2 == 0 ? 100 : 200, y: tag < 2 ? 190 : 240, width: 300, height: 150)
+                XCTAssertEqual(commits.first?.rect, expected)
+                if let graph = body as? GraphViewportView {
+                    XCTAssertTrue(graph.transform.isIdentity)
+                    XCTAssertEqual(graph.bounds.size, expected.size)
+                }
+                overlay.deselectAll()
+                XCTAssertTrue(handles.allSatisfy { $0.isHidden })
+                if let geo {
+                    XCTAssertFalse(geo.badgeButton.isHidden)
+                    XCTAssertEqual(geo.layer.borderWidth, 1)
+                    XCTAssertTrue(geo.hitTest(geo.badgeButton.center, with: nil) === geo.badgeButton)
+                }
+            }
+        }
+    }
+
+    func testGraphSnapshotRoundTripCloneAndLegacyReset() throws {
+        let r = CGRect(x: 10, y: 20, width: 380, height: 240)
+        let graph = GraphViewportView(frame: r)
+        graph.expressions = ["sin(x)", "cos(x)"]
+        graph.curveLabels = ["f(x) = sin(x)", "f'(x) = cos(x)"]
+        graph.curveLatexLabels = ["f(x) = \\sin(x)", "f'(x) = \\cos(x)"]
+        graph.dashedCurveIndices = [1]
+        graph.shadedIntegralRange = ("sin(x)", 0, .pi)
+        graph.xMin = -1
+        graph.xMax = 7
+        graph.yMin = -2
+        graph.yMax = 3
+        var saved = graph.makeCard(worldRect: r)
+        saved.rotationDegrees = 45
+        let bytes = try JSONEncoder().encode(saved)
+        let decoded = try JSONDecoder().decode(SFGraphCard.self, from: bytes)
+        XCTAssertEqual(decoded, saved)
+        XCTAssertTrue(PageOverlay(cards: [.graph(decoded)]).valid)
+        guard case .graph(let copy) = WorkspaceOverlayStore.cloneCard(.graph(decoded), offsetBy: 12) else {
+            return XCTFail("Expected a graph")
+        }
+        XCTAssertNotEqual(copy.id, saved.id)
+        XCTAssertEqual(copy.worldRect, r.offsetBy(dx: 12, dy: 12))
+        XCTAssertEqual(copy.rotationDegrees, 45)
+        let restored = GraphViewportView(frame: r)
+        restored.apply(card: copy)
+        XCTAssertEqual(restored.curveLabels, graph.curveLabels)
+        XCTAssertEqual(restored.curveLatexLabels, graph.curveLatexLabels)
+        XCTAssertEqual(restored.dashedCurveIndices, [1])
+        XCTAssertEqual(restored.shadedIntegralRange?.expression, "sin(x)")
+        XCTAssertEqual(restored.shadedIntegralRange?.b, Double.pi)
+        XCTAssertEqual(restored.makeCard(worldRect: r).viewport, saved.viewport)
+        let original = try XCTUnwrap(graph.renderOffscreen(size: r.size).pngData())
+        XCTAssertEqual(restored.renderOffscreen(size: r.size).pngData(), original)
+        let legacy = #"{"id":"old","worldRect":[[10,20],[380,240]],"title":"函数","expressions":["x","x^2"]}"#
+        let old = try JSONDecoder().decode(SFGraphCard.self, from: Data(legacy.utf8))
+        XCTAssertNil(old.viewport)
+        restored.apply(card: old)
+        XCTAssertEqual(restored.curveLabels, ["f(x) = x", "g(x) = x^2"])
+        XCTAssertNil(restored.curveLatexLabels)
+        XCTAssertNil(restored.shadedIntegralRange)
+        XCTAssertTrue(restored.dashedCurveIndices.isEmpty)
+        XCTAssertEqual(restored.xMin, -5)
+        XCTAssertEqual(restored.yMax, 5)
+        var edited = OverlayCard.graph(decoded)
+        edited.content = "x^3"
+        guard case .graph(let changed) = edited else { return XCTFail() }
+        XCTAssertNil(changed.shadedIntegral)
+        XCTAssertNil(changed.curveLatexLabels)
+        XCTAssertEqual(changed.viewport, saved.viewport)
+    }
+
+    func testTapeRotationAndGraphLimits() throws {
+        let old = #"{"id":"t","worldRect":[[10,20],[200,40]],"revealed":false,"label":"揭晓"}"#
+        var tape = OverlayCard.tape(try JSONDecoder().decode(SFTapeMask.self, from: Data(old.utf8)))
+        XCTAssertEqual(tape.rotationDegrees, 0)
+        tape.rotationDegrees = 270
+        let cloned = WorkspaceOverlayStore.cloneCard(tape, offsetBy: 0)
+        XCTAssertEqual(cloned.rotationDegrees, -90)
+        XCTAssertEqual(try JSONDecoder().decode(OverlayCard.self, from: JSONEncoder().encode(cloned)), cloned)
+        var graph = SFGraphCard(worldRect: tape.rect, expressions: ["x"])
+        func valid() -> Bool { PageOverlay(cards: [.graph(graph)]).valid }
+        graph.curveLabels = Array(repeating: "x", count: 33)
+        XCTAssertFalse(valid())
+        graph.curveLabels = nil
+        graph.curveLatexLabels = [String(repeating: "x", count: 2049)]
+        XCTAssertFalse(valid())
+        graph.curveLatexLabels = nil
+        graph.dashedCurveIndices = [1]
+        XCTAssertFalse(valid())
+        graph.dashedCurveIndices = nil
+        graph.shadedIntegral = SFShadedIntegral(expression: "x", a: .nan, b: 1)
+        XCTAssertFalse(valid())
+        graph.shadedIntegral = nil
+        graph.viewport = SFGraphViewport(xMin: 5, xMax: 5, yMin: 0, yMax: 1)
+        XCTAssertFalse(valid())
+    }
+
     func testPencilForwardTargetIsWeakAndDoesNotRetain() {
         let overlay = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
         let spotlight = SpotlightOverlayView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
@@ -137,11 +271,27 @@ final class SFUXAndWritingAuditTests: XCTestCase {
         XCTAssertFalse(derivLabels[0].contains("*"))
         XCTAssertTrue(derivLabels[1].contains("x^{2}"))
         XCTAssertFalse(derivLabels[1].contains("*"))
+        let r = CGRect(x: 0, y: 0, width: 380, height: 240)
+        let derivative = vc.graphViewForTesting.makeCard(worldRect: r)
+        XCTAssertEqual(derivative.dashedCurveIndices, [1])
+        XCTAssertEqual(derivative.curveLatexLabels, derivLabels)
+        XCTAssertTrue(derivative.curveLabels?.last?.hasPrefix("f'(x) = ") == true)
 
         vc.triggerPlotOpForTesting()
         let plotLabels = vc.graphViewForTesting.curveLatexLabels ?? []
         XCTAssertEqual(plotLabels.count, 1)
         XCTAssertTrue(plotLabels[0].contains("x^{3}"))
+        vc.inputFieldForTesting.text = "sin(x)"
+        vc.runCalc(op: 6, autoPlot: true)
+        let integral = vc.graphViewForTesting.makeCard(worldRect: r)
+        XCTAssertEqual(integral.shadedIntegral, SFShadedIntegral(expression: "sin(x)", a: 0, b: 2))
+        XCTAssertEqual(integral.curveLabels, ["f(x) = sin(x)"])
+        XCTAssertNil(integral.dashedCurveIndices)
+        vc.inputFieldForTesting.text = "x;x^2;x^3;x^4"
+        vc.triggerPlotOpForTesting()
+        let graph = vc.graphViewForTesting
+        XCTAssertEqual(graph.curveLabels, ["f(x) = x", "g(x) = x^2", "h(x) = x^3", "f_4(x) = x^4"])
+        XCTAssertTrue(graph.curveLatexLabels?.last?.hasPrefix("f_4(x) = ") == true)
     }
 
     // MARK: - Task 8: FormulaEditor strongly typed thumb cache key preserves `|`

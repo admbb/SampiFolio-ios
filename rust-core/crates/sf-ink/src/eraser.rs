@@ -2,23 +2,6 @@
 
 use sf_protocol::model::{InkStroke, StrokePoint};
 
-use kurbo::{Line, ParamCurveNearest, Point, Rect};
-
-/// Axis-aligned bounding box of a stroke's points (raw extents, no padding).
-fn stroke_aabb(stroke: &InkStroke) -> (f32, f32, f32, f32) {
-    let mut min_x = f32::MAX;
-    let mut min_y = f32::MAX;
-    let mut max_x = f32::MIN;
-    let mut max_y = f32::MIN;
-    for p in &stroke.points {
-        min_x = min_x.min(p.x);
-        min_y = min_y.min(p.y);
-        max_x = max_x.max(p.x);
-        max_y = max_y.max(p.y);
-    }
-    (min_x, min_y, max_x, max_y)
-}
-
 /// Dynamic erase threshold for a segment: base radius plus the larger of the two
 /// endpoints' resolved `half_width`, falling back to `stroke.width * 0.5`.
 #[inline]
@@ -27,64 +10,157 @@ fn segment_threshold(stroke: &InkStroke, a: &StrokePoint, b: &StrokePoint, radiu
     radius + a.half_width.max(b.half_width).max(width)
 }
 
-pub fn stroke_hits_circle(stroke: &InkStroke, cx: f32, cy: f32, radius: f32) -> bool {
-    if stroke.is_deleted || stroke.points.is_empty() {
-        return false;
-    }
-    if stroke.points.len() == 1 {
-        let p = stroke.points[0];
-        let thresh = segment_threshold(stroke, &p, &p, radius);
-        return (cx - p.x).hypot(cy - p.y) <= thresh;
-    }
-    // O(1) AABB rejection using the widest resolved point.
-    let max_hw = stroke
-        .points
-        .iter()
-        .map(|p| p.half_width)
-        .fold(stroke.width * 0.5, f32::max);
-    let (min_x, min_y, max_x, max_y) = stroke_aabb(stroke);
-    let pad = max_hw + radius;
-    let bounds = Rect::new(
-        (min_x - pad) as f64,
-        (min_y - pad) as f64,
-        (max_x + pad) as f64,
-        (max_y + pad) as f64,
-    );
-    if !bounds.contains(Point::new(cx as f64, cy as f64)) {
-        return false;
-    }
-    // Per-segment dynamic threshold with kurbo nearest-point distance.
-    let center = Point::new(cx as f64, cy as f64);
-    for win in stroke.points.windows(2) {
-        let a = win[0];
-        let b = win[1];
-        let line = Line::new(
-            Point::new(a.x as f64, a.y as f64),
-            Point::new(b.x as f64, b.y as f64),
-        );
-        let nearest = line.nearest(center, 0.1);
-        let thresh = segment_threshold(stroke, &a, &b, radius) as f64;
-        if nearest.distance_sq <= thresh * thresh {
-            return true;
+const MIN_FRAGMENT_ARC_LEN: f32 = 1.5;
+struct Sweep {
+    ax: f64,
+    ay: f64,
+    u: f64,
+    v: f64,
+    len: f64,
+    max_half_width: f32,
+}
+impl Sweep {
+    fn new(s: &InkStroke, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> Option<Self> {
+        if s.is_deleted || s.points.is_empty() {
+            return None;
         }
+        let (mut l, mut t, mut h, mut b, mut pad) =
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN, s.width * 0.5);
+        for p in &s.points {
+            l = l.min(p.x);
+            t = t.min(p.y);
+            h = h.max(p.x);
+            b = b.max(p.y);
+            pad = pad.max(p.half_width);
+        }
+        let max_half_width = pad;
+        pad += r;
+        if l > ax.max(bx) + pad
+            || t > ay.max(by) + pad
+            || h < ax.min(bx) - pad
+            || b < ay.min(by) - pad
+        {
+            return None;
+        }
+        let (ax, ay) = (ax as f64, ay as f64);
+        let (dx, dy) = (bx as f64 - ax, by as f64 - ay);
+        let len = dx.hypot(dy);
+        let (u, v, len) = if len < 1e-4 {
+            (1., 0., 0.)
+        } else {
+            (dx / len, dy / len, len)
+        };
+        Some(Self {
+            ax,
+            ay,
+            u,
+            v,
+            len,
+            max_half_width,
+        })
     }
-    false
+    // In sweep coordinates the capsule is the convex union of a strip and two disks.
+    fn cut(&self, a: StrokePoint, b: StrokePoint, r: f32) -> Option<(f32, f32)> {
+        let local = |p: StrokePoint| {
+            let (x, y) = (p.x as f64 - self.ax, p.y as f64 - self.ay);
+            (x * self.u + y * self.v, y * self.u - x * self.v)
+        };
+        let (x, y) = local(a);
+        let (x1, y1) = local(b);
+        let (dx, dy, r) = (x1 - x, y1 - y, r as f64);
+        let d = dx * dx + dy * dy;
+        if d == 0. {
+            return ((x - x.clamp(0., self.len)).hypot(y) <= r).then_some((0., 1.));
+        }
+        let (mut lo, mut hi) = (1f64, 0f64);
+        let mut add = |l: f64, h: f64| {
+            if l <= h && l <= 1. && h >= 0. {
+                lo = lo.min(l.max(0.));
+                hi = hi.max(h.min(1.));
+            }
+        };
+        for center in [0., self.len] {
+            let f = x - center;
+            let cross = f * dy - y * dx;
+            let disc = r * r * d - cross * cross;
+            if disc >= 0. {
+                let mid = -(f * dx + y * dy);
+                let root = disc.sqrt();
+                add((mid - root) / d, (mid + root) / d)
+            }
+            if self.len == 0. {
+                break;
+            }
+        }
+        if self.len > 0. {
+            let slab = |p: f64, v: f64, l: f64, h: f64| {
+                if v == 0. {
+                    if p >= l && p <= h {
+                        (0., 1.)
+                    } else {
+                        (2., -1.)
+                    }
+                } else {
+                    let (a, b) = ((l - p) / v, (h - p) / v);
+                    (a.min(b), a.max(b))
+                }
+            };
+            let (a, b) = slab(x, dx, 0., self.len);
+            let (c, d) = slab(y, dy, -r, r);
+            add(a.max(c), b.min(d));
+        }
+        (lo <= hi).then_some((lo as f32, hi as f32))
+    }
+}
+pub fn stroke_hits_circle(s: &InkStroke, x: f32, y: f32, r: f32) -> bool {
+    stroke_hits_capsule(s, x, y, x, y, r)
+}
+pub fn split_stroke_by_circle(
+    s: &InkStroke,
+    x: f32,
+    y: f32,
+    r: f32,
+) -> Option<Vec<Vec<StrokePoint>>> {
+    split_stroke_by_capsule(s, x, y, x, y, r)
+}
+pub fn stroke_hits_capsule(s: &InkStroke, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> bool {
+    let Some(q) = Sweep::new(s, ax, ay, bx, by, r) else {
+        return false;
+    };
+    let hit = |a, b| q.cut(a, b, segment_threshold(s, &a, &b, r)).is_some();
+    if s.points.len() == 1 {
+        return hit(s.points[0], s.points[0]);
+    }
+    s.points.windows(2).any(|p| hit(p[0], p[1]))
+}
+pub fn split_stroke_by_capsule(
+    s: &InkStroke,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    r: f32,
+) -> Option<Vec<Vec<StrokePoint>>> {
+    split_with_extent(s, ax, ay, bx, by, r).map(|(runs, _)| runs)
 }
 
-/// Splits a stroke into surviving point runs outside `(cx, cy, radius)`.
-/// Returns `None` if the eraser circle did not hit the stroke, or `Some(runs)` where
-/// `runs` may be empty (if the entire stroke was erased).
-pub fn split_stroke_by_circle(
-    stroke: &InkStroke,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-) -> Option<Vec<Vec<StrokePoint>>> {
-    if !stroke_hits_circle(stroke, cx, cy, radius) {
-        return None;
+/// Report the width collected by the broad phase for dirty-tile padding.
+pub fn split_with_extent(
+    s: &InkStroke,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    r: f32,
+) -> Option<(Vec<Vec<StrokePoint>>, f32)> {
+    let q = Sweep::new(s, ax, ay, bx, by, r)?;
+    let pts = &s.points;
+    if pts.len() == 1 {
+        let p = pts[0];
+        return q
+            .cut(p, p, segment_threshold(s, &p, &p, r))
+            .map(|_| (vec![], q.max_half_width));
     }
-    let mut runs: Vec<Vec<StrokePoint>> = Vec::new();
-    let mut current: Vec<StrokePoint> = Vec::new();
     let interp = |a: StrokePoint, b: StrokePoint, t: f32| {
         let mut point = StrokePoint::new(
             a.x + (b.x - a.x) * t,
@@ -95,64 +171,58 @@ pub fn split_stroke_by_circle(
         point.half_width = a.half_width + (b.half_width - a.half_width) * t;
         point
     };
-    for pair in stroke.points.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
-        let thresh = segment_threshold(stroke, &a, &b, radius);
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let fx = a.x - cx;
-        let fy = a.y - cy;
-        let aa = dx * dx + dy * dy;
-        let bb = 2.0 * (fx * dx + fy * dy);
-        let cc = fx * fx + fy * fy - thresh * thresh;
-        let disc = bb * bb - 4.0 * aa * cc;
-        let mut cuts = vec![0.0f32, 1.0];
-        if aa > 1e-12 && disc >= 0.0 {
-            let root = disc.sqrt();
-            for t in [(-bb - root) / (2.0 * aa), (-bb + root) / (2.0 * aa)] {
-                if t > 0.0 && t < 1.0 {
-                    cuts.push(t);
-                }
-            }
-        }
-        cuts.sort_by(|a, b| a.total_cmp(b));
-        for interval in cuts.windows(2) {
-            let mid = interp(a, b, (interval[0] + interval[1]) * 0.5);
-            if (mid.x - cx).hypot(mid.y - cy) >= thresh {
-                let from = interp(a, b, interval[0]);
-                let to = interp(a, b, interval[1]);
-                if current
-                    .last()
-                    .is_none_or(|p| (p.x - from.x).hypot(p.y - from.y) > 1e-4)
-                {
-                    current.push(from);
-                }
-                current.push(to);
-            } else if current.len() >= 2 {
-                runs.push(core::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
-        }
-    }
-    if current.len() >= 2 {
-        runs.push(current);
-    }
-    Some(runs)
-}
 
+    let mut runs = Vec::new();
+    // Defer allocation until a run has enough arc length to survive.
+    let mut finish =
+        |head: Option<StrokePoint>, body: &[StrokePoint], tail: Option<StrokePoint>| {
+            let mut previous: Option<StrokePoint> = None;
+            let mut length = 0.;
+            for p in head.into_iter().chain(body.iter().copied()).chain(tail) {
+                if let Some(a) = previous {
+                    length += (p.x - a.x).hypot(p.y - a.y);
+                    if length >= MIN_FRAGMENT_ARC_LEN {
+                        let mut run = Vec::with_capacity(body.len() + 2);
+                        run.extend(head);
+                        run.extend_from_slice(body);
+                        run.extend(tail);
+                        runs.push(run);
+                        break;
+                    }
+                }
+                previous = Some(p);
+            }
+        };
+    let mut start = 0;
+    let mut head = None;
+    for (i, p) in pts.windows(2).enumerate() {
+        let (a, b) = (p[0], p[1]);
+        let Some((l, h)) = q.cut(a, b, segment_threshold(s, &a, &b, r)) else {
+            continue;
+        };
+        if l >= h {
+            continue;
+        }
+        finish(head, &pts[start..=i], (l > 0.).then(|| interp(a, b, l)));
+        head = (h < 1.).then(|| interp(a, b, h));
+        start = i + 1;
+    }
+    if start == 0 {
+        return None;
+    }
+    finish(head, &pts[start..], None);
+    Some((runs, q.max_half_width))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use sf_protocol::model::{PenNibStyle, ToolType};
 
-    #[test]
-    fn precision_eraser_splits_stroke_into_two_runs() {
+    fn horizontal() -> InkStroke {
         let pts = (0..=10)
             .map(|i| StrokePoint::new(i as f32 * 10.0, 50.0, 0.7, 1.0))
             .collect();
-        let st = InkStroke {
+        InkStroke {
             id: "s1".into(),
             tool: ToolType::Pen,
             color_argb: 0xFF000000,
@@ -167,7 +237,50 @@ mod tests {
             version_nonce: 1,
             is_deleted: false,
             layer_id: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn capsule_sweep_no_gap_on_fast_swipe() {
+        let st = horizontal();
+        let runs = split_stroke_by_capsule(&st, 0., 0., 100., 100., 3.).unwrap();
+        assert_eq!(runs.len(), 2);
+        let edge = 4.5 * 2f32.sqrt();
+        assert!((runs[0].last().unwrap().x - 50. + edge).abs() < 1e-4);
+        assert!((runs[1][0].x - 50. - edge).abs() < 1e-4);
+        let mut dot = st;
+        dot.points = vec![dot.points[5]];
+        assert!(split_stroke_by_capsule(&dot, 0., 0., 100., 100., 3.)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn precision_split_filters_micro_debris() {
+        let runs = split_stroke_by_circle(&horizontal(), 5., 50., 2.5).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0][0].x, 9.);
+    }
+
+    #[test]
+    fn precision_split_multi_pass_same_stroke() {
+        let mut st = horizontal();
+        for i in 0..10 {
+            let x = 10. * i as f32;
+            let mut runs = split_stroke_by_capsule(&st, x, 50., x + 7., 50., 1.5).unwrap();
+            if i == 9 {
+                assert!(runs.is_empty());
+                break;
+            }
+            assert_eq!(runs.len(), 1);
+            st.points = runs.pop().unwrap();
+            assert!((st.points[0].x - x - 10.).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn precision_eraser_splits_stroke_into_two_runs() {
+        let st = horizontal();
         let runs = split_stroke_by_circle(&st, 50.0, 50.0, 8.0).expect("should hit");
         assert_eq!(runs.len(), 2);
         assert!(runs[0].last().unwrap().x < 50.0);

@@ -250,8 +250,17 @@ public enum SFPaperTheme: UInt8, CaseIterable, Codable {
     }
 }
 
+public func normalizedCardAngle(_ degrees: Double) -> Double {
+    guard degrees.isFinite else { return 0 }
+    let a = degrees.truncatingRemainder(dividingBy: 360)
+    return a > 180 ? a - 360 : (a < -180 ? a + 360 : a)
+}
+
 public struct SFFormulaItem: Identifiable, Codable, Equatable {
     public let id: String
+    public var rotationDegrees: Double = 0 {
+        didSet { rotationDegrees = normalizedCardAngle(rotationDegrees) }
+    }
     public var worldRect: CGRect
     public var latex: String
     public var fontSize: CGFloat
@@ -280,6 +289,7 @@ public struct SFFormulaItem: Identifiable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
         pythonSource = try c.decodeIfPresent(String.self, forKey: .pythonSource)
         id = try c.decode(String.self, forKey: .id)
         worldRect = try c.decode(CGRect.self, forKey: .worldRect)
@@ -292,6 +302,9 @@ public struct SFFormulaItem: Identifiable, Codable, Equatable {
 
 public struct SFTextCard: Identifiable, Codable, Equatable {
     public let id: String
+    public var rotationDegrees: Double = 0 {
+        didSet { rotationDegrees = normalizedCardAngle(rotationDegrees) }
+    }
     public var worldRect: CGRect
     public var text: String
     public var colorARGB: UInt32
@@ -316,6 +329,7 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
         id = try c.decode(String.self, forKey: .id)
         worldRect = try c.decode(CGRect.self, forKey: .worldRect)
         text = try c.decode(String.self, forKey: .text)
@@ -327,6 +341,9 @@ public struct SFTextCard: Identifiable, Codable, Equatable {
 
 public struct SFImageCard: Identifiable, Codable, Equatable {
     public let id: String
+    public var rotationDegrees: Double = 0 {
+        didSet { rotationDegrees = normalizedCardAngle(rotationDegrees) }
+    }
     public var worldRect: CGRect
     public var fileName: String
     public var caption: String
@@ -358,6 +375,7 @@ public struct SFImageCard: Identifiable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
         pythonSource = try c.decodeIfPresent(String.self, forKey: .pythonSource)
         pythonSVG = try c.decodeIfPresent(String.self, forKey: .pythonSVG)
         id = try c.decode(String.self, forKey: .id)
@@ -371,10 +389,15 @@ public struct SFImageCard: Identifiable, Codable, Equatable {
 
 public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
     public let id: String
+    public var rotationDegrees: Double = 0 {
+        didSet { rotationDegrees = normalizedCardAngle(rotationDegrees) }
+    }
     public var worldRect: CGRect
     public var title: String
     public var mode: String
     public var ggbBase64: String
+    public var ggbAssetHash: String?
+    public var ggbByteCount: Int?
     public var aspectPreset: String
     public var updatedAt: TimeInterval
     public var assetHash: String?
@@ -386,6 +409,8 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
         title: String = "GeoGebra",
         mode: String = "graphing",
         ggbBase64: String,
+        ggbAssetHash: String? = nil,
+        ggbByteCount: Int? = nil,
         aspectPreset: String = "window",
         updatedAt: TimeInterval = Date().timeIntervalSince1970,
         assetHash: String? = nil,
@@ -396,6 +421,8 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
         self.title = title
         self.mode = mode
         self.ggbBase64 = ggbBase64
+        self.ggbAssetHash = ggbAssetHash
+        self.ggbByteCount = ggbByteCount
         self.aspectPreset = aspectPreset
         self.updatedAt = updatedAt
         self.assetHash = assetHash
@@ -404,11 +431,14 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
         id = try c.decode(String.self, forKey: .id)
         worldRect = try c.decode(CGRect.self, forKey: .worldRect)
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? "GeoGebra"
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "graphing"
-        ggbBase64 = try c.decode(String.self, forKey: .ggbBase64)
+        ggbBase64 = try c.decodeIfPresent(String.self, forKey: .ggbBase64) ?? ""
+        ggbAssetHash = try c.decodeIfPresent(String.self, forKey: .ggbAssetHash)
+        ggbByteCount = try c.decodeIfPresent(Int.self, forKey: .ggbByteCount)
         aspectPreset = try c.decodeIfPresent(String.self, forKey: .aspectPreset) ?? "window"
         updatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? 0
         assetHash = try c.decodeIfPresent(String.self, forKey: .assetHash)
@@ -416,23 +446,91 @@ public struct SFGeoGebraCard: Identifiable, Codable, Equatable {
     }
 }
 
+public struct SFShadedIntegral: Codable, Equatable {
+    public let expression: String
+    public let a: Double
+    public let b: Double
+
+    public init(expression: String, a: Double, b: Double) {
+        self.expression = expression
+        self.a = a
+        self.b = b
+    }
+}
+
+public struct SFGraphViewport: Codable, Equatable {
+    public let xMin: Double
+    public let xMax: Double
+    public let yMin: Double
+    public let yMax: Double
+
+    public init(xMin: Double, xMax: Double, yMin: Double, yMax: Double) {
+        self.xMin = xMin
+        self.xMax = xMax
+        self.yMin = yMin
+        self.yMax = yMax
+    }
+
+    public var isValid: Bool {
+        xMax > xMin && yMax > yMin && (xMax - xMin).isFinite && (yMax - yMin).isFinite
+    }
+}
+
 public struct SFGraphCard: Identifiable, Codable, Equatable {
     public let id: String
+    public var rotationDegrees: Double = 0 {
+        didSet { rotationDegrees = normalizedCardAngle(rotationDegrees) }
+    }
     public var worldRect: CGRect
     public var title: String
     public var expressions: [String]
+    public var curveLabels: [String]?
+    public var curveLatexLabels: [String]?
+    public var dashedCurveIndices: [Int]?
+    public var shadedIntegral: SFShadedIntegral?
+    public var viewport: SFGraphViewport?
 
-    public init(id: String = UUID().uuidString, worldRect: CGRect, title: String = "函数图像", expressions: [String]) {
+    public init(
+        id: String = UUID().uuidString, worldRect: CGRect, title: String = "函数图像",
+        expressions: [String],
+        curveLabels: [String]? = nil,
+        curveLatexLabels: [String]? = nil,
+        dashedCurveIndices: [Int]? = nil,
+        shadedIntegral: SFShadedIntegral? = nil,
+        viewport: SFGraphViewport? = nil
+    ) {
         self.id = id
         self.worldRect = worldRect
         self.title = title
         self.expressions = expressions
+        self.curveLabels = curveLabels
+        self.curveLatexLabels = curveLatexLabels
+        self.dashedCurveIndices = dashedCurveIndices
+        self.shadedIntegral = shadedIntegral
+        self.viewport = viewport
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
+        id = try c.decode(String.self, forKey: .id)
+        worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        title = try c.decode(String.self, forKey: .title)
+        expressions = try c.decode([String].self, forKey: .expressions)
+        curveLabels = try c.decodeIfPresent([String].self, forKey: .curveLabels)
+        curveLatexLabels = try c.decodeIfPresent([String].self, forKey: .curveLatexLabels)
+        dashedCurveIndices = try c.decodeIfPresent([Int].self, forKey: .dashedCurveIndices)
+        shadedIntegral = try c.decodeIfPresent(SFShadedIntegral.self, forKey: .shadedIntegral)
+        viewport = try c.decodeIfPresent(SFGraphViewport.self, forKey: .viewport)
     }
 }
 
 public struct SFTapeMask: Identifiable, Codable, Equatable {
     public let id: String
     public var worldRect: CGRect
+    public var rotationDegrees: Double = 0 {
+        didSet { rotationDegrees = normalizedCardAngle(rotationDegrees) }
+    }
     public var revealed: Bool
     public var label: String
 
@@ -441,6 +539,15 @@ public struct SFTapeMask: Identifiable, Codable, Equatable {
         self.worldRect = worldRect
         self.revealed = revealed
         self.label = label
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        worldRect = try c.decode(CGRect.self, forKey: .worldRect)
+        rotationDegrees = normalizedCardAngle(try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0)
+        revealed = try c.decode(Bool.self, forKey: .revealed)
+        label = try c.decode(String.self, forKey: .label)
     }
 }
 

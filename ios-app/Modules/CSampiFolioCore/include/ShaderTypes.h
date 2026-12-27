@@ -122,7 +122,7 @@ typedef struct SFGpuDrawQuad {
     SF_UINT texture_id;
     SF_UINT kind;         /* 0=tile, 1=formula, 2=image, 3=card */
     float opacity;
-    SF_UINT _pad;
+    float rotation_rad;
 } SFGpuDrawQuad;
 
 /* Overlay reticle / hover cursor parameters (32 bytes) */

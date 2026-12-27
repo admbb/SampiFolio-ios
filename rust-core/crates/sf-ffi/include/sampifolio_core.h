@@ -141,7 +141,7 @@ typedef struct SFFrameOutput {
     uint8_t active_stroke_in_flight;
     uint8_t hover_visible;
     uint8_t has_pending_bake;
-    uint8_t _pad;
+    uint8_t eraser_active;
     float hover_x;
     float hover_y;
     float hover_altitude;
@@ -289,6 +289,7 @@ uint64_t sf_engine_tile_generation(const SFEngine *engine,
                                    int32_t tile_x,
                                    int32_t tile_y,
                                    uint32_t *out_slot_index);
+bool sf_engine_commit_tile_partial(SFEngine *engine, uint32_t page_index, int32_t lod_level, int32_t tile_x, int32_t tile_y, uint32_t slot_index, uint64_t generation);
 void sf_engine_mark_tile_ready(SFEngine *engine, uint32_t page_index,
                                uint32_t layer_kind, int32_t lod_level,
                                int32_t tile_x, int32_t tile_y);

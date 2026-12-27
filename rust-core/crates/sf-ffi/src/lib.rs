@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use sf_ink::curve_fit::{ActivePoint, ActiveStrokeBuffer};
-use sf_ink::eraser::{split_stroke_by_circle, stroke_hits_circle};
+use sf_ink::eraser::{split_with_extent, stroke_hits_capsule, stroke_hits_circle};
 use sf_ink::filter::OneEuroFilter2D;
 use sf_ink::geometry::geometry_paths;
 use sf_ink::lasso::{polygon_aabb, stroke_selected_by_lasso};
@@ -106,7 +106,7 @@ pub struct SFFrameOutput {
     pub active_stroke_in_flight: u8,
     pub hover_visible: u8,
     pub has_pending_bake: u8,
-    pub _pad: u8,
+    pub eraser_active: u8,
     pub hover_x: f32,
     pub hover_y: f32,
     pub hover_altitude: f32,
@@ -209,7 +209,18 @@ fn prepare_compaction(
     (report.corrupted_offset.is_none() && report.header == header).then_some(result)
 }
 
+#[derive(Default)]
+struct PrecisionEraserSession {
+    // Only the suffix belongs to this gesture. Reuse holes when recutting a fragment.
+    base: usize,
+    originals: Vec<usize>,
+    free: Vec<usize>,
+}
 pub struct SFEngine {
+    precision: Option<PrecisionEraserSession>,
+    eraser_pos: Option<(f32, f32)>,
+    erase_hits: Vec<u64>,
+    erase_dirty: Option<[f32; 4]>,
     document_token: u64,
     input_ring: LockFreeInputRing,
     drain_scratch: Vec<RawInputSample>,
@@ -337,6 +348,10 @@ impl SFEngine {
             drag_start: None,
             drag_current: None,
             eraser_touched_ids: HashSet::new(),
+            precision: None,
+            eraser_pos: None,
+            erase_hits: Vec::new(),
+            erase_dirty: None,
             lasso_mode: 0,
             lasso_rect_origin: None,
             lasso_polygon: Vec::new(),
@@ -845,80 +860,158 @@ impl SFEngine {
     }
 
     fn apply_eraser_at(&mut self, x: f32, y: f32, timestamp_ns: u64) {
-        let radius = (self.brush.base_width * 2.5).clamp(8.0, 48.0);
-        let query = [x - radius, y - radius, x + radius, y + radius];
-        let mut hits = Vec::new();
+        let (a, b) = self.eraser_pos.replace((x, y)).unwrap_or((x, y));
+        let radius = (self.brush.base_width * 0.5).clamp(3., 48.);
+        let query = [
+            a.min(x) - radius,
+            b.min(y) - radius,
+            a.max(x) + radius,
+            b.max(y) + radius,
+        ];
+        let mut hits = std::mem::take(&mut self.erase_hits);
+        hits.clear();
         self.spatial_index.query(query, &mut hits);
-        if hits.is_empty() {
-            return;
-        }
-        let page_id_str = self.current_page_mut().id.clone();
-        let page_idx = self.current_page_index;
-        let ts_ms = (timestamp_ns / 1_000_000) as i64;
-        let mode = self.brush.eraser_mode;
-
-        let mut tombstones: Vec<(String, Option<[f32; 4]>)> = Vec::new();
-        let mut split_replacements: Vec<(InkStroke, Vec<Vec<StrokePoint>>)> = Vec::new();
-
-        for sid in hits {
+        let idx = self.current_page_index;
+        for &sid in &hits {
             let Some(&pos) = self.stroke_index_map.get(&sid) else {
                 continue;
             };
-            let Some(st) = self
-                .doc
-                .pages
-                .get(page_idx)
-                .and_then(|p| p.strokes.get(pos))
-            else {
+            let st = &mut self.doc.pages[idx].strokes[pos];
+            if st.is_deleted {
+                continue;
+            }
+            let (runs, max_half_width) = if self.precision.is_some() {
+                let Some(runs) = split_with_extent(st, a, b, x, y, radius) else {
+                    continue;
+                };
+                runs
+            } else {
+                if !stroke_hits_capsule(st, a, b, x, y, radius)
+                    || !self.eraser_touched_ids.insert(st.id.clone())
+                {
+                    continue;
+                }
+                (vec![], 0.)
+            };
+            st.is_deleted = true;
+            self.live_stroke_count = self.live_stroke_count.saturating_sub(1);
+            self.spatial_index.remove(sid);
+            self.stroke_index_map.remove(&sid);
+            self.stroke_id_to_spatial.remove(&st.id);
+            let Some(session) = self.precision.as_mut() else {
+                let id = st.id.clone();
+                if let Some(rect) = st.aabb() {
+                    self.tile_manager.invalidate_world_rect(idx as u32, rect)
+                }
+                let page_id = self.doc.pages[idx].id.clone();
+                self.undo_stack.push(UndoEntry::EraseStroke {
+                    page_id: page_id.clone(),
+                    stroke_id: id.clone(),
+                });
+                self.record_tombstone_op(&page_id, &id, (timestamp_ns / 1_000_000) as i64);
                 continue;
             };
-            if st.is_deleted || self.eraser_touched_ids.contains(&st.id) {
+            // Allow for the centerline threshold, the visible round cap and filtered debris.
+            let pad = 2. * max_half_width + 1.5;
+            let rect = [
+                query[0] - pad,
+                query[1] - pad,
+                query[2] + pad,
+                query[3] + pad,
+            ];
+            let d = self.erase_dirty.get_or_insert(rect);
+            *d = [
+                d[0].min(rect[0]),
+                d[1].min(rect[1]),
+                d[2].max(rect[2]),
+                d[3].max(rect[3]),
+            ];
+            if pos < session.base {
+                session.originals.push(pos)
+            } else {
+                session.free.push(pos)
+            }
+            if runs.is_empty() {
                 continue;
             }
-            match mode {
-                EraserMode::Stroke => {
-                    if stroke_hits_circle(st, x, y, radius) {
-                        tombstones.push((st.id.clone(), st.aabb()));
-                    }
+            // Copy style without cloning the source point buffer.
+            let points = std::mem::take(&mut st.points);
+            let mut style = st.clone();
+            st.points = points;
+            style.is_deleted = false;
+            for run in runs {
+                let strokes = &mut self.doc.pages[idx].strokes;
+                let dest = session.free.pop().unwrap_or(strokes.len());
+                let mut frag = style.clone();
+                frag.points = run;
+                frag.id = format!(":erase:{dest}");
+                let sid = self.next_spatial_id;
+                self.next_spatial_id += 1;
+                let Some(bounds) = frag.aabb() else { continue };
+                self.spatial_index.insert(sid, bounds);
+                self.stroke_index_map.insert(sid, dest);
+                self.stroke_id_to_spatial.insert(frag.id.clone(), sid);
+                if dest == strokes.len() {
+                    strokes.push(frag)
+                } else {
+                    strokes[dest] = frag
                 }
-                EraserMode::Precision => {
-                    if let Some(runs) = split_stroke_by_circle(st, x, y, radius) {
-                        tombstones.push((st.id.clone(), st.aabb()));
-                        if !runs.is_empty() {
-                            split_replacements.push((st.clone(), runs));
-                        }
-                    }
-                }
+                self.live_stroke_count += 1;
             }
         }
-
-        for (stroke_id, aabb) in tombstones {
-            self.eraser_touched_ids.insert(stroke_id.clone());
-            if let Some(&pos) = self
-                .stroke_id_to_spatial
-                .get(&stroke_id)
-                .and_then(|id| self.stroke_index_map.get(id))
-            {
-                self.doc.pages[page_idx].strokes[pos].is_deleted = true;
+        self.erase_hits = hits;
+    }
+    fn end_erase(&mut self, cancel: bool, ts_ms: i64) {
+        if self.eraser_pos.take().is_none() {
+            return;
+        }
+        self.eraser_touched_ids.clear();
+        let Some(session) = self.precision.take() else {
+            self.undo_stack.finish_group();
+            return;
+        };
+        if session.originals.is_empty() {
+            return;
+        }
+        let page_idx = self.current_page_index;
+        let page = &mut self.doc.pages[page_idx];
+        let fragments = page.strokes.split_off(session.base);
+        // Only touch indices owned by this gesture, even on a very large page.
+        for f in fragments.iter().filter(|f| !f.is_deleted) {
+            if let Some(id) = self.stroke_id_to_spatial.remove(&f.id) {
+                self.stroke_index_map.remove(&id);
+                self.spatial_index.remove(id);
             }
             self.live_stroke_count = self.live_stroke_count.saturating_sub(1);
-            if let Some(sid) = self.stroke_id_to_spatial.remove(&stroke_id) {
-                self.spatial_index.remove(sid);
-                self.stroke_index_map.remove(&sid);
-            }
-            if let Some(b) = aabb {
-                self.tile_manager.invalidate_world_rect(page_idx as u32, b);
-            }
-            self.undo_stack.push(UndoEntry::EraseStroke {
-                page_id: page_id_str.clone(),
-                stroke_id: stroke_id.clone(),
-            });
-            self.record_tombstone_op(&page_id_str, &stroke_id, ts_ms);
         }
-
-        // Precision eraser: insert surviving sub-strokes with original visual style.
-        for (orig, runs) in split_replacements {
-            for run in runs {
+        self.secondary_revision = None;
+        if cancel {
+            for i in session.originals {
+                let st = &mut page.strokes[i];
+                st.is_deleted = false;
+                self.live_stroke_count += 1;
+                if let Some(rect) = st.aabb() {
+                    let sid = self.next_spatial_id;
+                    self.next_spatial_id += 1;
+                    self.spatial_index.insert(sid, rect);
+                    self.stroke_index_map.insert(sid, i);
+                    self.stroke_id_to_spatial.insert(st.id.clone(), sid);
+                    self.tile_manager
+                        .invalidate_world_rect(page_idx as u32, rect)
+                }
+            }
+        } else {
+            let page_id_str = page.id.clone();
+            self.undo_stack.begin_group();
+            for i in session.originals {
+                let id = self.doc.pages[page_idx].strokes[i].id.clone();
+                self.undo_stack.push(UndoEntry::EraseStroke {
+                    page_id: page_id_str.clone(),
+                    stroke_id: id.clone(),
+                });
+                self.record_tombstone_op(&page_id_str, &id, ts_ms);
+            }
+            for mut frag in fragments.into_iter().filter(|f| !f.is_deleted) {
                 let op = self.lamport.tick();
                 let (version, nonce) = op.to_collab_stamp();
                 let mut new_id = String::with_capacity(32);
@@ -929,13 +1022,11 @@ impl SFEngine {
                     op.clock,
                     op.seq
                 );
-                let mut frag = orig.clone();
                 frag.id = new_id.clone();
-                frag.points = run;
                 frag.version = version;
                 frag.version_nonce = nonce;
                 frag.is_deleted = false;
-                let aabb = frag.aabb();
+
                 let payload = match encode_stroke_payload(&frag, ts_ms) {
                     Ok(p) => p,
                     Err(err) => {
@@ -954,28 +1045,24 @@ impl SFEngine {
                     },
                     payload,
                 };
-                let Some(page) = self.doc.pages.get_mut(page_idx) else {
-                    continue;
-                };
-                let pos = page.strokes.len();
-                page.strokes.push(frag);
-                self.live_stroke_count = self.live_stroke_count.saturating_add(1);
-                if let Some(b) = aabb {
-                    let sid = self.next_spatial_id;
-                    self.next_spatial_id += 1;
-                    self.spatial_index.insert(sid, b);
-                    self.stroke_index_map.insert(sid, pos);
-                    self.stroke_id_to_spatial.insert(new_id.clone(), sid);
-                    self.tile_manager.invalidate_world_rect(page_idx as u32, b);
-                }
+                let sid = self.next_spatial_id;
+                self.next_spatial_id += 1;
+                let Some(bounds) = frag.aabb() else { continue };
+                self.spatial_index.insert(sid, bounds);
+                self.stroke_index_map
+                    .insert(sid, self.doc.pages[page_idx].strokes.len());
+                self.stroke_id_to_spatial.insert(new_id.clone(), sid);
+                self.live_stroke_count += 1;
+                self.doc.pages[page_idx].strokes.push(frag);
                 self.undo_stack.push(UndoEntry::AddStroke {
                     page_id: page_id_str.clone(),
                     stroke_id: new_id.clone(),
                 });
-                self.eraser_touched_ids.insert(new_id);
+
                 self.crdt_state.apply(rec.clone());
                 self.append_wal_checked(rec);
             }
+            self.undo_stack.finish_group();
         }
     }
 
@@ -1172,6 +1259,9 @@ pub unsafe extern "C" fn sf_engine_set_brush_ex(
         } else {
             EraserMode::Stroke
         };
+        if ToolType::from_u8(tool) != ToolType::Eraser || emode != eng.brush.eraser_mode {
+            eng.end_erase(true, 0)
+        }
         eng.brush = BrushParams {
             tool: ToolType::from_u8(tool),
             nib_style: PenNibStyle::from_u8(nib_style),
@@ -1179,7 +1269,14 @@ pub unsafe extern "C" fn sf_engine_set_brush_ex(
             eraser_mode: emode,
             color_argb,
             base_width: if width.is_finite() {
-                width.clamp(0.5, 80.)
+                width.clamp(
+                    0.5,
+                    if ToolType::from_u8(tool) == ToolType::Eraser {
+                        96.
+                    } else {
+                        80.
+                    },
+                )
             } else {
                 3.
             },
@@ -1402,6 +1499,7 @@ pub unsafe extern "C" fn sf_engine_duplicate_page(
     let (Some(eng), Some(id)) = (owned_mut(engine), cstr_to_str(new_id)) else {
         return -1;
     };
+    eng.end_erase(true, 0);
     if !sf_protocol::mathnote_v2::is_safe_id(id) || eng.page_index_by_id(id).is_some() {
         return -1;
     }
@@ -1505,6 +1603,7 @@ pub unsafe extern "C" fn sf_engine_move_page(
     let Some(eng) = owned_mut(engine) else {
         return false;
     };
+    eng.end_erase(true, 0);
     let len = eng.doc.pages.len();
     let from = from_index as usize;
     let to = to_index as usize;
@@ -1547,6 +1646,7 @@ pub unsafe extern "C" fn sf_engine_delete_page(engine: *mut SFEngine, page_index
     let Some(eng) = owned_mut(engine) else {
         return false;
     };
+    eng.end_erase(true, 0);
     let idx = page_index as usize;
     if eng.doc.pages.len() <= 1 || idx >= eng.doc.pages.len() {
         return false;
@@ -1617,6 +1717,9 @@ pub unsafe extern "C" fn sf_engine_export_page_snapshot(
         return err_string("page not found");
     };
     let page = &eng.doc.pages[idx];
+    if idx == eng.current_page_index && eng.precision.is_some() {
+        return err_string("eraser gesture in progress");
+    }
     let prev_id = if idx > 0 {
         JsonValue::String(eng.doc.pages[idx - 1].id.clone())
     } else {
@@ -1699,6 +1802,7 @@ pub unsafe extern "C" fn sf_engine_restore_page_snapshot(
     let (Some(eng), Some(raw_json)) = (owned_mut(engine), cstr_to_str(snapshot_json)) else {
         return -1;
     };
+    eng.end_erase(true, 0);
     let Ok(val) = sf_protocol::json::parse(raw_json) else {
         return -1;
     };
@@ -1953,6 +2057,7 @@ pub unsafe extern "C" fn sf_engine_translate_selection(
     let Some(eng) = owned_mut(engine) else {
         return 0;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() || !dx.is_finite() || !dy.is_finite() {
         return 0;
@@ -2024,6 +2129,7 @@ pub unsafe extern "C" fn sf_engine_scale_selection(engine: *mut SFEngine, factor
     let Some(eng) = owned_mut(engine) else {
         return 0;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() || !factor.is_finite() || factor <= 0.0 {
         return 0;
@@ -2127,6 +2233,7 @@ pub unsafe extern "C" fn sf_engine_duplicate_selection(
     let Some(eng) = owned_mut(engine) else {
         return 0;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() || !dx.is_finite() || !dy.is_finite() {
         return 0;
@@ -2194,6 +2301,7 @@ pub unsafe extern "C" fn sf_engine_delete_selection(engine: *mut SFEngine) -> u3
     let Some(eng) = owned_mut(engine) else {
         return 0;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     if eng.selected_stroke_ids.is_empty() {
         return 0;
@@ -2479,6 +2587,7 @@ pub unsafe extern "C" fn sf_engine_clear_page(engine: *mut SFEngine) -> u32 {
     let Some(eng) = owned_mut(engine) else {
         return 0;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     let page_idx = eng.current_page_index;
     if page_idx >= eng.doc.pages.len() {
@@ -2787,6 +2896,7 @@ pub unsafe extern "C" fn sf_engine_undo(engine: *mut SFEngine) -> bool {
     let Some(eng) = owned_mut(engine) else {
         return false;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     let Some(entry) = eng.undo_stack.pop_undo() else {
         return false;
@@ -2897,6 +3007,7 @@ pub unsafe extern "C" fn sf_engine_redo(engine: *mut SFEngine) -> bool {
     let Some(eng) = owned_mut(engine) else {
         return false;
     };
+    eng.end_erase(true, 0);
     eng.assert_owner_thread();
     let Some(entry) = eng.undo_stack.pop_redo() else {
         return false;
@@ -3208,15 +3319,26 @@ unsafe fn drain_input(eng: &mut SFEngine) {
             if !is_pred {
                 match s.phase {
                     SAMPLE_PHASE_BEGAN => {
-                        eng.eraser_touched_ids.clear();
-                        eng.undo_stack.begin_group();
+                        eng.end_erase(true, 0);
+                        if eng.brush.eraser_mode == EraserMode::Precision {
+                            eng.precision = Some(PrecisionEraserSession {
+                                base: eng.current_page_mut().strokes.len(),
+                                ..Default::default()
+                            });
+                        } else {
+                            eng.undo_stack.begin_group()
+                        }
                         eng.apply_eraser_at(s.x, s.y, s.timestamp_ns);
                     }
-                    SAMPLE_PHASE_MOVED => eng.apply_eraser_at(s.x, s.y, s.timestamp_ns),
-                    SAMPLE_PHASE_ENDED | SAMPLE_PHASE_CANCELLED => {
-                        eng.eraser_touched_ids.clear();
-                        eng.undo_stack.finish_group();
+                    SAMPLE_PHASE_MOVED | SAMPLE_PHASE_ENDED if eng.eraser_pos.is_some() => {
+                        if eng.eraser_pos != Some((s.x, s.y)) {
+                            eng.apply_eraser_at(s.x, s.y, s.timestamp_ns)
+                        }
+                        if s.phase == SAMPLE_PHASE_ENDED {
+                            eng.end_erase(false, (s.timestamp_ns / 1_000_000) as i64)
+                        }
                     }
+                    SAMPLE_PHASE_CANCELLED => eng.end_erase(true, 0),
                     _ => {}
                 }
             }
@@ -3424,6 +3546,10 @@ unsafe fn drain_input(eng: &mut SFEngine) {
             _ => {}
         }
     }
+    if let Some(rect) = eng.erase_dirty.take() {
+        eng.tile_manager
+            .invalidate_world_rect(eng.current_page_index as u32, rect)
+    }
     eng.drain_scratch = samples;
 }
 
@@ -3445,6 +3571,7 @@ pub unsafe extern "C" fn sf_engine_activate_page(engine: *mut SFEngine, page: u3
     if index >= eng.doc.pages.len() || eng.current_page_index == index {
         return;
     }
+    eng.end_erase(true, 0);
     eng.current_page_index = index;
     eng.pending_bake_key = None;
     eng.tile_manager.clear_dirty();
@@ -3474,6 +3601,9 @@ unsafe fn render_frame(
         eng.last_frame_ns = req.timestamp_ns;
         let requested_page = (req.page_index as usize).min(eng.doc.pages.len().saturating_sub(1));
         req.page_index = requested_page as u32;
+        if eng.current_page_index != requested_page {
+            eng.end_erase(true, 0)
+        }
         eng.current_page_index = requested_page;
         if eng.indexed_page_index != requested_page {
             // Off-page dirty slots keep their dirty bit; schedule them again on demand.
@@ -3687,9 +3817,9 @@ unsafe fn render_frame(
         ),
         hover_visible: u8::from(eng.hover_visible),
         has_pending_bake: u8::from(has_pending_bake),
-        _pad: 0,
-        hover_x: eng.hover_x,
-        hover_y: eng.hover_y,
+        eraser_active: u8::from(eng.eraser_pos.is_some()),
+        hover_x: eng.eraser_pos.map_or(eng.hover_x, |p| p.0),
+        hover_y: eng.eraser_pos.map_or(eng.hover_y, |p| p.1),
         hover_altitude: eng.hover_altitude,
         target_lod,
         total_strokes: stroke_count,
@@ -3893,6 +4023,28 @@ pub unsafe extern "C" fn sf_engine_requeue_bake(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sf_engine_commit_tile_partial(
+    engine: *mut SFEngine,
+    page_index: u32,
+    lod_level: i32,
+    tile_x: i32,
+    tile_y: i32,
+    index: u32,
+    version: u64,
+) -> bool {
+    let key = TileKey {
+        page_index,
+        layer_kind: LAYER_STATIC_INK,
+        lod_level,
+        tile_x,
+        tile_y,
+    };
+    owned_mut(engine).is_some_and(|eng| {
+        eng.tile_manager
+            .advance_tile_ready_generation(key, index, version)
+    })
+}
+#[no_mangle]
 pub unsafe extern "C" fn sf_engine_mark_tile_ready(
     engine: *mut SFEngine,
     page_index: u32,
@@ -4025,6 +4177,7 @@ pub unsafe extern "C" fn sf_wal_open(
     ) else {
         return false;
     };
+    eng.end_erase(true, 0);
     let wal_path = Path::new(path_str);
     let mut backup = wal_path.as_os_str().to_os_string();
     backup.push(".precompact-backup");
@@ -4366,6 +4519,9 @@ fn commit_staged_wal_winners(
     winners: std::collections::BTreeMap<sf_wal::merge::ElementKey, WalRecord>,
     max_clock: u64,
 ) -> u32 {
+    if !winners.is_empty() {
+        eng.end_erase(true, 0)
+    }
     let mut to_apply: Vec<WalRecord> = Vec::with_capacity(winners.len());
     let mut append_failed = false;
     for (_, rec) in winners {
@@ -4695,6 +4851,15 @@ pub unsafe extern "C" fn sf_export_mathnote_v2(engine: *const SFEngine) -> SFStr
     let Some(eng) = owned_ref(engine) else {
         return err_string("null engine");
     };
+    if let Some(session) = &eng.precision {
+        let mut committed = eng.doc.clone();
+        let page = &mut committed.pages[eng.current_page_index];
+        page.strokes.truncate(session.base);
+        for &i in &session.originals {
+            page.strokes[i].is_deleted = false
+        }
+        return ok_string(export_mathnote_v2(&committed));
+    }
     ok_string(export_mathnote_v2(&eng.doc))
 }
 
@@ -4744,6 +4909,7 @@ pub unsafe extern "C" fn sf_import_mathnote_v2(
             eng.record_stroke_op(&page.id, stroke, 0);
         }
     }
+    eng.end_erase(true, 0);
     eng.doc = doc;
     eng.record_page_order();
     let rec = WalRecord {
@@ -6293,6 +6459,91 @@ mod tests {
     }
 
     #[test]
+    fn ffi_precision_eraser_cancelled_restores_original() {
+        let dir = std::env::temp_dir().join(format!("sf_cancel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("test.sfwal");
+        let path = CString::new(file.to_str().unwrap()).unwrap();
+        unsafe {
+            let e = sf_engine_create(SFEngineConfig {
+                device_id: [5; 16],
+                tile_pool_capacity: 64,
+                max_live_vertices: 1024,
+                max_compute_cubics: 1024,
+                max_compute_styles: 128,
+            });
+            assert!(sf_wal_open(e, path.as_ptr(), c"cancel".as_ptr()));
+            let send = |phase, x, t| {
+                assert!(sf_input_push_sample(
+                    e,
+                    RawInputSample {
+                        phase,
+                        x,
+                        y: 100.,
+                        force: 0.7,
+                        timestamp_ns: t,
+                        ..Default::default()
+                    }
+                ));
+                sf_engine_step_frame(
+                    e,
+                    SFFrameRequest {
+                        viewport_w: 800.,
+                        viewport_h: 600.,
+                        camera_scale: 1.,
+                        content_scale: 2.,
+                        timestamp_ns: t,
+                        ..Default::default()
+                    },
+                )
+            };
+            send(SAMPLE_PHASE_BEGAN, 100., 1_000_000);
+            send(SAMPLE_PHASE_ENDED, 300., 10_000_000);
+            sf_engine_set_brush_ex(e, 10, 0, 1, 1, 0xFF000000, 8., 1., false, false, false);
+            let count = || {
+                assert!(sf_wal_flush(e));
+                recover_wal(&file, false).unwrap().records.len()
+            };
+            let before = count();
+            let seq = sf_engine_undo_push_seq(e);
+            let original = (&*e).doc.pages[0].strokes[0].id.clone();
+            let out = send(SAMPLE_PHASE_BEGAN, 160., 20_000_000);
+            assert_eq!(out.eraser_active, 1);
+            assert_eq!(out.total_strokes, 2);
+            assert_eq!(send(SAMPLE_PHASE_MOVED, 240., 21_000_000).hover_x, 240.);
+            assert_eq!(count(), before);
+            let out = send(SAMPLE_PHASE_CANCELLED, 240., 22_000_000);
+            assert_eq!((out.eraser_active, out.total_strokes), (0, 1));
+            assert_eq!((&*e).doc.pages[0].strokes.len(), 1);
+            assert!((&*e).stroke_id_to_spatial.contains_key(&original));
+            assert_eq!(sf_engine_undo_push_seq(e), seq);
+            assert_eq!(count(), before);
+            send(SAMPLE_PHASE_BEGAN, 100., 30_000_000);
+            for i in 1..=20 {
+                let out = send(
+                    SAMPLE_PHASE_MOVED,
+                    100. + i as f32 * 10.,
+                    30_000_000 + i * 1_000_000,
+                );
+                assert_eq!(out.eraser_active, 1);
+                if i == 20 {
+                    assert_eq!(out.total_strokes, 0)
+                }
+            }
+            assert_eq!(count(), before);
+            assert_eq!(send(SAMPLE_PHASE_ENDED, 300., 51_000_000).eraser_active, 0);
+            assert_eq!(count(), before + 1);
+            assert!(sf_engine_undo(e));
+            assert_eq!((&*e).live_stroke_count, 1);
+            assert!(sf_engine_redo(e));
+            assert_eq!((&*e).live_stroke_count, 0);
+            sf_engine_destroy(e);
+        }
+        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
     fn ffi_eraser_stroke_and_precision_wal_undo_redo() {
         let dir = std::env::temp_dir().join(format!("sf_ffi_eraser_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6435,6 +6686,7 @@ mod tests {
                 },
             );
             assert_eq!(split_out.total_strokes, 2);
+            assert_eq!(split_out.eraser_active, 0);
             assert!(sf_engine_undo(eng));
             assert_eq!((&*eng).live_stroke_count, 1);
             assert!(sf_engine_redo(eng));

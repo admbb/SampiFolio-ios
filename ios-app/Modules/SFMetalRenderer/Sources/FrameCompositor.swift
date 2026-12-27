@@ -141,7 +141,7 @@ public final class FrameCompositor {
             (!isStrokeActive || isErasing || timestampNs &- lastBakeNs >= 32_000_000) {
             lastBakeNs = timestampNs
             bakeScheduler.scheduleIfIdle(engine: engine, liveFrameIndex: slotIdx,
-                maxTiles: isStrokeActive && !isErasing ? 1 : UnifiedBufferPool.maxBatchTiles,
+                maxTiles: isErasing ? min(4, UnifiedBufferPool.maxBatchTiles) : (isStrokeActive ? 1 : UnifiedBufferPool.maxBatchTiles),
                 onTileReady: onAsyncTileReady)
         }
 
@@ -233,7 +233,7 @@ public final class FrameCompositor {
                                 texture_id: 0,
                                 kind: 0,
                                 opacity: 1.0,
-                                _pad: 0
+                                rotation_rad: 0
                             )
                             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                             enc.setFragmentTexture(pdfTex, index: 0)
@@ -268,7 +268,7 @@ public final class FrameCompositor {
                 texture_id: td.slot_index,
                 kind: 0,
                 opacity: 1.0,
-                _pad: 0
+                rotation_rad: 0
             )
             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
             enc.setFragmentTexture(tex, index: 0)
@@ -279,7 +279,7 @@ public final class FrameCompositor {
         let effScale = cameraScale * contentScale
         let viewport = CGRect(x: CGFloat(minX), y: CGFloat(minY),
                               width: CGFloat(maxX - minX), height: CGFloat(maxY - minY))
-        for item in formulas where item.worldRect.intersects(viewport) {
+        for item in formulas where Self.rotatedBounds(item.worldRect, CGFloat(item.rotationDegrees) * .pi / 180).intersects(viewport) {
             guard let entry = formulaBridge.textureEntry(for: item, effectiveScale: effScale, onReady: onAsyncTileReady) else { continue }
             let drawRect = Self.aspectFitRect(naturalSize: entry.naturalSize, inside: item.worldRect)
             var q = SFGpuDrawQuad(
@@ -290,7 +290,7 @@ public final class FrameCompositor {
                 texture_id: 0,
                 kind: 1,
                 opacity: 1.0,
-                _pad: 0
+                rotation_rad: Float(item.rotationDegrees * .pi / 180)
             )
             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
             enc.setFragmentTexture(entry.texture, index: 0)
@@ -330,22 +330,23 @@ public final class FrameCompositor {
         }
 
         // 5. Apple Pencil Hover preview (Apple Notes style: subtle ink-colored micro-dot, faint ring for eraser)
-        if !projection && output.hover_visible != 0 {
-            let tool = hoverBrush.tool
+        if !projection && (output.hover_visible != 0 || output.eraser_active != 0) {
+            let down = output.eraser_active != 0
+            let tool = down ? .eraser : hoverBrush.tool
             switch tool {
             case .lasso, .text, .pointer, .hand:
                 break
             case .eraser:
-                let radiusPt = max(5.0, min(32.0, CGFloat(hoverBrush.width) * 0.5 * cameraScale))
+                let radius = max(3, min(48, hoverBrush.width * 0.5))
                 let isDark = theme.isDark
                 let ringColor = isDark
-                    ? sf_float4_t(x: 0.92, y: 0.93, z: 0.96, w: 0.44)
-                    : sf_float4_t(x: 0.18, y: 0.20, z: 0.24, w: 0.38)
+                    ? sf_float4_t(x: 0.92, y: 0.93, z: 0.96, w: down ? 0.68 : 0.44)
+                    : sf_float4_t(x: 0.18, y: 0.20, z: 0.24, w: down ? 0.62 : 0.38)
                 enc.setRenderPipelineState(context.hoverReticlePipeline)
                 enc.setVertexBytes(&cam, length: MemoryLayout<SFGpuCameraUniform>.stride, index: 0)
                 var ov = SFOverlayUniform(
                     hover_world_pos: sf_float2_t(x: output.hover_x, y: output.hover_y),
-                    hover_radius: Float(radiusPt) * invScale,
+                    hover_radius: radius,
                     hover_altitude: -1.0,
                     color: ringColor
                 )
@@ -605,7 +606,7 @@ public final class FrameCompositor {
                                 texture_id: 0,
                                 kind: 0,
                                 opacity: 1.0,
-                                _pad: 0
+                                rotation_rad: 0
                             )
                             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                             enc.setFragmentTexture(pdfTex, index: 0)
@@ -647,7 +648,7 @@ public final class FrameCompositor {
                     texture_id: td.slot_index,
                     kind: 0,
                     opacity: 1.0,
-                    _pad: 0
+                    rotation_rad: 0
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                 enc.setFragmentTexture(tex, index: 0)
@@ -674,7 +675,7 @@ public final class FrameCompositor {
                     texture_id: 0,
                     kind: 1,
                     opacity: 1.0,
-                    _pad: 0
+                    rotation_rad: Float(item.rotationDegrees * .pi / 180)
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                 enc.setFragmentTexture(entry.texture, index: 0)
@@ -746,7 +747,7 @@ public final class FrameCompositor {
                 }
             }
             let pageViewport = CGRect(origin: .zero, size: pageSize)
-            for card in pageUnderInkCards where card.worldRect.intersects(pageViewport) {
+            for card in pageUnderInkCards where Self.rotatedBounds(card.worldRect, CGFloat(card.rotationRadians)).intersects(pageViewport) {
                 if self.underInkCardCache.requestEntry(for: card, onReady: {}) == nil
                     && !self.underInkCardCache.hasFailed(for: card) {
                     waiting = true
@@ -986,7 +987,7 @@ public final class FrameCompositor {
                                 texture_id: 0,
                                 kind: 0,
                                 opacity: 1.0,
-                                _pad: 0
+                                rotation_rad: 0
                             )
                             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                             enc.setFragmentTexture(pdfTex, index: 0)
@@ -1021,7 +1022,7 @@ public final class FrameCompositor {
                     texture_id: td.slot_index,
                     kind: 0,
                     opacity: 1.0,
-                    _pad: 0
+                    rotation_rad: 0
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                 enc.setFragmentTexture(tex, index: 0)
@@ -1032,7 +1033,7 @@ public final class FrameCompositor {
             let onFormulaReady: () -> Void = {
                 // Ensure uncached formulas begin rendering even on offscreen OCR captures.
             }
-            for item in pageFormulas where item.worldRect.intersects(safeRect) {
+            for item in pageFormulas where Self.rotatedBounds(item.worldRect, CGFloat(item.rotationDegrees) * .pi / 180).intersects(safeRect) {
                 guard let entry = self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: onFormulaReady) else {
                     enc.endEncoding()
                     self.frameSemaphore.signal()
@@ -1048,7 +1049,7 @@ public final class FrameCompositor {
                     texture_id: 0,
                     kind: 1,
                     opacity: 1.0,
-                    _pad: 0
+                    rotation_rad: Float(item.rotationDegrees * .pi / 180)
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
                 enc.setFragmentTexture(entry.texture, index: 0)
@@ -1150,7 +1151,7 @@ public final class FrameCompositor {
                         }
                     }
                 }
-                for item in pageFormulas where item.worldRect.intersects(safeRect) {
+                for item in pageFormulas where Self.rotatedBounds(item.worldRect, CGFloat(item.rotationDegrees) * .pi / 180).intersects(safeRect) {
                     if self.formulaBridge.textureEntry(for: item, effectiveScale: CGFloat(effectiveScale), onReady: {}) == nil {
                         waiting = true
                     }
@@ -1176,7 +1177,7 @@ public final class FrameCompositor {
         onReady: (() -> Void)?,
         sync: Bool
     ) -> Bool {
-        for card in underInkCards where card.worldRect.intersects(viewport) {
+        for card in underInkCards where Self.rotatedBounds(card.worldRect, CGFloat(card.rotationRadians)).intersects(viewport) {
             let entry: UnderInkCardTextureCache.Entry?
             if sync {
                 entry = underInkCardCache.entrySync(for: card)
@@ -1193,13 +1194,19 @@ public final class FrameCompositor {
                 texture_id: 0,
                 kind: 3,
                 opacity: 1.0,
-                _pad: 0
+                rotation_rad: card.rotationRadians
             )
             enc.setVertexBytes(&q, length: MemoryLayout<SFGpuDrawQuad>.stride, index: 1)
             enc.setFragmentTexture(entry.texture, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
         return true
+    }
+
+    static func rotatedBounds(_ rect: CGRect, _ angle: CGFloat) -> CGRect {
+        guard angle != 0 else { return rect }
+        return rect.applying(CGAffineTransform(translationX: rect.midX, y: rect.midY)
+            .rotated(by: angle).translatedBy(x: -rect.midX, y: -rect.midY))
     }
 
     private static func tileUV(_ tile: SFGpuTileDescriptor) -> sf_float4_t {

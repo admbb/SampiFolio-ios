@@ -2185,6 +2185,49 @@ final class WorkspaceAppearanceTests: XCTestCase {
         }
     }
 
+    func testLatestColdCardAndRotation() throws {
+        let geo = GeoGebraWindowView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        geo.setGeoReadyForTesting(false)
+        geo.loadCardForEditing(cardID: "A", ggbBase64: "YQ==", mode: "graphing")
+        geo.loadCardForEditing(cardID: "B", ggbBase64: "Yg==", mode: "3d")
+        XCTAssertEqual(geo.pendingCardForTesting?.id, "B")
+        XCTAssertEqual(geo.pendingCardForTesting?.mode, "3d")
+        XCTAssertEqual(geo.pendingCardForTesting?.model, "Yg==")
+        XCTAssertEqual(SFBrushWidthScale.precisionEraserSteps, [8, 16, 26, 40, 56])
+        let old = #"{"id":"legacy","worldRect":[[100,100],[200,40]],"title":"G","expressions":[]}"#
+        var graph = try JSONDecoder().decode(SFGraphCard.self, from: Data(old.utf8))
+        XCTAssertEqual(graph.rotationDegrees, 0)
+        graph.rotationDegrees = .infinity
+        XCTAssertEqual(graph.rotationDegrees, 0)
+        graph.rotationDegrees = 450
+        let card = OverlayCard.graph(graph)
+        let copy = WorkspaceOverlayStore.cloneCard(card, offsetBy: 0)
+        XCTAssertEqual(copy.rotationDegrees, 90)
+        XCTAssertEqual(try JSONDecoder().decode(OverlayCard.self, from: JSONEncoder().encode(copy)), copy)
+        XCTAssertEqual(CanvasOverlayLayerView.snappedAngle(42).angle, 45)
+        XCTAssertFalse(CanvasOverlayLayerView.snappedAngle(41).snapped)
+        let layer = CanvasOverlayLayerView(frame: CGRect(x: 0, y: 0, width: 600, height: 500))
+        layer.editingCards = true
+        layer.display([card])
+        layer.position(worldToScreen: { $0 }, scale: 1)
+        XCTAssertFalse(layer.handleCanvasTapIfNeeded(at: CGPoint(x: 115, y: 120)))
+        XCTAssertTrue(layer.handleCanvasTapIfNeeded(at: CGPoint(x: 200, y: 180)))
+        XCTAssertEqual(layer.selectedCardIndex, 0)
+        let handle = try XCTUnwrap(layer.subviews.first { $0.accessibilityLabel == "旋转卡片，双击复位" } as? UIButton)
+        XCTAssertFalse(handle.isHidden)
+        XCTAssertTrue(handle.isPointerInteractionEnabled)
+        XCTAssertNotNil(handle.pointerStyleProvider)
+        if #available(iOS 17.0, *) { XCTAssertNil(handle.hoverStyle) }
+        var updated: OverlayCard?
+        layer.onChange = { _, card in updated = card }
+        layer.resizeCard(cornerTag: 3, phase: .began, translation: .zero)
+        layer.resizeCard(cornerTag: 3, phase: .ended, translation: CGPoint(x: -20, y: 100))
+        let scaled = try XCTUnwrap(updated)
+        XCTAssertEqual(scaled.rotationDegrees, 90)
+        XCTAssertEqual(scaled.rect.midX, 190, accuracy: 0.001)
+        XCTAssertEqual(scaled.rect.midY, 170, accuracy: 0.001)
+    }
+
     func testGeoGebraInsertNewKeepsOriginalTarget() throws {
         let geo = GeoGebraWindowView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
         let header = geo.headerViewForTesting
