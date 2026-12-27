@@ -7,7 +7,10 @@ import SFUIKitDesign
 /// live KaTeX formula preview, optional card background picker, editable syntax-highlighted source,
 /// and sticky dual-tier action footer (100% pure UIKit).
 public final class OCRResultViewController: UIViewController, WKNavigationDelegate, UITextViewDelegate, SFPanelActionProviding {
-    private let service = FormulaRecognitionService.shared
+    // The service delivers outcomes on the main queue. Tests can supply a delayed result.
+    var recognizeLocal: (CGImage, SFOCRMode, @escaping (FormulaRecognitionOutcome) -> Void) -> Void = { image, mode, completion in
+        FormulaRecognitionService.shared.recognize(cgImage: image, mode: mode, completion: completion)
+    }
     private let sourceImage: UIImage
     private var mode: SFOCRMode
 
@@ -66,10 +69,39 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     public var onInsertFormula: ((SFFormulaItem) -> Void)?
     public var onCommitFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
     public var onReplaceFormula: ((SFFormulaItem, @escaping (Bool) -> Void) -> Void)?
-    public var canReplaceOriginal = false
+    public var canReplaceOriginal = false {
+        didSet { updateInsertButtons() }
+    }
     public var onInsertText: ((SFTextCard) -> Void)?
     public var onCommitText: ((SFTextCard, @escaping (Bool) -> Void) -> Void)?
-    private var isCommittingInsert = false
+    private var pendingCommit: UUID?
+    private var isCommittingInsert: Bool { pendingCommit != nil }
+
+    private func updateInsertButtons() {
+        primaryInsertBtn.isEnabled = !isCommittingInsert
+        altInsertBtn.isEnabled = !isCommittingInsert && (mode == .text || canReplaceOriginal)
+    }
+
+    private func beginCommit(failure: String) -> (Bool) -> Void {
+        invalidateRecognition()
+        let id = UUID()
+        pendingCommit = id
+        updateInsertButtons()
+        return { [weak self] success in
+            let complete: @MainActor () -> Void = { [weak self] in
+                guard let self, self.pendingCommit == id else { return }
+                self.pendingCommit = nil
+                self.updateInsertButtons()
+                if success { self.finish() }
+                else { self.setStatus(failure) }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { complete() }
+            } else {
+                DispatchQueue.main.async { complete() }
+            }
+        }
+    }
     public var onSendToAI: ((String, SFOCRMode) -> Void)? {
         didSet { aiBtn.isHidden = onSendToAI == nil }
     }
@@ -193,7 +225,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
     public override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
-        service.releaseMemory()
+        FormulaRecognitionService.shared.releaseMemory()
     }
 
     // MARK: - Top Control Bar
@@ -278,9 +310,11 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         tagRow.spacing = 6
         tagRow.translatesAutoresizingMaskIntoConstraints = false
         sourceTagBanner.addSubview(tagRow)
+        let bottom = tagRow.bottomAnchor.constraint(equalTo: sourceTagBanner.bottomAnchor, constant: -6)
+        bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             tagRow.topAnchor.constraint(equalTo: sourceTagBanner.topAnchor, constant: 6),
-            tagRow.bottomAnchor.constraint(equalTo: sourceTagBanner.bottomAnchor, constant: -6),
+            bottom,
             tagRow.leadingAnchor.constraint(equalTo: sourceTagBanner.leadingAnchor, constant: 10),
             tagRow.trailingAnchor.constraint(equalTo: sourceTagBanner.trailingAnchor, constant: -10)
         ])
@@ -367,12 +401,13 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
         fallbackBanner.addSubview(row)
+        let bottom = row.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -6)
+        bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             row.topAnchor.constraint(equalTo: fallbackBanner.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -6),
+            bottom,
             row.leadingAnchor.constraint(equalTo: fallbackBanner.leadingAnchor, constant: 10),
-            row.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -8),
-            fallbackBanner.heightAnchor.constraint(greaterThanOrEqualToConstant: 38)
+            row.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -8)
         ])
     }
 
@@ -433,6 +468,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         previewHost.translatesAutoresizingMaskIntoConstraints = false
         previewHost.backgroundColor = .clear
         previewHeightConstraint = previewHost.heightAnchor.constraint(equalToConstant: 74)
+        previewHeightConstraint.priority = .defaultHigh
         previewHeightConstraint.isActive = true
 
         previewWebView.translatesAutoresizingMaskIntoConstraints = false
@@ -452,8 +488,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         previewHost.addSubview(previewPlaceholder)
 
         NSLayoutConstraint.activate([
-            previewWebView.topAnchor.constraint(equalTo: previewHost.topAnchor, constant: 2),
-            previewWebView.bottomAnchor.constraint(equalTo: previewHost.bottomAnchor, constant: -2),
+            previewWebView.topAnchor.constraint(equalTo: previewHost.topAnchor),
+            previewWebView.bottomAnchor.constraint(equalTo: previewHost.bottomAnchor),
             previewWebView.leadingAnchor.constraint(equalTo: previewHost.leadingAnchor, constant: 6),
             previewWebView.trailingAnchor.constraint(equalTo: previewHost.trailingAnchor, constant: -6),
 
@@ -463,7 +499,9 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
 
         previewDivider.backgroundColor = SFDesignTokens.hairlineBorder
         previewDivider.translatesAutoresizingMaskIntoConstraints = false
-        previewDivider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        let dividerHeight = previewDivider.heightAnchor.constraint(equalToConstant: 0.5)
+        dividerHeight.priority = .defaultHigh
+        dividerHeight.isActive = true
 
         // Bottom: editable source textView inside recessed container
         textContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -497,6 +535,8 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         clearInlineBtn.translatesAutoresizingMaskIntoConstraints = false
         clearInlineBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            self.invalidateRecognition()
+            self.setStatus("已清空")
             self.textView.text = ""
             self.applySyntaxHighlight()
             self.updateClearButtonVisibility()
@@ -738,7 +778,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             withConfiguration: symbolConfig
         )
         altInsertBtn.configuration = altCfg
-        altInsertBtn.isEnabled = !isFormula || canReplaceOriginal
+        updateInsertButtons()
         altInsertBtn.accessibilityLabel = isFormula ? "删除原手写并替换为公式" : "插入公式"
 
         var primaryCfg = primaryInsertBtn.configuration
@@ -782,18 +822,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             bgColorARGB: bgPicker.selectedARGB
         )
         if let onCommitFormula {
-            isCommittingInsert = true
-            primaryInsertBtn.isEnabled = false
-            onCommitFormula(item) { [weak self] success in
-                guard let self else { return }
-                self.isCommittingInsert = false
-                self.primaryInsertBtn.isEnabled = true
-                if success {
-                    self.finish()
-                } else {
-                    self.setStatus("插入失败，请检查当前页卡片数量或容量上限")
-                }
-            }
+            onCommitFormula(item, beginCommit(failure: "插入失败，请检查当前页卡片数量或容量上限"))
             return
         }
         onInsertFormula?(item)
@@ -801,16 +830,12 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     private func replaceOriginalWithFormula() {
+        guard !isCommittingInsert else { return }
         let latex = SFLatexSanitizer.sanitize(textView.text ?? "")
         guard !latex.isEmpty else { setStatus("内容为空"); return }
         guard canReplaceOriginal, let replace = onReplaceFormula, confirmInsertIfNeeded(contentToCopy: latex) else { return }
         let item = SFFormulaItem(worldRect: CGRect(origin: .zero, size: formulaSize(latex)), latex: latex, bgColorARGB: bgPicker.selectedARGB)
-        altInsertBtn.isEnabled = false
-        replace(item) { [weak self] success in
-            guard let self else { return }
-            if success { self.finish() }
-            else { self.altInsertBtn.isEnabled = self.canReplaceOriginal; self.setStatus("替换失败，请重新选择原笔迹") }
-        }
+        replace(item, beginCommit(failure: "替换失败，请重新选择原笔迹"))
     }
 
     private func insertAsTextCard() {
@@ -827,18 +852,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             bgColorARGB: bgPicker.selectedARGB
         )
         if let onCommitText {
-            isCommittingInsert = true
-            primaryInsertBtn.isEnabled = false
-            onCommitText(card) { [weak self] success in
-                guard let self else { return }
-                self.isCommittingInsert = false
-                self.primaryInsertBtn.isEnabled = true
-                if success {
-                    self.finish()
-                } else {
-                    self.setStatus("插入失败，请检查当前页卡片数量或容量上限")
-                }
-            }
+            onCommitText(card, beginCommit(failure: "插入失败，请检查当前页卡片数量或容量上限"))
             return
         }
         onInsertText?(card)
@@ -937,12 +951,15 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             }
         }
         textView.attributedText = attr
-        if selected.location + selected.length <= attr.length {
+        if selected.location <= attr.length, selected.length <= attr.length - selected.location {
             textView.selectedRange = selected
         }
     }
 
     public func textViewDidChange(_ textView: UITextView) {
+        guard !isApplyingHighlight else { return }
+        invalidateRecognition()
+        setStatus("已编辑")
         applySyntaxHighlight()
         updateClearButtonVisibility()
         schedulePreviewUpdate()
@@ -1048,12 +1065,14 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     }
 
     private func runOnlineOCR() {
-        guard onlineTask == nil else { return }
+        guard !isCommittingInsert, onlineTask == nil else { return }
         retryLocal = false
         onlineBtn.isEnabled = false
         recognitionGeneration &+= 1
         let gen = recognitionGeneration
-        setStatus("正在调用 \(OnlineOcrClient.currentProvider.displayName)…")
+        let provider = OnlineOcrClient.currentProvider
+        let requestedMode = mode
+        setStatus("正在调用 \(provider.displayName)…")
         let img = sourceImage
         onlineTask = Task { @MainActor [weak self] in
             defer {
@@ -1063,11 +1082,11 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
                 }
             }
             do {
-                let text = try await OnlineOcrClient.recognize(image: img)
+                let text = try await OnlineOcrClient.recognize(image: img, mode: requestedMode, provider: provider)
                 guard let self, self.recognitionGeneration == gen else { return }
                 self.fallbackBanner.isHidden = true
                 self.setResultText(text)
-                self.setStatus("\(OnlineOcrClient.currentProvider.displayName) 完成")
+                self.setStatus("\(provider.displayName) 完成")
             } catch {
                 guard let self, self.recognitionGeneration == gen else { return }
                 if let network = error as? URLError {
@@ -1089,16 +1108,37 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
         present(SFGlassPanelController(root: vc, width: 580), animated: true)
     }
 
+    private func invalidateRecognition() {
+        recognitionGeneration &+= 1
+        retryLocal = false
+        onlineTask?.cancel()
+        onlineTask = nil
+        onlineBtn.isEnabled = true
+    }
+
+    static func uprightImage(_ image: UIImage) -> CGImage? {
+        let width = image.size.width * image.scale
+        let height = image.size.height * image.scale
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              max(width, height) <= 32768, width * height <= 64_000_000 else { return nil }
+        if image.imageOrientation == .up, let cg = image.cgImage { return cg }
+        let scale = min(1, 2048 / max(width, height))
+        let size = CGSize(width: max(1, (width * scale).rounded()), height: max(1, (height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }.cgImage
+    }
+
     private func runRecognition() {
-        guard let cg = sourceImage.cgImage else {
+        invalidateRecognition()
+        guard !isCommittingInsert else { return }
+        guard let cg = Self.uprightImage(sourceImage) else {
             setStatus("无法读取图像")
             fallbackBanner.isHidden = true
             return
         }
-        onlineTask?.cancel()
-        onlineTask = nil
-        onlineBtn.isEnabled = true
-        recognitionGeneration &+= 1
         let gen = recognitionGeneration
         fallbackBanner.isHidden = true
         setStatus(mode == .formula ? "正在本地识别…" : "正在 Vision 识别…")
@@ -1108,7 +1148,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
             return
         }
         localInFlight = true
-        service.recognize(cgImage: cg, mode: mode) { [weak self] outcome in
+        recognizeLocal(cg, mode) { [weak self] outcome in
             guard let self else { return }
             self.localInFlight = false
             if self.retryLocal {
@@ -1161,10 +1201,7 @@ public final class OCRResultViewController: UIViewController, WKNavigationDelega
     @objc private func dismissKeyboard() { view.endEditing(true) }
 
     private func finish(completion: (() -> Void)? = nil) {
-        recognitionGeneration &+= 1
-        retryLocal = false
-        onlineTask?.cancel()
-        onlineTask = nil
+        invalidateRecognition()
         if isEmbedded {
             onClosePanel?()
             completion?()

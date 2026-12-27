@@ -253,8 +253,7 @@ public final class Pix2TextMFR15Engine {
         in cgImage: CGImage,
         completion: @escaping (Result<(latex: String, elapsedMs: Int), FormulaFallbackReason>) -> Void
     ) {
-        queue.async { [weak self] in
-            guard let self = self else { return }
+        queue.async { [self] in
             let start = CFAbsoluteTimeGetCurrent()
 
             guard let meta = self.store.readMetadata(),

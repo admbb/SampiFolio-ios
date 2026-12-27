@@ -158,7 +158,7 @@ SFPix2TextSession* sf_p2t_create(
     char* err_buf,
     size_t err_buf_len
 ) {
-    if (!encoder_path || !decoder_path || num_layers <= 0 || num_heads <= 0 || head_dim <= 0) {
+    if (!encoder_path || !decoder_path || num_layers <= 0 || num_layers > 32 || num_heads <= 0 || head_dim <= 0) {
         set_err(err_buf, err_buf_len, "invalid Pix2Text session parameters");
         return NULL;
     }
@@ -346,7 +346,7 @@ int32_t sf_p2t_run(
     char* err_buf,
     size_t err_buf_len
 ) {
-    if (!s || !pixel_values_chw || !out_tokens || out_tokens_capacity <= 0 || input_size <= 0 || input_size > 4096) {
+    if (!s || !pixel_values_chw || !out_tokens || out_tokens_capacity <= 0 || max_new_tokens <= 0 || input_size <= 0 || input_size > 4096) {
         set_err(err_buf, err_buf_len, "invalid sf_p2t_run arguments");
         return -1;
     }

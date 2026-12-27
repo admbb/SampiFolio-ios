@@ -2474,6 +2474,35 @@ final class WorkspaceAppearanceTests: XCTestCase {
         ))
     }
 
+    func testOCRReplacementAndInsertShareOnePendingCommit() throws {
+        let vc = OCRResultViewController(sourceImage: UIImage(), mode: .formula)
+        vc.isEmbedded = true
+        var callback: ((Bool) -> Void)?
+        var closes = 0
+        vc.onClosePanel = { closes += 1 }
+        vc.onReplaceFormula = { _, completion in callback = completion }
+        vc.onCommitFormula = { _, _ in XCTFail("Already replacing") }
+        vc.loadViewIfNeeded()
+        vc.canReplaceOriginal = true
+        let views = descendants(vc.view)
+        let field = try XCTUnwrap(views.compactMap { $0 as? UITextView }.first { $0.accessibilityLabel == "识别结果，可编辑" })
+        field.text = "x"
+        let insert = try XCTUnwrap(views.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "插入公式" })
+        let replace = vc.altInsertButtonForTesting
+        XCTAssertTrue(replace.isEnabled)
+        replace.sendActions(for: .touchUpInside)
+        XCTAssertFalse(insert.isEnabled)
+        XCTAssertFalse(replace.isEnabled)
+        insert.sendActions(for: .touchUpInside)
+        let complete = try XCTUnwrap(callback)
+        complete(false)
+        complete(true)
+        XCTAssertEqual(closes, 0)
+        XCTAssertTrue(insert.isEnabled)
+        XCTAssertTrue(replace.isEnabled)
+        XCTAssertEqual(field.text, "x")
+    }
+
     func testOCRInsertFailureKeepsResult() throws {
         let img = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { ctx in
             UIColor.white.setFill()

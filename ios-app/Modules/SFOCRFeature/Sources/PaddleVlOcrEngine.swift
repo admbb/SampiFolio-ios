@@ -60,8 +60,7 @@ public final class PaddleVlOcrEngine {
         in cgImage: CGImage,
         completion: @escaping (Result<InferenceOutput, FormulaFallbackReason>) -> Void
     ) {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             guard self.store.hasInstalledFiles else {
                 DispatchQueue.main.async { completion(.failure(.notInstalled)) }
                 return
