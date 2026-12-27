@@ -74,6 +74,30 @@ final class SFPythonFeatureTests: XCTestCase {
         XCTAssertEqual(recovery.latex, "3")
     }
 
+    func testOfflineByteLimitsAndCapabilities() async throws {
+        let oversized = try await runCode(String(repeating: "数", count: 5462))
+        XCTAssertTrue(oversized.stderr.contains("16 KB"))
+        let denied = try await runCode("f = sp.solve")
+        XCTAssertTrue(denied.stderr.contains("PermissionError"))
+        let output = try await runCode("for i in range(2000): print('数学课堂演算')")
+        XCTAssertTrue(output.stderr.contains("已截断"))
+        XCTAssertLessThanOrEqual(output.stdout.utf8.count, 32768)
+        XCTAssertGreaterThan(output.stdout.utf8.count, 32764)
+        XCTAssertFalse(output.stdout.contains("�"))
+    }
+
+    func testOfflineCancelSkipsPendingCodeAndResetClearsVariables() async throws {
+        _ = try await runCode("saved = 12")
+        executor.execute("while True: pass") { _ in XCTFail("cancelled callback") }
+        executor.execute("saved = 13") { _ in XCTFail("queued callback") }
+        executor.cancelCurrentRequest()
+        let retained = try await runCode("saved")
+        XCTAssertEqual(retained.latex, "12")
+        executor.reset()
+        let cleared = try await runCode("saved")
+        XCTAssertTrue(cleared.stderr.contains("NameError"))
+    }
+
     func testCardRoundTripAndLegacyDecoding() throws {
         let rect = CGRect(x: 10, y: 15, width: 240, height: 160)
         let formula = SFFormulaItem(worldRect: rect, latex: "x", pythonSource: "x")
@@ -91,8 +115,11 @@ final class SFPythonFeatureTests: XCTestCase {
 
 private final class InMemoryModalCredentialStore: SFModalCredentialStoring {
     private var storage: [String: String] = [:]
+    var rejectWrite: ((String, String) -> Bool)?
+    var rejectDelete = false
 
     func save(key: String, value: String) -> Bool {
+        if rejectWrite?(key, value) == true { return false }
         storage[key] = value
         return true
     }
@@ -102,16 +129,17 @@ private final class InMemoryModalCredentialStore: SFModalCredentialStoring {
     }
 
     func delete(key: String) -> Bool {
+        guard !rejectDelete else { return false }
         storage.removeValue(forKey: key)
         return true
     }
 }
 
 private final class StubOfflinePythonExecutor: SFPythonExecutor {
+    var pending: [(SFPythonResult) -> Void] = []
+
     func execute(_ code: String, completion: @escaping (SFPythonResult) -> Void) {
-        DispatchQueue.main.async {
-            completion(SFPythonResult(stdout: "offline:\(code)", stderr: "", latex: "", svgs: []))
-        }
+        pending.append(completion)
     }
 
     func reset() {}
@@ -252,6 +280,46 @@ final class SFModalPythonTests: XCTestCase {
         XCTAssertEqual(reloaded.modalSecret, "")
     }
 
+    func testInvalidHeaderAndEndpointDoNotReplaceWorkingCredentials() {
+        configureValidCredentials()
+        let original = config.endpointURLString
+        for value in ["https://example.org:0", "https://example.org:65536",
+                      "https://example.org/path bad", "https://example.org/#fragment"] {
+            XCTAssertNil(SFModalPythonConfig.validatedEndpointURL(value))
+        }
+        for value in ["wk-test\r\nX-Header: bad", "wk test", "wk-\u{0}x"] {
+            XCTAssertFalse(config.saveConfiguration(endpoint: "https://other.example", key: value, secret: "s"))
+            XCTAssertFalse(config.saveConfiguration(endpoint: "https://other.example", key: "k", secret: value))
+        }
+        XCTAssertEqual(config.endpointURLString, original)
+        XCTAssertEqual(config.modalKey, "wk-test-key")
+        XCTAssertEqual(config.modalSecret, "ws-test-secret")
+    }
+
+    func testFailedCredentialWriteRollsBackOrDisablesCloud() {
+        configureValidCredentials()
+        XCTAssertTrue(config.selectMode(.modalCloud))
+        let original = config.endpointURLString
+        credentials.rejectWrite = { account, _ in account == SFModalPythonConfig.modalSecretAccount }
+        XCTAssertFalse(config.saveConfiguration(endpoint: "https://other.example", key: "new", secret: "secret"))
+        XCTAssertEqual(config.modalKey, "wk-test-key")
+        XCTAssertEqual(config.modalSecret, "ws-test-secret")
+        XCTAssertEqual(config.endpointURLString, original)
+        credentials.rejectWrite = { _, value in value != "new" }
+        XCTAssertFalse(config.saveConfiguration(endpoint: "https://other.example", key: "new", secret: "secret"))
+        XCTAssertFalse(config.isConfigured)
+        XCTAssertEqual(config.executionMode, .offline)
+    }
+
+    func testFailedCredentialRemovalDisablesCloud() {
+        configureValidCredentials()
+        XCTAssertTrue(config.selectMode(.modalCloud))
+        credentials.rejectDelete = true
+        XCTAssertFalse(config.clearCredentials())
+        XCTAssertFalse(config.isConfigured)
+        XCTAssertEqual(config.executionMode, .offline)
+    }
+
     func testModalExecutorSendsPostAuthHeadersAndDecodesResult() async throws {
         configureValidCredentials()
         var capturedRequest: URLRequest?
@@ -305,6 +373,7 @@ final class SFModalPythonTests: XCTestCase {
     func testModalExecutorErrorMappings() async throws {
         configureValidCredentials()
         let cases: [(Int?, URLError.Code?, String)] = [
+            (307, nil, "重定向"),
             (401, nil, "401"),
             (404, nil, "404"),
             (429, nil, "429"),
@@ -328,6 +397,49 @@ final class SFModalPythonTests: XCTestCase {
             await fulfillment(of: [done], timeout: 5)
             XCTAssertTrue(result?.stderr.contains(expectedToken) == true, "Expected \(expectedToken), got \(result?.stderr ?? "")")
         }
+    }
+
+    func testResponseLimitsAndUnicodeTruncation() async throws {
+        configureValidCredentials()
+        let longText = String(repeating: "中文🙂", count: 5000)
+        let json = try JSONSerialization.data(withJSONObject: [
+            "stdout": longText, "stderr": longText, "latex": "x", "svgs": [String]()
+        ] as [String: Any])
+        for declaredLength in [true, false] {
+            MockModalURLProtocol.handler = { request in
+                let headers = declaredLength ? ["Content-Length": String(SFModalPythonExecutor.maxResponseBytes + 1)] : [:]
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!, json)
+            }
+            let done = expectation(description: "bounded output")
+            executor.execute("print(1)") { result in
+                if declaredLength {
+                    XCTAssertTrue(result.stderr.contains("过大"))
+                } else {
+                    for text in [result.stdout, result.stderr] {
+                        XCTAssertLessThanOrEqual(text.utf8.count, 32768)
+                        XCTAssertTrue(text.contains("已截断"))
+                        XCTAssertFalse(text.contains("�"))
+                    }
+                    XCTAssertEqual(result.latex, "x")
+                }
+                done.fulfill()
+            }
+            await fulfillment(of: [done], timeout: 5)
+        }
+    }
+
+    @MainActor
+    func testResetSuppressesLocalValidationCallback() async {
+        let old = expectation(description: "reset validation")
+        old.isInverted = true
+        executor.execute("1") { _ in old.fulfill() }
+        executor.reset()
+        let next = expectation(description: "current validation")
+        executor.execute(String(repeating: "数", count: 5462)) { result in
+            XCTAssertTrue(result.stderr.contains("16 KB"))
+            next.fulfill()
+        }
+        await fulfillment(of: [old, next], timeout: 1)
     }
 
     func testModalExecutorCancelAndStaleTokenProtection() async throws {
@@ -411,6 +523,42 @@ final class SFModalPythonTests: XCTestCase {
         await fulfillment(of: [done], timeout: 5)
         XCTAssertNotNil(latency)
         XCTAssertGreaterThanOrEqual(latency ?? 0, 1)
+    }
+
+    @MainActor
+    func testEditStopAndSwitchDiscardStaleOfflineResults() throws {
+        configureValidCredentials()
+        let offline = StubOfflinePythonExecutor()
+        let vc = SFPythonFloatingViewController(config: config, offlineExecutor: offline, modalExecutor: executor)
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 0, width: 360, height: 420)
+        vc.view.layoutIfNeeded()
+        func descendants(_ root: UIView) -> [UIView] {
+            [root] + root.subviews.flatMap { descendants($0) }
+        }
+        let run = try XCTUnwrap(vc.headerView.arrangedSubviews.first { $0.accessibilityLabel == "运行代码" } as? UIButton)
+        let editor = try XCTUnwrap(descendants(vc.view).first { $0.accessibilityLabel == "Python 源码" } as? UITextView)
+        let stale = SFPythonResult(stdout: "obsolete", stderr: "", latex: "", svgs: [])
+        run.sendActions(for: .touchUpInside)
+        XCTAssertEqual(run.accessibilityLabel, "停止离线运行")
+        editor.text = "print(2)"
+        vc.textViewDidChange(editor)
+        XCTAssertEqual(run.accessibilityLabel, "运行代码")
+        run.sendActions(for: .touchUpInside)
+        let first = try XCTUnwrap(offline.pending.first)
+        first(stale)
+        XCTAssertEqual(run.accessibilityLabel, "停止离线运行")
+        run.sendActions(for: .touchUpInside)
+        XCTAssertTrue(vc.terminalAttributedTextForTesting.string.contains("已取消"))
+        run.sendActions(for: .touchUpInside)
+        vc.switchModeForTesting(.modalCloud)
+        XCTAssertEqual(offline.pending.count, 3)
+        for callback in offline.pending { callback(stale) }
+        XCTAssertEqual(vc.terminalAttributedTextForTesting.string, "")
+        XCTAssertEqual(run.accessibilityLabel, "运行代码")
+        config.clearCredentials()
+        XCTAssertEqual(vc.executionModeForTesting, .offline)
+        XCTAssertEqual(editor.text, "print(2)")
     }
 
     @MainActor

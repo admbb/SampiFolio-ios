@@ -17,7 +17,9 @@ public final class SFModalPythonSettingsViewController: UIViewController {
     private let testButton = SFDesignTokens.button()
     private let clearButton = SFDesignTokens.button()
     private let saveButton = SFDesignTokens.button()
-    private var isTesting = false
+    private var connectionTest: Task<Void, Never>?
+
+    deinit { connectionTest?.cancel() }
 
     public init(config: SFModalPythonConfig = .shared, executor: SFModalPythonExecutor? = nil) {
         self.config = config
@@ -68,6 +70,7 @@ public final class SFModalPythonSettingsViewController: UIViewController {
             keyboardType: .asciiCapable
         )
         keyField.text = config.modalKey
+        keyField.isSecureTextEntry = true
 
         let secretHeading = SFGlassComponents.label("Modal-Secret", .subheadline, weight: .semibold)
         configureCredentialField(
@@ -157,6 +160,10 @@ public final class SFModalPythonSettingsViewController: UIViewController {
         field.spellCheckingType = .no
         field.clearButtonMode = .whileEditing
         field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        field.addAction(UIAction { [weak self] _ in
+            self?.cancelTest()
+            self?.setStatus("配置已更改，请重新测试连接。", color: .secondaryLabel)
+        }, for: .editingChanged)
     }
 
     private func configureSecretToggle() {
@@ -198,17 +205,22 @@ public final class SFModalPythonSettingsViewController: UIViewController {
         statusLabel.textColor = color
     }
 
+    private func cancelTest() {
+        connectionTest?.cancel()
+        connectionTest = nil
+        testButton.isEnabled = true
+    }
+
     private func runConnectionTest() {
-        guard !isTesting else { return }
+        guard connectionTest == nil else { return }
         let endpoint = endpointField.text ?? ""
         let key = keyField.text ?? ""
         let secret = secretField.text ?? ""
-        isTesting = true
         testButton.isEnabled = false
         setStatus("正在测试连接…", color: .secondaryLabel)
-        executor.testConnection(endpoint: endpoint, key: key, secret: secret) { [weak self] result in
+        connectionTest = executor.testConnection(endpoint: endpoint, key: key, secret: secret) { [weak self] result in
             guard let self else { return }
-            self.isTesting = false
+            self.connectionTest = nil
             self.testButton.isEnabled = true
             switch result {
             case .success(let ms):
@@ -220,14 +232,20 @@ public final class SFModalPythonSettingsViewController: UIViewController {
     }
 
     private func clearCredentials() {
-        config.clearCredentials(clearEndpoint: false)
+        cancelTest()
+        let cleared = config.clearCredentials(clearEndpoint: false)
         keyField.text = ""
         secretField.text = ""
-        setStatus("已清除 Keychain 凭据并切回离线 CPython 模式。", color: .secondaryLabel)
+        if cleared {
+            setStatus("已清除 Keychain 凭据并切回离线 CPython 模式。", color: .secondaryLabel)
+        } else {
+            setStatus("已切回离线模式，部分 Keychain 凭据清除失败，请重试。", color: .systemRed)
+        }
         onConfigChanged?()
     }
 
     private func saveConfiguration() {
+        cancelTest()
         let endpoint = (endpointField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let key = (keyField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = (secretField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -236,8 +254,8 @@ public final class SFModalPythonSettingsViewController: UIViewController {
             setStatus("请输入有效的 HTTPS 地址（例如 https://...modal.run）", color: .systemRed)
             return
         }
-        guard !key.isEmpty, !secret.isEmpty else {
-            setStatus("Modal-Key 与 Modal-Secret 均不能为空", color: .systemRed)
+        guard SFModalPythonConfig.validToken(key), SFModalPythonConfig.validToken(secret) else {
+            setStatus("请检查 Modal-Key 和 Modal-Secret，不能包含空格或控制字符", color: .systemRed)
             return
         }
         guard config.saveConfiguration(endpoint: endpoint, key: key, secret: secret) else {
@@ -250,6 +268,7 @@ public final class SFModalPythonSettingsViewController: UIViewController {
     }
 
     @objc private func handleClose() {
+        cancelTest()
         dismiss(animated: true)
     }
 }
