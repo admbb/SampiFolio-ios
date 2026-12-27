@@ -256,11 +256,21 @@ final class SFSlidevRefactorTests: XCTestCase {
         hostVC.view.addSubview(stage)
         XCTAssertEqual(stage.backgroundColor, .clear)
         host.overrideUserInterfaceStyle = .light
-        if #available(iOS 17.0, *) { stage.updateTraitsIfNeeded() }
+        stage.overrideUserInterfaceStyle = .light
+        if #available(iOS 17.0, *) {
+            host.updateTraitsIfNeeded()
+            hostVC.view.updateTraitsIfNeeded()
+            stage.updateTraitsIfNeeded()
+        }
         stage.applyThemeColors()
         XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.949, green: 0.953, blue: 0.941, alpha: 1.0))
         host.overrideUserInterfaceStyle = .dark
-        if #available(iOS 17.0, *) { stage.updateTraitsIfNeeded() }
+        stage.overrideUserInterfaceStyle = .dark
+        if #available(iOS 17.0, *) {
+            host.updateTraitsIfNeeded()
+            hostVC.view.updateTraitsIfNeeded()
+            stage.updateTraitsIfNeeded()
+        }
         stage.applyThemeColors()
         XCTAssertEqual(stage.stageBackingView.backgroundColor, UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1.0))
 

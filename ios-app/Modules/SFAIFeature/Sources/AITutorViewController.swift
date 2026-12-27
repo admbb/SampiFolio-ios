@@ -815,11 +815,17 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         let viewport = bodyScroll.frameLayoutGuide
         let fitHeight = body.heightAnchor.constraint(equalTo: viewport.heightAnchor)
         fitHeight.priority = UILayoutPriority(999)
+        let keyboardLimit = bodyScroll.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
+        keyboardLimit.priority = UILayoutPriority(999)
+        let fillBottom = bodyScroll.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        fillBottom.priority = UILayoutPriority(751)
         NSLayoutConstraint.activate([
             bodyScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bodyScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bodyScroll.topAnchor.constraint(equalTo: view.topAnchor),
-            bodyScroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            bodyScroll.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor),
+            keyboardLimit,
+            fillBottom,
             body.widthAnchor.constraint(equalTo: viewport.widthAnchor),
             body.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor),
             fitHeight,
@@ -905,7 +911,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
             inputCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 8),
             inputCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -8),
-            inputCard.bottomAnchor.constraint(equalTo: body.topAnchor, constant: -8),
+            inputCard.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -8),
 
             attachChip.topAnchor.constraint(equalTo: inputCard.topAnchor, constant: 8),
             attachChip.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 10),

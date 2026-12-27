@@ -19,12 +19,16 @@ final class WorkspacePresentationRouter {
         return host.view.safeAreaLayoutGuide.layoutFrame.width >= 900
     }
 
+    static func makeGlassPanel(root: UIViewController, width: CGFloat = 808) -> UIViewController {
+        SFGlassPanelController(root: root, width: width)
+    }
+
     func presentSheet(_ vc: UIViewController) {
         guard host != nil else { return }
         beforePresentSheet?()
         let doPresent = { [weak self] in
             guard let host = self?.host, !host.isBeingDismissed else { return }
-            host.present(SFGlassPanelController(root: vc), animated: true)
+            host.present(Self.makeGlassPanel(root: vc), animated: true)
         }
         if let beforeAsync = beforePresentSheetAsync {
             beforeAsync(doPresent)

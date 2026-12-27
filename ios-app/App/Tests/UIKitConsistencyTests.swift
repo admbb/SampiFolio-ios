@@ -80,12 +80,12 @@ final class UIKitConsistencyTests: XCTestCase {
             ReferenceShelfViewController(), NewNotebookSheetViewController(mode: .create(defaultStyle: .grid))
         ]
         for child in children {
-            let panel = SFGlassPanelController(root: child, width: 460)
+            let panel = WorkspacePresentationRouter.makeGlassPanel(root: child, width: 460)
             panel.view.frame = CGRect(x: 0, y: 0, width: 600, height: 760)
             panel.view.layoutIfNeeded()
             let views = all(panel.view)
             XCTAssertEqual(views.filter { $0.accessibilityIdentifier == "glass.close" }.count, 1)
-            XCTAssertFalse(child.view.subviews.contains { $0 is SFGlassMaterialView })
+            XCTAssertFalse(child.view.subviews.contains { $0 is UIVisualEffectView || $0 is SFGlassMaterialView })
             XCTAssertFalse(child.view.subviews.contains { $0 is UIButton && $0.accessibilityLabel?.hasPrefix("关闭") == true })
             XCTAssertFalse(child.title?.isEmpty ?? true)
             if child is MoreHubViewController {
