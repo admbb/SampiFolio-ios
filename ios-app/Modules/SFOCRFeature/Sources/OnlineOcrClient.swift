@@ -5,7 +5,7 @@ import SFUIKitDesign
 
 /// Multi-provider online multimodal OCR fallback aligned with Android `OnlineOcrClient.kt`
 /// (DeepSeek / Gemini / Doubao / Custom OpenAI-compatible HTTPS endpoint).
-public enum SFOnlineOCRProvider: String, CaseIterable, Codable {
+public enum SFOnlineOCRProvider: String, CaseIterable, Codable, Sendable {
     case deepseek = "deepseek"
     case gemini = "gemini"
     case doubao = "doubao"

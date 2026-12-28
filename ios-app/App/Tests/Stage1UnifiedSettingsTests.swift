@@ -292,6 +292,64 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         XCTAssertTrue(vc.children.isEmpty)
     }
 
+    @MainActor func testSettingsEditorPreviewsAtCompactAndWideSizes() throws {
+        #if targetEnvironment(simulator)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let vc = settings()
+        let book = UUID().uuidString
+        vc.makePaperEditor = {
+            let editor = NotebookShelfViewController()
+            editor.activeNotebookId = book
+            return editor
+        }
+        host.addChild(vc)
+        host.view.addSubview(vc.view)
+        vc.didMove(toParent: host)
+        // Only capture a clean simulator. Never include user-defined services, addresses or prompts.
+        let defaults = UserDefaults.standard
+        let customKeys = defaults.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix("sf.ai.") || $0.hasPrefix("sf.ocr.online.") || $0 == "sf.collab.endpoint"
+        }
+        let canCapture = customKeys.allSatisfy { $0 == SFAIModelCatalogStore.profilesKey } &&
+            SFAIModelCatalogStore.loadProfiles() == [
+                SFAIModelCatalogStore.openAIPreset(), SFAIModelCatalogStore.geminiPreset(),
+                SFAIModelCatalogStore.deepSeekPreset(), SFAIModelCatalogStore.doubaoPreset(),
+                SFAIServiceProfile(id: "preset-orca", alias: "Orca 局域网", endpoint: "http://localhost:8000/v1/chat/completions")
+            ]
+        for width: CGFloat in [834, 375] {
+            vc.view.frame = CGRect(x: 0, y: 0, width: width, height: 780)
+            vc.overrideUserInterfaceStyle = width == 375 ? .dark : .light
+            vc.view.setNeedsLayout()
+            vc.view.layoutIfNeeded()
+            for id in [SFSettingsPageID.ai, .aiPrompts, .ocr, .collaboration, .paper] {
+                vc.selectPage(id)
+                vc.view.layoutIfNeeded()
+                let page = try XCTUnwrap(find("settings.page." + id.rawValue, in: vc.view))
+                let detail = try XCTUnwrap(find("settings.detail", in: vc.view))
+                XCTAssertFalse(page.isHidden || detail.isHidden)
+                XCTAssertGreaterThan(page.bounds.width, 200)
+                XCTAssertLessThanOrEqual(page.bounds.width, detail.bounds.width + 1)
+                if canCapture {
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    let image = UIGraphicsImageRenderer(bounds: vc.view.bounds, format: format).image { _ in
+                        vc.view.drawHierarchy(in: vc.view.bounds, afterScreenUpdates: true)
+                    }
+                    let attachment = XCTAttachment(image: image)
+                    attachment.name = "Settings-\(id.rawValue)-\(Int(width))"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+        }
+        #endif
+    }
+
     @MainActor func testAISettingsActionsStayInsideHost() throws {
         XCTAssertFalse(AIServiceSettingsViewController().isInline)
         XCTAssertFalse(AIPromptSettingsViewController().isInline)
