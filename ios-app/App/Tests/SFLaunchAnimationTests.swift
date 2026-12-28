@@ -100,6 +100,17 @@ final class SFLaunchAnimationTests: XCTestCase {
         XCTAssertEqual(masks.count, 3)
         XCTAssertTrue(ribbons.allSatisfy { $0.contents != nil })
         XCTAssertTrue(masks.allSatisfy { $0.path != nil && $0.strokeEnd == 0 })
+        for (ribbon, mask) in zip(ribbons, masks) {
+            // Hosts are centered on the mark. Mask positions are in the host's local coordinates.
+            XCTAssertEqual(ribbon.position, .zero)
+            XCTAssertEqual(mask.frame, ribbon.bounds)
+            XCTAssertEqual(mask.bounds, ribbon.bounds)
+            XCTAssertEqual(mask.position, CGPoint(x: ribbon.bounds.midX, y: ribbon.bounds.midY))
+            XCTAssertTrue(CATransform3DIsIdentity(mask.transform))
+            let path = try XCTUnwrap(mask.path)
+            XCTAssertTrue(mask.bounds.contains(path.boundingBoxOfPath.insetBy(dx: -mask.lineWidth / 2,
+                                                                             dy: -mask.lineWidth / 2)))
+        }
         XCTAssertEqual(layers.filter { $0.shadowPath != nil }.count, 3)
         XCTAssertEqual(page.opacity, 0)
         let initial = page.transform
@@ -128,6 +139,89 @@ final class SFLaunchAnimationTests: XCTestCase {
         }
         splash.removeFromSuperview()
         XCTAssertFalse(splash.displayLinkIsActive)
+    }
+
+    @MainActor func testVisibleInkGrowthAndFinishedWordmark() throws {
+        // At 570 pt wide, one design point is one pixel in our bitmap. The settled mark
+        // is 12 pt above the window center. Keep the crop fixed across all four frames.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 570, height: 640))
+        window.overrideUserInterfaceStyle = .dark
+        let defaults = try isolatedDefaults()
+        Prefs.setTheme(.obsidian, defaults: defaults)
+        Prefs.setShowGuides(false, defaults: defaults)
+        let splash = SFLaunchSplashView.present(in: window, reduceMotion: false, defaults: defaults)
+        defer { splash.removeFromSuperview() }
+        window.layoutIfNeeded()
+
+        let side = 240
+        func displayTree(_ layer: CALayer) {
+            layer.displayIfNeeded()
+            layer.mask?.displayIfNeeded()
+            for child in layer.sublayers ?? [] { displayTree(child) }
+        }
+        func frame(_ time: Double) throws -> [UInt8] {
+            splash.render(at: time)
+            splash.layoutIfNeeded()
+            displayTree(splash.layer)
+            let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                                 bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: format))
+            let half = CGFloat(side) / 2
+            context.translateBy(x: half - splash.bounds.midX, y: half + splash.bounds.midY - 12)
+            context.scaleBy(x: 1, y: -1)
+            splash.layer.render(in: context)
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            return withExtendedLifetime(context) {
+                Array(UnsafeBufferPointer(start: bytes, count: side * side * 4))
+            }
+        }
+
+        // Regions below are relative to the settled mark, independent of the layer paths.
+        func count(_ pixels: [UInt8], _ xs: Range<Int>, _ ys: Range<Int>,
+                   matching predicate: (Int, Int, Int) -> Bool) -> Int {
+            var hits = 0
+            for y in ys {
+                for x in xs {
+                    let i = ((y + side / 2) * side + x + side / 2) * 4
+                    if pixels[i + 3] > 220 && predicate(Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2])) {
+                        hits += 1
+                    }
+                }
+            }
+            return hits
+        }
+        func ink(_ pixels: [UInt8], _ xs: Range<Int>, _ ys: Range<Int>) -> Int {
+            count(pixels, xs, ys) { r, g, b in min(r, g, b) > 150 }
+        }
+        func changed(_ a: [UInt8], _ b: [UInt8]) -> Int {
+            stride(from: 0, to: a.count, by: 4).filter { abs(Int(a[$0]) - Int(b[$0])) > 80 }.count
+        }
+
+        let anchor = try frame(0)
+        let early = try frame(280)
+        let middle = try frame(320)
+        let finished = try frame(540)
+        XCTAssertGreaterThan(ink(anchor, -10..<10, 0..<24), 25)
+        for pixels in [anchor, early, middle, finished] {
+            XCTAssertGreaterThan(count(pixels, -110..<110, -110..<110) { r, g, b in max(r, g, b) < 80 }, 10000)
+        }
+        XCTAssertGreaterThan(changed(anchor, early), 500)
+        XCTAssertGreaterThan(changed(early, middle), 100)
+        XCTAssertGreaterThan(changed(middle, finished), 150)
+
+        // The right stem starts at 305 ms. Its far end must still be hidden at 320 ms.
+        XCTAssertGreaterThan(ink(early, -35..<35, -65 ..< -34), 200)
+        XCTAssertEqual(ink(early, 4..<22, -18..<8), 0)
+        XCTAssertGreaterThan(ink(middle, 4..<22, -18..<8), 40)
+        XCTAssertEqual(ink(middle, -13..<3, 36..<58), 0)
+        XCTAssertGreaterThan(ink(finished, -35..<35, -65 ..< -34), 200, "main arch")
+        XCTAssertGreaterThan(ink(finished, -46 ..< -23, 12..<55), 100, "left stem")
+        XCTAssertGreaterThan(ink(finished, -13..<3, 36..<58), 55, "right stem")
+        let keraia = count(finished, 64..<78, -63 ..< -41) { r, _, b in b > 175 && b - r > 60 }
+        XCTAssertGreaterThan(keraia, 20, "blue Keraia")
+        let wordmark = count(finished, -76..<76, 78..<106) { r, g, b in min(r, g, b) > 95 }
+        XCTAssertGreaterThan(wordmark, 60, "SampiFolio wordmark")
     }
 
     @MainActor func testLaunchControlsPersistDisableAndPreview() throws {
