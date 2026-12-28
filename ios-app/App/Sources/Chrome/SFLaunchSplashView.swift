@@ -14,15 +14,9 @@ enum SFLaunchAnimationTheme: String, CaseIterable {
     }
 }
 
-enum SFLaunchSymbolVariant: String, CaseIterable {
-    case sampi900, archaic
-    var title: String { self == .sampi900 ? "数学体 Ϡʹ" : "古碑体 Ͳ" }
-}
-
 enum SFLaunchAnimationPreferences {
     private static let enabled = "sf.launch.enabled"
     private static let themeKey = "sf.launch.theme"
-    private static let variantKey = "sf.launch.symbolVariant"
     private static let guides = "sf.launch.showGuides"
     private static let sound = "sf.launch.soundEnabled"
 
@@ -34,10 +28,6 @@ enum SFLaunchAnimationPreferences {
         SFLaunchAnimationTheme(rawValue: defaults.string(forKey: themeKey) ?? "") ?? .followIcon
     }
 
-    static func symbolVariant(defaults: UserDefaults = .standard) -> SFLaunchSymbolVariant {
-        SFLaunchSymbolVariant(rawValue: defaults.string(forKey: variantKey) ?? "") ?? .sampi900
-    }
-
     static func showGuides(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: guides) as? Bool ?? true
     }
@@ -47,9 +37,6 @@ enum SFLaunchAnimationPreferences {
     static func setEnabled(_ value: Bool, defaults: UserDefaults = .standard) { defaults.set(value, forKey: enabled) }
     static func setTheme(_ value: SFLaunchAnimationTheme, defaults: UserDefaults = .standard) {
         defaults.set(value.rawValue, forKey: themeKey)
-    }
-    static func setSymbolVariant(_ value: SFLaunchSymbolVariant, defaults: UserDefaults = .standard) {
-        defaults.set(value.rawValue, forKey: variantKey)
     }
     static func setShowGuides(_ value: Bool, defaults: UserDefaults = .standard) { defaults.set(value, forKey: guides) }
     static func setSoundEnabled(_ value: Bool, defaults: UserDefaults = .standard) { defaults.set(value, forKey: sound) }
@@ -145,12 +132,6 @@ private enum Ease {
 private func launchPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
 
 private extension CGContext {
-    func saved(_ draw: () -> Void) {
-        saveGState()
-        draw()
-        restoreGState()
-    }
-
     func linear(_ colors: [UIColor], _ stops: [CGFloat], _ from: CGPoint, _ to: CGPoint) {
         guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                  colors: colors.map(\.cgColor) as CFArray, locations: stops) else { return }
@@ -194,9 +175,8 @@ final class SFLaunchSplashView: UIView {
     private var onComplete: (() -> Void)?
     private var audio: LaunchSound?
     private var reduced = false
-    private let backdrop = Backdrop()
     private let stage = InkStage()
-    private let anchor = UIImageView(image: UIImage(named: "LaunchDiamondAnchor"))
+    private let launchBackground = UIColor(named: "LaunchBackground")
 
     @discardableResult
     static func present(in window: UIWindow, isPreview: Bool = false,
@@ -214,22 +194,16 @@ final class SFLaunchSplashView: UIView {
         let palette = Prefs.resolvePalette(alternateIconName: UIApplication.shared.alternateIconName,
                                            userInterfaceStyle: window.traitCollection.userInterfaceStyle, defaults: defaults)
         let colors = Colors.make(palette)
-        view.backdrop.colors = colors
-        view.stage.colors = colors
-        view.stage.reduced = reduceMotion
-        view.stage.guides = Prefs.showGuides(defaults: defaults)
-        view.stage.variant = Prefs.symbolVariant(defaults: defaults)
-        view.backgroundColor = UIColor(named: "LaunchBackground")
-        view.anchor.center = launchPoint(window.bounds.midX, window.bounds.midY)
-        view.anchor.tintColor = UIColor(named: "LaunchAnchor")
-        for child in [view.backdrop, view.stage] as [UIView] {
-            child.frame = view.bounds
-            child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            child.contentMode = .redraw
-            child.isOpaque = false
-            view.addSubview(child)
-        }
-        view.addSubview(view.anchor)
+        view.stage.backdrop.colors = colors
+        view.backgroundColor = view.launchBackground
+        view.stage.frame = view.bounds
+        view.stage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.stage.isOpaque = false
+        view.addSubview(view.stage)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view.stage.prepare(colors, reduced: reduceMotion, guides: Prefs.showGuides(defaults: defaults))
+        CATransaction.commit()
         view.translatesAutoresizingMaskIntoConstraints = false
         window.addSubview(view)
         NSLayoutConstraint.activate([
@@ -252,38 +226,24 @@ final class SFLaunchSplashView: UIView {
         return view
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if reduced { anchor.center = launchPoint(bounds.midX, bounds.midY) } else { positionAnchor() }
-    }
-
-    private func positionAnchor() {
-        let p = Ease.anchor.value(stage.time, 0, 140)
-        anchor.center = launchPoint(bounds.midX, bounds.midY - 12 * p)
-        let scale = mix(1, stage.unit, p) * (1 - 0.12 * p)
-        anchor.transform = CGAffineTransform(scaleX: scale, y: scale)
-    }
-
     func render(at timeMs: Double) {
         guard displayLinkIsActive else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         isUserInteractionEnabled = timeMs < (reduced ? Self.reduceMotionInteractionUnlockMs : Self.interactionUnlockMs)
         guard timeMs < (reduced ? 250 : 850) else { finish(); return }
         let t = CGFloat(max(0, timeMs))
-        stage.time = t
         let blend = reduced ? norm(t, 0, 35) : Ease.anchor.value(t, 0, 140)
-        if blend == 1 && backgroundColor != .clear { backgroundColor = .clear }
-        backdrop.alpha = blend * (reduced ? 1 : 1 - Ease.zoom.value(t, 640, 835))
-        anchor.alpha = reduced ? 1 - blend : 1 - norm(t, 138, 195)
+        let background: UIColor? = blend == 1 ? .clear : launchBackground
+        if backgroundColor != background { backgroundColor = background }
+        stage.backdrop.alpha = blend * (reduced ? 1 : 1 - Ease.zoom.value(t, 640, 835))
+        stage.anchor.alpha = reduced ? 1 - blend : 1 - norm(t, 138, 195)
         if reduced {
-            stage.alpha = blend
+            stage.artwork.alpha = blend
             alpha = 1 - Ease.zoom.value(t, 0, 250)
-        } else {
-            if t < 195 {
-                if blend > 0 { anchor.tintColor = stage.colors.ink }
-                positionAnchor()
-            }
         }
-        if !reduced || t == 0 { stage.invalidateInk() }
+        if !reduced || t == 0 { stage.render(t) }
     }
 
     private func stop() {
@@ -310,107 +270,298 @@ final class SFLaunchSplashView: UIView {
 }
 
 private final class InkStage: UIView {
-    var colors = Colors.make(.obsidian)
-    var time: CGFloat = 0
-    var reduced = false
-    var guides = true
-    var variant: SFLaunchSymbolVariant = .sampi900
-    var unit: CGFloat { min(1.25, max(0.62, min(bounds.width, bounds.height) / (reduced ? 620 : 570))) }
+    let backdrop = Backdrop()
+    let anchor = UIImageView(image: UIImage(named: "LaunchDiamondAnchor"))
+    let artwork = UIView()
+    private let rippleLayer = CAShapeLayer()
+    private let haloLayer = CALayer()
+    private let guidesLayer = CAShapeLayer()
+    private let guidesLabel = UILabel()
+    private let frontPage = CAGradientLayer()
+    private let sheenLayer = CAGradientLayer()
+    private let dotsLayer = CALayer()
+    private var pages: [CALayer] = []
+    private let mark = CALayer()
+    private var masks: [CAShapeLayer] = []
+    private let keraia = CALayer()
+    private let wordmark = UILabel()
+    private var reduced = false
+    private var time: CGFloat = 0
+    private var lastSize = CGSize.zero
+    private var unit: CGFloat = 1
+    private let anchorTint = UIColor(named: "LaunchAnchor")
+    private var ink = UIColor.white
 
-    func invalidateInk() {
-        let radius = (time < 620 ? 240 : 560) * unit
-        setNeedsDisplay(CGRect(x: bounds.midX - radius, y: bounds.midY - radius,
-                               width: 2 * radius, height: 2 * radius))
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let g = UIGraphicsGetCurrentContext() else { return }
-        let t = time
-        let charge = Ease.anchor.value(t, 0, 140)
-        g.translateBy(x: bounds.midX, y: bounds.midY - (reduced ? 14 : 12 * charge))
-        g.scaleBy(x: unit, y: unit)
-        if reduced {
-            mark(g, 500, 0)
-            wordmark(88, 1, 0.14)
-            return
+    // The palette is fixed for one presentation. All geometry lives in design points.
+    func prepare(_ colors: Colors, reduced: Bool, guides: Bool) {
+        self.reduced = reduced
+        ink = colors.ink
+        artwork.bounds = CGRect(x: -120, y: -120, width: 240, height: 240)
+        mark.bounds = artwork.bounds
+        rippleLayer.bounds = artwork.bounds
+        guidesLayer.bounds = artwork.bounds
+        keraia.bounds = CGRect(x: -16, y: -16, width: 32, height: 32)
+        backdrop.frame = bounds
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.contentMode = .redraw
+        addSubview(backdrop)
+        addSubview(artwork)
+        addSubview(anchor)
+        anchor.tintColor = anchorTint
+        if !reduced {
+            rippleLayer.path = CGPath(ellipseIn: CGRect(x: -60, y: -60, width: 120, height: 120), transform: nil)
+            rippleLayer.fillColor = nil
+            rippleLayer.strokeColor = colors.accent.cgColor
+            rippleLayer.contentsScale = 3
+            artwork.layer.addSublayer(rippleLayer)
+            installGlow(haloLayer, radius: 28, color: colors.accent)
+            artwork.layer.addSublayer(haloLayer)
+            if guides { installGuides(colors) }
+            installPages(colors)
         }
-        if t < 195 {
-            let ripple = Ease.unfold.value(t, 15, 185)
-            let radius = mix(10, 59.52, ripple)
-            g.setStrokeColor(colors.accent.withAlphaComponent(sin(.pi * ripple) * 0.24).cgColor)
-            g.setLineWidth(1 / unit)
-            g.strokeEllipse(in: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius))
-            let halo = mix(0.18, 0.40, charge) * (1 - norm(t, 138, 195)) * norm(t, 0, 15)
-            g.glow(.zero, mix(28, 15, charge), colors.accent.withAlphaComponent(halo))
+        artwork.layer.addSublayer(mark)
+        for (index, stroke) in InkStroke.math.enumerated() {
+            installStroke(stroke, colors, arch: index == 0)
         }
-        if guides && t > 35 && t < 590 { drawGuides(g) }
-        let zoom = Ease.zoom.value(t, 620, 850)
-        let sheen = norm(t, 240, 540)
-        if t > 150 { pages(g, zoom, sheen) }
-        if t > 140 && t < 775 {
-            g.saved {
-                g.setAlpha(1 - Ease.zoom.value(t, 620, 775))
-                g.translateBy(x: 0, y: -12 * zoom)
-                g.scaleBy(x: 1 + 0.16 * zoom, y: 1 + 0.16 * zoom)
-                mark(g, t, sheen)
-            }
-        }
-        if t > 470 && t < 755 {
-            let entry = Ease.title.value(t, 470, 620)
-            wordmark(88 + 8 * (1 - entry) - 10 * zoom,
-                     entry * (1 - Ease.zoom.value(t, 620, 755)), mix(0.06, 0.16, entry))
-        }
-    }
-
-    private func wordmark(_ y: CGFloat, _ opacity: CGFloat, _ tracking: CGFloat) {
+        installKeraia(colors)
         let text = NSMutableAttributedString(string: "")
-        let size = (17.5 * unit).rounded() / unit
         for (part, weight) in [("Sampi", UIFont.Weight.medium), ("Folio", .light)] {
             text.append(NSAttributedString(string: part, attributes: [
-                .font: UIFont.systemFont(ofSize: size, weight: weight),
-                .kern: size * tracking, .foregroundColor: colors.word.withAlphaComponent(opacity)
+                .font: UIFont.systemFont(ofSize: 17.5, weight: weight),
+                .kern: 2.8, .foregroundColor: colors.word
             ]))
         }
         text.removeAttribute(.kern, range: NSRange(location: text.length - 1, length: 1))
-        let extent = text.size()
-        text.draw(at: launchPoint(-extent.width / 2, y - extent.height / 2))
+        wordmark.attributedText = text
+        wordmark.sizeToFit()
+        wordmark.center = launchPoint(0, 88)
+        wordmark.contentScaleFactor = 3
+        artwork.addSubview(wordmark)
+        resizeIfNeeded()
     }
 
-    private func drawGuides(_ g: CGContext) {
-        let reveal = Ease.unfold.value(time, 35, 240)
-        let opacity = 0.23 * reveal * (1 - Ease.title.value(time, 470, 590))
-        let math = variant == .sampi900
-        let radius = 59.52 * mix(0.88, 1, reveal)
-        g.saved {
-            g.setLineWidth(0.75 / unit)
-            g.setStrokeColor(colors.ink.withAlphaComponent(opacity).cgColor)
-            g.strokeEllipse(in: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius))
-            g.setLineDash(phase: 0, lengths: [3 / unit, 4 / unit])
-            let axes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = math
-                ? [(-0.1,-0.46,-0.48,0.7), (0.24,-0.4,-0.14,0.74), (-0.72,-0.56,0.72,-0.56)]
-                : [(-0.74,-0.34,0.74,-0.34), (0,-0.74,0,0.74)]
-            for (x, y, u, v) in axes {
-                g.strokeLineSegments(between: [launchPoint(x * 96, y * 96), launchPoint(u * 96, v * 96)])
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard lastSize != bounds.size else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        resizeIfNeeded()
+        render(time)
+        CATransaction.commit()
+    }
+
+    private func resizeIfNeeded() {
+        lastSize = bounds.size
+        unit = min(1.25, max(0.62, min(bounds.width, bounds.height) / (reduced ? 620 : 570)))
+        artwork.transform = CGAffineTransform(scaleX: unit, y: unit)
+    }
+
+    func render(_ elapsed: CGFloat) {
+        let wasAtStart = time == 0
+        time = elapsed
+        let t: CGFloat = reduced ? 620 : elapsed
+        let charge = Ease.anchor.value(t, 0, 140)
+        artwork.center = launchPoint(bounds.midX, bounds.midY - (reduced ? 14 : 12 * charge))
+        anchor.center = reduced ? launchPoint(bounds.midX, bounds.midY) : artwork.center
+        if !reduced {
+            let scale = mix(1, unit, charge) * (1 - 0.12 * charge)
+            anchor.transform = CGAffineTransform(scaleX: scale, y: scale)
+            if (elapsed == 0) != wasAtStart {
+                anchor.tintColor = elapsed == 0 ? anchorTint : ink
             }
-            g.setLineDash(phase: 0, lengths: [])
-            let anchors: [(CGFloat, CGFloat)] = math
-                ? [(-0.52,-0.14), (0.08,-0.56), (-0.18,-0.22), (0.16,-0.16)]
-                : [(-0.42,-0.34), (0.42,-0.34), (0,-0.58), (0,0.58)]
-            for (u, v) in anchors {
-                let x = u * 96, y = v * 96
-                g.strokeLineSegments(between: [launchPoint(x - 3.2, y), launchPoint(x + 3.2, y),
-                                               launchPoint(x, y - 3.2), launchPoint(x, y + 3.2)])
-            }
-            let label = NSAttributedString(string: math ? "Ϡʹ = 900" : "Ͳ · IONIAN", attributes: [
-                .font: UIFont.monospacedSystemFont(ofSize: (10.5 * unit).rounded() / unit, weight: .medium),
-                .foregroundColor: colors.accent.withAlphaComponent(opacity * 2.15)
-            ])
-            label.draw(at: launchPoint(76.8 - label.size().width, 67.2 - label.size().height))
         }
+        let zoom = Ease.zoom.value(t, 620, 850)
+        if !reduced {
+            let ripple = Ease.unfold.value(t, 15, 185)
+            let radius = mix(10, 59.52, ripple) / 60
+            rippleLayer.transform = CATransform3DMakeScale(radius, radius, 1)
+            rippleLayer.opacity = Float(max(0, sin(.pi * ripple) * 0.24))
+            let halo = mix(1, 15 / 28, charge)
+            haloLayer.transform = CATransform3DMakeScale(halo, halo, 1)
+            haloLayer.opacity = Float(mix(0.18, 0.4, charge) * (1 - norm(t, 138, 195)) * norm(t, 0, 15))
+            if guidesLayer.superlayer != nil {
+                let reveal = Ease.unfold.value(t, 35, 240)
+                let scale = mix(0.88, 1, reveal)
+                guidesLayer.transform = CATransform3DMakeScale(scale, scale, 1)
+                guidesLayer.opacity = Float(0.23 * reveal * (1 - Ease.title.value(t, 470, 590)))
+                guidesLabel.layer.opacity = guidesLayer.opacity * 2.15
+            }
+            animatePages(t, zoom)
+        }
+        mark.opacity = Float(1 - Ease.zoom.value(t, 620, 775))
+        let expansion = 1 + 0.16 * zoom
+        mark.transform = CATransform3DScale(CATransform3DMakeTranslation(0, -12 * zoom, 0), expansion, expansion, 1)
+        for index in masks.indices {
+            let stroke = InkStroke.math[index]
+            masks[index].strokeEnd = Ease.unfold.value(t, stroke.start, stroke.end)
+        }
+        let tip = mix(0.35, 1, Ease.keraia.value(t, 410, 495))
+        keraia.transform = CATransform3DMakeScale(tip, tip, 1)
+        keraia.opacity = Float(min(1, norm(t, 410, 495) * 1.8))
+        let entry = Ease.title.value(t, 470, 620)
+        wordmark.alpha = entry * (1 - Ease.zoom.value(t, 620, 755))
+        wordmark.transform = CGAffineTransform(translationX: 0, y: 8 * (1 - entry) - 10 * zoom)
+            .scaledBy(x: mix(0.88, 1, entry), y: 1)
+    }
+
+    private func installGlow(_ layer: CALayer, radius: CGFloat, color: UIColor) {
+        let size = CGSize(width: 2 * radius, height: 2 * radius)
+        layer.bounds = CGRect(origin: .zero, size: size)
+        layer.contents = UIGraphicsImageRenderer(size: size).image { context in
+            context.cgContext.glow(launchPoint(radius, radius), radius, color)
+        }.cgImage
+    }
+
+    private func installGuides(_ colors: Colors) {
+        let path = CGMutablePath()
+        path.addEllipse(in: CGRect(x: -59.52, y: -59.52, width: 119.04, height: 119.04))
+        let axes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (-0.1,-0.46,-0.48,0.7), (0.24,-0.4,-0.14,0.74), (-0.72,-0.56,0.72,-0.56)
+        ]
+        for (x, y, u, v) in axes {
+            let axis = CGMutablePath()
+            axis.move(to: launchPoint(x * 96, y * 96))
+            axis.addLine(to: launchPoint(u * 96, v * 96))
+            path.addPath(axis.copy(dashingWithPhase: 0, lengths: [3, 4]))
+        }
+        let anchors: [(CGFloat, CGFloat)] = [(-0.52,-0.14), (0.08,-0.56), (-0.18,-0.22), (0.16,-0.16)]
+        for (u, v) in anchors {
+            let x = u * 96, y = v * 96
+            path.move(to: launchPoint(x - 3.2, y))
+            path.addLine(to: launchPoint(x + 3.2, y))
+            path.move(to: launchPoint(x, y - 3.2))
+            path.addLine(to: launchPoint(x, y + 3.2))
+        }
+        guidesLayer.path = path
+        guidesLayer.contentsScale = 3
+        guidesLayer.lineWidth = 0.75
+        guidesLayer.fillColor = nil
+        guidesLayer.strokeColor = colors.ink.cgColor
+        artwork.layer.addSublayer(guidesLayer)
+        guidesLabel.text = "Ϡʹ = 900"
+        guidesLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
+        guidesLabel.textColor = colors.accent
+        guidesLabel.sizeToFit()
+        guidesLabel.frame.origin = launchPoint(76.8 - guidesLabel.bounds.width, 67.2 - guidesLabel.bounds.height)
+        guidesLabel.contentScaleFactor = 3
+        artwork.addSubview(guidesLabel)
+    }
+
+    private func installPages(_ colors: Colors) {
+        let rect = CGRect(x: 0, y: 0, width: 204, height: 144)
+        let outline = CGPath(roundedRect: rect, cornerWidth: 16, cornerHeight: 16, transform: nil)
+        pages = [CALayer(), CALayer(), frontPage]
+        for page in pages {
+            let front = page === frontPage
+            page.bounds = rect
+            page.cornerRadius = 16
+            page.borderWidth = front ? 1.15 : 0.95
+            page.borderColor = colors.border.cgColor
+            page.shadowPath = outline
+            page.shadowColor = colors.shadow.cgColor
+            page.shadowOpacity = 1
+            page.shadowOffset = CGSize(width: 0, height: front ? 12 : 8)
+            page.shadowRadius = front ? 14 : 9
+            if !front { page.backgroundColor = colors.sheet.cgColor }
+            artwork.layer.addSublayer(page)
+        }
+        frontPage.name = "launch.front"
+        frontPage.colors = [colors.top.cgColor, colors.bottom.cgColor]
+        frontPage.startPoint = .zero
+        frontPage.endPoint = launchPoint(1, 1)
+
+        // Clip only the overlays so the page's shadow remains outside the rounded edge.
+        let clip = CALayer()
+        clip.frame = rect
+        clip.cornerRadius = 16
+        clip.masksToBounds = true
+        frontPage.addSublayer(clip)
+        sheenLayer.bounds = rect
+        sheenLayer.position = launchPoint(0, rect.midY)
+        sheenLayer.startPoint = launchPoint(0.16, 0.25)
+        sheenLayer.endPoint = launchPoint(0.84, 0.75)
+        let stops: [CGFloat] = [0, 0.045, 0.13, 0.045, 0]
+        sheenLayer.colors = stops.map { colors.glint.withAlphaComponent($0).cgColor }
+        sheenLayer.locations = [0, 0.35, 0.5, 0.65, 1]
+        clip.addSublayer(sheenLayer)
+
+        let tile = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
+            context.cgContext.setFillColor(colors.dot.cgColor)
+            context.cgContext.fillEllipse(in: CGRect(x: 10.85, y: 10.85, width: 2.3, height: 2.3))
+        }
+        dotsLayer.frame = rect
+        dotsLayer.name = "launch.dots"
+        dotsLayer.contents = UIGraphicsImageRenderer(size: rect.size).image { _ in
+            tile.drawAsPattern(in: rect)
+        }.cgImage
+        clip.addSublayer(dotsLayer)
+    }
+
+    private func animatePages(_ t: CGFloat, _ zoom: CGFloat) {
+        for index in pages.indices {
+            let layer = pages[index]
+            let page = FolioPage.layers[index]
+            let front = layer === frontPage
+            let reveal = Ease.unfold.value(t, 150 + CGFloat(index) * 28, 455)
+            let exit = front ? Ease.zoom.value(t, 680, 845) : Ease.zoom.value(t, 620, 770)
+            layer.opacity = Float(page.opacity * min(1, reveal * 1.45) * (1 - exit))
+            layer.transform = page.transform(reveal, zoom, front)
+        }
+        let sheen = norm(t, 240, 540)
+        sheenLayer.position.x = mix(-120, 324, sheen)
+        sheenLayer.opacity = Float(max(0, sin(.pi * sheen)))
+        dotsLayer.opacity = Float(norm(zoom, 0.05, 0.65) * 0.55)
+    }
+
+    private func installStroke(_ stroke: InkStroke, _ colors: Colors, arch: Bool) {
+        let layer = CALayer()
+        let rect = CGRect(x: 0, y: 0, width: 144, height: 144)
+        layer.bounds = rect
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 4
+        layer.contents = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
+            let g = context.cgContext
+            g.translateBy(x: rect.midX, y: rect.midY)
+            stroke.drawRibbon(g, colors, arch: arch)
+        }.cgImage
+        let mask = CAShapeLayer()
+        mask.frame = rect
+        mask.contentsScale = format.scale
+        let path = CGMutablePath()
+        path.addLines(between: stroke.samples.map { launchPoint($0.center.x + rect.midX, $0.center.y + rect.midY) })
+        mask.path = path
+        mask.lineCap = .round
+        mask.lineJoin = .round
+        mask.fillColor = nil
+        mask.strokeColor = UIColor.black.cgColor
+        mask.lineWidth = 2 * (stroke.samples.map(\.radius).max() ?? 0) + 1
+        layer.mask = mask
+        mark.addSublayer(layer)
+        masks.append(mask)
+    }
+
+    private func installKeraia(_ colors: Colors) {
+        keraia.name = "launch.keraia"
+        keraia.position = launchPoint(68, -52)
+        mark.addSublayer(keraia)
+        let glow = CALayer()
+        installGlow(glow, radius: 16, color: colors.accent.withAlphaComponent(0.42))
+        keraia.addSublayer(glow)
+        let diamond = CAGradientLayer()
+        diamond.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+        diamond.colors = [colors.light.cgColor, colors.accent.cgColor]
+        let path = CGMutablePath()
+        path.addLines(between: [launchPoint(14.2,0.8), launchPoint(18,6), launchPoint(10.4,18.6), launchPoint(7.4,16)])
+        path.closeSubpath()
+        let mask = CAShapeLayer()
+        mask.frame = diamond.bounds
+        mask.contentsScale = 3
+        mask.path = path
+        diamond.mask = mask
+        keraia.addSublayer(diamond)
     }
 }
 
-// Page coordinates are in design points. Only depth from rotation is scaled into screen points.
 private struct FolioPage {
     let z, x, y, ry, rx, rz, opacity: CGFloat
     static let layers = [
@@ -419,7 +570,7 @@ private struct FolioPage {
         FolioPage(z: -18, x: 6, y: 2, ry: -0.10, rx: 0.038, rz: -0.012, opacity: 0.95)
     ]
 
-    func outline(_ reveal: CGFloat, _ zoom: CGFloat, _ front: Bool, _ scale: CGFloat, _ unit: CGFloat) -> CGPath {
+    func transform(_ reveal: CGFloat, _ zoom: CGFloat, _ front: Bool) -> CATransform3D {
         let rotation = front ? 1 - zoom : 1
         let ax = mix(0.24, rx, reveal) * rotation
         let ay = mix(-0.55, ry, reveal) * rotation
@@ -428,99 +579,14 @@ private struct FolioPage {
         let ty = mix(12, y, reveal) * rotation
         let depth = mix(-210, z, reveal)
         let tz = front ? mix(depth, 165, zoom) : depth - 125 * zoom
-        func project3D(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
-            let x1 = u * cos(az) - v * sin(az)
-            let y1 = u * sin(az) + v * cos(az)
-            let z2 = -x1 * sin(ay)
-            let z3 = y1 * sin(ax) + z2 * cos(ax)
-            let perspective = 920 / max(80, 920 - (z3 * unit + tz))
-            return launchPoint((x1 * cos(ay) + tx) * perspective,
-                         (y1 * cos(ax) - z2 * sin(ax) + ty) * perspective)
-        }
-        let path = CGMutablePath()
-        for corner in 0..<4 {
-            let cx: CGFloat = corner == 0 || corner == 3 ? 86 : -86
-            let cy: CGFloat = corner < 2 ? 56 : -56
-            for i in 0...7 {
-                let angle = (CGFloat(corner) + CGFloat(i) / 7) * .pi / 2
-                let p = project3D((cx + 16 * cos(angle)) * scale, (cy + 16 * sin(angle)) * scale)
-                if path.isEmpty { path.move(to: p) } else { path.addLine(to: p) }
-            }
-        }
-        path.closeSubpath()
-        return path
-    }
-}
-
-private extension InkStage {
-    func pages(_ g: CGContext, _ zoom: CGFloat, _ sheen: CGFloat) {
-        for (index, page) in FolioPage.layers.enumerated() {
-            let front = index == 2
-            let reveal = Ease.unfold.value(time, 150 + CGFloat(index) * 28, 455)
-            let exit = front ? Ease.zoom.value(time, 680, 845) : Ease.zoom.value(time, 620, 770)
-            let opacity = page.opacity * min(1, reveal * 1.45) * (1 - exit)
-            guard opacity > 0.002 else { continue }
-            let scale = mix(0.72, 1, reveal) + (front ? 2.15 * zoom : 0)
-            let path = page.outline(reveal, zoom, front, scale, unit)
-            g.saved {
-                g.setAlpha(opacity)
-                g.saved {
-                    g.setShadow(offset: CGSize(width: 0, height: (front ? 12 : 8) * unit),
-                                blur: (front ? 28 : 18) * unit, color: colors.shadow.cgColor)
-                    if front {
-                        g.beginTransparencyLayer(in: path.boundingBox, auxiliaryInfo: nil)
-                        g.addPath(path)
-                        g.clip()
-                        g.linear([colors.top, colors.bottom], [0, 1],
-                                 launchPoint(-102 * scale, -72 * scale), launchPoint(102 * scale, 72 * scale))
-                        g.endTransparencyLayer()
-                    } else {
-                        g.addPath(path)
-                        g.setFillColor(colors.sheet.cgColor)
-                        g.fillPath()
-                    }
-                }
-                if front && zoom > 0.05 {
-                    g.saved {
-                        g.addPath(path)
-                        g.clip()
-                        g.setAlpha(opacity * norm(zoom, 0.05, 0.65) * 0.55)
-                        g.setFillColor(colors.dot.cgColor)
-                        let box = path.boundingBox
-                        let x0 = bounds.midX, y0 = bounds.midY - 12
-                        let firstX = floor((x0 + box.minX * unit) / 24) * 24 + 12
-                        let firstY = floor((y0 + box.minY * unit) / 24) * 24 + 12
-                        for x in stride(from: firstX, through: x0 + box.maxX * unit, by: 24) {
-                            for y in stride(from: firstY, through: y0 + box.maxY * unit, by: 24) {
-                                g.fillEllipse(in: CGRect(x: (x - x0 - 1.15) / unit, y: (y - y0 - 1.15) / unit,
-                                                         width: 2.3 / unit, height: 2.3 / unit))
-                            }
-                        }
-                    }
-                }
-                g.addPath(path)
-                g.setLineWidth((front ? 1.15 : 0.95) / unit)
-                g.setStrokeColor(colors.border.cgColor)
-                g.strokePath()
-                if sheen > 0 && sheen < 1 {
-                    let intensity = sin(sheen * .pi)
-                    let pos = (sheen - 0.5) * 204 * 2.3 * 1.1
-                    g.saved {
-                        g.addPath(path)
-                        g.clip()
-                        let stops: [CGFloat] = [0, 0.045, 0.13, 0.045, 0]
-                        g.linear(stops.map { colors.glint.withAlphaComponent($0 * intensity) },
-                                 [0, 0.35, 0.5, 0.65, 1], launchPoint(pos - 78, -88), launchPoint(pos + 78, 88))
-                    }
-                    if front {
-                        g.addPath(path)
-                        g.setLineWidth(1.5 / unit)
-                        g.setStrokeColor(colors.accent.withAlphaComponent(0.42 * intensity).cgColor)
-                        g.strokePath()
-                    }
-                }
-            }
-        }
+        let scale = mix(0.72, 1, reveal) + (front ? 2.15 * zoom : 0)
+        var matrix = CATransform3DIdentity
+        matrix.m34 = -1.0 / 920.0
+        matrix = CATransform3DTranslate(matrix, tx, ty, tz)
+        matrix = CATransform3DRotate(matrix, ax, 1, 0, 0)
+        matrix = CATransform3DRotate(matrix, ay, 0, 1, 0)
+        matrix = CATransform3DRotate(matrix, az, 0, 0, 1)
+        return CATransform3DScale(matrix, scale, scale, 1)
     }
 }
 
@@ -581,96 +647,32 @@ private struct InkStroke {
         InkStroke(255, 405, [(-0.18,-0.22), (-0.26,0.02), (-0.34,0.27), (-0.42,0.52)], width: stem),
         InkStroke(305, 455, [(0.16,-0.16), (0.08,0.08), (0,0.32), (-0.08,0.56)], width: stem)
     ]
-    static let archaic = [
-        InkStroke(140, 280, [(-0.52,-0.34), (-0.18,-0.34), (0.18,-0.34), (0.52,-0.34)]) { _ in 0.064 },
-        InkStroke(210, 350, [(-0.42,-0.34), (-0.42,-0.08), (-0.42,0.18), (-0.42,0.44)]) { _ in 0.062 },
-        InkStroke(250, 390, [(0.42,-0.34), (0.42,-0.08), (0.42,0.18), (0.42,0.44)]) { _ in 0.062 },
-        InkStroke(295, 455, [(0,-0.58), (0,-0.20), (0,0.20), (0,0.58)]) { u in
-            u < 0.08 || u > 0.92 ? 0.044 : 0.072
-        }
-    ]
-}
 
-private extension InkStage {
-    func mark(_ g: CGContext, _ t: CGFloat, _ sheen: CGFloat) {
-        let math = variant == .sampi900
-        let strokes = math ? InkStroke.math : InkStroke.archaic
-        for (index, stroke) in strokes.enumerated() {
-            let progress = Ease.unfold.value(t, stroke.start, stroke.end)
-            if progress > 0.002 {
-                ribbon(g, stroke.samples, progress, sheen, math && index == 0)
-            }
-        }
-        guard math && t > 410 else { return }
-        let scale = mix(0.35, 1, Ease.keraia.value(t, 410, 495))
-        let opacity = min(1, norm(t, 410, 495) * 1.8)
-        g.saved {
-            g.translateBy(x: 68, y: -52)
-            g.scaleBy(x: scale, y: scale)
-            g.glow(.zero, 16, colors.accent.withAlphaComponent(0.42 * opacity * opacity))
-            let path = CGMutablePath()
-            path.addLines(between: [launchPoint(4.2,-9.2), launchPoint(8,-4), launchPoint(0.4,8.6), launchPoint(-2.6,6)])
-            path.closeSubpath()
-            g.saved {
-                g.addPath(path)
-                g.clip()
-                g.linear([colors.light.withAlphaComponent(opacity), colors.accent.withAlphaComponent(opacity)],
-                         [0, 1], launchPoint(0,-10), launchPoint(0,10))
-            }
-            g.addPath(path)
-            g.setStrokeColor(colors.glint.withAlphaComponent(0.45 * opacity).cgColor)
-            g.setLineWidth(0.85)
-            g.setLineJoin(.round)
-            g.strokePath()
-        }
-    }
-
-    func ribbon(_ g: CGContext, _ samples: [InkStroke.Sample], _ progress: CGFloat, _ sheen: CGFloat, _ arch: Bool) {
-        let end = max(1, Int(progress * CGFloat(samples.count - 1)))
-        let first = samples[0], last = samples[end]
-        func taper(_ i: Int) -> CGFloat {
-            progress < 0.99 ? mix(1, 0.28, CGFloat(max(0, i - end + 5)) / 5) : 1
-        }
+    func drawRibbon(_ g: CGContext, _ colors: Colors, arch: Bool) {
+        let first = samples[0], last = samples[samples.count - 1]
         let path = CGMutablePath()
-        path.move(to: first.edge(taper(0)))
-        for i in 1...end { path.addLine(to: samples[i].edge(taper(i))) }
+        path.addLines(between: samples.map { $0.edge(1) })
         let angle = atan2(last.normal.y, last.normal.x)
-        path.addArc(center: last.center, radius: last.radius * taper(end),
+        path.addArc(center: last.center, radius: last.radius,
                     startAngle: angle, endAngle: angle - .pi, clockwise: true)
-        for i in (0...end).reversed() { path.addLine(to: samples[i].edge(-taper(i))) }
+        for sample in samples.reversed() { path.addLine(to: sample.edge(-1)) }
         let start = atan2(-first.normal.y, -first.normal.x)
         path.addArc(center: first.center, radius: first.radius,
                     startAngle: start, endAngle: start - .pi, clockwise: true)
         path.closeSubpath()
-        g.saved {
-            g.addPath(path)
-            g.clip()
-            g.linear(colors.gradient, [0, 0.32, 0.72, 1], launchPoint(-70,-68), launchPoint(68,70))
-            if arch && progress > 0.25 {
-                g.saved {
-                    let lower = Int(CGFloat(samples.count) * 0.14)
-                    let upper = min(end, Int(CGFloat(samples.count) * 0.62))
-                    g.addLines(between: samples[lower...upper].map { $0.edge(0.52) })
-                    g.setLineWidth(2)
-                    g.setLineCap(.round)
-                    g.replacePathWithStrokedPath()
-                    g.clip()
-                    let clear = UIColor.white.withAlphaComponent(0)
-                    g.linear([clear, colors.crest, clear], [0, 0.45, 1], launchPoint(-46,-60), launchPoint(48,-36))
-                }
-            }
-            if sheen > 0 && sheen < 1 {
-                let x = mix(-98, 98, sheen)
-                let clear = colors.accent.withAlphaComponent(0)
-                g.linear([clear, colors.accent.withAlphaComponent(0.45 * sin(.pi * sheen)), clear],
-                         [0, 0.5, 1], launchPoint(x - 28,-72), launchPoint(x + 28,72))
-            }
-        }
-        if progress > 0.02 && progress < 0.98 {
-            let glow = 0.60 * sin(progress * .pi)
-            g.glow(last.center, 11.5, colors.accent.withAlphaComponent(glow),
-                   middle: colors.ink.withAlphaComponent(glow * 0.42))
-        }
+        g.addPath(path)
+        g.clip()
+        g.linear(colors.gradient, [0, 0.32, 0.72, 1], launchPoint(-70,-68), launchPoint(68,70))
+        guard arch else { return }
+        let lower = Int(CGFloat(samples.count) * 0.14)
+        let upper = Int(CGFloat(samples.count) * 0.62)
+        g.addLines(between: samples[lower...upper].map { $0.edge(0.52) })
+        g.setLineWidth(2)
+        g.setLineCap(.round)
+        g.replacePathWithStrokedPath()
+        g.clip()
+        let clear = UIColor.white.withAlphaComponent(0)
+        g.linear([clear, colors.crest, clear], [0, 0.45, 1], launchPoint(-46,-60), launchPoint(48,-36))
     }
 }
 
@@ -693,6 +695,7 @@ private final class LaunchSound: @unchecked Sendable {
     }
 
     private func play(_ start: CFTimeInterval) {
+        guard CACurrentMediaTime() - start < 0.85 else { return }
         let engine = AVAudioEngine()
         let output = engine.outputNode.outputFormat(forBus: 0)
         let rate = output.sampleRate
@@ -704,7 +707,6 @@ private final class LaunchSound: @unchecked Sendable {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
         do { try engine.start() } catch { return }
-        self.engine = engine
         buffer.frameLength = buffer.frameCapacity
         data.update(repeating: 0, count: Int(buffer.frameLength))
         func pulse(_ ms: Int, _ hz: Double, _ duration: Double, _ peak: Double, triangle: Bool = false) {
@@ -740,6 +742,8 @@ private final class LaunchSound: @unchecked Sendable {
         memmove(data, data + skip, count * MemoryLayout<Float>.stride)
         buffer.frameLength = AVAudioFrameCount(count)
         player.scheduleBuffer(buffer)
+        guard engine.isRunning else { engine.stop(); return }
+        self.engine = engine
         player.play()
     }
 }

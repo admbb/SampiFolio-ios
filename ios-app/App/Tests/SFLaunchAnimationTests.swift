@@ -28,17 +28,14 @@ final class SFLaunchAnimationTests: XCTestCase {
         let defaults = try isolatedDefaults()
         XCTAssertTrue(Prefs.isEnabled(defaults: defaults))
         XCTAssertEqual(Prefs.theme(defaults: defaults), .followIcon)
-        XCTAssertEqual(Prefs.symbolVariant(defaults: defaults), .sampi900)
         XCTAssertTrue(Prefs.showGuides(defaults: defaults))
         XCTAssertFalse(Prefs.soundEnabled(defaults: defaults))
         Prefs.setEnabled(false, defaults: defaults)
         Prefs.setTheme(.gold, defaults: defaults)
-        Prefs.setSymbolVariant(.archaic, defaults: defaults)
         Prefs.setShowGuides(false, defaults: defaults)
         Prefs.setSoundEnabled(true, defaults: defaults)
         XCTAssertFalse(Prefs.isEnabled(defaults: defaults))
         XCTAssertEqual(Prefs.theme(defaults: defaults), .gold)
-        XCTAssertEqual(Prefs.symbolVariant(defaults: defaults), .archaic)
         XCTAssertFalse(Prefs.showGuides(defaults: defaults))
         XCTAssertTrue(Prefs.soundEnabled(defaults: defaults))
         XCTAssertEqual(Prefs.theme(defaults: try isolatedDefaults()), .followIcon)
@@ -84,63 +81,53 @@ final class SFLaunchAnimationTests: XCTestCase {
         }
     }
 
-    @MainActor func testDrawingBothVariantsAndEarlyRemoval() throws {
+    @MainActor func testPersistentLayersAndEarlyRemoval() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 512))
-        window.overrideUserInterfaceStyle = .dark
-        let defaults = try isolatedDefaults()
-        Prefs.setTheme(.obsidian, defaults: defaults)
-        Prefs.setShowGuides(false, defaults: defaults)
-
-        // Sample the central mark at 1 px/pt, independent of display scale and gamut.
-        let side = 128
-        func pixels(_ splash: SFLaunchSplashView, at time: Double) throws -> [UInt8] {
-            splash.render(at: time)
-            splash.layoutIfNeeded()
-            splash.layer.sublayers?.forEach { $0.displayIfNeeded() }
-            let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
-                                                 bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                                 bitmapInfo: format))
-            context.translateBy(x: CGFloat(side) / 2 - splash.bounds.midX,
-                                y: CGFloat(side) / 2 + splash.bounds.midY)
-            context.scaleBy(x: 1, y: -1)
-            splash.layer.render(in: context)
-            let data = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
-            // The opaque obsidian palette separates bright ink from dark paper in red alone.
-            return (0..<(side * side)).map { data[$0 * 4] }
+        let splash = SFLaunchSplashView.present(in: window, reduceMotion: false, defaults: try isolatedDefaults())
+        window.layoutIfNeeded()
+        XCTAssertEqual(splash.frame, window.bounds)
+        func tree(_ root: CALayer) -> [CALayer] {
+            [root] + (root.sublayers ?? []).flatMap { tree($0) }
         }
 
-        func changed(_ a: [UInt8], _ b: [UInt8]) -> Int {
-            zip(a, b).filter { abs(Int($0.0) - Int($0.1)) > 64 }.count
-        }
+        splash.render(at: 0)
+        let layers = tree(splash.layer)
+        let page = try XCTUnwrap(layers.first { $0.name == "launch.front" } as? CAGradientLayer)
+        let tip = try XCTUnwrap(layers.first { $0.name == "launch.keraia" })
+        let dots = try XCTUnwrap(layers.first { $0.name == "launch.dots" })
+        let ribbons = layers.filter { ($0.mask as? CAShapeLayer)?.strokeColor != nil }
+        let masks = ribbons.compactMap { $0.mask as? CAShapeLayer }
+        XCTAssertEqual(masks.count, 3)
+        XCTAssertTrue(ribbons.allSatisfy { $0.contents != nil })
+        XCTAssertTrue(masks.allSatisfy { $0.path != nil && $0.strokeEnd == 0 })
+        XCTAssertEqual(layers.filter { $0.shadowPath != nil }.count, 3)
+        XCTAssertEqual(page.opacity, 0)
+        let initial = page.transform
 
-        var marks: [SFLaunchSymbolVariant: [UInt8]] = [:]
-        for variant in SFLaunchSymbolVariant.allCases {
-            Prefs.setSymbolVariant(variant, defaults: defaults)
-            let splash = SFLaunchSplashView.present(in: window, reduceMotion: false, defaults: defaults)
-            defer { splash.removeFromSuperview() }
-            window.layoutIfNeeded()
-            XCTAssertEqual(splash.frame, window.bounds)
-            let anchor = try pixels(splash, at: 0)
-            for t: Double in [100, 220] { _ = try pixels(splash, at: t) }
-            let partial = try pixels(splash, at: 320)
-            for t: Double in [340, 440] { _ = try pixels(splash, at: t) }
-            marks[variant] = try pixels(splash, at: 480)
-            let complete = try pixels(splash, at: 540)
-            for frame in [anchor, partial, complete] {
-                XCTAssertGreaterThan(frame.filter { $0 > 150 }.count, 30, "\(variant) missing ink")
-                XCTAssertGreaterThan(frame.filter { $0 < 80 }.count, 1000, "\(variant) missing paper")
-            }
-            XCTAssertGreaterThan(changed(anchor, partial), 150)
-            XCTAssertGreaterThan(changed(partial, complete), 40)
-            XCTAssertGreaterThan(changed(anchor, complete), 200)
-            for t: Double in [700, 820] { _ = try pixels(splash, at: t) }
-            splash.removeFromSuperview()
-            XCTAssertFalse(splash.displayLinkIsActive)
+        splash.render(at: 320)
+        XCTAssertGreaterThan(page.opacity, 0)
+        XCTAssertFalse(CATransform3DEqualToTransform(initial, page.transform))
+        let midway = page.transform
+        XCTAssertTrue(masks.allSatisfy { $0.strokeEnd > 0 && $0.strokeEnd < 1 })
+        XCTAssertEqual(tip.opacity, 0)
+        let smallTip = tip.transform
+
+        splash.render(at: 540)
+        XCTAssertFalse(CATransform3DEqualToTransform(midway, page.transform))
+        XCTAssertTrue(masks.allSatisfy { $0.strokeEnd == 1 })
+        XCTAssertEqual(tip.opacity, 1)
+        XCTAssertFalse(CATransform3DEqualToTransform(smallTip, tip.transform))
+        XCTAssertEqual(dots.opacity, 0)
+        splash.render(at: 750)
+        XCTAssertGreaterThan(dots.opacity, 0)
+        XCTAssertNotNil(dots.contents)
+        XCTAssertEqual(tree(splash.layer).map(ObjectIdentifier.init), layers.map(ObjectIdentifier.init))
+        for (ribbon, mask) in zip(ribbons, masks) {
+            XCTAssertTrue(ribbon.mask === mask)
+            XCTAssertTrue(mask.animationKeys()?.isEmpty ?? true)
         }
-        let math = try XCTUnwrap(marks[.sampi900])
-        let archaic = try XCTUnwrap(marks[.archaic])
-        XCTAssertGreaterThan(changed(math, archaic), 300)
+        splash.removeFromSuperview()
+        XCTAssertFalse(splash.displayLinkIsActive)
     }
 
     @MainActor func testLaunchControlsPersistDisableAndPreview() throws {
@@ -163,27 +150,52 @@ final class SFLaunchAnimationTests: XCTestCase {
         }
         let enabled = try XCTUnwrap(find("enabled", in: root) as? UISwitch)
         let theme = try XCTUnwrap(find("theme", in: root) as? UIControl)
-        let variant = try XCTUnwrap(find("variant", in: root) as? UISegmentedControl)
+        XCTAssertNil(find("variant", in: root))
         let guides = try XCTUnwrap(find("guides", in: root) as? UISwitch)
         let sound = try XCTUnwrap(find("sound", in: root) as? UISwitch)
         let preview = try XCTUnwrap(find("preview", in: root) as? UIButton)
-        try XCTUnwrap(find("theme.gold", in: root) as? UIButton).sendActions(for: .touchUpInside)
-        variant.selectedSegmentIndex = 1
-        variant.sendActions(for: .valueChanged)
+        let themes = SFLaunchAnimationTheme.allCases
+        let buttons = try themes.map { try XCTUnwrap(find("theme." + $0.rawValue, in: root) as? UIButton) }
+        XCTAssertEqual(buttons.count, 4)
+        for (choice, tapped) in zip(themes, buttons) {
+            tapped.sendActions(for: .touchUpInside)
+            XCTAssertEqual(Prefs.theme(defaults: defaults), choice)
+            for (option, button) in zip(themes, buttons) {
+                XCTAssertFalse(button.isSelected)
+                XCTAssertEqual(button.accessibilityTraits.contains(.selected), option == choice)
+                let config = try XCTUnwrap(button.configuration)
+                XCTAssertEqual(config.title, option.title)
+                XCTAssertFalse(option.title.isEmpty)
+                XCTAssertNotNil(config.image)
+                let foreground = try XCTUnwrap(config.baseForegroundColor)
+                let background = try XCTUnwrap(config.background.backgroundColor)
+                for style in [UIUserInterfaceStyle.light, .dark] {
+                    let traits = UITraitCollection(userInterfaceStyle: style)
+                    let fill = background.resolvedColor(with: traits)
+                    let text = foreground.resolvedColor(with: traits)
+                    XCTAssertEqual(text, UIColor.label.resolvedColor(with: traits))
+                    XCTAssertNotEqual(text, fill)
+                    XCTAssertEqual(fill.cgColor.alpha, option == choice ? 0.14 : 0, accuracy: 0.01)
+                }
+            }
+        }
         guides.isOn = false
         guides.sendActions(for: .valueChanged)
         sound.isOn = true
         sound.sendActions(for: .valueChanged)
         enabled.isOn = false
         enabled.sendActions(for: .valueChanged)
-        let dependents: [UIControl] = [theme, variant, guides, sound, preview]
+        let dependents: [UIControl] = [theme, guides, sound, preview]
         for control in dependents {
             XCTAssertFalse(control.isEnabled)
-            XCTAssertEqual(control.alpha, 0.5)
+            XCTAssertEqual(control.alpha, control === theme ? 1 : 0.5)
+        }
+        for (option, button) in zip(themes, buttons) {
+            XCTAssertFalse(button.isEnabled)
+            XCTAssertEqual(button.configuration?.title, option.title)
         }
         XCTAssertFalse(Prefs.isEnabled(defaults: defaults))
-        XCTAssertEqual(Prefs.theme(defaults: defaults), .gold)
-        XCTAssertEqual(Prefs.symbolVariant(defaults: defaults), .archaic)
+        XCTAssertEqual(Prefs.theme(defaults: defaults), .archival)
         XCTAssertFalse(Prefs.showGuides(defaults: defaults))
         XCTAssertTrue(Prefs.soundEnabled(defaults: defaults))
         enabled.isOn = true
@@ -192,7 +204,7 @@ final class SFLaunchAnimationTests: XCTestCase {
             XCTAssertTrue(control.isEnabled)
             XCTAssertEqual(control.alpha, 1)
         }
-        XCTAssertEqual(variant.selectedSegmentIndex, 1)
+        XCTAssertTrue(buttons.allSatisfy { $0.isEnabled && !$0.isSelected })
         sound.isOn = false
         sound.sendActions(for: .valueChanged)
         preview.sendActions(for: .touchUpInside)
