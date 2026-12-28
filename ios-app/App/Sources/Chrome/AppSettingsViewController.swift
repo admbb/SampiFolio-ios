@@ -12,7 +12,7 @@ extension Notification.Name {
 }
 
 enum SFSettingsPageID: String, CaseIterable {
-    case brush, slots, palette, dock, quick, gestures, icons, paper, appearance
+    case brush, slots, palette, dock, quick, gestures, icons, launch, paper, appearance
     case formula, ocr, ai, python, geogebra, browser, collaboration
     case webdav, backup, performance, guide, about
 }
@@ -42,6 +42,7 @@ private struct SettingsModule {
                 (.gestures, "手势与插入面板", "Apple Pencil 恢复默认排序")]),
             .init("appearance", "外观与纸张", "doc.richtext", [
                 (.icons, "应用图标", "桌面图标 icon AppIcon"),
+                (.launch, "启动动画", "启动动画 落墨展卷 开屏 主题 音效 辅助线"),
                 (.paper, "纸张设置与深色适配", "底纸 常用色 深色模式"),
                 (.appearance, "材质与笔记字体", "字体预览 下载 默认字体")])
         ]),
@@ -319,7 +320,10 @@ final class AppSettingsViewController: UIViewController {
     private var quickToolsObserver: NSObjectProtocol?
     private var modalPythonObserver: NSObjectProtocol?
 
-    init(state: State) {
+    private let launchDefaults: UserDefaults
+
+    init(state: State, launchDefaults: UserDefaults = .standard) {
+        self.launchDefaults = launchDefaults
         self.state = state
         super.init(nibName: nil, bundle: nil)
     }
@@ -510,6 +514,7 @@ final class AppSettingsViewController: UIViewController {
             }
         ]))
         iconGrid.onSelect = { [weak self] option in self?.selectIcon(option) }
+        if let launch = pages[.launch] { configureLaunchPage(launch) }
         pages[.icons]?.addArrangedSubview(card([padded(vertical([iconGrid], gap: 0), inset: 12)]))
         targets.append(("应用图标", iconGrid))
         writing.addArrangedSubview(section("界面与视觉", icon: "slider.horizontal.3"))
@@ -1059,6 +1064,78 @@ final class AppSettingsViewController: UIViewController {
 
     @objc private func handleEscapeKey() {
         dismiss(animated: true)
+    }
+
+    private func configureLaunchPage(_ page: UIStackView) {
+        typealias Prefs = SFLaunchAnimationPreferences
+        let defaults = launchDefaults
+        func makeSwitch(_ id: String, _ title: String, _ value: Bool) -> UISwitch {
+            let control = SettingsSwitch()
+            control.accessibilityIdentifier = "settings.launch." + id
+            control.accessibilityLabel = title
+            control.onTintColor = SFDesignTokens.switchTint
+            control.isOn = value
+            return control
+        }
+        let enabled = makeSwitch("enabled", "启用启动动画", Prefs.isEnabled(defaults: defaults))
+        let guides = makeSwitch("guides", "显示数学制图辅助线", Prefs.showGuides(defaults: defaults))
+        let sound = makeSwitch("sound", "播放轻音效", Prefs.soundEnabled(defaults: defaults))
+        let themes = LaunchThemePicker(frame: .zero)
+        themes.accessibilityIdentifier = "settings.launch.theme"
+        themes.select(Prefs.theme(defaults: defaults))
+        themes.onSelect = { Prefs.setTheme($0, defaults: defaults) }
+
+        let variants = SFLaunchSymbolVariant.allCases
+        let variant = UISegmentedControl(items: variants.map(\.title))
+        variant.accessibilityIdentifier = "settings.launch.variant"
+        variant.accessibilityLabel = "符号字形"
+        variant.selectedSegmentIndex = variants.firstIndex(of: Prefs.symbolVariant(defaults: defaults)) ?? 0
+        variant.addAction(UIAction { [weak variant] _ in
+            guard let index = variant?.selectedSegmentIndex, variants.indices.contains(index) else { return }
+            Prefs.setSymbolVariant(variants[index], defaults: defaults)
+        }, for: .valueChanged)
+        guides.addAction(UIAction { [weak guides] _ in
+            if let guides { Prefs.setShowGuides(guides.isOn, defaults: defaults) }
+        }, for: .valueChanged)
+        sound.addAction(UIAction { [weak sound] _ in
+            if let sound { Prefs.setSoundEnabled(sound.isOn, defaults: defaults) }
+        }, for: .valueChanged)
+
+        let preview = SFDesignTokens.button()
+        preview.accessibilityIdentifier = "settings.launch.preview"
+        preview.setTitle("立即预览启动动画", for: .normal)
+        preview.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
+        preview.titleLabel?.numberOfLines = 0
+        preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        preview.addAction(UIAction { [weak self] _ in
+            guard let window = self?.viewIfLoaded?.window else { return }
+            SFLaunchSplashView.present(in: window, isPreview: true, defaults: defaults)
+        }, for: .touchUpInside)
+
+        let controls: [UIControl] = [themes, variant, guides, sound, preview]
+        func refresh(_ active: Bool) {
+            for control in controls {
+                control.isEnabled = active
+                control.alpha = active ? 1 : 0.5
+            }
+        }
+        refresh(enabled.isOn)
+        enabled.addAction(UIAction { [weak enabled] _ in
+            guard let enabled else { return }
+            Prefs.setEnabled(enabled.isOn, defaults: defaults)
+            refresh(enabled.isOn)
+        }, for: .valueChanged)
+
+        page.addArrangedSubview(card([row("启用启动动画", icon: "sparkles", accessory: enabled)]))
+        page.addArrangedSubview(card([
+            padded(vertical([label("主题配色", .body), themes], gap: 6), inset: 12),
+            padded(vertical([label("符号字形", .body), variant], gap: 10), inset: 12),
+            row("显示数学制图辅助线", icon: "ruler", accessory: guides),
+            row("播放轻音效", icon: "play.fill", accessory: sound)
+        ]))
+        page.addArrangedSubview(card([preview]))
+        page.addArrangedSubview(label("若系统已开启『减弱动态效果』，启动时将自动切换为 250ms 柔和淡入淡出。",
+                                      .footnote, color: .secondaryLabel))
     }
 
     private func selectIcon(_ option: SFAppIconOption) {
@@ -1654,6 +1731,57 @@ final class BrushQuickSlotsSettingsViewController: UIViewController {
             rowBox.addArrangedSubview(UIView())
             rowBox.addArrangedSubview(picker)
             listStack.addArrangedSubview(rowBox)
+        }
+    }
+}
+
+// Keep all four titles readable in narrow split-screen windows.
+private final class LaunchThemePicker: UIControl {
+    var onSelect: ((SFLaunchAnimationTheme) -> Void)?
+    private var options: [UIButton] = []
+
+    override var isEnabled: Bool {
+        didSet { options.forEach { $0.isEnabled = isEnabled } }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
+        for theme in SFLaunchAnimationTheme.allCases {
+            let button = SFDesignTokens.button()
+            button.accessibilityIdentifier = "settings.launch.theme." + theme.rawValue
+            button.setTitle(theme.title, for: .normal)
+            button.setTitleColor(.label, for: .normal)
+            button.setTitleColor(SFDesignTokens.brandAccent, for: .selected)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            button.contentHorizontalAlignment = .leading
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, self.isEnabled else { return }
+                self.select(theme)
+                self.onSelect?(theme)
+            }, for: .touchUpInside)
+            options.append(button)
+            stack.addArrangedSubview(button)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func select(_ theme: SFLaunchAnimationTheme) {
+        for (option, button) in zip(SFLaunchAnimationTheme.allCases, options) {
+            button.isSelected = option == theme
+            button.setImage(UIImage(systemName: option == theme ? "checkmark.circle.fill" : "circle"), for: .normal)
         }
     }
 }

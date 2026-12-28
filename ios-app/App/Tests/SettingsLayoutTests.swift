@@ -55,6 +55,30 @@ final class SettingsLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testThreeIconsShareWidthAndWrapInCompactGrid() throws {
+        let grid = SFAppIconGrid(frame: .zero)
+        let buttons = try SFAppIconOption.allCases.map { option in
+            try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
+        }
+        for width: CGFloat in [500, 260, 500] {
+            grid.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+            grid.setNeedsLayout()
+            grid.layoutIfNeeded()
+            grid.layoutIfNeeded()
+            let frames = buttons.map { $0.convert($0.bounds, to: grid) }
+            for (a, b) in zip(frames, frames.dropFirst()) {
+                XCTAssertEqual(a.width, b.width, accuracy: 1)
+                if width >= 340 && !grid.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                    XCTAssertEqual(a.midY, b.midY, accuracy: 1)
+                    XCTAssertLessThan(a.maxX, b.minX)
+                } else {
+                    XCTAssertLessThan(a.maxY, b.minY)
+                }
+            }
+        }
+    }
+
+    @MainActor
     private func find(_ id: String, in view: UIView) -> UIView? {
         if view.accessibilityIdentifier == id { return view }
         for child in view.subviews {
@@ -84,7 +108,7 @@ final class SettingsLayoutTests: XCTestCase {
         let search = try XCTUnwrap(find("settings.searchField", in: root) as? UISearchTextField)
         let queries: [(String, SFSettingsPageID)] = [
             ("公式", .formula), ("Modal", .python), ("状态栏", .appearance), ("图标", .icons),
-            ("桌面图标", .icons), ("icon", .icons), ("AppIcon", .icons)
+            ("落墨展卷", .launch), ("桌面图标", .icons), ("icon", .icons), ("AppIcon", .icons)
         ]
         for (query, id) in queries {
             search.text = query
@@ -95,12 +119,14 @@ final class SettingsLayoutTests: XCTestCase {
         }
         let grid = try XCTUnwrap(find("settings.appIcons", in: root))
         let primary = try XCTUnwrap(find("settings.icon.primary", in: grid) as? UIButton)
+        XCTAssertEqual(SFAppIconOption.allCases, [.primary, .gold, .archival])
         XCTAssertNil(SFAppIconOption.primary.alternateIconName)
+        XCTAssertEqual(SFAppIconOption.allCases.compactMap(\.alternateIconName),
+                       ["AppIconGold", "AppIconArchival"])
+        for option in SFAppIconOption.allCases { XCTAssertNotNil(option.preview()) }
         XCTAssertEqual(primary.isSelected, UIApplication.shared.alternateIconName == nil)
-        XCTAssertNotNil(SFAppIconOption.primary.preview())
         for option in SFAppIconOption.allCases where option != .primary {
             let slot = try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
-            XCTAssertNotNil(option.preview())
             XCTAssertEqual(slot.isSelected, UIApplication.shared.alternateIconName == option.alternateIconName)
             XCTAssertEqual(slot.isEnabled, UIApplication.shared.supportsAlternateIcons && !slot.isSelected)
             XCTAssertFalse(slot.accessibilityElementsHidden)

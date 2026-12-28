@@ -3,48 +3,28 @@ import SFUIKitDesign
 
 enum SFAppIconOption: String, CaseIterable {
     case primary
-    case dark = "AppIconDark"
-    case chalkboard = "AppIconChalkboard"
-    case ivory = "AppIconIvory"
-    case vermilion = "AppIconVermilion"
+    case gold = "AppIconGold"
+    case archival = "AppIconArchival"
 
     var alternateIconName: String? { self == .primary ? nil : rawValue }
 
     var displayName: String {
         switch self {
-        case .primary: return "经典深海"
-        case .dark: return "墨韵暗夜"
-        case .chalkboard: return "黑板翠林"
-        case .ivory: return "象牙纸本"
-        case .vermilion: return "朱砂印章"
+        case .primary: return "黑曜靛蓝"
+        case .gold: return "黑金典藏"
+        case .archival: return "浅色档案纸"
         }
     }
 
-    // The compiled bundle already contains small home-screen renditions.
-    // An alternate slot stays empty until both its icon and preview ship.
     @MainActor func preview(in bundle: Bundle = .main) -> UIImage? {
-        let info = bundle.infoDictionary ?? [:]
-        for key in ["CFBundleIcons~ipad", "CFBundleIcons"] {
-            guard let icons = info[key] as? [String: Any] else { continue }
-            if let alternateIconName {
-                let alternates = icons["CFBundleAlternateIcons"] as? [String: Any]
-                guard alternates?[alternateIconName] != nil else { continue }
-                return UIImage(named: rawValue + "Preview", in: bundle, compatibleWith: nil)
-            }
-            let primary = icons["CFBundlePrimaryIcon"] as? [String: Any]
-            let files = primary?["CFBundleIconFiles"] as? [String] ?? []
-            for name in files.reversed() {
-                if let image = UIImage(named: name, in: bundle, compatibleWith: nil) { return image }
-            }
-        }
-        return self == .primary ? UIImage(named: "AppIcon60x60", in: bundle, compatibleWith: nil) : nil
+        UIImage(named: (alternateIconName ?? "AppIconPrimary") + "Preview", in: bundle, compatibleWith: nil)
     }
 }
 
 final class SFAppIconGrid: UIStackView {
     var onSelect: ((SFAppIconOption) -> Void)?
     private let hint = UILabel()
-    private let pairs = SFAdaptiveActionStack()
+    private let options = SFAdaptiveActionStack()
     private var slots: [(option: SFAppIconOption, button: UIButton, tile: UIImageView, badge: UIImageView)] = []
 
     override init(frame: CGRect) {
@@ -52,23 +32,17 @@ final class SFAppIconGrid: UIStackView {
         accessibilityIdentifier = "settings.appIcons"
         axis = .vertical
         spacing = 10
-        pairs.minimumHorizontalWidth = 420
-        pairs.distribution = .fillEqually
-        pairs.spacing = 12
-        addArrangedSubview(pairs)
+        options.minimumHorizontalWidth = 340
+        options.distribution = .fillEqually
+        options.spacing = 12
+        addArrangedSubview(options)
         hint.numberOfLines = 0
         hint.font = .preferredFont(forTextStyle: .footnote)
         hint.adjustsFontForContentSizeCategory = true
         hint.textColor = .secondaryLabel
         hint.textAlignment = .center
         addArrangedSubview(hint)
-        for (index, option) in SFAppIconOption.allCases.enumerated() {
-            if index.isMultiple(of: 2) {
-                let pair = UIStackView()
-                pair.distribution = .fillEqually
-                pair.spacing = 12
-                pairs.addArrangedSubview(pair)
-            }
+        for option in SFAppIconOption.allCases {
             let button = SFDesignTokens.button()
             button.accessibilityIdentifier = "settings.icon.\(option.rawValue)"
             let tile = UIImageView(image: option.preview())
@@ -106,7 +80,7 @@ final class SFAppIconGrid: UIStackView {
             ])
             button.accessibilityLabel = caption.text
             button.addAction(UIAction { [weak self] _ in self?.onSelect?(option) }, for: .touchUpInside)
-            (pairs.arrangedSubviews.last as? UIStackView)?.addArrangedSubview(button)
+            options.addArrangedSubview(button)
             slots.append((option, button, tile, badge))
         }
         refresh()
