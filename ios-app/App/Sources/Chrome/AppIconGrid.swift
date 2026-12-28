@@ -43,7 +43,7 @@ final class SFAppIconGrid: UIStackView {
         hint.textAlignment = .center
         addArrangedSubview(hint)
         for option in SFAppIconOption.allCases {
-            let button = SFDesignTokens.button()
+            let button = SFDesignTokens.button(type: .custom)
             button.accessibilityIdentifier = "settings.icon.\(option.rawValue)"
             let tile = UIImageView(image: option.preview())
             tile.layer.cornerCurve = .continuous
@@ -79,7 +79,10 @@ final class SFAppIconGrid: UIStackView {
                 caption.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -4)
             ])
             button.accessibilityLabel = caption.text
-            button.addAction(UIAction { [weak self] _ in self?.onSelect?(option) }, for: .touchUpInside)
+            button.addAction(UIAction { [weak self] _ in
+                guard UIApplication.shared.alternateIconName != option.alternateIconName else { return }
+                self?.onSelect?(option)
+            }, for: .touchUpInside)
             options.addArrangedSubview(button)
             slots.append((option, button, tile, badge))
         }
@@ -97,10 +100,11 @@ final class SFAppIconGrid: UIStackView {
         for (option, button, tile, badge) in slots {
             let available = option == .primary || tile.image != nil
             let selected = available && app.alternateIconName == option.alternateIconName
-            button.isEnabled = available && app.supportsAlternateIcons && !selected
+            button.isEnabled = selected || (available && app.supportsAlternateIcons)
             button.isAccessibilityElement = available
             button.accessibilityElementsHidden = !available
-            button.isSelected = selected
+            if selected { button.accessibilityTraits.insert(.selected) }
+            else { button.accessibilityTraits.remove(.selected) }
             button.accessibilityValue = selected ? "当前图标" : nil
             badge.isHidden = !selected
             tile.layer.borderWidth = selected ? 2 : 0

@@ -12,7 +12,7 @@ final class BrushQuickSlotsInlineView: UIStackView {
         self.defaults = defaults
         super.init(frame: .zero)
         axis = .vertical
-        spacing = 14
+        spacing = 12
         let anchor = UIImageView(image: UIImage(systemName: "pencil.tip.crop.circle"))
         anchor.contentMode = .center
         anchor.tintColor = .label
@@ -35,9 +35,11 @@ final class BrushQuickSlotsInlineView: UIStackView {
         hint.numberOfLines = 0
         hint.textColor = .secondaryLabel
         addArrangedSubview(hint)
+        setCustomSpacing(16, after: strip)
+        setCustomSpacing(16, after: hint)
         var row = makeRow()
         for (index, action) in SFBrushQuickAction.allCases.enumerated() {
-            if index > 0 && index.isMultiple(of: 5) { row = makeRow() }
+            if index > 0 && index.isMultiple(of: 3) { row = makeRow() }
             let button = tile("action.\(action.rawValue)") { [weak self] in
                 guard let self else { return }
                 SFBrushControlPreferences.setQuickSlot(self.selectedSlot, to: action, defaults: self.defaults)
@@ -48,7 +50,6 @@ final class BrushQuickSlotsInlineView: UIStackView {
             candidates.append(button)
             row.addArrangedSubview(button)
         }
-        while row.arrangedSubviews.count < 5 { row.addArrangedSubview(UIView()) }
         let reset = SFDesignTokens.button()
         reset.setTitle("恢复默认快捷动作", for: .normal)
         reset.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -74,7 +75,7 @@ final class BrushQuickSlotsInlineView: UIStackView {
     }
 
     private func tile(_ id: String, run: @escaping () -> Void) -> UIButton {
-        let button = SFDesignTokens.button()
+        let button = SFDesignTokens.button(type: .custom)
         button.accessibilityIdentifier = "settings.brush.\(id)"
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
         button.addAction(UIAction { _ in run() }, for: .touchUpInside)
@@ -107,7 +108,7 @@ final class BrushQuickSlotsInlineView: UIStackView {
             config.background.cornerRadius = 10
             button.configuration = config
             button.titleLabel?.numberOfLines = 0
-            button.isSelected = active
+            button.accessibilityTraits = active ? [.button, .selected] : .button
             button.accessibilityLabel = (slot ? "槽位 \(index + 1)，" : "分配") + action.displayName
         }
     }
