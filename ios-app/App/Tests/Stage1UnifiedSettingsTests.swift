@@ -310,17 +310,33 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         host.addChild(vc)
         host.view.addSubview(vc.view)
         vc.didMove(toParent: host)
-        // Only capture a clean simulator. Never include user-defined services, addresses or prompts.
+        // Snapshot and restore only the simulator preferences used by these editors.
+        // No credential is written, read back into a field or included in an attachment.
         let defaults = UserDefaults.standard
-        let customKeys = defaults.dictionaryRepresentation().keys.filter {
-            $0.hasPrefix("sf.ai.") || $0.hasPrefix("sf.ocr.online.") || $0 == "sf.collab.endpoint"
+        var preview: [String: Any] = [:]
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("sf.ai.stage") {
+            preview[key] = ""
         }
-        let canCapture = customKeys.allSatisfy { $0 == SFAIModelCatalogStore.profilesKey } &&
-            SFAIModelCatalogStore.loadProfiles() == [
-                SFAIModelCatalogStore.openAIPreset(), SFAIModelCatalogStore.geminiPreset(),
-                SFAIModelCatalogStore.deepSeekPreset(), SFAIModelCatalogStore.doubaoPreset(),
-                SFAIServiceProfile(id: "preset-orca", alias: "Orca 局域网", endpoint: "http://localhost:8000/v1/chat/completions")
-            ]
+        preview["sf.ai.extraSystemPrompt"] = ""
+        preview["sf.ai.customOcrPrompt"] = ""
+        preview["sf.ai.quickPrompts"] = try JSONEncoder().encode([SFCustomQuickPrompt]())
+        let model = SFAIModelEntry(modelID: "vision-classroom", displayName: "课堂识图", vision: .supported)
+        let service = SFAIServiceProfile(alias: "教学服务", endpoint: "https://ai.example/v1/chat/completions",
+                                         models: [model, SFAIModelEntry(modelID: "math-text", vision: .textOnly)])
+        preview[SFAIModelCatalogStore.profilesKey] = try JSONEncoder().encode([service])
+        preview[SFAIModelCatalogStore.selectionKey] = try JSONEncoder().encode(SFAISelection(profileID: service.id, modelEntryID: model.id))
+        preview["sf.ocr.online.provider"] = "custom"
+        preview["sf.ocr.online.baseURL.custom"] = "https://ocr.example/v1"
+        preview["sf.ocr.online.model.custom"] = "vision-classroom"
+        preview["sf.collab.endpoint"] = "wss://classroom.example:8787/"
+        let previous = preview.keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { for (key, value) in previous { defaults.set(value, forKey: key) } }
+        for (key, value) in preview { defaults.set(value, forKey: key) }
+        guard SFAIModelCatalogStore.resolveCurrent()?.profile == service,
+              OnlineOcrClient.baseURL == "https://ocr.example/v1",
+              defaults.string(forKey: "sf.collab.endpoint") == "wss://classroom.example:8787/" else {
+            return XCTFail("Preview fixture was not installed")
+        }
         for width: CGFloat in [834, 375] {
             vc.view.frame = CGRect(x: 0, y: 0, width: width, height: 780)
             vc.overrideUserInterfaceStyle = width == 375 ? .dark : .light
@@ -334,17 +350,27 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
                 XCTAssertFalse(page.isHidden || detail.isHidden)
                 XCTAssertGreaterThan(page.bounds.width, 200)
                 XCTAssertLessThanOrEqual(page.bounds.width, detail.bounds.width + 1)
-                if canCapture {
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = 1
-                    let image = UIGraphicsImageRenderer(bounds: vc.view.bounds, format: format).image { _ in
-                        vc.view.drawHierarchy(in: vc.view.bounds, afterScreenUpdates: true)
-                    }
-                    let attachment = XCTAttachment(image: image)
-                    attachment.name = "Settings-\(id.rawValue)-\(Int(width))"
-                    attachment.lifetime = .keepAlways
-                    add(attachment)
+                if id == .ai && width == 375 {
+                    let addProfile = try XCTUnwrap(find("settings.ai.addProfile", in: page) as? UIButton)
+                    addProfile.sendActions(for: addProfile.allControlEvents)
+                    let form = try XCTUnwrap(find("settings.ai.form", in: page))
+                    let save = try XCTUnwrap(views(form).compactMap { $0 as? UIButton }.first {
+                        ($0.configuration?.title ?? $0.currentTitle) == "保存服务"
+                    })
+                    save.sendActions(for: save.allControlEvents)
+                    XCTAssertTrue(views(form).contains { ($0 as? UILabel)?.text?.contains("请检查别名和地址") == true })
+                    XCTAssertNil(vc.presentedViewController)
+                    vc.view.layoutIfNeeded()
                 }
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let image = UIGraphicsImageRenderer(bounds: vc.view.bounds, format: format).image { _ in
+                    vc.view.drawHierarchy(in: vc.view.bounds, afterScreenUpdates: true)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "Settings-\(id.rawValue)-\(Int(width))"
+                attachment.lifetime = .keepAlways
+                add(attachment)
             }
         }
         #endif
