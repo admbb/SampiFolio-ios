@@ -161,6 +161,7 @@ final class AppSettingsViewController: UIViewController {
     private let searchField = UISearchTextField()
     private let detail = UIStackView()
     private let detailScroll = UIScrollView()
+    private var detailHeaderHeight: NSLayoutConstraint?
     private let heading = UILabel()
     private let subtitle = UILabel()
     private let back = SFDesignTokens.button()
@@ -889,12 +890,10 @@ final class AppSettingsViewController: UIViewController {
         detail.addArrangedSubview(detailScroll)
         detailScroll.accessibilityIdentifier = "settings.detailScroll"
         // A center-aligned horizontal stack has no intrinsic vertical hugging.
-        // Give remaining space to the scroll viewport, allowing multiline headings to grow.
-        let compactHeader = header.heightAnchor.constraint(equalToConstant: 44 + 2 * 14)
-        compactHeader.priority = UILayoutPriority(749)
-        let viewport = detailScroll.heightAnchor.constraint(greaterThanOrEqualTo: detail.heightAnchor, multiplier: 0.5)
-        viewport.priority = UILayoutPriority(999)
-        NSLayoutConstraint.activate([compactHeader, viewport])
+        // Measure the titles independently of the scroll view's content height.
+        header.insetsLayoutMarginsFromSafeArea = false
+        detailHeaderHeight = header.heightAnchor.constraint(equalToConstant: 72)
+        detailHeaderHeight?.isActive = true
         for (_, modules) in SettingsModule.sections {
             for module in modules where module.pages.contains(where: { $0.0 == selected }) {
                 expandedModules.insert(module.id)
@@ -950,6 +949,13 @@ final class AppSettingsViewController: UIViewController {
         sidebar.frame = CGRect(x: 0, y: 0, width: wide ? 292 : box.width, height: box.height)
         divider.frame = CGRect(x: 292, y: 0, width: pixel, height: box.height)
         detail.frame = wide ? CGRect(x: 292 + pixel, y: 0, width: box.width - 292 - pixel, height: box.height) : box
+        let backWidth = wide ? 0 : max(44, back.intrinsicContentSize.width) + 8
+        let closeWidth: CGFloat = navigationController == nil ? 52 : 0
+        let textWidth = max(1, detail.bounds.width - 32 - backWidth - closeWidth)
+        let fit = CGSize(width: textWidth, height: .greatestFiniteMagnitude)
+        let textHeight = heading.sizeThatFits(fit).height + 3 + subtitle.sizeThatFits(fit).height
+        let height = min(max(72, ceil(textHeight) + 28), max(72, floor(box.height * 0.45)))
+        if detailHeaderHeight?.constant != height { detailHeaderHeight?.constant = height }
     }
 
     private func isEditingText(in root: UIView) -> Bool {
