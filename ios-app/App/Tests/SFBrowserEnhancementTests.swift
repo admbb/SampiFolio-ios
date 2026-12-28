@@ -81,59 +81,83 @@ final class SFBrowserEnhancementTests: XCTestCase {
         }
     }
 
-    func testBrowserProjectionTracksVisiblePageAndPopup() async throws {
+    private func waitForPage(in browser: FloatingBrowserWindowView, web: WKWebView, url: URL) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while (browser.projectionWebView !== web || web.url != url) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(web.url, url)
+        XCTAssertTrue(browser.projectionWebView === web)
+    }
+
+    private func loadPage(in browser: FloatingBrowserWindowView, web: WKWebView, url: URL) async throws -> WKNavigation {
+        let before = browser.contentRevision
+        let navigation = try XCTUnwrap(web.loadSimulatedRequest(
+            URLRequest(url: url), responseHTML: "<html><body>Projection</body></html>"))
+        try await waitForPage(in: browser, web: web, url: url)
+        XCTAssertGreaterThan(browser.contentRevision, before)
+        return navigation
+    }
+
+    private func makeLoadedBrowser() async throws -> (FloatingBrowserWindowView, WKNavigation, URL) {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let browser = FloatingBrowserWindowView(
             frame: CGRect(x: 0, y: 0, width: 640, height: 420),
             store: SFBrowserBookmarkStore(defaults: defaults), settings: SFBrowserSettingsStore(defaults: defaults))
         let main = browser.webViewForTesting
-        let pill = try XCTUnwrap(browser.headerView.subviews.first { $0.accessibilityIdentifier == "browser.addressPill" })
-        let field = try XCTUnwrap(pill.subviews.compactMap { $0 as? UITextField }.first)
         XCTAssertNil(browser.projectionWebView)
-
-        func loadPage(_ web: WKWebView, url: URL) async throws {
-            let before = browser.contentRevision
-            web.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<html><body>Projection</body></html>")
-            let deadline = Date().addingTimeInterval(5)
-            while browser.projectionWebView !== web && Date() < deadline {
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
-            XCTAssertGreaterThan(browser.contentRevision, before)
-            XCTAssertTrue(browser.projectionWebView === web)
-        }
-
         let url = try XCTUnwrap(URL(string: "https://example.invalid/main"))
         browser.loadURL(url)
         XCTAssertNil(browser.projectionWebView)
         main.stopLoading()
-        try await loadPage(main, url: url)
-        let beforeFragment = browser.contentRevision
-        _ = try await main.evaluateJavaScript("location.hash = 'next'")
-        let deadline = Date().addingTimeInterval(3)
-        while browser.contentRevision == beforeFragment && Date() < deadline {
+        let navigation = try await loadPage(in: browser, web: main, url: url)
+        return (browser, navigation, url)
+    }
+
+    func testBrowserProjectionIgnoresCancelledAndSupersededNavigations() async throws {
+        let (browser, previous, url) = try await makeLoadedBrowser()
+        let main = browser.webViewForTesting
+        let current = try await loadPage(in: browser, web: main, url: url.appendingPathComponent("current"))
+        let afterFinish = browser.contentRevision
+        browser.webView(main, didFailProvisionalNavigation: previous, withError: URLError(.cancelled))
+        browser.webView(main, didFail: previous, withError: URLError(.timedOut))
+        XCTAssertEqual(browser.contentRevision, afterFinish)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        // Replay overlapping callbacks with distinct WebKit navigation identities.
+        browser.webView(main, didStartProvisionalNavigation: current)
+        let afterStart = browser.contentRevision
+        browser.webView(main, didCommit: previous)
+        browser.webView(main, didFinish: previous)
+        browser.webView(main, didFailProvisionalNavigation: previous, withError: URLError(.timedOut))
+        browser.webView(main, didFail: current, withError: URLError(.cancelled))
+        XCTAssertEqual(browser.contentRevision, afterStart)
+        XCTAssertNil(browser.projectionWebView)
+        browser.webView(main, didCommit: current)
+        browser.webView(main, didFinish: current)
+        XCTAssertTrue(browser.projectionWebView === main)
+    }
+
+    func testBrowserProjectionRevisesOnAddressEditingTransitions() async throws {
+        let (browser, _, _) = try await makeLoadedBrowser()
+        let main = browser.webViewForTesting
+        let pill = try XCTUnwrap(browser.headerView.subviews.first { $0.accessibilityIdentifier == "browser.addressPill" })
+        let field = try XCTUnwrap(pill.subviews.compactMap { $0 as? UITextField }.first)
+        let beforeEditing = browser.contentRevision
+        browser.textFieldDidBeginEditing(field)
+        XCTAssertEqual(browser.displayMode, .editingAddress)
+        XCTAssertGreaterThan(browser.contentRevision, beforeEditing)
+        XCTAssertTrue(browser.projectionWebView === main)
+        let whileEditing = browser.contentRevision
+        browser.textFieldDidEndEditing(field)
+        let editingDeadline = Date().addingTimeInterval(2)
+        while browser.displayMode == .editingAddress && Date() < editingDeadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertGreaterThan(browser.contentRevision, beforeFragment)
-        XCTAssertTrue(browser.projectionWebView === main)
-
-        let beforePopup = browser.contentRevision
-        _ = try await main.evaluateJavaScript("window.open('about:blank', '_blank') !== null")
-        let popup = try XCTUnwrap(browser.subviews.flatMap { $0.subviews }.compactMap { $0 as? WKWebView }.first)
-        XCTAssertGreaterThan(browser.contentRevision, beforePopup)
-        XCTAssertNil(browser.projectionWebView)
-        try await loadPage(popup, url: url.appendingPathComponent("popup"))
-        let beforeFailure = browser.contentRevision
-        browser.webView(popup, didFail: nil, withError: URLError(.cannotConnectToHost))
-        XCTAssertGreaterThan(browser.contentRevision, beforeFailure)
-        XCTAssertNil(browser.projectionWebView)
-        let beforeClose = browser.contentRevision
-        browser.webViewDidClose(popup)
-        XCTAssertGreaterThan(browser.contentRevision, beforeClose)
-        XCTAssertTrue(browser.projectionWebView === main)
-
-        browser.textFieldDidBeginEditing(field)
+        XCTAssertEqual(browser.displayMode, .browsing)
+        XCTAssertGreaterThan(browser.contentRevision, whileEditing)
         XCTAssertTrue(browser.projectionWebView === main)
         let beforeHome = browser.contentRevision
         browser.showHomePage()
@@ -153,6 +177,40 @@ final class SFBrowserEnhancementTests: XCTestCase {
         XCTAssertGreaterThan(browser.contentRevision, beforeTermination)
         XCTAssertNil(browser.projectionWebView)
         main.stopLoading()
+    }
+
+    func testBrowserProjectionTracksVisiblePageAndPopup() async throws {
+        let (browser, _, url) = try await makeLoadedBrowser()
+        let main = browser.webViewForTesting
+        let beforeFragment = browser.contentRevision
+        _ = try await main.evaluateJavaScript("location.hash = 'next'")
+        let deadline = Date().addingTimeInterval(3)
+        while browser.contentRevision == beforeFragment && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertGreaterThan(browser.contentRevision, beforeFragment)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        let beforePopup = browser.contentRevision
+        _ = try await main.evaluateJavaScript("window.open('about:blank', '_blank') !== null")
+        let popup = try XCTUnwrap(browser.subviews.flatMap { $0.subviews }.compactMap { $0 as? WKWebView }.first)
+        XCTAssertGreaterThan(browser.contentRevision, beforePopup)
+        let blank = try XCTUnwrap(URL(string: "about:blank"))
+        if popup.url == nil { popup.load(URLRequest(url: blank)) }
+        try await waitForPage(in: browser, web: popup, url: blank)
+        XCTAssertFalse(popup.isHidden)
+        XCTAssertFalse(popup.isLoading)
+        let popupNavigation = try await loadPage(in: browser, web: popup, url: url.appendingPathComponent("popup"))
+        browser.webView(popup, didStartProvisionalNavigation: popupNavigation)
+        XCTAssertNil(browser.projectionWebView)
+        let beforeFailure = browser.contentRevision
+        browser.webView(popup, didFail: popupNavigation, withError: URLError(.cannotConnectToHost))
+        XCTAssertGreaterThan(browser.contentRevision, beforeFailure)
+        XCTAssertNil(browser.projectionWebView)
+        let beforeClose = browser.contentRevision
+        browser.webViewDidClose(popup)
+        XCTAssertGreaterThan(browser.contentRevision, beforeClose)
+        XCTAssertTrue(browser.projectionWebView === main)
     }
 
     func testHeaderModesAndUserAgent() throws {

@@ -289,7 +289,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         didSet {
             if displayMode != oldValue {
                 applyDisplayMode()
-                if oldValue == .home || displayMode == .home { bumpContentRevision() }
+                bumpContentRevision()
             }
         }
     }
@@ -297,18 +297,25 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     public private(set) var contentRevision: UInt64 = 0
     public var onProjectionContentChanged: (() -> Void)?
-    private var mainPageReady = false
-    private var popupPageReady = false
+    private enum ProjectionPage {
+        case unavailable, initialPopup, loading(WKNavigation?), ready
+    }
+
+    private var mainPage: ProjectionPage = .unavailable
+    private var popupPage: ProjectionPage = .unavailable
     private var popupURLObservation: NSKeyValueObservation?
 
     public var projectionWebView: WKWebView? {
         guard displayMode != .home, !(displayMode == .editingAddress && editingOrigin == .home) else { return nil }
         // Never fall through to the underlying page while a popup is opening or failed.
         let target = popupWebView ?? webView
-        guard (target === webView ? mainPageReady : popupPageReady),
-              !target.isHidden, !target.isLoading, let url = target.url,
-              SFBrowserURLPolicy.isSafeHTTPURL(url) else { return nil }
-        return target
+        let page = target === webView ? mainPage : popupPage
+        guard !target.isHidden, !target.isLoading, let url = target.url else { return nil }
+        switch page {
+        case .ready: return target
+        case .initialPopup: return url.absoluteString == "about:blank" ? target : nil
+        case .unavailable, .loading: return nil
+        }
     }
 
     private func bumpContentRevision() {
@@ -316,11 +323,18 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         onProjectionContentChanged?()
     }
 
-    private func updateProjectionState(for target: WKWebView, ready: Bool) {
+    private func isCurrentNavigation(_ navigation: WKNavigation?, in target: WKWebView) -> Bool {
+        guard target === webView || target === popupWebView else { return false }
+        let page = target === webView ? mainPage : popupPage
+        guard case .loading(let current) = page else { return false }
+        return current === navigation
+    }
+
+    private func updateProjectionState(for target: WKWebView, _ page: ProjectionPage) {
         if target === webView {
-            mainPageReady = ready
+            mainPage = page
         } else if target === popupWebView {
-            popupPageReady = ready
+            popupPage = page
         } else {
             return
         }
@@ -517,7 +531,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     public func loadURL(_ url: URL) {
         guard SFBrowserURLPolicy.isSafeHTTPURL(url) else { return }
-        updateProjectionState(for: webView, ready: false)
+        updateProjectionState(for: webView, .unavailable)
         closePopupWebView()
         setCropMode(false)
         hasLoadedAnyPage = true
@@ -1191,7 +1205,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     private func closePopupWebView() {
         guard popupWebView != nil else { return }
         popupURLObservation = nil
-        popupPageReady = false
+        popupPage = .unavailable
         popupWebView?.navigationDelegate = nil
         popupWebView?.uiDelegate = nil
         popupWebView?.pauseAllMediaPlayback(completionHandler: nil)
@@ -1254,7 +1268,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     @objc private func trimHiddenPage() {
         guard displayMode == .home, hasLoadedAnyPage, popupWebView == nil else { return }
-        mainPageReady = false
+        mainPage = .unavailable
         hasLoadedAnyPage = false
         committedURLString = nil
         recoverableURL = nil
@@ -1285,7 +1299,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        updateProjectionState(for: webView, ready: false)
+        updateProjectionState(for: webView, .unavailable)
         if webView === popupWebView {
             closePopupWebView()
             showToast("登录页面已关闭，请重新打开")
@@ -1305,7 +1319,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         loadURL(url)
     }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        updateProjectionState(for: webView, ready: false)
+        updateProjectionState(for: webView, .loading(navigation))
         if webView === self.webView {
             setCropMode(false)
             settingsPanel?.dismiss(animated: false)
@@ -1316,7 +1330,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        updateProjectionState(for: webView, ready: false)
+        guard isCurrentNavigation(navigation, in: webView) else { return }
+        bumpContentRevision()
         guard webView === self.webView else { return }
         applyZoom()
         settings.visit(webView.url?.host)
@@ -1324,7 +1339,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        updateProjectionState(for: webView, ready: true)
+        guard isCurrentNavigation(navigation, in: webView) else { return }
+        updateProjectionState(for: webView, .ready)
         if webView === popupWebView {
             popupTitleLabel.text = webView.title?.isEmpty == false ? webView.title : (webView.url?.host ?? "安全登录")
             return
@@ -1343,9 +1359,9 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        updateProjectionState(for: webView, ready: false)
-        let nsErr = error as NSError
-        if nsErr.code == NSURLErrorCancelled { return }
+        guard (error as NSError).code != NSURLErrorCancelled,
+              isCurrentNavigation(navigation, in: webView) else { return }
+        updateProjectionState(for: webView, .unavailable)
         if webView === self.webView && displayMode != .home {
             showToast("网页加载失败，可点右上角 Safari 重试")
         }
@@ -1380,6 +1396,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         )
         popupContainer.addSubview(child)
         popupWebView = child
+        // WebKit can expose an initial about:blank document without a navigation callback.
+        popupPage = .initialPopup
         popupURLObservation = child.observe(\.url, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.bumpContentRevision() }
         }
