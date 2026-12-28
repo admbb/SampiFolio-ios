@@ -84,7 +84,7 @@ final class SettingsLayoutTests: XCTestCase {
         let search = try XCTUnwrap(find("settings.searchField", in: root) as? UISearchTextField)
         let queries: [(String, SFSettingsPageID)] = [
             ("公式", .formula), ("Modal", .python), ("状态栏", .appearance), ("图标", .icons),
-            ("桌面图标", .icons), ("icon", .icons), ("AppIcon", .icons)
+            ("落墨展卷", .launch), ("桌面图标", .icons), ("icon", .icons), ("AppIcon", .icons)
         ]
         for (query, id) in queries {
             search.text = query
