@@ -215,6 +215,49 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         }
     }
 
+    @MainActor func testEditorsSurviveDismissalAndPresentationOfSameSettingsInstance() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let vc = settings()
+        vc.modalPresentationStyle = .fullScreen
+        let paper = UIViewController()
+        vc.makePaperEditor = { paper }
+        let opened = expectation(description: "Settings presented")
+        host.present(vc, animated: false) { opened.fulfill() }
+        await fulfillment(of: [opened], timeout: 5)
+        vc.selectPage(.paper)
+        let paperPage = try XCTUnwrap(find("settings.page.paper", in: vc.view))
+        XCTAssertTrue(paper.parent === vc)
+        vc.selectPage(.quick)
+        let quickPage = try XCTUnwrap(find("settings.page.quick", in: vc.view))
+        let row = try XCTUnwrap(views(quickPage).compactMap { $0 as? SFExpandableSettingRow }.first)
+        row.setExpanded(true, animated: false)
+        let quick = try XCTUnwrap(vc.children.compactMap { $0 as? QuickToolsSettingsViewController }.first)
+        row.setExpanded(false, animated: false)
+
+        let closed = expectation(description: "Settings dismissed")
+        vc.dismiss(animated: false) { closed.fulfill() }
+        await fulfillment(of: [closed], timeout: 5)
+        XCTAssertNil(host.presentedViewController)
+        let reopened = expectation(description: "Same settings presented again")
+        host.present(vc, animated: false) { reopened.fulfill() }
+        await fulfillment(of: [reopened], timeout: 5)
+        vc.selectPage(.paper)
+        XCTAssertTrue(paper.parent === vc)
+        XCTAssertTrue(paper.view.isDescendant(of: paperPage))
+        vc.selectPage(.quick)
+        row.setExpanded(true, animated: false)
+        XCTAssertTrue(quick.parent === vc)
+        XCTAssertTrue(quick.view.isDescendant(of: row.contentView))
+        XCTAssertEqual(vc.children.count, 2)
+        host.dismiss(animated: false)
+    }
+
     @MainActor func testPaperWithoutFactoryAndDirectForms() throws {
         let vc = settings()
         for id in [SFSettingsPageID.paper, .browser, .ai] {

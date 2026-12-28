@@ -1340,14 +1340,7 @@ final class AppSettingsViewController: UIViewController {
         super.viewDidDisappear(animated)
         isVisible = false
         updateMemoryTimer()
-        // Keep editors alive when a picker temporarily covers the settings panel.
-        if isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true {
-            for child in children {
-                child.willMove(toParent: nil)
-                child.viewIfLoaded?.removeFromSuperview()
-                child.removeFromParent()
-            }
-        }
+        // Editor factories run once. UIKit retains the children with this reusable controller.
     }
 
     deinit {
