@@ -2,6 +2,7 @@ import UIKit
 import XCTest
 import SFUIKitDesign
 import SFAIFeature
+import SFOCRFeature
 @testable import SampiFolioApp
 
 final class Stage1UnifiedSettingsTests: XCTestCase {
@@ -96,12 +97,63 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         XCTAssertEqual(builds, 1)
     }
 
+    @MainActor func testInlinePalettePreservesFactoryStateAndSaveHandler() throws {
+        let vc = settings()
+        let slots = SFInkPaletteStore.loadSlots()
+        let active = slots[2]
+        let editor = InkPaletteEditorViewController(currentBrushColorARGB: active.colorARGB,
+                                                    activeSlotID: active.id, isErasing: true)
+        var saves = 0
+        editor.onSaved = { result, color, slotID in
+            saves += 1
+            XCTAssertEqual(result.newSlots, slots)
+            XCTAssertEqual(color, active.colorARGB)
+            XCTAssertEqual(slotID, active.id)
+        }
+        vc.makePaletteEditor = { editor }
+        vc.selectPage(.palette)
+        let page = try XCTUnwrap(find("settings.page.palette", in: vc.view))
+        let row = try XCTUnwrap(views(page).compactMap { $0 as? SFExpandableSettingRow }.first)
+        row.setExpanded(true, animated: false)
+        XCTAssertTrue(editor.parent === vc)
+        XCTAssertTrue(editor.isInline)
+        XCTAssertTrue(views(editor.view).contains { ($0 as? UILabel)?.text == "色位 3 / 6 · 当前笔色" })
+
+        // Exercise the composed callback without a palette notification masking a missing refresh.
+        let dots = try XCTUnwrap(find("settings.paletteDots", in: page) as? UIStackView)
+        dots.arrangedSubviews[2].backgroundColor = .clear
+        let result = SFInkPaletteCommitResult(version: SFInkPaletteStore.version(), oldSlots: slots,
+                                              newSlots: slots, didResetDefaults: false)
+        let save = try XCTUnwrap(editor.onSaved)
+        save(result, active.colorARGB, active.id)
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(dots.arrangedSubviews[2].backgroundColor, SFInkPaletteStore.color(from: active.colorARGB))
+    }
+
+    func testVisionPreferencesDefaultOnAndChangeIndependently() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(LocalVisionOCREngine.recognitionLanguages(defaults: defaults), ["zh-Hans", "en-US"])
+        XCTAssertTrue(LocalVisionOCREngine.usesLanguageCorrection(defaults: defaults))
+        defaults.set(false, forKey: "sf.ocr.mixedLanguages")
+        XCTAssertEqual(LocalVisionOCREngine.recognitionLanguages(defaults: defaults), ["zh-Hans"])
+        XCTAssertTrue(LocalVisionOCREngine.usesLanguageCorrection(defaults: defaults))
+        defaults.set(false, forKey: "sf.ocr.smartPunctuation")
+        defaults.set(true, forKey: "sf.ocr.mixedLanguages")
+        XCTAssertEqual(LocalVisionOCREngine.recognitionLanguages(defaults: defaults), ["zh-Hans", "en-US"])
+        XCTAssertFalse(LocalVisionOCREngine.usesLanguageCorrection(defaults: defaults))
+        defaults.set(true, forKey: "sf.ocr.smartPunctuation")
+        XCTAssertTrue(LocalVisionOCREngine.usesLanguageCorrection(defaults: defaults))
+    }
+
     @MainActor func testOCRSettingsPersistAcrossControllers() throws {
         let vc = settings()
         vc.selectPage(.ocr)
         let page = try XCTUnwrap(find("settings.page.ocr", in: vc.view))
         let controls = views(page).compactMap { $0 as? UISwitch }
-        let keys = ["sf.ocr.mixedLanguages", "sf.ocr.offlineFirst", "sf.ocr.smartPunctuation"]
+        let keys = ["sf.ocr.mixedLanguages", "sf.ocr.smartPunctuation"]
+        XCTAssertEqual(controls.compactMap(\.accessibilityLabel), ["中英混合识别", "智能标点"])
         XCTAssertEqual(controls.count, keys.count)
         let defaults = UserDefaults.standard
         let saved = keys.map { defaults.object(forKey: $0) }
@@ -127,6 +179,10 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
             let count = vc.children.count
             disclosure.setExpanded(true, animated: false)
             XCTAssertEqual(vc.children.count, count + 1)
+            if id == .palette {
+                let editor = try XCTUnwrap(vc.children.last as? InkPaletteEditorViewController)
+                XCTAssertNotNil(editor.onSaved)
+            }
             XCTAssertNil(vc.presentedViewController)
             disclosure.setExpanded(false, animated: false)
         }

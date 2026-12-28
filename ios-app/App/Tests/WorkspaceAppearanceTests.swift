@@ -1138,7 +1138,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         testWheel.setPinned(false)
 
         // Module D: applyIconInteraction idempotency (no duplicate UIToolTipInteraction)
-        let tipBtn = UIButton(type: .system)
+        let tipBtn = SFDesignTokens.button()
         SFDesignTokens.applyIconInteraction(to: tipBtn, tooltip: "放大")
         SFDesignTokens.applyIconInteraction(to: tipBtn, tooltip: "放大")
         XCTAssertEqual(tipBtn.accessibilityLabel, "放大")

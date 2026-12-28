@@ -2121,6 +2121,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentPaletteEditor(initialSlotIndex: Int?) {
+        present(makeConfiguredPaletteEditor(initialSlotIndex: initialSlotIndex), animated: true)
+    }
+
+    private func makeConfiguredPaletteEditor(initialSlotIndex: Int?) -> InkPaletteEditorViewController {
         let editor = InkPaletteEditorViewController(
             initialSlotIndex: initialSlotIndex,
             currentBrushColorARGB: brush.colorARGB,
@@ -2140,7 +2144,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.brushBar.reloadPalette()
             self.syncBrushControls()
         }
-        present(editor, animated: true)
+        return editor
     }
 
     private func handleQuickWheelBrushIntent(_ intent: QuickActionWheelView.BrushIntent) {
@@ -5216,6 +5220,9 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.showPerfHUD = enabled
             self.perfHUD.setVisible(enabled)
             self.view.bringSubviewToFront(self.perfHUD)
+        }
+        vc.makePaletteEditor = { [weak self] in
+            self?.makeConfiguredPaletteEditor(initialSlotIndex: nil) ?? InkPaletteEditorViewController()
         }
         vc.makePaperEditor = { [weak self] in self?.makeNotebookShelf() }
         vc.makeWebDavEditor = { [weak self] in self?.makeWebDav() }

@@ -156,6 +156,7 @@ final class AppSettingsViewController: UIViewController {
     private let subtitle = UILabel()
     private let back = SFDesignTokens.button()
     private let listClose = SFDesignTokens.button(type: .close)
+    var makePaletteEditor: (() -> InkPaletteEditorViewController)?
     var makePaperEditor: (() -> UIViewController?)?
     var makeWebDavEditor: (() -> UIViewController?)?
     private var pages: [SFSettingsPageID: UIStackView] = [:]
@@ -449,13 +450,19 @@ final class AppSettingsViewController: UIViewController {
         }
         pages[.quick]?.addArrangedSubview(card([padded(vertical([quickToolsValueLabel], gap: 0), inset: 8), quickToolsRow]))
 
+        paletteDotsStack.accessibilityIdentifier = "settings.paletteDots"
         paletteDotsStack.axis = .horizontal
         paletteDotsStack.spacing = 4
         paletteDotsStack.alignment = .center
         refreshPaletteDots()
-        let paletteRow = editorRow("编辑画笔色板") {
-            let editor = InkPaletteEditorViewController()
+        let paletteRow = editorRow("编辑画笔色板") { [weak self] in
+            let editor = self?.makePaletteEditor?() ?? InkPaletteEditorViewController()
             editor.isInline = true
+            let syncWorkspace = editor.onSaved
+            editor.onSaved = { [weak self] result, color, slotID in
+                syncWorkspace?(result, color, slotID)
+                self?.refreshPaletteDots()
+            }
             return editor
         }
         pages[.palette]?.addArrangedSubview(card([padded(paletteDotsStack, inset: 12), paletteRow]))
@@ -572,13 +579,13 @@ final class AppSettingsViewController: UIViewController {
             return manager
         }
         formula.addArrangedSubview(card([padded(vertical([modelName, modelStatus], gap: 9), inset: 16), manage]))
-        let ocrOptions = [("中英混合识别", "sf.ocr.mixedLanguages"), ("离线优先", "sf.ocr.offlineFirst"),
-                          ("智能标点", "sf.ocr.smartPunctuation")]
+        let ocrOptions = [("中英混合识别", LocalVisionOCREngine.mixedLanguagesKey),
+                          ("智能标点", LocalVisionOCREngine.smartPunctuationKey)]
         pages[.ocr]?.addArrangedSubview(card(ocrOptions.map { title, key in
             toggle(title, icon: "text.viewfinder", value: UserDefaults.standard.object(forKey: key) as? Bool ?? true,
                    hint: "保存文字识别偏好") { UserDefaults.standard.set($0, forKey: key) }
         }))
-        pages[.ocr]?.addArrangedSubview(label("这些偏好保存在本机。当前 Vision 引擎固定使用离线中英文识别。", .footnote, color: .secondaryLabel))
+        pages[.ocr]?.addArrangedSubview(label("文字识别默认使用本机离线 Apple Vision 引擎。语言和标点纠错偏好在下次本机识别时生效。在线识别需手动启动。", .footnote, color: .secondaryLabel))
         pages[.webdav]?.addArrangedSubview(card([editorRow("服务器、账户与连接测试") { [weak self] in
             self?.makeWebDavEditor?() ?? WebDavSettingsViewController()
         }]))
