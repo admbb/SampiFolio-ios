@@ -4,35 +4,85 @@ import SFUIKitDesign
 import SFOCRFeature
 import SFMediaWindowFeature
 import SFPythonFeature
+import SFAIFeature
+import SFNotebookFeature
 
 extension Notification.Name {
     static let sfStatusBarPreferenceDidChange = Notification.Name("sf.ui.statusBarPreferenceDidChange")
 }
 
-enum SFAppSettingsCategory: Int, CaseIterable {
-    case toolbarAndBrush, writingAndAppearance, aiAndEngines, syncBackupAndCollab, onboardingAndHelp, diagnosticsAndAbout
-
-    var title: String {
-        ["工具栏与画笔", "书写与外观", "AI 与学科引擎", "同步、备份与协作", "新手指引与帮助", "诊断与关于"][rawValue]
-    }
-
-    var symbol: String {
-        ["pencil.tip.crop.circle", "pencil", "sparkles", "icloud", "questionmark.circle", "gearshape.fill"][rawValue]
-    }
-
-    var subtitle: String {
-        ["调整画笔布局、色板和快捷工具", "设置手写输入、纸张和界面显示", "管理公式识别、助教和计算工具",
-         "管理课堂协作与笔记备份", "查看指南、练习和场景提示", "查看内存、性能和版本信息"][rawValue]
-    }
+enum SFSettingsPageID: String, CaseIterable {
+    case brush, slots, palette, dock, quick, gestures, icons, paper, appearance
+    case formula, ocr, ai, python, geogebra, browser, collaboration
+    case webdav, backup, performance, guide, about
 }
 
-private struct SFSettingsSearchEntry {
+private struct SettingsModule {
+    let id: String
     let title: String
-    let category: SFAppSettingsCategory
-    let keywords: [String]
-    weak var targetView: UIView?
+    let symbol: String
+    let pages: [(SFSettingsPageID, String, String)]
+
+    init(_ id: String, _ title: String, _ symbol: String, _ pages: [(SFSettingsPageID, String, String)]) {
+        self.id = id
+        self.title = title
+        self.symbol = symbol
+        self.pages = pages
+    }
+
+    static let sections: [(String, [SettingsModule])] = [
+        ("书写与工作区", [
+            .init("brush", "画笔与色板", "pencil.tip.crop.circle", [
+                (.brush, "控件形态", "画笔控件布局 悬浮玻璃栏 左下圆盘 恢复玻璃栏位置"),
+                (.slots, "快捷动作四槽", "画笔快捷动作 公式库 GeoGebra 计算器 AI 草稿纸 Excalidraw"),
+                (.palette, "全局六色板", "画笔色板 选色 HEX RGB")]),
+            .init("tools", "工具坞与快捷圆盘", "square.grid.2x2", [
+                (.dock, "工具坞显示", "工具坞自定义 排序 隐藏"),
+                (.quick, "快捷圆盘与清单", "右侧快捷工具 圆盘大小 双圈 单圈 条形 标签 固定 分隔弧线"),
+                (.gestures, "手势与插入面板", "Apple Pencil 恢复默认排序")]),
+            .init("appearance", "外观与纸张", "doc.richtext", [
+                (.icons, "应用图标", "桌面图标 icon AppIcon"),
+                (.paper, "纸张设置与深色适配", "底纸 常用色 深色模式"),
+                (.appearance, "材质与笔记字体", "字体预览 下载 默认字体")])
+        ]),
+        ("智能与识别", [
+            .init("recognition", "识别引擎", "text.viewfinder", [
+                (.formula, "公式识别", "OCR 管理模型 镜像源"),
+                (.ocr, "文字识别", "OCR")]),
+            .init("ai", "AI 与计算", "sparkles", [
+                (.ai, "AI 配置", "模型 Endpoint 提示词 API Key"),
+                (.python, "Python 云端引擎", "Modal Token"),
+                (.geogebra, "GeoGebra 渲染", "卡片清晰度")]),
+            .init("browser", "浏览与协作", "person.2", [
+                (.browser, "内置浏览器", "起始页 隐私 历史 桌面版 UA 缩放 剪贴板"),
+                (.collaboration, "局域网课堂协作", "加入 房间")])
+        ]),
+        ("数据与系统", [
+            .init("sync", "同步与备份", "icloud", [
+                (.webdav, "WebDAV 同步", "服务器 用户名 连接测试"),
+                (.backup, ".mathnote 备份恢复", "导入 导出 回收站")]),
+            .init("system", "性能与帮助", "gearshape.fill", [
+                (.performance, "性能与内存", "释放内存 推理会话"),
+                (.guide, "新手指引与指南", "自动提示 动手练习"),
+                (.about, "关于与开源许可", "版本 构建号 LICENSE")])
+        ])
+    ]
 }
 
+/// The capsule follows the row height even after a content size change.
+private final class SettingsNavigationLine: UIStackView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let button = superview as? UIButton else { return }
+        button.layer.cornerRadius = button.bounds.height / 2
+    }
+}
+
+private final class SettingsSwitch: UISwitch {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: 0, dy: min(0, (bounds.height - 44) / 2)).contains(point)
+    }
+}
 
 /// Unified pure-UIKit App Settings center consolidating workspace wheels, Pencil input,
 /// paper settings, formula OCR model management, AI tutor, WebDAV sync, collaboration,
@@ -106,14 +156,15 @@ final class AppSettingsViewController: UIViewController {
     private let subtitle = UILabel()
     private let back = SFDesignTokens.button()
     private let listClose = SFDesignTokens.button(type: .close)
-    private let results = UIStackView()
-    private var pages: [SFAppSettingsCategory: UIStackView] = [:]
-    private var selected: SFAppSettingsCategory = .toolbarAndBrush
+    var makePaperEditor: (() -> UIViewController?)?
+    var makeWebDavEditor: (() -> UIViewController?)?
+    private var pages: [SFSettingsPageID: UIStackView] = [:]
+    private var selected: SFSettingsPageID = .brush
+    private var collapsedSections = Set<String>()
+    private var expandedModules = Set<String>()
     private var compactDetail = false
     private var wide = false
-    private var searching = false
     private var targets: [(String, UIView)] = []
-    private var entries: [SFSettingsSearchEntry] = []
     private var activeBottom: NSLayoutConstraint?
     private let iconGrid = SFAppIconGrid(frame: .zero)
     private let prefsButton = SFDesignTokens.button()
@@ -132,20 +183,123 @@ final class AppSettingsViewController: UIViewController {
         fontSummary.text = "\(name) · 已就绪 \(store.ready.count) 款"
     }
 
-    private func showAssetLicenses() {
-        let page = UIViewController()
-        page.title = "开源许可"
-        let text = UITextView()
-        text.isEditable = false
-        text.font = .preferredFont(forTextStyle: .body)
-        text.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
-        page.view = text
-        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak page] _ in
-            page?.dismiss(animated: true)
-        })
-        let nav = UINavigationController(rootViewController: page)
-        nav.modalPresentationStyle = .formSheet
-        present(nav, animated: true)
+    private func editorRow(_ title: String, height: CGFloat? = 480, make: @escaping () -> UIViewController?) -> SFExpandableSettingRow {
+        SFExpandableSettingRow(title) { [weak self] in
+            guard let self, let child = make() else { return UIView() }
+            self.addChild(child)
+            let container = UIStackView(arrangedSubviews: [child.view])
+            if let height { container.heightAnchor.constraint(equalToConstant: height).isActive = true }
+            child.didMove(toParent: self)
+            return container
+        }
+    }
+
+    private func field(_ title: String, value: String? = nil) -> UITextField {
+        let input = UITextField()
+        input.borderStyle = .roundedRect
+        input.placeholder = title
+        input.accessibilityLabel = title
+        input.text = value
+        input.autocapitalizationType = .none
+        input.autocorrectionType = .no
+        input.font = .preferredFont(forTextStyle: .body)
+        input.adjustsFontForContentSizeCategory = true
+        input.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        return input
+    }
+
+    private func aiForm() -> UIView {
+        let current = SFAIModelCatalogStore.resolveCurrent()
+        let endpoint = field("Endpoint", value: current?.profile.endpoint)
+        endpoint.keyboardType = .URL
+        let model = field("模型 ID", value: current?.model.modelID)
+        let secret = field("API Key（留空保留原密钥）")
+        secret.isSecureTextEntry = true
+        endpoint.addAction(UIAction { [weak secret] _ in secret?.text = nil }, for: .editingChanged)
+        let prompt = UITextView()
+        prompt.accessibilityLabel = "附加系统提示词"
+        prompt.text = SFAIPromptSettingsStore.extraSystemPrompt
+        prompt.font = .preferredFont(forTextStyle: .body)
+        prompt.adjustsFontForContentSizeCategory = true
+        prompt.layer.cornerRadius = 10
+        prompt.heightAnchor.constraint(equalToConstant: 120).isActive = true
+        let status = label("", .footnote)
+        let save = action("保存并使用此模型") {
+            let url = (endpoint.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (model.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var profiles = SFAIModelCatalogStore.loadProfiles()
+            let index = profiles.firstIndex { $0.endpoint == url }
+            var profile = index.map { profiles[$0] } ?? SFAIServiceProfile(alias: URL(string: url)?.host ?? "AI", endpoint: url)
+            guard profile.hasValidEndpoint, !name.isEmpty else {
+                status.text = "请填写有效的服务地址和模型 ID。"
+                return
+            }
+            if let key = secret.text, !key.isEmpty {
+                guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      SFAIModelCatalogStore.saveAPIKey(key, for: url) else {
+                    status.text = "密钥无效或写入 Keychain 失败。"
+                    return
+                }
+                secret.text = nil
+            }
+            let entry = profile.models.first { $0.modelID == name } ?? SFAIModelEntry(modelID: name)
+            if !profile.models.contains(entry) { profile.models.append(entry) }
+            if let index { profiles[index] = profile } else { profiles.append(profile) }
+            SFAIModelCatalogStore.saveProfiles(profiles)
+            SFAIModelCatalogStore.saveSelection(.init(profileID: profile.id, modelEntryID: entry.id))
+            SFAIPromptSettingsStore.extraSystemPrompt = prompt.text
+            status.text = "已保存 · \(entry.displayName)"
+            UIAccessibility.post(notification: .announcement, argument: status.text)
+        }
+        return padded(vertical([label("服务地址与模型", .headline), endpoint, model, secret,
+                                label("附加系统提示词", .headline), prompt, save, status], gap: 10), inset: 10)
+    }
+
+    private func browserForm() -> UIView {
+        let store = SFBrowserSettingsStore.shared
+        let zoom = UIStepper()
+        let stops = SFBrowserSettingsStore.stops
+        zoom.maximumValue = Double(stops.count - 1)
+        zoom.value = Double(stops.firstIndex(of: store.defaultPageZoom) ?? 5)
+        zoom.accessibilityLabel = "默认网页大小"
+        let size = label("默认网页大小 \(Int((store.defaultPageZoom * 100).rounded()))%", .body)
+        zoom.addAction(UIAction { [weak zoom] _ in
+            guard let zoom else { return }
+            store.setZoom(stops[Int(zoom.value)], for: nil)
+            size.text = "默认网页大小 \(Int((store.defaultPageZoom * 100).rounded()))%"
+        }, for: .valueChanged)
+        let host = field("网站域名，如 example.com")
+        host.keyboardType = .URL
+        let mode = UISegmentedControl(items: ["桌面版", "移动版"])
+        mode.accessibilityLabel = "网站版式"
+        mode.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        mode.isEnabled = false
+        host.addAction(UIAction { [weak host] _ in
+            let value = host?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            mode.isEnabled = !value.isEmpty && value.count <= 253 && !value.contains { $0.isWhitespace || "/?#@\\:".contains($0) }
+            mode.selectedSegmentIndex = store.effectiveContentMode(for: value) == .desktop ? 0 : 1
+        }, for: .editingChanged)
+        mode.addAction(UIAction { [weak mode, weak host] _ in
+            guard let mode, let value = host?.text?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            store.setContentMode(mode.selectedSegmentIndex == 0 ? .desktop : .mobile, for: value)
+        }, for: .valueChanged)
+        let copy = toggle("截图同时复制到剪贴板", icon: "doc.on.doc", value: store.copySnapshotToClipboard,
+                          hint: "关闭后截图不会自动写入剪贴板") { store.copySnapshotToClipboard = $0 }
+        let clear = action("清空起始页浏览历史") { [weak self] in
+            let dialog = SFGlassDialog(title: "清空浏览历史？", message: "此操作无法撤销。", preferredStyle: .alert)
+            dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
+            dialog.addAction(SFDialogAction(title: "清空", style: .destructive) { _ in
+                SFBrowserBookmarkStore.shared.clearHistory()
+            })
+            self?.present(dialog, animated: true)
+        }
+        return padded(vertical([size, UIStackView(arrangedSubviews: [zoom, UIView()]),
+                                label("按网站选择版式", .headline), host, mode, copy, clear], gap: 10), inset: 10)
+    }
+
+    private func licenseText() -> UIView {
+        let text = label("正在加载许可…", .footnote)
+        text.isAccessibilityElement = true
         DispatchQueue.global(qos: .utility).async {
             let notices = ["fluent_smileys/LICENSE", "phosphor/LICENSE", "OFL", "Unicode"].compactMap { name -> String? in
                 guard let url = Bundle.main.url(forResource: name, withExtension: "txt", subdirectory: "stickers") else { return nil }
@@ -155,6 +309,7 @@ final class AppSettingsViewController: UIViewController {
                 text.text = "Microsoft Fluent UI Emoji · MIT\nPhosphor Icons · MIT\n\n霞鹜文楷 Lite、Patrick Hand、Caveat、JetBrains Mono · SIL Open Font License 1.1\nhttps://openfontlicense.org/open-font-license-official-text/\n\n" + notices
             }
         }
+        return text
     }
 
     private let modalPythonValueLabel = UILabel()
@@ -194,20 +349,20 @@ final class AppSettingsViewController: UIViewController {
             panel.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(panel)
         }
-        for category in SFAppSettingsCategory.allCases {
+        for id in SFSettingsPageID.allCases {
             let page = vertical([], gap: 12)
-            page.accessibilityIdentifier = "settings.page.\(category.rawValue)"
-            pages[category] = page
+            page.accessibilityIdentifier = "settings.page.\(id.rawValue)"
+            pages[id] = page
         }
-        let toolbar = pages[.toolbarAndBrush]!
-        let writing = pages[.writingAndAppearance]!
-        let engines = pages[.aiAndEngines]!
-        let sync = pages[.syncBackupAndCollab]!
-        let help = pages[.onboardingAndHelp]!
-        let about = pages[.diagnosticsAndAbout]!
-        toolbar.addArrangedSubview(section("画笔控件", icon: "pencil.tip.crop.circle"))
+        let brushPage = pages[.brush]!
+        let writing = pages[.appearance]!
+        let formula = pages[.formula]!
+        let backup = pages[.backup]!
+        let help = pages[.guide]!
+        let performance = pages[.performance]!
         // 画笔控件（双布局 + 共享四槽）
         let layoutSeg = UISegmentedControl(items: SFBrushControlLayout.allCases.map(\.displayName))
+        layoutSeg.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         layoutSeg.selectedSegmentIndex = state.brushLayout == .quarterWheel ? 0 : 1
         layoutSeg.selectedSegmentTintColor = SFDesignTokens.actionFill
         layoutSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.onActionFill], for: .selected)
@@ -239,7 +394,7 @@ final class AppSettingsViewController: UIViewController {
         barOptionsStack.addArrangedSubview(padded(vertical([barPreviewView, previewHint], gap: 6), inset: 10))
         barOptionsStack.addArrangedSubview(hairline(leading: 16))
         barOptionsStack.addArrangedSubview(toggle("显示快捷工具", icon: "sparkles", value: state.barShowQuickActions,
-                                                 hint: "整组显示或隐藏 ∑、GeoGebra、计算器、AI 助教") { [weak self] on in
+                                                 hint: "整组显示或隐藏 ∑、GeoGebra、计算器、AI") { [weak self] on in
             guard let self else { return }
             self.state.barShowQuickActions = on
             self.barPreviewView.showQuick = on
@@ -261,28 +416,9 @@ final class AppSettingsViewController: UIViewController {
         }
         barOptionsStack.addArrangedSubview(padded(vertical([resetBarBtn], gap: 0), inset: 10))
 
-        let quickSlotsRow = SFDesignTokens.button()
-        quickSlotsRow.accessibilityLabel = "画笔快捷动作"
-        let qsArrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
-        qsArrow.tintColor = .tertiaryLabel
-        let qsContent = row("画笔快捷动作", icon: "square.grid.2x2", accessory: qsArrow)
-        qsContent.isUserInteractionEnabled = false
-        qsContent.translatesAutoresizingMaskIntoConstraints = false
-        quickSlotsRow.addSubview(qsContent)
-        NSLayoutConstraint.activate([
-            qsContent.topAnchor.constraint(equalTo: quickSlotsRow.topAnchor),
-            qsContent.bottomAnchor.constraint(equalTo: quickSlotsRow.bottomAnchor),
-            qsContent.leadingAnchor.constraint(equalTo: quickSlotsRow.leadingAnchor),
-            qsContent.trailingAnchor.constraint(equalTo: quickSlotsRow.trailingAnchor)
-        ])
-        quickSlotsRow.configurationUpdateHandler = { btn in qsContent.alpha = btn.isHighlighted ? 0.5 : 1 }
-        quickSlotsRow.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            let editor = BrushQuickSlotsSettingsViewController()
-            editor.onChanged = { [weak self] in self?.onQuickSlotsChanged?() }
-            let sheet = SFGlassPanelController(root: editor)
-            self.present(sheet, animated: true)
-        }, for: .touchUpInside)
+        let slots = BrushQuickSlotsInlineView()
+        slots.onChanged = { [weak self] in self?.onQuickSlotsChanged?() }
+        pages[.slots]?.addArrangedSubview(card([padded(slots, inset: 10)]))
 
         let brushCard = card([
             layoutWrap,
@@ -291,98 +427,83 @@ final class AppSettingsViewController: UIViewController {
                 self?.state.brushWheelPinned = on
                 self?.onBrushWheelPinnedChanged?(on)
             },
-            vertical([collapsible(barOptionsStack), quickSlotsRow], gap: 0)
+            collapsible(barOptionsStack)
         ])
-        toolbar.addArrangedSubview(brushCard)
-        toolbar.setCustomSpacing(16, after: brushCard)
-        let quickToolsRow = makeValueNavigationRow(
-            title: "右侧快捷工具",
-            icon: "square.grid.2x2",
-            trailingView: quickToolsValueLabel,
-            hint: "配置圆盘、条形、隐藏及三套独立工具清单"
-        ) { [weak self] in
-            guard let self else { return }
+        brushPage.addArrangedSubview(brushCard)
+        let quickToolsRow = editorRow("右侧快捷工具与三套清单", height: nil) { [weak self] in
+            guard let self else { return nil }
             let editor = QuickToolsSettingsViewController(workspaceId: self.workspaceId)
+            editor.isInline = true
             editor.onChanged = { [weak self] in
-                self?.refreshQuickToolsSummary()
-                self?.onQuickToolsChanged?()
+                guard let self else { return }
+                let pinned = SFQuickToolsPreferences.isPinned()
+                let labels = SFQuickToolsPreferences.showLabels()
+                if pinned != self.state.quickWheelPinned { self.onQuickWheelPinnedChanged?(pinned) }
+                if labels != self.state.quickWheelLabels { self.onQuickWheelLabelsChanged?(labels) }
+                self.state.quickWheelPinned = pinned
+                self.state.quickWheelLabels = labels
+                self.refreshQuickToolsSummary()
+                self.onQuickToolsChanged?()
             }
-            self.present(editor, animated: true)
+            return editor
         }
+        pages[.quick]?.addArrangedSubview(card([padded(vertical([quickToolsValueLabel], gap: 0), inset: 8), quickToolsRow]))
 
         paletteDotsStack.axis = .horizontal
         paletteDotsStack.spacing = 4
         paletteDotsStack.alignment = .center
         refreshPaletteDots()
-        let paletteRow = makeValueNavigationRow(
-            title: "画笔色板",
-            icon: "eyedropper",
-            trailingView: paletteDotsStack,
-            hint: "原地编辑六个全局画笔色位"
-        ) { [weak self] in
-            guard let self else { return }
-            if let custom = self.onOpenPaletteEditor {
-                self.dismiss(animated: true, completion: custom)
-            } else {
-                let editor = InkPaletteEditorViewController()
-                editor.onSaved = { [weak self] _, _, _ in self?.refreshPaletteDots() }
-                self.present(editor, animated: true)
-            }
+        let paletteRow = editorRow("编辑画笔色板") {
+            let editor = InkPaletteEditorViewController()
+            editor.isInline = true
+            return editor
         }
+        pages[.palette]?.addArrangedSubview(card([padded(paletteDotsStack, inset: 12), paletteRow]))
 
-        let resetInsertBtn = inlineNavigation(
-            "插入面板 · 恢复默认排序",
-            icon: "arrow.counterclockwise"
-        ) { [weak self] in
+        let resetInsertBtn = action("插入面板 · 恢复默认排序", icon: "arrow.counterclockwise") {
             SFInsertHubLayoutStore.reset()
-            let toast = SFGlassDialog(title: "已恢复插入面板默认排序", message: nil, preferredStyle: .alert)
-            toast.addAction(SFDialogAction(title: "好", style: .default, allowsCommandReturn: true))
-            self?.present(toast, animated: true)
+            UIAccessibility.post(notification: .announcement, argument: "已恢复插入面板默认排序")
         }
-
-        toolbar.addArrangedSubview(card([paletteRow]))
-        toolbar.addArrangedSubview(section("工具坞与右侧快捷工具", icon: "square.grid.2x2"))
-        let customize = inlineNavigation("工具坞自定义", icon: "eye", subtitle: "显示、隐藏、拖动排序与双页分配") { [weak self] in
-            guard let self else { return }
-            if let open = self.onOpenToolDockSettings { open() }
-            else { self.present(ToolDockSettingsViewController(), animated: true) }
+        let customize = editorRow("工具坞自定义 · 排序与显示") {
+            let editor = ToolDockSettingsViewController()
+            editor.isInline = true
+            return editor
         }
-        toolbar.addArrangedSubview(card([
-            customize,
+        pages[.dock]?.addArrangedSubview(card([
             toggle("隐藏工具坞色点", icon: "circle", subtitle: "在主页分隔条上显示当前笔色",
                    value: state.hideDockInkColors,
                    hint: "隐藏中央工具坞三枚快捷色点", tracksDockColors: true) { [weak self] on in
                 self?.state.hideDockInkColors = on
                 SFDockPreferences.setHideInkColors(on)
             },
-            quickToolsRow, resetInsertBtn
+            customize
         ]))
         wheelScaleCard = makeWheelScaleCard()
         wheelScaleCard.accessibilityIdentifier = "settings.wheelScaleCard"
-        toolbar.addArrangedSubview(wheelScaleCard)
+        pages[.quick]?.addArrangedSubview(wheelScaleCard)
         refreshWheelScaleVisibility()
         NotificationCenter.default.addObserver(self, selector: #selector(syncInkSwitch), name: .sfDockInkColorsVisibilityDidChange, object: nil)
-        writing.addArrangedSubview(section("手写输入", icon: "pencil"))
-        writing.addArrangedSubview(card([
+        pages[.gestures]?.addArrangedSubview(card([
             toggle("仅 Apple Pencil 书写", icon: "pencil", value: state.pencilOnlyMode,
                    hint: "手指仅用于平移和缩放") { [weak self] on in
                 self?.state.pencilOnlyMode = on
                 self?.onPencilOnlyChanged?(on)
             },
         ]))
-        writing.addArrangedSubview(section("纸张与画布", icon: "doc.richtext"))
-        writing.addArrangedSubview(card([
+        pages[.gestures]?.addArrangedSubview(resetInsertBtn)
+        pages[.paper]?.addArrangedSubview(card([
             toggle("纸张随系统深色模式", icon: "doc.richtext",
                    subtitle: "深色模式下浅色纸张自动适配为深炭灰底与柔和格线，不改变原笔记本主题",
                    value: SFPaperAppearance.followSystemDark(),
                    hint: "开启后浅色纸张随系统深色模式自动变暗") { on in
                 SFPaperAppearance.setFollowSystemDark(on)
             },
-            navigation("纸张底纸与常用色", icon: "doc.richtext", onOpenPaperSettings),
+            editorRow("纸张底纸与常用色") { [weak self] in
+                self?.makePaperEditor?() ?? NotebookShelfViewController()
+            }
         ]))
-        writing.addArrangedSubview(section("应用图标", icon: "square.grid.2x2"))
         iconGrid.onSelect = { [weak self] option in self?.selectIcon(option) }
-        writing.addArrangedSubview(card([padded(vertical([iconGrid], gap: 0), inset: 12)]))
+        pages[.icons]?.addArrangedSubview(card([padded(vertical([iconGrid], gap: 0), inset: 12)]))
         targets.append(("应用图标", iconGrid))
         writing.addArrangedSubview(section("界面与视觉", icon: "slider.horizontal.3"))
         writing.addArrangedSubview(card([
@@ -421,7 +542,7 @@ final class AppSettingsViewController: UIViewController {
         quickToolsObserver = NotificationCenter.default.addObserver(forName: .sfQuickToolsConfigDidChange, object: nil, queue: .main) { [weak self] _ in
             self?.refreshQuickToolsSummary()
         }
-        about.addArrangedSubview(section("内存与推理会话", icon: "cpu"))
+        performance.addArrangedSubview(section("内存与推理会话", icon: "cpu"))
         style(memoryLabel, .subheadline, weight: .semibold)
         style(sessionStatus, .caption1, color: .secondaryLabel)
         let release = action("释放内存", icon: "arrow.counterclockwise") { [weak self] in
@@ -433,34 +554,41 @@ final class AppSettingsViewController: UIViewController {
         usage.minimumHorizontalWidth = 295
         usage.spacing = 8
         release.setContentCompressionResistancePriority(.required, for: .horizontal)
-        about.addArrangedSubview(card([padded(usage, inset: 14)]))
-        about.addArrangedSubview(section("开发者诊断", icon: "chart.xyaxis.line"))
-        about.addArrangedSubview(card([
+        performance.addArrangedSubview(card([padded(usage, inset: 14)]))
+        performance.addArrangedSubview(section("开发者诊断", icon: "chart.xyaxis.line"))
+        performance.addArrangedSubview(card([
             toggle("性能监控 HUD", icon: "chart.xyaxis.line", value: state.showPerfHUD,
                    hint: "在画布显示帧率、内存与瓦片数量") { [weak self] on in
                 self?.state.showPerfHUD = on
                 self?.onPerfHUDChanged?(on)
             },
         ]))
-        engines.addArrangedSubview(section("公式 OCR 模型", icon: "text.viewfinder"))
+        formula.addArrangedSubview(section("公式 OCR 模型", icon: "text.viewfinder"))
         style(modelName, .headline)
         style(modelStatus, .subheadline, weight: .medium)
-        let sources = action("镜像源") { [weak self] in self?.openModel(mirrors: true) }
-        let manage = action("管理模型", icon: "gearshape.fill") { [weak self] in self?.openModel(mirrors: false) }
-        let tools = SFAdaptiveActionStack(arrangedSubviews: [sources, manage])
-        tools.minimumHorizontalWidth = 255
-        tools.spacing = 10
-        tools.distribution = .fillEqually
-        let model = card([padded(vertical([modelName, modelStatus, tools], gap: 9), inset: 16)])
-        engines.addArrangedSubview(model)
-        sync.addArrangedSubview(section("同步与协作", icon: "icloud"))
-        sync.addArrangedSubview(card([
-            navigation("WebDAV 同步", icon: "icloud", onOpenWebDav),
-            navigation("局域网课堂协作", icon: "person.2", onOpenCollab)
-        ]))
-        sync.addArrangedSubview(section("备份与恢复", icon: "arrow.counterclockwise"))
+        let manage = editorRow("管理模型与镜像源") { [weak self] in
+            let manager = FormulaModelManagerViewController()
+            manager.onModelChanged = { [weak self] in self?.refreshModelStatus() }
+            return manager
+        }
+        formula.addArrangedSubview(card([padded(vertical([modelName, modelStatus], gap: 9), inset: 16), manage]))
+        let ocrOptions = [("中英混合识别", "sf.ocr.mixedLanguages"), ("离线优先", "sf.ocr.offlineFirst"),
+                          ("智能标点", "sf.ocr.smartPunctuation")]
+        pages[.ocr]?.addArrangedSubview(card(ocrOptions.map { title, key in
+            toggle(title, icon: "text.viewfinder", value: UserDefaults.standard.object(forKey: key) as? Bool ?? true,
+                   hint: "保存文字识别偏好") { UserDefaults.standard.set($0, forKey: key) }
+        }))
+        pages[.ocr]?.addArrangedSubview(label("这些偏好保存在本机。当前 Vision 引擎固定使用离线中英文识别。", .footnote, color: .secondaryLabel))
+        pages[.webdav]?.addArrangedSubview(card([editorRow("服务器、账户与连接测试") { [weak self] in
+            self?.makeWebDavEditor?() ?? WebDavSettingsViewController()
+        }]))
+        pages[.collaboration]?.addArrangedSubview(label("在同一局域网创建或加入课堂。打开协作面板查看当前连接状态。", .body))
+        pages[.collaboration]?.addArrangedSubview(card([navigation("局域网课堂协作", icon: "person.2", onOpenCollab)]))
+        pages[.browser]?.addArrangedSubview(card([SFExpandableSettingRow("网页显示与隐私") { [weak self] in
+            self?.browserForm() ?? UIView()
+        }]))
         let trashRowTitle = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
-        sync.addArrangedSubview(card([
+        backup.addArrangedSubview(card([
             navigation(trashRowTitle, icon: "trash", onOpenTrash),
             navigation("备份 .mathnote", icon: "square.and.arrow.up", onExportMathnote),
             navigation("恢复 .mathnote", icon: "square.and.arrow.down") { [weak self] in
@@ -508,8 +636,8 @@ final class AppSettingsViewController: UIViewController {
         rows.append(navigation("重置全部指引进度", icon: "arrow.counterclockwise", onResetGuide))
         prefsStack.addArrangedSubview(card(rows))
         help.addArrangedSubview(collapsible(prefsStack))
-        engines.addArrangedSubview(section("AI 与计算引擎", icon: "sparkles"))
         let geoQualitySeg = UISegmentedControl(items: SFGeoGebraExportQuality.allCases.map(\.displayName))
+        geoQualitySeg.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         geoQualitySeg.selectedSegmentIndex = SFGeoGebraExportQuality.loadPreferred().rawValue
         geoQualitySeg.selectedSegmentTintColor = SFDesignTokens.actionFill
         geoQualitySeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.onActionFill], for: .selected)
@@ -532,43 +660,38 @@ final class AppSettingsViewController: UIViewController {
         fontSummary.textColor = .secondaryLabel
         updateFontSummary()
         NotificationCenter.default.addObserver(self, selector: #selector(updateFontSummary), name: .sfFontCatalogDidChange, object: nil)
-        let fontRow = makeValueNavigationRow(title: "笔记字体与按需下载", icon: "textformat", trailingView: fontSummary, hint: "预览、下载和设置新建文本卡片的字体") { [weak self] in
-            self?.present(FontManagerViewController().makeFormSheetNavigationController(), animated: true)
+        let fontRow = editorRow("笔记字体预览与按需下载") {
+            let editor = FontManagerViewController()
+            let nav = UINavigationController(rootViewController: editor)
+            editor.loadViewIfNeeded()
+            editor.navigationItem.leftBarButtonItem = nil
+            return nav
         }
-        let modalPythonRow = makeValueNavigationRow(
-            title: "Python 云端引擎（Modal）",
-            icon: "cpu",
-            trailingView: modalPythonValueLabel,
-            hint: "配置私有 Modal 地址与 Keychain Proxy Token"
-        ) { [weak self] in
-            guard let self else { return }
+        let modalPythonRow = editorRow("Python 云端引擎（Modal）") {
             let editor = SFModalPythonSettingsViewController()
-            editor.onConfigChanged = { [weak self] in self?.refreshModalPythonSummary() }
-            self.present(editor.makeFormSheetNavigationController(), animated: true)
+            editor.isInline = true
+            return editor
         }
         refreshModalPythonSummary()
         modalPythonObserver = NotificationCenter.default.addObserver(forName: .sfModalPythonConfigDidChange, object: nil, queue: .main) { [weak self] _ in
             self?.refreshModalPythonSummary()
         }
 
-        engines.addArrangedSubview(card([
-            navigation("AI 教学助教配置", icon: "sparkles", onOpenAITutor),
-            modalPythonRow,
-            geoQualityBlock,
-        ]))
-        writing.addArrangedSubview(card([fontRow]))
-        about.addArrangedSubview(section("关于", icon: "gearshape.fill"))
-        about.addArrangedSubview(card([inlineNavigation("关于与开源许可", icon: "doc.richtext") { [weak self] in self?.showAssetLicenses() }]))
+        pages[.ai]?.addArrangedSubview(card([SFExpandableSettingRow("AI 配置") { [weak self] in
+            self?.aiForm() ?? UIView()
+        }]))
+        pages[.python]?.addArrangedSubview(card([padded(vertical([modalPythonValueLabel], gap: 0), inset: 8), modalPythonRow]))
+        pages[.geogebra]?.addArrangedSubview(card([geoQualityBlock]))
+        writing.addArrangedSubview(card([padded(vertical([fontSummary], gap: 0), inset: 8), fontRow]))
+        pages[.about]?.addArrangedSubview(card([SFExpandableSettingRow("开源许可正文") { [weak self] in
+            self?.licenseText() ?? UIView()
+        }]))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         let footer = label("SampiFolio  \(version) (\(build))", .caption1, color: .secondaryLabel)
         footer.textAlignment = .center
-        about.addArrangedSubview(footer)
-        targets += [("画笔控件布局 · 悬浮玻璃栏 / 左下圆盘", layoutWrap), ("画笔快捷动作", quickSlotsRow),
-                    ("恢复玻璃栏位置", resetBarBtn), ("圆盘大小", wheelScaleCard), ("内存与推理会话 · 释放内存", usage),
-                    ("公式 OCR 模型 · 镜像源与管理模型", model), ("GeoGebra 卡片清晰度", geoQualityBlock),
-                    ("管理场景自动提示", prefsButton), ("版本与构建号", footer)]
-        buildSplit(version: footer.text ?? "")
+        pages[.about]?.addArrangedSubview(footer)
+        buildSplit()
     }
 
     // A hidden stack row has zero height. Let its content retain required control sizes.
@@ -588,7 +711,7 @@ final class AppSettingsViewController: UIViewController {
         return wrapper
     }
 
-    private func buildSplit(version: String) {
+    private func buildSplit() {
         let safe = view.safeAreaLayoutGuide
         if navigationController == nil {
             let width = panel.widthAnchor.constraint(equalToConstant: 860)
@@ -609,15 +732,16 @@ final class AppSettingsViewController: UIViewController {
         sidebar.accessibilityIdentifier = "settings.sidebar"
         detail.accessibilityIdentifier = "settings.detail"
         sidebar.axis = .vertical
-        sidebar.spacing = 12
+        sidebar.spacing = 6
         sidebar.backgroundColor = UIColor.secondarySystemFill.withAlphaComponent(0.08)
         sidebar.isLayoutMarginsRelativeArrangement = true
-        sidebar.directionalLayoutMargins = .init(top: 16, leading: 10, bottom: 14, trailing: 10)
+        sidebar.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10)
         divider.backgroundColor = .separator
         splitContainer.addSubview(sidebar)
         splitContainer.addSubview(divider)
         splitContainer.addSubview(detail)
         if navigationController == nil {
+            listClose.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             listClose.widthAnchor.constraint(equalToConstant: 44).isActive = true
             listClose.addTarget(self, action: #selector(closeSettingsModal), for: .touchUpInside)
             let titleRow = UIStackView(arrangedSubviews: [label("应用设置", .title2, weight: .bold), listClose])
@@ -627,12 +751,12 @@ final class AppSettingsViewController: UIViewController {
         searchField.placeholder = "搜索设置项…"
         searchField.accessibilityIdentifier = "settings.searchField"
         searchField.addTarget(self, action: #selector(searchChanged), for: .editingChanged)
-        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         sidebar.addArrangedSubview(searchField)
         sidebar.addArrangedSubview(sidebarScroll)
         sidebarScroll.keyboardDismissMode = .onDrag
         sidebarStack.axis = .vertical
-        sidebarStack.spacing = 6
+        sidebarStack.spacing = 0
         sidebarStack.translatesAutoresizingMaskIntoConstraints = false
         sidebarScroll.addSubview(sidebarStack)
         detailScroll.contentLayoutGuide.widthAnchor.constraint(equalTo: detailScroll.frameLayoutGuide.widthAnchor).isActive = true
@@ -644,45 +768,10 @@ final class AppSettingsViewController: UIViewController {
             sidebarStack.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
             sidebarStack.widthAnchor.constraint(equalTo: sidebarScroll.frameLayoutGuide.widthAnchor)
         ])
-        sidebar.addArrangedSubview(label(version, .caption1, color: .secondaryLabel))
-        let colors: [UIColor] = [.systemBlue, .systemOrange, .systemPurple, .systemTeal, .systemGreen, .systemGray]
-        for category in SFAppSettingsCategory.allCases {
-            let button = SFDesignTokens.button()
-            button.accessibilityIdentifier = "settings.category.\(category.rawValue)"
-            button.accessibilityLabel = category.title
-            button.layer.cornerRadius = 10
-            let tint = colors[category.rawValue]
-            let badge = SFDesignTokens.makeIconBadge(symbol: category.symbol, tint: tint, size: 28)
-            let text = label(category.title, .subheadline, weight: .semibold)
-            let arrow = symbol("chevron.right")
-            let row = UIStackView(arrangedSubviews: [badge, text, arrow])
-            row.spacing = 6
-            row.alignment = .center
-            embed(row, in: button)
-            button.configurationUpdateHandler = { button in
-                let active = button.isSelected
-                button.backgroundColor = active ? SFDesignTokens.actionFill : (button.isHighlighted ? .tertiarySystemFill : .clear)
-                text.textColor = active ? SFDesignTokens.onActionFill : .label
-                arrow.tintColor = active ? SFDesignTokens.onActionFill : .secondaryLabel
-                badge.subviews.first?.tintColor = active ? SFDesignTokens.onActionFill : tint
-                badge.backgroundColor = active ? .clear : tint.withAlphaComponent(0.12)
-            }
-            button.addAction(UIAction { [weak self] _ in self?.select(category) }, for: .touchUpInside)
-            sidebarStack.addArrangedSubview(button)
-            guard let page = pages[category] else { continue }
-            for (title, target) in targets where target.isDescendant(of: page) {
-                let keywords = target === iconGrid ? ["桌面图标", "icon", "appicon"] : []
-                entries.append(.init(title: title, category: category, keywords: keywords, targetView: target))
-            }
-            attachPage(page)
-        }
-        targets.removeAll()
-        results.axis = .vertical
-        results.spacing = 8
-        results.accessibilityIdentifier = "settings.results"
-        attachPage(results)
+        for page in pages.values { attachPage(page) }
         detail.axis = .vertical
         detail.spacing = 6
+        detailScroll.keyboardDismissMode = .interactive
         detailScroll.alwaysBounceVertical = true
         detailScroll.contentInsetAdjustmentBehavior = .never
         detailScroll.contentInset = .init(top: 8, left: 0, bottom: 24, right: 0)
@@ -690,9 +779,11 @@ final class AppSettingsViewController: UIViewController {
         style(subtitle, .footnote, color: .secondaryLabel)
         heading.accessibilityTraits = .header
         back.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        back.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         back.setTitle("设置", for: .normal)
         back.accessibilityIdentifier = "settings.back"
         back.addAction(UIAction { [weak self] _ in
+            self?.view.endEditing(true)
             self?.compactDetail = false
             self?.view.setNeedsLayout()
         }, for: .touchUpInside)
@@ -703,6 +794,7 @@ final class AppSettingsViewController: UIViewController {
         if navigationController == nil {
             let close = SFDesignTokens.button(type: .close)
             close.accessibilityIdentifier = "settings.detailClose"
+            close.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             close.widthAnchor.constraint(equalToConstant: 44).isActive = true
             close.accessibilityLabel = "关闭设置"
             close.addTarget(self, action: #selector(closeSettingsModal), for: .touchUpInside)
@@ -730,7 +822,7 @@ final class AppSettingsViewController: UIViewController {
         page.translatesAutoresizingMaskIntoConstraints = false
         detailScroll.addSubview(page)
         let frame = detailScroll.frameLayoutGuide
-        let preferred = page.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48)
+        let preferred = page.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -24)
         preferred.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             page.centerXAnchor.constraint(equalTo: frame.centerXAnchor),
@@ -743,7 +835,10 @@ final class AppSettingsViewController: UIViewController {
         super.viewDidLayoutSubviews()
         splitContainer.frame = navigationController == nil ? panel.contentView.bounds : view.safeAreaLayoutGuide.layoutFrame
         let box = splitContainer.bounds
-        let previous = wide
+        let keyboardTop = view.keyboardLayoutGuide.layoutFrame.minY
+        let overlap = keyboardTop > 0 ? max(0, splitContainer.convert(box, to: view).maxY - keyboardTop) : 0
+        detailScroll.contentInset.bottom = 24 + overlap
+        sidebarScroll.contentInset.bottom = overlap
         wide = box.width >= 680 && traitCollection.preferredContentSizeCategory <= .extraLarge
         sidebar.isHidden = !wide && compactDetail
         detail.isHidden = !wide && !compactDetail
@@ -751,112 +846,165 @@ final class AppSettingsViewController: UIViewController {
         listClose.isHidden = wide
         back.isHidden = wide
         let pixel = 1 / max(1, traitCollection.displayScale)
-        sidebar.frame = CGRect(x: 0, y: 0, width: wide ? 236 : box.width, height: box.height)
-        divider.frame = CGRect(x: 236, y: 0, width: pixel, height: box.height)
-        detail.frame = wide ? CGRect(x: 236 + pixel, y: 0, width: box.width - 236 - pixel, height: box.height) : box
-        if previous != wide && searching { searchChanged() }
+        sidebar.frame = CGRect(x: 0, y: 0, width: wide ? 292 : box.width, height: box.height)
+        divider.frame = CGRect(x: 292, y: 0, width: pixel, height: box.height)
+        detail.frame = wide ? CGRect(x: 292 + pixel, y: 0, width: box.width - 292 - pixel, height: box.height) : box
     }
 
     @objc private func changeCategory(_ command: UIKeyCommand) {
         guard !searchField.isFirstResponder else { return }
+        let ids = SFSettingsPageID.allCases
         let delta = command.input == UIKeyCommand.inputUpArrow ? -1 : 1
-        if let category = SFAppSettingsCategory(rawValue: selected.rawValue + delta) {
-            select(category)
-            let row = sidebarStack.arrangedSubviews[category.rawValue]
-            sidebarScroll.scrollRectToVisible(row.convert(row.bounds, to: sidebarScroll), animated: false)
-        }
+        guard let index = ids.firstIndex(of: selected), ids.indices.contains(index + delta) else { return }
+        selectPage(ids[index + delta])
     }
 
-    private func select(_ category: SFAppSettingsCategory) {
-        searchField.resignFirstResponder()
+    func selectPage(_ pageID: SFSettingsPageID) {
+        loadViewIfNeeded()
+        view.endEditing(true)
         searchField.text = ""
-        selected = category
+        for (section, modules) in SettingsModule.sections {
+            for module in modules where module.pages.contains(where: { $0.0 == pageID }) {
+                collapsedSections.remove(section)
+                expandedModules.insert(module.id)
+            }
+        }
+        selected = pageID
         compactDetail = !wide
-        searchChanged()
-        if category == .diagnosticsAndAbout { refreshMemory() }
+        if pageID == .performance { refreshMemory() }
+        displayPage()
         view.setNeedsLayout()
+        view.layoutIfNeeded()
+        sidebarStack.layoutIfNeeded()
+        if let row = sidebarStack.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "settings.link.\(pageID.rawValue)" }) {
+            sidebarScroll.scrollRectToVisible(row.convert(row.bounds, to: sidebarScroll), animated: false)
+        }
         UIAccessibility.post(notification: .screenChanged, argument: heading)
     }
 
     private func displayPage() {
-        heading.text = searching ? "搜索结果" : selected.title
-        subtitle.text = searching ? "选择设置项以跳转" : selected.subtitle
-        for (category, page) in pages {
-            page.isHidden = searching || selected != category
-            let button = sidebarStack.arrangedSubviews[category.rawValue] as? UIButton
-            button?.isSelected = !page.isHidden
-            button?.setNeedsUpdateConfiguration()
-            button?.isHidden = searching && !wide
-        }
-        results.isHidden = !searching || !wide
-        let active = searching ? results : pages[selected]!
+        for (id, page) in pages { page.isHidden = id != selected }
         activeBottom?.isActive = false
-        activeBottom = active.bottomAnchor.constraint(equalTo: detailScroll.contentLayoutGuide.bottomAnchor)
+        activeBottom = pages[selected]?.bottomAnchor.constraint(equalTo: detailScroll.contentLayoutGuide.bottomAnchor)
         activeBottom?.isActive = true
         detailScroll.setContentOffset(CGPoint(x: 0, y: -8), animated: false)
+        rebuildSidebar()
     }
 
     @objc private func searchChanged() {
-        let query = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        searching = !query.isEmpty
-        for view in sidebarStack.arrangedSubviews.dropFirst(SFAppSettingsCategory.allCases.count) { view.removeFromSuperview() }
-        results.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        displayPage()
-        guard searching else { return }
-        compactDetail = false
-        let list = wide ? results : sidebarStack
-        sidebarScroll.contentOffset = .zero
-        let matches = entries.filter { entry in
-            guard let target = entry.targetView else { return false }
-            if barOptionsStack.isHidden && target.isDescendant(of: barOptionsStack) { return false }
-            if target.isHidden || (wheelScaleCard.isHidden && target.isDescendant(of: wheelScaleCard)) { return false }
-            return entry.title.lowercased().contains(query) || entry.category.title.lowercased().contains(query)
-                || entry.keywords.contains { $0.contains(query) }
-        }.sorted { lhs, rhs in
-            func rank(_ entry: SFSettingsSearchEntry) -> Int {
-                let title = entry.title.lowercased()
-                return title.hasPrefix(query) ? 0 : (title.contains(query) ? 1 : 2)
+        rebuildSidebar()
+        sidebarScroll.setContentOffset(.zero, animated: false)
+    }
+
+    private func rebuildSidebar() {
+        sidebarStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let query = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let colors: [UIColor] = [.systemBlue, .systemOrange, .systemPurple, .systemTeal, .systemIndigo, .systemGreen, .systemBlue, .systemGray]
+        var colorIndex = 0
+        for (index, section) in SettingsModule.sections.enumerated() {
+            let (name, modules) = section
+            let open = !query.isEmpty || !collapsedSections.contains(name)
+            var addedHeader = false
+            for module in modules {
+                defer { colorIndex += 1 }
+                let matches = module.pages.filter { id, title, keywords in
+                    guard let page = pages[id] else { return false }
+                    let labels = targets.filter { $0.1.isDescendant(of: page) }.map { $0.0 }
+                    let terms = [name, module.title, title, keywords] + labels
+                    return query.isEmpty || terms.contains { $0.localizedCaseInsensitiveContains(query) }
+                }
+                guard !matches.isEmpty else { continue }
+                if !addedHeader {
+                    addedHeader = true
+                    let header = navigationLine(name, id: "category.\(index)", expanded: open) { [weak self] in
+                        guard let self else { return }
+                        self.searchField.text = ""
+                        if open { self.collapsedSections.insert(name) } else { self.collapsedSections.remove(name) }
+                        self.rebuildSidebar()
+                    }
+                    header.accessibilityTraits.insert(.header)
+                }
+                guard open else { continue }
+                let expanded = !query.isEmpty || expandedModules.contains(module.id)
+                let current = module.pages.contains { $0.0 == selected }
+                let badge = SFDesignTokens.makeIconBadge(symbol: module.symbol, tint: colors[colorIndex], size: 26)
+                navigationLine(module.title, id: "module.\(module.id)", badge: badge,
+                               expanded: expanded, active: current && !expanded) { [weak self] in
+                    guard let self else { return }
+                    self.searchField.text = ""
+                    self.collapsedSections.remove(name)
+                    if expanded { self.expandedModules.remove(module.id) } else { self.expandedModules.insert(module.id) }
+                    self.rebuildSidebar()
+                }
+                guard expanded else { continue }
+                for (id, title, _) in matches {
+                    navigationLine(title, id: "link.\(id.rawValue)", active: selected == id) { [weak self] in
+                        self?.selectPage(id)
+                    }
+                }
             }
-            return rank(lhs) < rank(rhs)
         }
-        if matches.isEmpty { list.addArrangedSubview(label("未找到匹配的设置项", .body, color: .secondaryLabel)) }
-        for entry in matches {
-            let result = SFDesignTokens.button()
-            result.accessibilityLabel = entry.title + "，" + entry.category.title
-            result.backgroundColor = .secondarySystemGroupedBackground
-            result.layer.cornerRadius = 12
-            let tag = label("  \(entry.category.title)  ", .caption1, color: SFDesignTokens.brandText)
-            tag.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.1)
-            tag.layer.cornerRadius = 8
-            tag.clipsToBounds = true
-            let row = UIStackView(arrangedSubviews: [label(entry.title, .body), tag])
-            row.axis = wide ? .horizontal : .vertical
-            row.alignment = wide ? .center : .leading
-            row.spacing = 6
-            embed(row, in: result)
-            result.addAction(UIAction { [weak self] _ in self?.jump(to: entry) }, for: .touchUpInside)
-            list.addArrangedSubview(result)
+        if sidebarStack.arrangedSubviews.isEmpty {
+            sidebarStack.addArrangedSubview(label("没有匹配的设置", .body, color: .secondaryLabel))
+        }
+        for (_, modules) in SettingsModule.sections {
+            for module in modules {
+                if let item = module.pages.first(where: { $0.0 == selected }) {
+                    heading.text = item.1
+                    subtitle.text = module.title
+                    return
+                }
+            }
         }
     }
 
-    private func jump(to entry: SFSettingsSearchEntry) {
-        guard let target = entry.targetView else { return }
-        if target.isDescendant(of: prefsStack) {
-            prefsStack.isHidden = false
-            prefsStack.superview?.isHidden = false
-            updatePreferenceCount()
+    @discardableResult
+    private func navigationLine(_ title: String, id: String, badge: UIView? = nil, expanded: Bool? = nil,
+                                active: Bool = false, run: @escaping () -> Void) -> UIButton {
+        let button = SFDesignTokens.button(type: .custom)
+        button.accessibilityLabel = title
+        button.accessibilityIdentifier = "settings.\(id)"
+        let line = SettingsNavigationLine()
+        line.alignment = .center
+        line.spacing = 8
+        let isHeader = expanded != nil && badge == nil
+        if let badge { line.addArrangedSubview(badge) }
+        if expanded == nil {
+            line.isLayoutMarginsRelativeArrangement = true
+            line.directionalLayoutMargins.leading = 20
+            let dot = UIView()
+            dot.layer.cornerRadius = 3
+            dot.backgroundColor = active ? SFDesignTokens.brandAccent : .clear
+            if active { dot.accessibilityIdentifier = "settings.activeDot" }
+            dot.widthAnchor.constraint(equalToConstant: 6).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
+            line.addArrangedSubview(dot)
         }
-        select(entry.category)
-        view.layoutIfNeeded()
-        detail.layoutIfNeeded()
-        detailScroll.layoutIfNeeded()
-        detailScroll.scrollRectToVisible(target.convert(target.bounds, to: detailScroll).insetBy(dx: 0, dy: -8), animated: false)
-        let pulse = UIView(frame: target.bounds)
-        pulse.isUserInteractionEnabled = false
-        pulse.layer.cornerRadius = 10
-        pulse.backgroundColor = SFDesignTokens.brandAccent.withAlphaComponent(0.22)
-        target.addSubview(pulse)
-        UIView.animate(withDuration: 0.9, animations: { pulse.alpha = 0 }) { _ in pulse.removeFromSuperview() }
+        let text = label(title, isHeader ? .footnote : .subheadline, weight: active || isHeader ? .semibold : .regular,
+                         color: isHeader ? .secondaryLabel : .label)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        line.addArrangedSubview(text)
+        if let expanded {
+            let arrow = symbol("chevron.right")
+            arrow.tintColor = .secondaryLabel
+            arrow.transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+            line.addArrangedSubview(arrow)
+            button.accessibilityValue = expanded ? "已展开" : "已收起"
+        }
+        if active {
+            button.isSelected = true
+            button.accessibilityTraits.insert(.selected)
+            let factor: CGFloat = expanded == nil ? 1 : 0.55
+            button.backgroundColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(white: 1, alpha: 0.15 * factor)
+                    : UIColor(red: 118/255, green: 118/255, blue: 128/255, alpha: 0.16 * factor)
+            }
+        }
+        embed(line, in: button)
+        button.addAction(UIAction { _ in run() }, for: .touchUpInside)
+        sidebarStack.addArrangedSubview(button)
+        return button
     }
 
     @objc private func syncInkSwitch() {
@@ -872,7 +1020,6 @@ final class AppSettingsViewController: UIViewController {
         wheelRows[1].isHidden = !quick
         wheelRows[2].isHidden = !(brush && quick)
         wheelScaleCard.isHidden = !brush && !quick
-        if searching { searchChanged() }
         if view.window != nil && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.2) { self.detail.layoutIfNeeded() }
         }
@@ -933,6 +1080,10 @@ final class AppSettingsViewController: UIViewController {
         iconGrid.refresh()
         refreshMemory()
         refreshModalPythonSummary()
+        refreshModelStatus()
+    }
+
+    private func refreshModelStatus() {
         modelName.text = FormulaRecognitionService.shared.selectedModel.displayName
         modelStatus.text = "正在检查模型…"
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -960,7 +1111,7 @@ final class AppSettingsViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, self.selected == .diagnosticsAndAbout, !self.searching, !self.detail.isHidden else { return }
+            guard let self, self.selected == .performance, !self.detail.isHidden else { return }
             self.refreshMemory()
         }
     }
@@ -1138,67 +1289,12 @@ final class AppSettingsViewController: UIViewController {
             ])
             paletteDotsStack.addArrangedSubview(dot)
         }
-    }
-
-    private func makeValueNavigationRow(
-        title: String,
-        icon: String,
-        trailingView: UIView,
-        hint: String,
-        onTap: @escaping () -> Void
-    ) -> UIButton {
-        let button = SFDesignTokens.button()
-        button.accessibilityLabel = title
-        button.accessibilityHint = hint
-        let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
-        arrow.tintColor = .tertiaryLabel
-        arrow.accessibilityIdentifier = "settings.valueChevron"
-        arrow.contentMode = .scaleAspectFit
-        arrow.widthAnchor.constraint(equalToConstant: 12).isActive = true
-        trailingView.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let tail = UIStackView(arrangedSubviews: [trailingView, arrow])
-        tail.alignment = .center
-        tail.spacing = 6
-        let content = row(title, icon: icon, accessory: tail)
-        content.isUserInteractionEnabled = false
-        content.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: button.topAnchor),
-            content.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-            content.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: button.trailingAnchor)
-        ])
-        button.configurationUpdateHandler = { btn in content.alpha = btn.isHighlighted ? 0.5 : 1 }
-        button.addAction(UIAction { _ in onTap() }, for: .touchUpInside)
-        targets.append((title, button))
-        return button
+        paletteDotsStack.addArrangedSubview(UIView())
     }
 
     private func refreshMemory() {
         memoryLabel.text = String(format: "内存占用 %.0f MB", MemoryBudgetCoordinator.currentFootprintMB())
         sessionStatus.text = FormulaRecognitionService.shared.isModelResident ? "推理会话已加载" : "推理会话未加载"
-    }
-
-    private func openModel(mirrors: Bool) {
-        let mgr = FormulaModelManagerViewController()
-        mgr.opensDownloadSources = mirrors
-        mgr.onModelChanged = { [weak self] in
-            self?.modelName.text = FormulaRecognitionService.shared.selectedModel.displayName
-        }
-        mgr.navigationItem.rightBarButtonItem = UIBarButtonItem(
-            image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
-            style: .plain,
-            target: self,
-            action: #selector(closeSettingsModal)
-        )
-        if let nav = navigationController {
-            nav.pushViewController(mgr, animated: true)
-        } else {
-            let nav = UINavigationController(rootViewController: mgr)
-            nav.modalPresentationStyle = .formSheet
-            present(nav, animated: true)
-        }
     }
 
     @objc func closeSettingsModal() {
@@ -1272,7 +1368,7 @@ final class AppSettingsViewController: UIViewController {
 
     private func toggle(_ text: String, icon: String, subtitle: String? = nil, value: Bool, hint: String, tracksDockColors: Bool = false,
                         changed: @escaping (Bool) -> Void) -> UIView {
-        let control = UISwitch()
+        let control = SettingsSwitch()
         control.isOn = value
         control.onTintColor = SFDesignTokens.switchTint
         control.accessibilityLabel = text

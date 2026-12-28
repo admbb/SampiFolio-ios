@@ -577,7 +577,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
                 let bubble = SFFloatingBubbleView(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .aiTutor),
-                    title: "AI 助教",
+                    title: "AI",
                     symbol: "sparkles"
                 )
                 bubble.center = CGPoint(x: 110, y: 560)
@@ -1043,7 +1043,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let tbButtons = descendants(toolbox.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
         XCTAssertTrue(tbButtons.contains("手写转公式"))
         XCTAssertTrue(tbButtons.contains("手写转文字"))
-        XCTAssertTrue(tbButtons.contains("AI 数学助教"))
+        XCTAssertTrue(tbButtons.contains("AI"))
         XCTAssertTrue(tbButtons.contains("GeoGebra"))
         XCTAssertTrue(tbButtons.contains("随堂草稿纸"))
         XCTAssertTrue(tbButtons.contains("科学计算器"))
@@ -1535,7 +1535,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
         let buttons = descendants(drawer).compactMap { $0 as? UIButton }
         let trashBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "回收站" })
-        let utilBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "题库与错题" })
+        let utilBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "应用设置" })
 
         // 任务 C：必须改用 UIButton.Configuration，并消除发灰底色。
         let trashCfg = try XCTUnwrap(trashBtn.configuration, "trashRowBtn 必须使用 UIButton.Configuration")

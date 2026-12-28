@@ -6,13 +6,14 @@ import SFUIKitDesign
 /// and independent configuration for dual-ring (9 slots), single-ring (6 slots), and bar (1–10 slots).
 final class QuickToolsSettingsViewController: UIViewController {
     override var keyCommands: [UIKeyCommand]? {
-        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeFromKeyboard))]
+        isInline ? nil : [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeFromKeyboard))]
     }
 
     @objc private func closeFromKeyboard() {
-        if !SFDesignTokens.endTextEditing(in: view) && presentedViewController == nil { dismiss(animated: true) }
+        if !isInline && !SFDesignTokens.endTextEditing(in: view) && presentedViewController == nil { dismiss(animated: true) }
     }
 
+    var isInline = false
     let workspaceId: String
     var onChanged: (() -> Void)?
 
@@ -69,8 +70,9 @@ final class QuickToolsSettingsViewController: UIViewController {
 
         let currentLayout = SFQuickToolsPreferences.layout()
         layoutSeg.selectedSegmentIndex = SFQuickToolsLayout.allCases.firstIndex(of: currentLayout) ?? 0
-        layoutSeg.selectedSegmentTintColor = SFDesignTokens.brandAccent
-        layoutSeg.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        layoutSeg.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        layoutSeg.selectedSegmentTintColor = SFDesignTokens.actionFill
+        layoutSeg.setTitleTextAttributes([.foregroundColor: SFDesignTokens.onActionFill], for: .selected)
         layoutSeg.addAction(UIAction { [weak self, weak layoutSeg] _ in
             guard let self, let layoutSeg else { return }
             let next = SFQuickToolsLayout.allCases[max(0, min(2, layoutSeg.selectedSegmentIndex))]
@@ -136,7 +138,22 @@ final class QuickToolsSettingsViewController: UIViewController {
                 self?.presentEditor(mode: .bar)
             }
         ])
-        rootStack.addArrangedSubview(editCard)
+        if isInline {
+            let modes: [QuickToolListEditorViewController.Mode] = [.dual, .single, .bar]
+            for mode in modes {
+                rootStack.addArrangedSubview(SFExpandableSettingRow(mode.title) { [weak self] in
+                    guard let self else { return UIView() }
+                    let editor = self.makeEditor(mode: mode)
+                    self.addChild(editor)
+                    editor.view.heightAnchor.constraint(equalToConstant: 360).isActive = true
+                    let container = UIStackView(arrangedSubviews: [editor.view])
+                    editor.didMove(toParent: self)
+                    return container
+                })
+            }
+        } else {
+            rootStack.addArrangedSubview(editCard)
+        }
 
         let resetPosBtn = SFGlassComponents.action("恢复条形位置", icon: "arrow.counterclockwise") { [weak self] in
             guard let self else { return }
@@ -145,6 +162,21 @@ final class QuickToolsSettingsViewController: UIViewController {
         }
         rootStack.addArrangedSubview(resetPosBtn)
 
+        if isInline {
+            view.accessibilityViewIsModal = false
+            backdrop.removeFromSuperview()
+            panel.removeFromSuperview()
+            // The settings detail owns vertical scrolling in inline mode.
+            view.addSubview(rootStack)
+            NSLayoutConstraint.activate([
+                rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                rootStack.topAnchor.constraint(equalTo: view.topAnchor),
+                rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            ])
+            refreshState()
+            return
+        }
         let safe = view.safeAreaLayoutGuide
         let wc = panel.widthAnchor.constraint(equalToConstant: 560)
         wc.priority = .defaultHigh
@@ -196,12 +228,16 @@ final class QuickToolsSettingsViewController: UIViewController {
     }
 
     private func presentEditor(mode: QuickToolListEditorViewController.Mode) {
+        present(SFGlassPanelController(root: makeEditor(mode: mode)), animated: true)
+    }
+
+    private func makeEditor(mode: QuickToolListEditorViewController.Mode) -> QuickToolListEditorViewController {
         let vc = QuickToolListEditorViewController(mode: mode)
         vc.onChanged = { [weak self] in
             self?.refreshState()
             self?.onChanged?()
         }
-        present(SFGlassPanelController(root: vc), animated: true)
+        return vc
     }
 }
 
@@ -349,6 +385,7 @@ final class QuickToolListEditorViewController: UIViewController {
         cfg.cornerStyle = .capsule
         cfg.baseForegroundColor = current == nil ? .secondaryLabel : SFDesignTokens.brandText
         cfg.baseBackgroundColor = current == nil ? SFDesignTokens.subtleFill : SFDesignTokens.selectionFill
+        picker.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         picker.configuration = cfg
         picker.showsMenuAsPrimaryAction = true
 

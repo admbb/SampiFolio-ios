@@ -468,6 +468,8 @@ final class BriefV1Tests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        XCTAssertEqual(SFBrushQuickAction.aiTutor.shortLabel, "AI")
+        XCTAssertEqual(SFBrushQuickAction.allCases.count, 6)
         let repaired = SFBrushControlPreferences.sanitizeQuickSlots(["geogebra", "geogebra", "unknown_id"])
         XCTAssertEqual(repaired.count, 4)
         XCTAssertEqual(Set(repaired).count, 4)

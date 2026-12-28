@@ -26,8 +26,11 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     private let searchField = UISearchTextField()
     private var searchDebounce: DispatchWorkItem?
     private let sortBtn = SFDesignTokens.button()
-    private let trashRowBtn = SFDesignTokens.button()
-    private let webdavDot = UIView()
+    private let trashBadge = UILabel()
+    private lazy var trashRowBtn = makeUtilTile("回收站", symbol: "trash", tint: .secondaryLabel) { [weak self] in
+        self?.dismissDrawer()
+        self?.onOpenTrash?()
+    }
     private var filterButtons: [FilterMode: UIButton] = [:]
     private var filterMode: FilterMode = .all
     private var sortMode: SortMode = .updatedDesc
@@ -50,9 +53,6 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     }
     var onImportMathnote: (() -> Void)?
     var onDropImportURL: ((URL) -> Void)?
-    var onOpenProblemBank: (() -> Void)?
-    var onOpenWebDav: (() -> Void)?
-    var onOpenPaperSettings: (() -> Void)?
     var onOpenAppSettings: (() -> Void)?
     var onPresentPanel: ((UIViewController) -> Void)?
     var onRequestAlert: ((SFGlassDialog) -> Void)?
@@ -191,71 +191,37 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         listStack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(listStack)
 
-        // Bottom fixed 2×2 utility grid
+        // Fixed footer
         let footerSep = UIView()
         footerSep.backgroundColor = SFDesignTokens.hairlineBorder
         footerSep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
 
-        let utilProblem = makeUtilTile("题库与错题", symbol: "checklist", tint: SFDesignTokens.accentIndigo) { [weak self] in
-            self?.dismissDrawer(); self?.onOpenProblemBank?()
-        }
-        let utilPaper = makeUtilTile("纸张设置", symbol: "doc.text", tint: UIColor(red: 0.25, green: 0.48, blue: 0.50, alpha: 1.0)) { [weak self] in
-            self?.dismissDrawer(); self?.onOpenPaperSettings?()
-        }
-        let utilWebDav = makeUtilTile("WebDAV 同步", symbol: "icloud", tint: UIColor(red: 0.22, green: 0.50, blue: 0.85, alpha: 1.0)) { [weak self] in
-            self?.dismissDrawer(); self?.onOpenWebDav?()
-        }
-        webdavDot.backgroundColor = .systemGreen
-        webdavDot.layer.cornerRadius = 3
-        webdavDot.isUserInteractionEnabled = false
-        webdavDot.translatesAutoresizingMaskIntoConstraints = false
-        utilWebDav.addSubview(webdavDot)
-        NSLayoutConstraint.activate([
-            webdavDot.widthAnchor.constraint(equalToConstant: 6),
-            webdavDot.heightAnchor.constraint(equalToConstant: 6),
-            webdavDot.trailingAnchor.constraint(equalTo: utilWebDav.trailingAnchor, constant: -8),
-            webdavDot.bottomAnchor.constraint(equalTo: utilWebDav.bottomAnchor, constant: -8)
-        ])
         let utilSettings = makeUtilTile("应用设置", symbol: "gearshape.fill", tint: .secondaryLabel) { [weak self] in
             self?.dismissDrawer(); self?.onOpenAppSettings?()
         }
 
-        let utilRow1 = UIStackView(arrangedSubviews: [utilProblem, utilPaper])
-        utilRow1.axis = .horizontal
-        utilRow1.spacing = 8
-        utilRow1.distribution = .fillEqually
-        let utilRow2 = UIStackView(arrangedSubviews: [utilWebDav, utilSettings])
-        utilRow2.axis = .horizontal
-        utilRow2.spacing = 8
-        utilRow2.distribution = .fillEqually
-        let utilGrid = UIStackView(arrangedSubviews: [utilRow1, utilRow2])
-        utilGrid.axis = .vertical
+        let utilGrid = UIStackView(arrangedSubviews: [trashRowBtn, utilSettings])
+        utilGrid.accessibilityIdentifier = "bookshelf.footer"
+        utilGrid.axis = .horizontal
+        utilGrid.distribution = .fillEqually
         utilGrid.spacing = 8
-
-        trashRowBtn.contentHorizontalAlignment = .leading
-        trashRowBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
-
-        var trashCfg = UIButton.Configuration.plain()
-        trashCfg.cornerStyle = .fixed
-        trashCfg.background.cornerRadius = 12
-        trashCfg.background.backgroundColor = SFDesignTokens.surfaceElevated.withAlphaComponent(0.75)
-        trashCfg.background.strokeWidth = 0.5
-        trashCfg.background.strokeColor = SFDesignTokens.hairlineBorder
-        trashCfg.image = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        trashCfg.imagePadding = 6
-        trashCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
-        trashCfg.titleLineBreakMode = .byTruncatingTail
-        trashCfg.baseForegroundColor = .label
-        trashCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
-            var copy = attr
-            copy.font = .systemFont(ofSize: 12, weight: .medium)
-            return copy
-        }
-        trashRowBtn.configuration = trashCfg
-        trashRowBtn.addAction(UIAction { [weak self] _ in
-            self?.dismissDrawer()
-            self?.onOpenTrash?()
-        }, for: .touchUpInside)
+        trashBadge.font = .preferredFont(forTextStyle: .caption1)
+        trashBadge.adjustsFontForContentSizeCategory = true
+        trashBadge.textColor = .label
+        trashBadge.backgroundColor = .secondarySystemFill
+        trashBadge.textAlignment = .center
+        trashBadge.layer.cornerRadius = 10
+        trashBadge.clipsToBounds = true
+        trashBadge.isAccessibilityElement = false
+        trashBadge.isUserInteractionEnabled = false
+        trashBadge.translatesAutoresizingMaskIntoConstraints = false
+        trashRowBtn.addSubview(trashBadge)
+        NSLayoutConstraint.activate([
+            trashBadge.trailingAnchor.constraint(equalTo: trashRowBtn.trailingAnchor, constant: -6),
+            trashBadge.centerYAnchor.constraint(equalTo: trashRowBtn.centerYAnchor),
+            trashBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+            trashBadge.heightAnchor.constraint(greaterThanOrEqualToConstant: 20)
+        ])
         updateTrashRowTitle()
 
         let topSection = UIStackView(arrangedSubviews: [header, searchField, topActions, filterRow])
@@ -264,7 +230,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         topSection.setCustomSpacing(4, after: header)
         topSection.translatesAutoresizingMaskIntoConstraints = false
 
-        let footerSection = UIStackView(arrangedSubviews: [footerSep, trashRowBtn, utilGrid])
+        let footerSection = UIStackView(arrangedSubviews: [footerSep, utilGrid])
         footerSection.axis = .vertical
         footerSection.spacing = 10
         footerSection.translatesAutoresizingMaskIntoConstraints = false
@@ -322,7 +288,6 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
     }
 
     func presentDrawer() {
-        refreshWebDavStatus()
         reloadList()
         isOpen = true
         isHidden = false
@@ -355,20 +320,16 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
     private func updateTrashRowTitle() {
         var cfg = trashRowBtn.configuration
-        cfg?.title = trashCount > 0 ? "回收站（\(trashCount)）" : "回收站"
+        trashBadge.isHidden = trashCount <= 0
+        trashBadge.text = trashCount > 99 ? " 99+ " : " \(trashCount) "
+        cfg?.contentInsets.trailing = trashBadge.isHidden ? 8 : max(20, trashBadge.intrinsicContentSize.width) + 10
         trashRowBtn.configuration = cfg
         trashRowBtn.accessibilityLabel = trashCount > 0 ? "回收站，共 \(trashCount) 项" : "回收站"
     }
 
     func reloadList() {
         notebooks = library.loadNotebooks()
-        refreshWebDavStatus()
         renderNotebooks()
-    }
-
-    private func refreshWebDavStatus() {
-        let raw = UserDefaults.standard.string(forKey: "sf.webdav.url")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        webdavDot.isHidden = raw.isEmpty
     }
 
     private func updateFilterChips() {
@@ -797,7 +758,7 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
 
     private func makeUtilTile(_ title: String, symbol: String, tint: UIColor, action: @escaping () -> Void) -> UIButton {
         let b = SFDesignTokens.button()
-        b.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 
         var cfg = UIButton.Configuration.plain()
         cfg.cornerStyle = .fixed
@@ -809,18 +770,19 @@ final class BookshelfDrawerView: UIView, UIDropInteractionDelegate {
         cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         cfg.imagePadding = 6
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
-        cfg.titleLineBreakMode = .byTruncatingTail
+        cfg.titleLineBreakMode = .byCharWrapping
         cfg.baseForegroundColor = .label
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var copy = attr
-            copy.font = .systemFont(ofSize: 12, weight: .medium)
+            copy.font = .preferredFont(forTextStyle: .subheadline)
             return copy
         }
         b.configuration = cfg
-        b.titleLabel?.numberOfLines = 1
+        b.titleLabel?.numberOfLines = 0
+        b.accessibilityLabel = title
         b.titleLabel?.adjustsFontSizeToFitWidth = true
         b.titleLabel?.minimumScaleFactor = 0.85
-        b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         b.imageView?.tintColor = tint
         b.tintColor = tint
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -1899,7 +1861,7 @@ final class MathToolboxHubViewController: UIViewController {
 
         // Section 2: 学习浮窗 (2-column compact 48pt cards)
         contentStack.addArrangedSubview(makeSectionLabel("学习浮窗"))
-        let aiCard = makeCompactCard(title: "AI 数学助教", symbol: "sparkles", active: false) { [weak self] in
+        let aiCard = makeCompactCard(title: "AI", symbol: "sparkles", active: false) { [weak self] in
             self?.dispatch(.openAI)
         }
         let geoCard = makeCompactCard(title: "GeoGebra", symbol: "point.3.connected.trianglepath.dotted", active: geoActive) { [weak self] in

@@ -260,7 +260,7 @@ enum SFBrushQuickAction: String, CaseIterable, Codable {
         case .formulaLibrary: return "公式速查库"
         case .geogebra: return "GeoGebra"
         case .calculator: return "科学计算器"
-        case .aiTutor: return "AI 助教"
+        case .aiTutor: return "AI"
         case .scratchpad: return "随堂草稿纸"
         case .excalidraw: return "Excalidraw 素材库"
         }
@@ -271,7 +271,7 @@ enum SFBrushQuickAction: String, CaseIterable, Codable {
         case .formulaLibrary: return "公式库"
         case .geogebra: return "GeoGebra"
         case .calculator: return "计算器"
-        case .aiTutor: return "AI 助教"
+        case .aiTutor: return "AI"
         case .scratchpad: return "草稿纸"
         case .excalidraw: return "素材库"
         }

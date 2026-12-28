@@ -1668,9 +1668,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.picking = .mathnote
             self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
         }
-        bookshelfDrawer.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
-        bookshelfDrawer.onOpenWebDav = { [weak self] in self?.presentWebDav() }
-        bookshelfDrawer.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         bookshelfDrawer.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         bookshelfDrawer.onRequestAlert = { [weak self] alert in self?.present(alert, animated: true) }
         bookshelfDrawer.onDockedWidthChanged = { [weak self] _ in
@@ -2831,7 +2828,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         let id = floatingWindows.openOrRecall(
             kind: .aiTutor,
-            title: "AI 数学助教",
+            title: "AI",
             minSize: CGSize(width: 280, height: 220),
             onCloseCleanup: { controller in
                 (controller as? AITutorViewController)?.cancelPendingRequest()
@@ -3607,6 +3604,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentWebDav() {
+        presentSheet(makeWebDav())
+    }
+
+    private func makeWebDav() -> WebDavSettingsViewController {
         let wv = WebDavSettingsViewController()
         wv.currentDeviceID = deviceID.uuidString
         let currentMeta = library.loadNotebooks().first(where: { $0.id == activeNotebookId })
@@ -3822,7 +3823,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
             } catch { return "下载失败：\(error.localizedDescription)" }
         }
-        presentSheet(wv)
+        return wv
     }
 
     override var prefersHomeIndicatorAutoHidden: Bool { focusMode }
@@ -5216,6 +5217,8 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.perfHUD.setVisible(enabled)
             self.view.bringSubviewToFront(self.perfHUD)
         }
+        vc.makePaperEditor = { [weak self] in self?.makeNotebookShelf() }
+        vc.makeWebDavEditor = { [weak self] in self?.makeWebDav() }
         vc.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         vc.onOpenToolDockSettings = { [weak vc] in vc?.present(ToolDockSettingsViewController(), animated: true) }
         vc.onOpenFormulaModels = { [weak self] mirrors in
@@ -5250,6 +5253,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentNotebookShelf() {
+        presentSheet(makeNotebookShelf())
+    }
+
+    private func makeNotebookShelf() -> NotebookShelfViewController {
         let vc = NotebookShelfViewController()
         vc.activeNotebookId = activeNotebookId
         vc.currentStyle = paperStyle
@@ -5284,7 +5291,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.canvasView?.applyCanvasMode(mode.rawValue)
             self?.syncTopChrome()
         }
-        presentSheet(vc)
+        return vc
     }
 
     private func presentPageManager() {
@@ -6610,7 +6617,7 @@ extension WorkspaceViewController {
         [
             .init(page: SFGuidePage("从这里开始书写", "再次轻点画笔调整笔锋和粗细。长按工具栏边缘可以移动。"),
                   anchor: { [weak self] in self?.dock.toolsAnchorView }, shape: .pill, allowsCutoutPassThrough: true),
-            .init(page: SFGuidePage("圈选笔迹", "套索圈选后可以移动、缩放、识别公式，或交给 AI 助教。"),
+            .init(page: SFGuidePage("圈选笔迹", "套索圈选后可以移动、缩放、识别公式，或交给 AI。"),
                   anchor: { [weak self] in self?.dock.toolAnchorView(for: .lasso) ?? self?.dock.toolsAnchorView }, shape: .circle, allowsCutoutPassThrough: true),
             .init(page: SFGuidePage("丰富数学笔记", "轻点加号，插入图片、公式、文本或互动课件。"),
                   anchor: { [weak self] in self?.dock.insertAnchorView }, shape: .circle, allowsCutoutPassThrough: true),

@@ -436,7 +436,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "AI 数学助教"
+        title = "AI"
         view.backgroundColor = .clear
 
         buildHeader()
@@ -536,7 +536,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         headerIcon.contentMode = .scaleAspectFit
         headerIcon.isUserInteractionEnabled = false
 
-        headerTitle.text = "AI 数学助教"
+        headerTitle.text = "AI"
         SFDesignTokens.styleToolTitle(headerTitle)
         headerTitle.textColor = .label
         headerTitle.lineBreakMode = .byTruncatingTail
@@ -574,7 +574,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         let hw = headerView.bounds.width
         guard hw > 10 else { return }
         let rowY: CGFloat = 30
-        headerTitle.text = w < 380 ? "AI 助教" : "AI 数学助教"
+        headerTitle.text = "AI"
 
         var rx = hw - 6
         headerDivider.frame = CGRect(x: rx - 1, y: rowY - 8, width: 1, height: 16)

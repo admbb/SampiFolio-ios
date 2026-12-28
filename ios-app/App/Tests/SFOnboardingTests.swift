@@ -284,6 +284,7 @@ final class SFOnboardingTests: XCTestCase {
             for sub in root.subviews { if let button = find(sub) { return button } }
             return nil
         }
+        vc.selectPage(.guide)
         try XCTUnwrap(find(vc.view)).sendActions(for: .touchUpInside)
         wait(for: [called], timeout: 3)
     }
