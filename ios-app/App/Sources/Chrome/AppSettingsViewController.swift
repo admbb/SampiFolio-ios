@@ -618,6 +618,7 @@ final class AppSettingsViewController: UIViewController {
         splitContainer.addSubview(divider)
         splitContainer.addSubview(detail)
         if navigationController == nil {
+            listClose.widthAnchor.constraint(equalToConstant: 44).isActive = true
             listClose.addTarget(self, action: #selector(closeSettingsModal), for: .touchUpInside)
             let titleRow = UIStackView(arrangedSubviews: [label("应用设置", .title2, weight: .bold), listClose])
             titleRow.alignment = .center
@@ -701,6 +702,8 @@ final class AppSettingsViewController: UIViewController {
         header.spacing = 8
         if navigationController == nil {
             let close = SFDesignTokens.button(type: .close)
+            close.accessibilityIdentifier = "settings.detailClose"
+            close.widthAnchor.constraint(equalToConstant: 44).isActive = true
             close.accessibilityLabel = "关闭设置"
             close.addTarget(self, action: #selector(closeSettingsModal), for: .touchUpInside)
             header.addArrangedSubview(close)
@@ -1149,6 +1152,10 @@ final class AppSettingsViewController: UIViewController {
         button.accessibilityHint = hint
         let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
         arrow.tintColor = .tertiaryLabel
+        arrow.accessibilityIdentifier = "settings.valueChevron"
+        arrow.contentMode = .scaleAspectFit
+        arrow.widthAnchor.constraint(equalToConstant: 12).isActive = true
+        trailingView.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let tail = UIStackView(arrangedSubviews: [trailingView, arrow])
         tail.alignment = .center
         tail.spacing = 6
@@ -1252,6 +1259,7 @@ final class AppSettingsViewController: UIViewController {
     private func row(_ text: String, icon: String, accessory: UIView) -> UIStackView {
         let title = label(text, .body)
         title.isAccessibilityElement = false
+        title.setContentHuggingPriority(UILayoutPriority(249), for: .horizontal)
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
         accessory.setContentHuggingPriority(.required, for: .horizontal)

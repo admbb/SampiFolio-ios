@@ -36,6 +36,13 @@ final class SettingsLayoutTests: XCTestCase {
                 XCTAssertEqual(sidebar.bounds.width, 236, accuracy: 1)
                 XCTAssertFalse(detail.isHidden)
                 XCTAssertGreaterThan(detail.frame.minX, sidebar.frame.maxX)
+                try tap("settings.category.0", in: root)
+                detail.layoutIfNeeded()
+                let close = try XCTUnwrap(find("settings.detailClose", in: detail))
+                let arrow = try XCTUnwrap(find("settings.valueChevron", in: detail))
+                XCTAssertEqual(close.bounds.width, 44, accuracy: 1)
+                XCTAssertEqual(arrow.bounds.width, 12, accuracy: 1)
+                XCTAssertLessThan(detail.bounds.maxX - close.convert(close.bounds, to: detail).maxX, 24)
                 for index in 0..<6 {
                     try tap("settings.category.\(index)", in: root)
                     let page = try XCTUnwrap(find("settings.page.\(index)", in: root))
