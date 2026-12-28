@@ -1085,15 +1085,6 @@ final class AppSettingsViewController: UIViewController {
         themes.select(Prefs.theme(defaults: defaults))
         themes.onSelect = { Prefs.setTheme($0, defaults: defaults) }
 
-        let variants = SFLaunchSymbolVariant.allCases
-        let variant = UISegmentedControl(items: variants.map(\.title))
-        variant.accessibilityIdentifier = "settings.launch.variant"
-        variant.accessibilityLabel = "符号字形"
-        variant.selectedSegmentIndex = variants.firstIndex(of: Prefs.symbolVariant(defaults: defaults)) ?? 0
-        variant.addAction(UIAction { [weak variant] _ in
-            guard let index = variant?.selectedSegmentIndex, variants.indices.contains(index) else { return }
-            Prefs.setSymbolVariant(variants[index], defaults: defaults)
-        }, for: .valueChanged)
         guides.addAction(UIAction { [weak guides] _ in
             if let guides { Prefs.setShowGuides(guides.isOn, defaults: defaults) }
         }, for: .valueChanged)
@@ -1112,11 +1103,12 @@ final class AppSettingsViewController: UIViewController {
             SFLaunchSplashView.present(in: window, isPreview: true, defaults: defaults)
         }, for: .touchUpInside)
 
-        let controls: [UIControl] = [themes, variant, guides, sound, preview]
+        let controls: [UIControl] = [themes, guides, sound, preview]
         func refresh(_ active: Bool) {
             for control in controls {
                 control.isEnabled = active
-                control.alpha = active ? 1 : 0.5
+                // Configured buttons already dim their titles when disabled.
+                control.alpha = (active || control === themes) ? 1 : 0.5
             }
         }
         refresh(enabled.isOn)
@@ -1129,7 +1121,6 @@ final class AppSettingsViewController: UIViewController {
         page.addArrangedSubview(card([row("启用启动动画", icon: "sparkles", accessory: enabled)]))
         page.addArrangedSubview(card([
             padded(vertical([label("主题配色", .body), themes], gap: 6), inset: 12),
-            padded(vertical([label("符号字形", .body), variant], gap: 10), inset: 12),
             row("显示数学制图辅助线", icon: "ruler", accessory: guides),
             row("播放轻音效", icon: "play.fill", accessory: sound)
         ]))
@@ -1755,12 +1746,8 @@ private final class LaunchThemePicker: UIControl {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
         for theme in SFLaunchAnimationTheme.allCases {
-            let button = SFDesignTokens.button()
+            let button = SFDesignTokens.button(configuration: .plain())
             button.accessibilityIdentifier = "settings.launch.theme." + theme.rawValue
-            button.setTitle(theme.title, for: .normal)
-            button.setTitleColor(.label, for: .normal)
-            button.setTitleColor(SFDesignTokens.brandAccent, for: .selected)
-            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
             button.titleLabel?.numberOfLines = 0
             button.contentHorizontalAlignment = .leading
@@ -1780,8 +1767,35 @@ private final class LaunchThemePicker: UIControl {
 
     func select(_ theme: SFLaunchAnimationTheme) {
         for (option, button) in zip(SFLaunchAnimationTheme.allCases, options) {
-            button.isSelected = option == theme
-            button.setImage(UIImage(systemName: option == theme ? "checkmark.circle.fill" : "circle"), for: .normal)
+            updateConfiguration(of: button, theme: option, selected: option == theme)
         }
+    }
+
+    private func updateConfiguration(of button: UIButton, theme: SFLaunchAnimationTheme, selected: Bool) {
+        var config = UIButton.Configuration.plain()
+        config.title = theme.title
+        config.baseForegroundColor = .label
+        config.cornerStyle = .fixed
+        config.background.cornerRadius = 10
+        config.background.backgroundColor = selected ? UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 1, alpha: 0.14)
+                : UIColor(red: 118/255, green: 118/255, blue: 128/255, alpha: 0.14)
+        } : .clear
+        config.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "circle")
+        config.imageColorTransformer = UIConfigurationColorTransformer { _ in
+            selected ? SFDesignTokens.brandAccent : .tertiaryLabel
+        }
+        config.imagePadding = 10
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        config.titleLineBreakMode = .byWordWrapping
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            let font = UIFont.systemFont(ofSize: 17, weight: selected ? .semibold : .regular)
+            result.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: font)
+            return result
+        }
+        button.configuration = config
+        button.accessibilityTraits = selected ? [.button, .selected] : [.button]
     }
 }
