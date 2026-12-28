@@ -373,13 +373,11 @@ targets:
     sources:
       - path: ios-app/App/Tests
     dependencies:
-      # Resolve static AI, Collab, OCR, Notebook and Python features via BUNDLE_LOADER.
-      # A second copy breaks controller casts and typed notification payloads,
-      # and would load a second CPython bridge into the test process.
+      # Resolve SFModel and static AI, Collab, OCR, Notebook and Python features
+      # via BUNDLE_LOADER. Duplicate type metadata breaks controller and error
+      # casts, typed notification payloads and CPython bridge identity.
       - target: SampiFolioApp
       - target: SFUIKitDesign
-        embed: false
-      - target: SFModel
         embed: false
       - target: SFInkCanvas
         embed: false
