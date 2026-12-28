@@ -9,6 +9,7 @@ on:
 
 jobs:
   test-and-build-linux:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -27,6 +28,7 @@ jobs:
           path: relay-server/target/release/sampifolio-relay
 
   build-windows:
+    if: github.server_url == 'https://github.com'
     runs-on: windows-latest
     defaults:
       run:

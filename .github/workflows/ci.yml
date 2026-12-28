@@ -29,6 +29,8 @@ jobs:
         run: bash scripts/check-architecture.sh
       - name: SF Symbols inventory coverage
         run: python3 scripts/check-sf-symbols.py
+      - name: Check UIKit button policy
+        run: python3 scripts/check-uikit-controls.py
 
   ios-sim-and-metal:
     if: github.server_url == 'https://github.com'
