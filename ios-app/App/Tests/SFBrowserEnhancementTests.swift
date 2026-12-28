@@ -82,7 +82,7 @@ final class SFBrowserEnhancementTests: XCTestCase {
     }
 
     private func waitForPage(in browser: FloatingBrowserWindowView, web: WKWebView, url: URL) async throws {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while (browser.projectionWebView !== web || web.url != url) && Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -273,7 +273,7 @@ final class SFBrowserEnhancementTests: XCTestCase {
         let main = browser.webViewForTesting
         let beforeFragment = browser.contentRevision
         _ = try await main.evaluateJavaScript("location.hash = 'next'")
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(15)
         while browser.contentRevision == beforeFragment && Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }

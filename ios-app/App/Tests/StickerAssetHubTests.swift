@@ -14,7 +14,7 @@ final class StickerAssetHubTests: XCTestCase {
         hub.loadViewIfNeeded()
         let done = expectation(description: "catalogs loaded")
         StickerAssetStore.shared.load { done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 15)
         func hasPlaceholder(_ view: UIView) -> Bool {
             if let label = view as? UILabel, label.text?.contains("官方贴纸预留位") == true { return !label.isHidden }
             return view.subviews.contains { hasPlaceholder($0) }

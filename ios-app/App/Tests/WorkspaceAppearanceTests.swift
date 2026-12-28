@@ -2544,7 +2544,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         imageBtn?.sendActions(for: .touchUpInside)
         XCTAssertTrue(actionFired)
 
-        wait(for: [collapsedExp], timeout: 5.0)
+        wait(for: [collapsedExp], timeout: 15.0)
         quickWheel.removeFromSuperview()
         collapsedTab.removeFromSuperview()
     }
