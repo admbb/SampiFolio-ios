@@ -157,6 +157,10 @@ const STROKE_ID_CAPACITY: usize = 3 + 32 + 2 + 2 * 20;
 
 // Same coordinate envelope as WAL quantization and mathnote v2 imports.
 const MAX_WORLD_COORD: f32 = 1_000_000.;
+// The laser retains 1.2 seconds of samples. Freehand lasso points are spaced by 4 units.
+const MAX_LASER_POINTS: usize = 2048;
+const MAX_LASSO_POINTS: usize = 8192;
+const _: () = assert!(MAX_LASSO_POINTS >= 5); // Closed rectangle
 fn in_world(x: f32, y: f32) -> bool {
     x.abs() <= MAX_WORLD_COORD && y.abs() <= MAX_WORLD_COORD
 }
@@ -314,6 +318,19 @@ pub struct SFEngine {
 }
 
 impl SFEngine {
+    fn push_laser_point(&mut self, point: (u64, f32, f32)) {
+        if self.laser_trail.len() == MAX_LASER_POINTS {
+            self.laser_trail.remove(0);
+        }
+        self.laser_trail.push(point);
+    }
+
+    fn push_lasso_point(&mut self, point: (f32, f32)) {
+        if self.lasso_polygon.len() < MAX_LASSO_POINTS {
+            self.lasso_polygon.push(point);
+        }
+    }
+
     fn new(cfg: SFEngineConfig) -> Self {
         let device_id = DeviceId::from_bytes(cfg.device_id);
         let tile_cap = cfg.tile_pool_capacity.max(32);
@@ -382,10 +399,10 @@ impl SFEngine {
             erase_dirty: None,
             lasso_mode: 0,
             lasso_rect_origin: None,
-            lasso_polygon: Vec::new(),
+            lasso_polygon: Vec::with_capacity(MAX_LASSO_POINTS),
             selected_stroke_ids: HashSet::new(),
             selection_preview: None,
-            laser_trail: Vec::new(),
+            laser_trail: Vec::with_capacity(MAX_LASER_POINTS),
             view_bounds: [0.; 4],
             view_lod: 0,
             last_frame_ns: 0,
@@ -3444,7 +3461,7 @@ unsafe fn drain_input(eng: &mut SFEngine) {
 
         if tool == ToolType::Laser {
             if !is_pred && matches!(s.phase, SAMPLE_PHASE_BEGAN | SAMPLE_PHASE_MOVED) {
-                eng.laser_trail.push((s.timestamp_ns, s.x, s.y));
+                eng.push_laser_point((s.timestamp_ns, s.x, s.y));
             }
             continue;
         }
@@ -3489,7 +3506,7 @@ unsafe fn drain_input(eng: &mut SFEngine) {
                             eng.lasso_polygon.resize(5, (s.x, s.y));
                         } else {
                             eng.lasso_rect_origin = None;
-                            eng.lasso_polygon.push((s.x, s.y));
+                            eng.push_lasso_point((s.x, s.y));
                         }
                     }
                     SAMPLE_PHASE_MOVED | SAMPLE_PHASE_ENDED => {
@@ -3506,10 +3523,10 @@ unsafe fn drain_input(eng: &mut SFEngine) {
                             }
                         } else if let Some(last) = eng.lasso_polygon.last() {
                             if (s.x - last.0).hypot(s.y - last.1) >= 4.0 {
-                                eng.lasso_polygon.push((s.x, s.y));
+                                eng.push_lasso_point((s.x, s.y));
                             }
                         } else {
-                            eng.lasso_polygon.push((s.x, s.y));
+                            eng.push_lasso_point((s.x, s.y));
                         }
                         if s.phase != SAMPLE_PHASE_ENDED {
                             continue;
@@ -5296,6 +5313,28 @@ mod tests {
             max_compute_cubics: 0,
             max_compute_styles: 0,
         })
+    }
+
+    #[test]
+    fn input_trails_stay_within_initial_capacity() {
+        unsafe {
+            let e = test_engine();
+            let eng = &mut *e;
+            let laser_capacity = eng.laser_trail.capacity();
+            let lasso_capacity = eng.lasso_polygon.capacity();
+            for i in 0..=MAX_LASER_POINTS {
+                eng.push_laser_point((i as u64, 0.0, 0.0));
+            }
+            for i in 0..=MAX_LASSO_POINTS {
+                eng.push_lasso_point((i as f32, 0.0));
+            }
+            assert_eq!(eng.laser_trail.capacity(), laser_capacity);
+            assert_eq!(eng.laser_trail.len(), MAX_LASER_POINTS);
+            assert_eq!(eng.laser_trail[0].0, 1);
+            assert_eq!(eng.lasso_polygon.capacity(), lasso_capacity);
+            assert_eq!(eng.lasso_polygon.len(), MAX_LASSO_POINTS);
+            sf_engine_destroy(e);
+        }
     }
 
     #[test]
