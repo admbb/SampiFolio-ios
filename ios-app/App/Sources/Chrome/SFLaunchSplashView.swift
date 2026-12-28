@@ -142,7 +142,7 @@ private enum Ease {
     }
 }
 
-private func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+private func launchPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
 
 private extension CGContext {
     func saved(_ draw: () -> Void) {
@@ -170,8 +170,8 @@ private final class Backdrop: UIView {
     var colors: Colors?
     override func draw(_ rect: CGRect) {
         guard let p = colors, let g = UIGraphicsGetCurrentContext() else { return }
-        g.linear(p.backdrop, [0, 0.55, 1], .zero, point(bounds.width * 0.85, bounds.height))
-        g.glow(point(bounds.midX, bounds.height * 0.44), max(bounds.width, bounds.height) * 0.52,
+        g.linear(p.backdrop, [0, 0.55, 1], .zero, launchPoint(bounds.width * 0.85, bounds.height))
+        g.glow(launchPoint(bounds.midX, bounds.height * 0.44), max(bounds.width, bounds.height) * 0.52,
                p.aura, middle: p.aura.withAlphaComponent(p.aura.cgColor.alpha * 0.25), stop: 0.55)
     }
 }
@@ -200,12 +200,13 @@ final class SFLaunchSplashView: UIView {
 
     @discardableResult
     static func present(in window: UIWindow, isPreview: Bool = false,
-                        reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled,
+                        reduceMotion: Bool? = nil,
                         defaults: UserDefaults = .standard, onComplete: (() -> Void)? = nil) -> SFLaunchSplashView {
         for previous in window.subviews.compactMap({ $0 as? SFLaunchSplashView }) {
             previous.finish()
         }
         typealias Prefs = SFLaunchAnimationPreferences
+        let reduceMotion = reduceMotion ?? UIAccessibility.isReduceMotionEnabled
         let view = SFLaunchSplashView(frame: window.bounds)
         view.accessibilityIdentifier = isPreview ? "launch.preview" : "launch.splash"
         view.reduced = reduceMotion
@@ -219,6 +220,7 @@ final class SFLaunchSplashView: UIView {
         view.stage.guides = Prefs.showGuides(defaults: defaults)
         view.stage.variant = Prefs.symbolVariant(defaults: defaults)
         view.backgroundColor = UIColor(named: "LaunchBackground")
+        view.anchor.center = launchPoint(window.bounds.midX, window.bounds.midY)
         view.anchor.tintColor = UIColor(named: "LaunchAnchor")
         for child in [view.backdrop, view.stage] as [UIView] {
             child.frame = view.bounds
@@ -252,12 +254,12 @@ final class SFLaunchSplashView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if reduced { anchor.center = point(bounds.midX, bounds.midY) } else { positionAnchor() }
+        if reduced { anchor.center = launchPoint(bounds.midX, bounds.midY) } else { positionAnchor() }
     }
 
     private func positionAnchor() {
         let p = Ease.anchor.value(stage.time, 0, 140)
-        anchor.center = point(bounds.midX, bounds.midY - 12 * p)
+        anchor.center = launchPoint(bounds.midX, bounds.midY - 12 * p)
         let scale = mix(1, stage.unit, p) * (1 - 0.12 * p)
         anchor.transform = CGAffineTransform(scaleX: scale, y: scale)
     }
@@ -269,17 +271,19 @@ final class SFLaunchSplashView: UIView {
         let t = CGFloat(max(0, timeMs))
         stage.time = t
         let blend = reduced ? norm(t, 0, 35) : Ease.anchor.value(t, 0, 140)
-        backgroundColor = blend == 1 ? .clear : UIColor(named: "LaunchBackground")
+        if blend == 1 && backgroundColor != .clear { backgroundColor = .clear }
         backdrop.alpha = blend * (reduced ? 1 : 1 - Ease.zoom.value(t, 640, 835))
         anchor.alpha = reduced ? 1 - blend : 1 - norm(t, 138, 195)
         if reduced {
             stage.alpha = blend
             alpha = 1 - Ease.zoom.value(t, 0, 250)
         } else {
-            if blend > 0 { anchor.tintColor = stage.colors.ink }
-            positionAnchor()
+            if t < 195 {
+                if blend > 0 { anchor.tintColor = stage.colors.ink }
+                positionAnchor()
+            }
         }
-        stage.invalidateInk()
+        if !reduced || t == 0 { stage.invalidateInk() }
     }
 
     private func stop() {
@@ -314,7 +318,6 @@ private final class InkStage: UIView {
     var unit: CGFloat { min(1.25, max(0.62, min(bounds.width, bounds.height) / (reduced ? 620 : 570))) }
 
     func invalidateInk() {
-        if reduced && time > 0 { return }
         let radius = (time < 620 ? 240 : 560) * unit
         setNeedsDisplay(CGRect(x: bounds.midX - radius, y: bounds.midY - radius,
                                width: 2 * radius, height: 2 * radius))
@@ -370,7 +373,7 @@ private final class InkStage: UIView {
         }
         text.removeAttribute(.kern, range: NSRange(location: text.length - 1, length: 1))
         let extent = text.size()
-        text.draw(at: point(-extent.width / 2, y - extent.height / 2))
+        text.draw(at: launchPoint(-extent.width / 2, y - extent.height / 2))
     }
 
     private func drawGuides(_ g: CGContext) {
@@ -387,7 +390,7 @@ private final class InkStage: UIView {
                 ? [(-0.1,-0.46,-0.48,0.7), (0.24,-0.4,-0.14,0.74), (-0.72,-0.56,0.72,-0.56)]
                 : [(-0.74,-0.34,0.74,-0.34), (0,-0.74,0,0.74)]
             for (x, y, u, v) in axes {
-                g.strokeLineSegments(between: [point(x * 96, y * 96), point(u * 96, v * 96)])
+                g.strokeLineSegments(between: [launchPoint(x * 96, y * 96), launchPoint(u * 96, v * 96)])
             }
             g.setLineDash(phase: 0, lengths: [])
             let anchors: [(CGFloat, CGFloat)] = math
@@ -395,14 +398,14 @@ private final class InkStage: UIView {
                 : [(-0.42,-0.34), (0.42,-0.34), (0,-0.58), (0,0.58)]
             for (u, v) in anchors {
                 let x = u * 96, y = v * 96
-                g.strokeLineSegments(between: [point(x - 3.2, y), point(x + 3.2, y),
-                                               point(x, y - 3.2), point(x, y + 3.2)])
+                g.strokeLineSegments(between: [launchPoint(x - 3.2, y), launchPoint(x + 3.2, y),
+                                               launchPoint(x, y - 3.2), launchPoint(x, y + 3.2)])
             }
             let label = NSAttributedString(string: math ? "Ϡʹ = 900" : "Ͳ · IONIAN", attributes: [
                 .font: UIFont.monospacedSystemFont(ofSize: (10.5 * unit).rounded() / unit, weight: .medium),
                 .foregroundColor: colors.accent.withAlphaComponent(opacity * 2.15)
             ])
-            label.draw(at: point(76.8 - label.size().width, 67.2 - label.size().height))
+            label.draw(at: launchPoint(76.8 - label.size().width, 67.2 - label.size().height))
         }
     }
 }
@@ -431,7 +434,7 @@ private struct FolioPage {
             let z2 = -x1 * sin(ay)
             let z3 = y1 * sin(ax) + z2 * cos(ax)
             let perspective = 920 / max(80, 920 - (z3 * unit + tz))
-            return point((x1 * cos(ay) + tx) * perspective,
+            return launchPoint((x1 * cos(ay) + tx) * perspective,
                          (y1 * cos(ax) - z2 * sin(ax) + ty) * perspective)
         }
         let path = CGMutablePath()
@@ -469,7 +472,7 @@ private extension InkStage {
                         g.addPath(path)
                         g.clip()
                         g.linear([colors.top, colors.bottom], [0, 1],
-                                 point(-102 * scale, -72 * scale), point(102 * scale, 72 * scale))
+                                 launchPoint(-102 * scale, -72 * scale), launchPoint(102 * scale, 72 * scale))
                         g.endTransparencyLayer()
                     } else {
                         g.addPath(path)
@@ -507,7 +510,7 @@ private extension InkStage {
                         g.clip()
                         let stops: [CGFloat] = [0, 0.045, 0.13, 0.045, 0]
                         g.linear(stops.map { colors.glint.withAlphaComponent($0 * intensity) },
-                                 [0, 0.35, 0.5, 0.65, 1], point(pos - 78, -88), point(pos + 78, 88))
+                                 [0, 0.35, 0.5, 0.65, 1], launchPoint(pos - 78, -88), launchPoint(pos + 78, 88))
                     }
                     if front {
                         g.addPath(path)
@@ -526,7 +529,7 @@ private struct InkStroke {
         let center, normal: CGPoint
         let radius: CGFloat
         func edge(_ factor: CGFloat) -> CGPoint {
-            point(center.x + normal.x * radius * factor, center.y + normal.y * radius * factor)
+            launchPoint(center.x + normal.x * radius * factor, center.y + normal.y * radius * factor)
         }
     }
     let start, end: CGFloat
@@ -536,7 +539,7 @@ private struct InkStroke {
     init(_ start: CGFloat, _ end: CGFloat, _ points: [(CGFloat, CGFloat)], width: (CGFloat) -> CGFloat) {
         self.start = start
         self.end = end
-        var raw = [point(points[0].0 * 96, points[0].1 * 96)]
+        var raw = [launchPoint(points[0].0 * 96, points[0].1 * 96)]
         var distances: [CGFloat] = [0]
         for i in stride(from: 0, to: points.count - 1, by: 3) {
             for j in 1...52 {
@@ -550,7 +553,7 @@ private struct InkStroke {
                 let y = sample(points[i].1, points[i+1].1, points[i+2].1, points[i+3].1)
                 let prev = raw[raw.count - 1]
                 distances.append(distances[raw.count - 1] + hypot(x - prev.x, y - prev.y))
-                raw.append(point(x, y))
+                raw.append(launchPoint(x, y))
             }
         }
         let total = distances[raw.count - 1]
@@ -558,7 +561,7 @@ private struct InkStroke {
             let a = raw[max(0, i - 1)], b = raw[min(raw.count - 1, i + 1)]
             let dx = b.x - a.x, dy = b.y - a.y
             let length = hypot(dx, dy)
-            return Sample(center: raw[i], normal: point(-dy / length, dx / length),
+            return Sample(center: raw[i], normal: launchPoint(-dy / length, dx / length),
                           radius: width(distances[i] / total) * 48)
         }
     }
@@ -606,13 +609,13 @@ private extension InkStage {
             g.scaleBy(x: scale, y: scale)
             g.glow(.zero, 16, colors.accent.withAlphaComponent(0.42 * opacity * opacity))
             let path = CGMutablePath()
-            path.addLines(between: [point(4.2,-9.2), point(8,-4), point(0.4,8.6), point(-2.6,6)])
+            path.addLines(between: [launchPoint(4.2,-9.2), launchPoint(8,-4), launchPoint(0.4,8.6), launchPoint(-2.6,6)])
             path.closeSubpath()
             g.saved {
                 g.addPath(path)
                 g.clip()
                 g.linear([colors.light.withAlphaComponent(opacity), colors.accent.withAlphaComponent(opacity)],
-                         [0, 1], point(0,-10), point(0,10))
+                         [0, 1], launchPoint(0,-10), launchPoint(0,10))
             }
             g.addPath(path)
             g.setStrokeColor(colors.glint.withAlphaComponent(0.45 * opacity).cgColor)
@@ -642,7 +645,7 @@ private extension InkStage {
         g.saved {
             g.addPath(path)
             g.clip()
-            g.linear(colors.gradient, [0, 0.32, 0.72, 1], point(-70,-68), point(68,70))
+            g.linear(colors.gradient, [0, 0.32, 0.72, 1], launchPoint(-70,-68), launchPoint(68,70))
             if arch && progress > 0.25 {
                 g.saved {
                     let lower = Int(CGFloat(samples.count) * 0.14)
@@ -653,14 +656,14 @@ private extension InkStage {
                     g.replacePathWithStrokedPath()
                     g.clip()
                     let clear = UIColor.white.withAlphaComponent(0)
-                    g.linear([clear, colors.crest, clear], [0, 0.45, 1], point(-46,-60), point(48,-36))
+                    g.linear([clear, colors.crest, clear], [0, 0.45, 1], launchPoint(-46,-60), launchPoint(48,-36))
                 }
             }
             if sheen > 0 && sheen < 1 {
                 let x = mix(-98, 98, sheen)
                 let clear = colors.accent.withAlphaComponent(0)
                 g.linear([clear, colors.accent.withAlphaComponent(0.45 * sin(.pi * sheen)), clear],
-                         [0, 0.5, 1], point(x - 28,-72), point(x + 28,72))
+                         [0, 0.5, 1], launchPoint(x - 28,-72), launchPoint(x + 28,72))
             }
         }
         if progress > 0.02 && progress < 0.98 {
@@ -733,7 +736,7 @@ private final class LaunchSound: @unchecked Sendable {
         }
         let skip = Int((CACurrentMediaTime() - start) * rate)
         let count = Int(buffer.frameLength) - skip
-        guard count > 0, engine.isRunning else { return }
+        guard count > 0, engine.isRunning else { engine.stop(); return }
         memmove(data, data + skip, count * MemoryLayout<Float>.stride)
         buffer.frameLength = AVAudioFrameCount(count)
         player.scheduleBuffer(buffer)

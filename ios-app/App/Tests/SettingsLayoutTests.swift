@@ -55,6 +55,30 @@ final class SettingsLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testThreeIconsShareWidthAndWrapInCompactGrid() throws {
+        let grid = SFAppIconGrid(frame: .zero)
+        let buttons = try SFAppIconOption.allCases.map { option in
+            try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
+        }
+        for width: CGFloat in [500, 260, 500] {
+            grid.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+            grid.setNeedsLayout()
+            grid.layoutIfNeeded()
+            grid.layoutIfNeeded()
+            let frames = buttons.map { $0.convert($0.bounds, to: grid) }
+            for (a, b) in zip(frames, frames.dropFirst()) {
+                XCTAssertEqual(a.width, b.width, accuracy: 1)
+                if width >= 340 && !grid.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                    XCTAssertEqual(a.midY, b.midY, accuracy: 1)
+                    XCTAssertLessThan(a.maxX, b.minX)
+                } else {
+                    XCTAssertLessThan(a.maxY, b.minY)
+                }
+            }
+        }
+    }
+
+    @MainActor
     private func find(_ id: String, in view: UIView) -> UIView? {
         if view.accessibilityIdentifier == id { return view }
         for child in view.subviews {
