@@ -16,6 +16,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = WorkspaceViewController()
         window.makeKeyAndVisible()
         self.window = window
+        let process = ProcessInfo.processInfo
+        let testing = process.environment["XCTestConfigurationFilePath"] != nil
+            || process.environment["XCTestBundlePath"] != nil
+            || process.arguments.contains { argument in
+                let flag = argument.lowercased().filter { $0.isLetter }
+                return flag.hasPrefix("uitest") || flag.hasPrefix("sfuitest")
+            }
+        let openingNote = connectionOptions.urlContexts.contains { $0.url.pathExtension.lowercased() == "mathnote" }
+        if !testing && !openingNote && SFLaunchAnimationPreferences.isEnabled() {
+            SFLaunchSplashView.present(in: window)
+        }
         for context in connectionOptions.urlContexts {
             open(context.url)
         }
