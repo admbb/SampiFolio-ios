@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="iconTitleGold iconDescGold">
+  <title id="iconTitleGold">SampiFolio App Icon — Dark Gold Flowing Light Edition (Refined)</title>
+  <desc id="iconDescGold">Refined dark cinema gold app icon for SampiFolio featuring deep obsidian charcoal background, three parallax translucent folio sheets with clean beveled antique-gold rims, paper-clipped mathematical drafting guides, and an embossed brushed-gold Greek numeral Sampi (Ϡ, 900) mark.</desc>
+
+  <defs>
+    <!-- 1. 深炭黑基底与电影级暗金氛围光 -->
+    <linearGradient id="goldBgBaseGrad" x1="12%" y1="4%" x2="88%" y2="96%">
+      <stop offset="0%" stop-color="#1D1B18" />
+      <stop offset="48%" stop-color="#111113" />
+      <stop offset="100%" stop-color="#08080A" />
+    </linearGradient>
+
+    <radialGradient id="goldAmbientAura" cx="56%" cy="32%" r="64%">
+      <stop offset="0%" stop-color="#D4AF6A" stop-opacity="0.20" />
+      <stop offset="42%" stop-color="#C9A461" stop-opacity="0.07" />
+      <stop offset="100%" stop-color="#C9A461" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="goldCornerWarmth" cx="18%" cy="88%" r="55%">
+      <stop offset="0%" stop-color="#8C6B32" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#8C6B32" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="goldOuterRimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF0CE" stop-opacity="0.30" />
+      <stop offset="32%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="68%" stop-color="#C9A461" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#D8B673" stop-opacity="0.28" />
+    </linearGradient>
+
+    <!-- 2. 三层 Folio 纸页材质 -->
+    <linearGradient id="goldFolioBackGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#25221D" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#131210" stop-opacity="0.46" />
+    </linearGradient>
+
+    <linearGradient id="goldFolioMidGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2B2721" stop-opacity="0.86" />
+      <stop offset="100%" stop-color="#161512" stop-opacity="0.66" />
+    </linearGradient>
+
+    <linearGradient id="goldFolioFrontGrad" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#28241E" stop-opacity="0.97" />
+      <stop offset="52%" stop-color="#1A1916" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#111110" stop-opacity="0.99" />
+    </linearGradient>
+
+    <!-- 柔和无缝斜向丝绸掠光（覆盖整张前景纸页，消除硬切边） -->
+    <linearGradient id="goldSurfaceSheen" x1="4%" y1="4%" x2="96%" y2="96%">
+      <stop offset="0%" stop-color="#FFF4D8" stop-opacity="0.075" />
+      <stop offset="28%" stop-color="#C9A461" stop-opacity="0.015" />
+      <stop offset="46%" stop-color="#FFF2D1" stop-opacity="0.095" />
+      <stop offset="56%" stop-color="#C9A461" stop-opacity="0.035" />
+      <stop offset="78%" stop-color="#000000" stop-opacity="0" />
+      <stop offset="100%" stop-color="#C9A461" stop-opacity="0.05" />
+    </linearGradient>
+
+    <!-- 暗金流光纸边 -->
+    <linearGradient id="goldFolioEdgeSheen" x1="8%" y1="0%" x2="92%" y2="100%">
+      <stop offset="0%" stop-color="#FFF4D9" stop-opacity="0.62" />
+      <stop offset="24%" stop-color="#D4B06A" stop-opacity="0.82" />
+      <stop offset="54%" stop-color="#6F572B" stop-opacity="0.28" />
+      <stop offset="80%" stop-color="#E6C98C" stop-opacity="0.60" />
+      <stop offset="100%" stop-color="#C9A461" stop-opacity="0.34" />
+    </linearGradient>
+
+    <!-- 贴边细高光流线（替代外溢椭圆光斑） -->
+    <linearGradient id="goldTopEdgeGlint" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFF6DF" stop-opacity="0" />
+      <stop offset="50%" stop-color="#FFF9EA" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#FFF6DF" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="goldBottomEdgeGlint" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E6C98C" stop-opacity="0" />
+      <stop offset="50%" stop-color="#FFF4D6" stop-opacity="0.68" />
+      <stop offset="100%" stop-color="#E6C98C" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- 3. 香槟暗金主墨色与内嵌高光 -->
+    <linearGradient id="goldSampiInkGrad" x1="14%" y1="6%" x2="86%" y2="94%">
+      <stop offset="0%" stop-color="#FFFDF5" />
+      <stop offset="28%" stop-color="#F1DA9F" />
+      <stop offset="68%" stop-color="#CCA661" />
+      <stop offset="100%" stop-color="#9A7535" />
+    </linearGradient>
+
+    <linearGradient id="goldCrestHighlightGrad" x1="0%" y1="0%" x2="100%" y2="45%">
+      <stop offset="0%" stop-color="#FFF9EB" stop-opacity="0" />
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#FFF3D2" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="goldKeraiaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF8E2" />
+      <stop offset="52%" stop-color="#E5C47E" />
+      <stop offset="100%" stop-color="#B68B40" />
+    </linearGradient>
+
+    <!-- 4. 双层柔和阴影与可控光晕 -->
+    <filter id="goldSheetShadow" x="-20%" y="-20%" width="140%" height="148%">
+      <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#000000" flood-opacity="0.58" />
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.34" />
+    </filter>
+
+    <filter id="goldInkShadow" x="-16%" y="-16%" width="132%" height="138%">
+      <feDropShadow dx="0" dy="14" stdDeviation="15" flood-color="#000000" flood-opacity="0.54" />
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000000" flood-opacity="0.32" />
+    </filter>
+
+    <filter id="goldKeraiaGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="7.5" result="blur" />
+      <feColorMatrix in="blur" type="matrix" values="1 0 0 0 0  0 0.92 0 0 0  0 0 0.72 0 0  0 0 0 0.78 0" result="warmBlur" />
+      <feMerge>
+        <feMergeNode in="warmBlur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- 裁剪区 -->
+    <clipPath id="goldIconClip">
+      <rect x="32" y="32" width="960" height="960" rx="216" ry="216" />
+    </clipPath>
+
+    <clipPath id="goldFrontFolioClip">
+      <rect x="206" y="182" width="636" height="676" rx="68" ry="68" />
+    </clipPath>
+
+    <!-- 弧冠严格内裁剪，确保高光绝不溢出笔画外缘 -->
+    <clipPath id="goldArchClip">
+      <path d="M 285 464 C 314 316, 434 252, 539 271 C 684 298, 774 388, 756 501 C 743 582, 718 648, 686 709 Q 677 720, 670 703 C 690 640, 704 576, 712 495 C 722 414, 646 346, 529 325 C 436 308, 344 352, 303 468 Q 293 480, 285 464 Z" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#goldIconClip)">
+    <!-- 基底 -->
+    <rect x="32" y="32" width="960" height="960" fill="url(#goldBgBaseGrad)" />
+    <rect x="32" y="32" width="960" height="960" fill="url(#goldAmbientAura)" />
+    <rect x="32" y="32" width="960" height="960" fill="url(#goldCornerWarmth)" />
+
+    <!-- 第 1 层：远景纸页 -->
+    <g transform="translate(476 512) rotate(-11.2) translate(-476 -512)" filter="url(#goldSheetShadow)">
+      <rect x="176" y="186" width="600" height="644" rx="64" fill="url(#goldFolioBackGrad)" stroke="#C9A461" stroke-opacity="0.20" stroke-width="2.4" />
+    </g>
+
+    <!-- 第 2 层：中景纸页 -->
+    <g transform="translate(496 516) rotate(-5.6) translate(-496 -516)" filter="url(#goldSheetShadow)">
+      <rect x="192" y="184" width="618" height="660" rx="66" fill="url(#goldFolioMidGrad)" stroke="#C9A461" stroke-opacity="0.30" stroke-width="2.4" />
+    </g>
+
+    <!-- 第 3 层：前景主画布纸页 + 纸内制图暗纹 + 丝绸掠光 -->
+    <g transform="translate(524 520) rotate(-1.2) translate(-524 -520)" filter="url(#goldSheetShadow)">
+      <rect x="206" y="182" width="636" height="676" rx="68" fill="url(#goldFolioFrontGrad)" />
+      <g clip-path="url(#goldFrontFolioClip)">
+        <!-- 无缝整页丝绸掠光 -->
+        <rect x="206" y="182" width="636" height="676" fill="url(#goldSurfaceSheen)" />
+        <!-- 制图暗纹随纸页共转且严格裁切在纸内 -->
+        <g opacity="0.14" stroke="#E2C78E" fill="none">
+          <circle cx="516" cy="522" r="244" stroke-width="1.8" />
+          <line x1="468" y1="306" x2="314" y2="792" stroke-width="1.6" stroke-dasharray="9 12" />
+          <line x1="604" y1="330" x2="450" y2="816" stroke-width="1.6" stroke-dasharray="9 12" />
+          <line x1="256" y1="298" x2="784" y2="298" stroke-width="1.5" stroke-dasharray="8 12" />
+        </g>
+      </g>
+      <!-- 精致暗金纸边 + 内侧微光 -->
+      <rect x="206" y="182" width="636" height="676" rx="68" fill="none" stroke="url(#goldFolioEdgeSheen)" stroke-width="3.2" />
+      <line x1="296" y1="183.5" x2="488" y2="183.5" stroke="url(#goldTopEdgeGlint)" stroke-width="3" stroke-linecap="round" />
+      <line x1="566" y1="856.5" x2="742" y2="856.5" stroke="url(#goldBottomEdgeGlint)" stroke-width="2.6" stroke-linecap="round" />
+    </g>
+
+    <!-- 核心标志：古希腊数学符号 Sampi (Ϡ / 900) -->
+    <g filter="url(#goldInkShadow)">
+      <!-- 笔画 1：弧冠主笔 -->
+      <path
+        d="M 285 464
+           C 314 316, 434 252, 539 271
+           C 684 298, 774 388, 756 501
+           C 743 582, 718 648, 686 709
+           Q 677 720, 670 703
+           C 690 640, 704 576, 712 495
+           C 722 414, 646 346, 529 325
+           C 436 308, 344 352, 303 468
+           Q 293 480, 285 464 Z"
+        fill="url(#goldSampiInkGrad)" />
+
+      <!-- 严格内嵌于弧冠上沿的香槟金倒角高光 -->
+      <g clip-path="url(#goldArchClip)">
+        <path
+          d="M 352 356 C 424 282, 532 268, 646 320"
+          fill="none"
+          stroke="url(#goldCrestHighlightGrad)"
+          stroke-width="5.5"
+          stroke-linecap="round" />
+      </g>
+
+      <!-- 笔画 2：左平行斜柱 -->
+      <path
+        d="M 441 438
+           C 427 488, 412 538, 400 587
+           C 384 638, 365 686, 345 734
+           Q 332 746, 324 727
+           C 338 677, 352 627, 366 577
+           C 383 526, 401 478, 420 430
+           Q 432 419, 441 438 Z"
+        fill="url(#goldSampiInkGrad)" />
+
+      <!-- 笔画 3：右平行斜柱 -->
+      <path
+        d="M 577 462
+           C 563 512, 548 562, 536 611
+           C 520 662, 501 710, 481 758
+           Q 468 770, 460 751
+           C 474 701, 488 651, 502 601
+           C 519 550, 537 502, 556 454
+           Q 568 443, 577 462 Z"
+        fill="url(#goldSampiInkGrad)" />
+    </g>
+
+    <!-- 古希腊数字上标符 Keraia (ʹ) 暗金菱锋 -->
+    <g filter="url(#goldKeraiaGlow)">
+      <path
+        d="M 792 264 L 807 284 L 778 332 L 767 322 Z"
+        fill="url(#goldKeraiaGrad)"
+        stroke="#FFF8E2"
+        stroke-opacity="0.35"
+        stroke-width="1.2"
+        stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <!-- 外缘暗金玻璃倒角边框 -->
+  <rect x="33.5" y="33.5" width="957" height="957" rx="214.5" ry="214.5" fill="none" stroke="url(#goldOuterRimGrad)" stroke-width="3" />
+</svg>

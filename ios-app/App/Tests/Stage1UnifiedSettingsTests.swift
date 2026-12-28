@@ -189,12 +189,11 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
     }
 
     @MainActor func testIconCatalogAndAITitles() {
-        XCTAssertEqual(SFAppIconOption.allCases.count, 5)
+        XCTAssertEqual(SFAppIconOption.allCases, [.primary, .gold, .archival])
+        XCTAssertNil(SFAppIconOption.primary.alternateIconName)
         XCTAssertEqual(SFAppIconOption.allCases.compactMap(\.alternateIconName),
-                       ["AppIconDark", "AppIconChalkboard", "AppIconIvory", "AppIconVermilion"])
-        for option in SFAppIconOption.allCases where option != .primary {
-            XCTAssertNotNil(UIImage(named: option.rawValue + "Preview"))
-        }
+                       ["AppIconGold", "AppIconArchival"])
+        for option in SFAppIconOption.allCases { XCTAssertNotNil(option.preview()) }
         XCTAssertEqual(SFFloatingWindowKind.aiTutor.defaultTitle, "AI")
         XCTAssertEqual(SFBrushQuickAction.aiTutor.displayName, "AI")
         let tutor = AITutorViewController()

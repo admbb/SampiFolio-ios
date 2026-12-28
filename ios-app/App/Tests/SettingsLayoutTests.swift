@@ -95,12 +95,14 @@ final class SettingsLayoutTests: XCTestCase {
         }
         let grid = try XCTUnwrap(find("settings.appIcons", in: root))
         let primary = try XCTUnwrap(find("settings.icon.primary", in: grid) as? UIButton)
+        XCTAssertEqual(SFAppIconOption.allCases, [.primary, .gold, .archival])
         XCTAssertNil(SFAppIconOption.primary.alternateIconName)
+        XCTAssertEqual(SFAppIconOption.allCases.compactMap(\.alternateIconName),
+                       ["AppIconGold", "AppIconArchival"])
+        for option in SFAppIconOption.allCases { XCTAssertNotNil(option.preview()) }
         XCTAssertEqual(primary.isSelected, UIApplication.shared.alternateIconName == nil)
-        XCTAssertNotNil(SFAppIconOption.primary.preview())
         for option in SFAppIconOption.allCases where option != .primary {
             let slot = try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
-            XCTAssertNotNil(option.preview())
             XCTAssertEqual(slot.isSelected, UIApplication.shared.alternateIconName == option.alternateIconName)
             XCTAssertEqual(slot.isEnabled, UIApplication.shared.supportsAlternateIcons && !slot.isSelected)
             XCTAssertFalse(slot.accessibilityElementsHidden)
