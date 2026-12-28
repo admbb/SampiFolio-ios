@@ -5,6 +5,7 @@ import SFOCRFeature
 import SFMediaWindowFeature
 import SFPythonFeature
 import SFAIFeature
+import SFCollabFeature
 import SFNotebookFeature
 
 extension Notification.Name {
@@ -13,7 +14,7 @@ extension Notification.Name {
 
 enum SFSettingsPageID: String, CaseIterable {
     case brush, slots, palette, dock, quick, gestures, icons, launch, paper, appearance
-    case formula, ocr, ai, python, geogebra, browser, collaboration
+    case formula, ocr, ai, aiPrompts, python, geogebra, browser, collaboration
     case webdav, backup, performance, guide, about
 }
 
@@ -43,20 +44,21 @@ private struct SettingsModule {
             .init("appearance", "外观与纸张", "doc.richtext", [
                 (.icons, "应用图标", "桌面图标 icon AppIcon"),
                 (.launch, "启动动画", "启动动画 落墨展卷 开屏 主题 音效 辅助线"),
-                (.paper, "纸张设置与深色适配", "底纸 常用色 深色模式"),
+                (.paper, "纸张设置与深色适配", "底纸 常用色 深色模式 纸张密度 网格密度 网格透明度 辅助网格 导出 PDF 隐藏网格"),
                 (.appearance, "材质与笔记字体", "字体预览 下载 默认字体")])
         ]),
         ("智能与识别", [
             .init("recognition", "识别引擎", "text.viewfinder", [
                 (.formula, "公式识别", "OCR 管理模型 镜像源"),
-                (.ocr, "文字识别", "OCR")]),
+                (.ocr, "文字识别", "Apple Vision 中英混合 智能标点 在线 OCR 在线识别 在线文字识别 Gemini DeepSeek 豆包 自定义 HTTPS Base URL 模型 ID API Key")]),
             .init("ai", "AI 与计算", "sparkles", [
-                (.ai, "AI 配置", "模型 Endpoint 提示词 API Key"),
+                (.ai, "AI 服务与多模型", "AI 配置 模型 服务商 预设 DeepSeek 豆包 OpenAI Gemini Orca 视觉 识图 Endpoint API Key"),
+                (.aiPrompts, "AI 提示词与快捷模板", "系统提示词 附加教学要求 OCR 提示词 公式识别提示词 笔记背景 教学阶段 快捷提问 快捷追问 模板"),
                 (.python, "Python 云端引擎", "Modal Token"),
                 (.geogebra, "GeoGebra 渲染", "卡片清晰度")]),
             .init("browser", "浏览与协作", "person.2", [
                 (.browser, "内置浏览器", "起始页 隐私 历史 桌面版 UA 缩放 截图同时复制到剪贴板"),
-                (.collaboration, "局域网课堂协作", "加入 房间")])
+                (.collaboration, "局域网课堂协作", "加入 房间 观摩画质 浏览器观看画质 高清 无损 中继 服务器 地址 WSS Token")])
         ]),
         ("数据与系统", [
             .init("sync", "同步与备份", "icloud", [
@@ -253,60 +255,23 @@ final class AppSettingsViewController: UIViewController {
         return input
     }
 
-    private func aiForm() -> UIView {
-        let current = SFAIModelCatalogStore.resolveCurrent()
-        let endpoint = field("Endpoint", value: current?.profile.endpoint)
-        endpoint.keyboardType = .URL
-        let model = field("模型 ID", value: current?.model.modelID)
-        let secret = field("API Key（留空保留原密钥）")
-        secret.isSecureTextEntry = true
-        endpoint.addAction(UIAction { [weak secret] _ in secret?.text = nil }, for: .editingChanged)
-        let prompt = UITextView()
-        prompt.accessibilityLabel = "附加系统提示词"
-        prompt.text = SFAIPromptSettingsStore.extraSystemPrompt
-        prompt.font = .preferredFont(forTextStyle: .body)
-        prompt.adjustsFontForContentSizeCategory = true
-        prompt.backgroundColor = .tertiarySystemFill
-        prompt.textContainerInset = .init(top: 8, left: 8, bottom: 8, right: 8)
-        prompt.textContainer.lineFragmentPadding = 0
-        SFDesignTokens.setBorder(prompt, color: .separator, width: 1 / max(1, traitCollection.displayScale))
-        prompt.layer.cornerRadius = 10
-        prompt.heightAnchor.constraint(equalToConstant: 120).isActive = true
-        let status = label("", .footnote)
-        let save = action("保存并使用此模型") {
-            let url = (endpoint.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = (model.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            var profiles = SFAIModelCatalogStore.loadProfiles()
-            let index = profiles.firstIndex { $0.endpoint == url }
-            var profile = index.map { profiles[$0] } ?? SFAIServiceProfile(alias: URL(string: url)?.host ?? "AI", endpoint: url)
-            guard profile.hasValidEndpoint, !name.isEmpty else {
-                status.text = "请填写有效的服务地址和模型 ID。"
-                return
-            }
-            if let key = secret.text, !key.isEmpty {
-                guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      SFAIModelCatalogStore.saveAPIKey(key, for: url) else {
-                    status.text = "密钥无效或写入 Keychain 失败。"
-                    return
-                }
-                secret.text = nil
-            }
-            let entry = profile.models.first { $0.modelID == name } ?? SFAIModelEntry(modelID: name)
-            if !profile.models.contains(entry) { profile.models.append(entry) }
-            if let index { profiles[index] = profile } else { profiles.append(profile) }
-            SFAIModelCatalogStore.saveProfiles(profiles)
-            SFAIModelCatalogStore.saveSelection(.init(profileID: profile.id, modelEntryID: entry.id))
-            SFAIPromptSettingsStore.extraSystemPrompt = prompt.text
-            status.text = "已保存 · \(entry.displayName)"
-            UIAccessibility.post(notification: .announcement, argument: status.text)
+    private func buildAISettings() {
+        let current = label("", .subheadline, color: .secondaryLabel)
+        current.accessibilityIdentifier = "settings.ai.summary"
+        let catalog = directEditor(.ai, height: 440) { [weak current] in
+            let editor = AIServiceSettingsViewController()
+            editor.isInline = true
+            editor.onChanged = { [weak current, weak editor] in current?.text = editor?.summary }
+            current?.text = editor.summary
+            return editor
         }
-        func input(_ title: String, _ field: UIView) -> UIView {
-            vertical([label(title, .footnote, color: .secondaryLabel), field], gap: 6)
-        }
-        return padded(vertical([
-            input("服务地址（Endpoint）", endpoint), input("模型 ID", model),
-            input("API Key（留空保留原密钥）", secret), input("附加系统提示词", prompt), save, status
-        ], gap: 14), inset: 16)
+        pages[.ai]?.addArrangedSubview(card([summary("当前模型", current)]))
+        pages[.ai]?.addArrangedSubview(catalog)
+        pages[.aiPrompts]?.addArrangedSubview(card([directEditor(.aiPrompts, height: 460) {
+            let editor = AIPromptSettingsViewController()
+            editor.isInline = true
+            return editor
+        }]))
     }
 
     private func browserForm() -> UIView {
@@ -585,6 +550,7 @@ final class AppSettingsViewController: UIViewController {
                    hint: "开启后浅色纸张随系统深色模式自动变暗") { on in
                 SFPaperAppearance.setFollowSystemDark(on)
             },
+            padded(vertical([label("纸张密度与整本 PDF 网格选项仅对当前笔记本生效。", .footnote, color: .secondaryLabel)], gap: 0), inset: 12),
             directEditor(.paper, height: 420, inset: true) { [weak self] in
                 self?.makePaperEditor?()
             }
@@ -667,6 +633,12 @@ final class AppSettingsViewController: UIViewController {
                    hint: "保存文字识别偏好") { UserDefaults.standard.set($0, forKey: key) }
         }))
         pages[.ocr]?.addArrangedSubview(label("文字识别默认使用本机离线 Apple Vision 引擎。语言和标点纠错偏好在下次本机识别时生效。在线识别需手动启动。", .footnote, color: .secondaryLabel))
+        pages[.ocr]?.addArrangedSubview(section("在线文字识别", icon: "text.viewfinder"))
+        pages[.ocr]?.addArrangedSubview(card([directEditor(.ocr, height: 430) {
+            let editor = OnlineOcrSettingsViewController()
+            editor.isInline = true
+            return editor
+        }]))
         pages[.webdav]?.addArrangedSubview(card([directEditor(.webdav, height: 420) { [weak self] in
             self?.makeWebDavEditor?() ?? WebDavSettingsViewController()
         }]))
@@ -674,6 +646,11 @@ final class AppSettingsViewController: UIViewController {
             navigation("局域网课堂协作", icon: "person.2", onOpenCollab),
             padded(vertical([label("在同一局域网创建或加入课堂，查看当前连接状态。", .footnote, color: .secondaryLabel)], gap: 0), inset: 12)
         ], separator: 16))
+        pendingEditors[.collaboration] = { [weak self] in
+            guard let self else { return }
+            let preferences = CollabPreferencesView(frame: .zero)
+            self.pages[.collaboration]?.addArrangedSubview(self.card([self.padded(preferences, inset: 16)]))
+        }
         pendingEditors[.browser] = { [weak self] in
             guard let self else { return }
             self.pages[.browser]?.addArrangedSubview(self.browserForm())
@@ -766,11 +743,7 @@ final class AppSettingsViewController: UIViewController {
             self?.refreshModalPythonSummary()
         }
 
-        pages[.ai]?.addArrangedSubview(section("服务与模型", icon: "sparkles"))
-        pendingEditors[.ai] = { [weak self] in
-            guard let self else { return }
-            self.pages[.ai]?.addArrangedSubview(self.card([self.aiForm()]))
-        }
+        buildAISettings()
         pages[.python]?.addArrangedSubview(card([summary("配置状态", modalPythonValueLabel), modalPythonRow], separator: 16))
         pages[.geogebra]?.addArrangedSubview(card([geoQualityBlock]))
         writing.addArrangedSubview(section("笔记字体", icon: "pencil"))
@@ -968,8 +941,13 @@ final class AppSettingsViewController: UIViewController {
         detail.frame = wide ? CGRect(x: 292 + pixel, y: 0, width: box.width - 292 - pixel, height: box.height) : box
     }
 
+    private func isEditingText(in root: UIView) -> Bool {
+        if root.isFirstResponder && root is UITextInput { return true }
+        return root.subviews.contains { isEditingText(in: $0) }
+    }
+
     @objc private func changeCategory(_ command: UIKeyCommand) {
-        guard !searchField.isFirstResponder else { return }
+        guard !isEditingText(in: view) else { return }
         let ids = SFSettingsPageID.allCases
         let delta = command.input == UIKeyCommand.inputUpArrow ? -1 : 1
         guard let index = ids.firstIndex(of: selected), ids.indices.contains(index + delta) else { return }
@@ -1185,6 +1163,7 @@ final class AppSettingsViewController: UIViewController {
     }
 
     @objc private func handleEscapeKey() {
+        if isEditingText(in: view) { view.endEditing(true); return }
         dismiss(animated: true)
     }
 

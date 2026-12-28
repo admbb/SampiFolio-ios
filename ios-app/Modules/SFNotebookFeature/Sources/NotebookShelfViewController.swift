@@ -129,6 +129,8 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         stack.addArrangedSubview(makeHeader("纸张密度"))
         let density = UISegmentedControl(items: ["紧凑", "标准", "宽松"])
         let values: [Float] = [0.75, 1.0, 1.25]
+        density.accessibilityIdentifier = "settings.paper.density"
+        density.accessibilityLabel = "纸张密度"
         density.selectedSegmentIndex = values.enumerated().min(by: { abs($0.element - storedDensity) < abs($1.element - storedDensity) })?.offset ?? 1
         density.addAction(UIAction { [weak self, weak density] _ in
             guard let density else { return }
@@ -170,13 +172,14 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         stack.addArrangedSubview(followDarkRow)
 
         let hideGridLabel = UILabel()
-        hideGridLabel.text = "导出 PDF 时隐藏辅助网格"
+        hideGridLabel.text = "导出整本 PDF 时隐藏辅助网格"
         hideGridLabel.font = .preferredFont(forTextStyle: .body)
         hideGridLabel.adjustsFontForContentSizeCategory = true
         hideGridLabel.numberOfLines = 0
         let hideGridSwitch = UISwitch()
         hideGridSwitch.onTintColor = SFDesignTokens.switchTint
-        hideGridSwitch.accessibilityLabel = "导出 PDF 时隐藏辅助网格"
+        hideGridSwitch.accessibilityLabel = "导出整本 PDF 时隐藏辅助网格"
+        hideGridSwitch.accessibilityIdentifier = "settings.paper.hideGridInPdf"
         hideGridSwitch.isOn = UserDefaults.standard.bool(forKey: hideGridKey)
         hideGridSwitch.addAction(UIAction { [weak hideGridSwitch] _ in
             guard let hideGridSwitch else { return }

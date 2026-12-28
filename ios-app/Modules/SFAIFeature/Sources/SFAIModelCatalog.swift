@@ -156,6 +156,20 @@ public enum SFAIModelCatalogStore {
         return trimmed
     }
 
+    static func credentialStatus(for endpoint: String) -> String {
+        let address = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard SFAIServiceProfile.validatedURL(address) != nil else { return "无效地址" }
+        do {
+            if let value = try KeychainStore.readChecked(key: "ai-api-key." + address) {
+                return value.isEmpty ? "未填密钥" : "已存密钥"
+            }
+            if UserDefaults.standard.string(forKey: "sf.ai.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines) == address,
+               !UserDefaults.standard.bool(forKey: "sf.ai.endpoint.scoped"),
+               let legacy = try KeychainStore.readChecked(key: "ai-api-key"), !legacy.isEmpty { return "已存密钥" }
+            return "未填密钥"
+        } catch { return "暂时无法读取密钥" }
+    }
+
     public static func apiKey(for endpoint: String, defaults: UserDefaults = .standard) -> String {
         let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard SFAIServiceProfile.validatedURL(trimmed) != nil else { return "" }
@@ -251,7 +265,10 @@ public enum SFAIModelCatalogStore {
     public static func upsertPreset(_ preset: SFAIServiceProfile, into profiles: inout [SFAIServiceProfile]) -> SFAIServiceProfile {
         if let idx = profiles.firstIndex(where: { $0.id == preset.id || $0.endpoint == preset.endpoint }) {
             for model in preset.models where !profiles[idx].models.contains(where: { $0.modelID == model.modelID }) {
-                profiles[idx].models.append(model)
+                // A preset entry may have been renamed without changing its stable selection ID.
+                if !profiles[idx].models.contains(where: { $0.id == model.id }) {
+                    profiles[idx].models.append(model)
+                }
             }
             return profiles[idx]
         }
@@ -334,25 +351,38 @@ public enum SFAIModelCatalogStore {
 
 /// Pure-UIKit AI service profile & per-model vision capability manager (V9 §14.6).
 public final class AIServiceSettingsViewController: UIViewController {
+    public var isInline = false
     public var onChanged: (() -> Void)?
+    public var summary: String {
+        guard let current = SFAIModelCatalogStore.resolveCurrent(), current.profile.hasValidEndpoint else {
+            return "请重新选择有效的服务与模型"
+        }
+        return "\(current.profile.alias) · \(current.model.displayName) · \(current.model.vision.displayName)"
+    }
 
-    private var profiles: [SFAIServiceProfile] = SFAIModelCatalogStore.loadProfiles()
-    private var selection: SFAISelection? = SFAIModelCatalogStore.loadSelection()
+    private var profiles = SFAIModelCatalogStore.loadProfiles()
+    private var selection: SFAISelection?
     private let listStack = UIStackView()
+    private let form = AISettingsForm()
+    private let notice = SFGlassComponents.label("", .footnote, color: .secondaryLabel)
+    private let presetScroll = UIScrollView()
+    private lazy var addBtn = SFGlassComponents.action("新增服务档案", icon: "plus") { [weak self] in
+        self?.editProfile(nil)
+    }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = "AI 服务与模型"
         SFDesignTokens.styleForm(view)
 
-        let addBtn = SFGlassComponents.action("新增服务档案", icon: "plus") { [weak self] in
-            self?.promptEditProfile(nil)
-        }
-
-        // Quick-add preset capsule strip (DeepSeek / 豆包 / OpenAI / Gemini)
-        let presetScroll = UIScrollView()
+        if isInline { view.backgroundColor = .clear }
+        NotificationCenter.default.addObserver(self, selector: #selector(externalChange(_:)),
+                                               name: .sfAIModelsChanged, object: nil)
+        notice.accessibilityIdentifier = "settings.ai.notice"
+        form.accessibilityIdentifier = "settings.ai.form"
+        addBtn.accessibilityIdentifier = "settings.ai.addProfile"
         presetScroll.showsHorizontalScrollIndicator = true
-        presetScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        presetScroll.heightAnchor.constraint(equalToConstant: 48).isActive = true
         let presetRow = UIStackView()
         presetRow.axis = .horizontal
         presetRow.spacing = 8
@@ -384,21 +414,17 @@ public final class AIServiceSettingsViewController: UIViewController {
                 return out
             }
             chip.configuration = ccfg
-            chip.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            chip.heightAnchor.constraint(equalToConstant: 44).isActive = true
             chip.setContentCompressionResistancePriority(.required, for: .horizontal)
+            chip.accessibilityIdentifier = "settings.ai." + factory().id
             chip.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 let added = SFAIModelCatalogStore.upsertPreset(factory(), into: &self.profiles)
-                SFAIModelCatalogStore.saveProfiles(self.profiles)
                 if let first = added.models.first {
                     self.selection = SFAISelection(profileID: added.id, modelEntryID: first.id)
-                    SFAIModelCatalogStore.saveSelection(self.selection)
                 }
-                self.reload()
-                self.onChanged?()
-                if SFAIModelCatalogStore.apiKey(for: added.endpoint).isEmpty {
-                    self.promptEditProfile(added)
-                }
+                self.persist()
+                if SFAIModelCatalogStore.apiKey(for: added.endpoint).isEmpty { self.editProfile(added) }
             }, for: .touchUpInside)
             presetRow.addArrangedSubview(chip)
         }
@@ -424,8 +450,7 @@ public final class AIServiceSettingsViewController: UIViewController {
             SFDesignTokens.sectionLabel("快速添加服务预设"),
             presetScroll,
             hint,
-            listStack,
-            addBtn
+            notice, form, listStack, addBtn
         ])
         root.axis = .vertical
         root.spacing = 12
@@ -448,175 +473,207 @@ public final class AIServiceSettingsViewController: UIViewController {
         reload()
     }
 
-    private func reload() {
-        listStack.arrangedSubviews.forEach {
-            listStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
+    public override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        form.clearSecret()
+    }
+
+    @objc private func externalChange(_ note: Notification) {
+        guard note.object as? AIServiceSettingsViewController !== self else { return }
+        if !form.isHidden {
+            form.clearSecret()
+            form.message("其他窗口已更改配置，请取消后重新编辑。")
+        } else { reload() }
+        onChanged?()
+    }
+
+    private func persist() {
+        SFAIModelCatalogStore.saveProfiles(profiles)
+        // A removed selection deliberately stays unresolved. Never route to the first cloud preset.
+        if let selection { SFAIModelCatalogStore.saveSelection(selection) }
+        finish()
+    }
+
+    private func finish() {
+        reload()
+        notice.text = "已保存"
+        UIAccessibility.post(notification: .announcement, argument: notice.text)
+        NotificationCenter.default.post(name: .sfAIModelsChanged, object: self)
+        onChanged?()
+    }
+
+    private func begin(_ title: String) {
+        notice.text = nil
+        listStack.isHidden = true
+        addBtn.isHidden = true
+        presetScroll.isHidden = true
+        form.begin(title)
+    }
+
+    private func unchanged() -> Bool {
+        guard profiles == SFAIModelCatalogStore.loadProfiles(),
+              selection == Self.currentSelection() else {
+            form.message("其他窗口已更改配置，请取消后重新编辑。")
+            return false
         }
+        return true
+    }
+
+    private static func currentSelection() -> SFAISelection? {
+        SFAIModelCatalogStore.resolveCurrent().map { SFAISelection(profileID: $0.profile.id, modelEntryID: $0.model.id) }
+    }
+
+    private func reload() {
+        form.close()
+        listStack.isHidden = false
+        addBtn.isHidden = false
+        presetScroll.isHidden = false
+        profiles = SFAIModelCatalogStore.loadProfiles()
+        selection = Self.currentSelection()
+        notice.text = selection == nil ? "请先添加或选择模型。" : nil
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for profile in profiles {
-            var rows: [UIView] = []
-            let keyStatus = SFAIModelCatalogStore.apiKey(for: profile.endpoint).isEmpty ? "未填密钥" : "已存密钥"
-            let subtitle = "\(profile.endpoint) · \(keyStatus)"
-            let editBtn = SFGlassComponents.action("编辑") { [weak self] in
-                self?.promptEditProfile(profile)
+            let edit = SFGlassComponents.action("编辑服务") { [weak self] in self?.editProfile(profile) }
+            edit.accessibilityLabel = "编辑服务 \(profile.alias)"
+            let keyStatus = SFGlassComponents.label("正在检查密钥…", .footnote, color: .secondaryLabel)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let status = SFAIModelCatalogStore.credentialStatus(for: profile.endpoint)
+                DispatchQueue.main.async { [weak keyStatus] in keyStatus?.text = status }
             }
-            let headerRow = SFGlassComponents.row(profile.alias, icon: "sparkles", subtitle: subtitle, accessory: editBtn)
-            rows.append(headerRow)
-
+            var rows: [UIView] = [
+                SFGlassComponents.padded(SFGlassComponents.vertical([
+                    SFGlassComponents.label(profile.alias, .headline),
+                    SFGlassComponents.label(profile.endpoint, .footnote, color: .secondaryLabel),
+                    keyStatus, edit
+                ], gap: 6), top: 12, bottom: 10)
+            ]
             for model in profile.models {
-                let isSelected = selection?.profileID == profile.id && selection?.modelEntryID == model.id
-                let badge = SFDesignTokens.button()
-                var bcfg = UIButton.Configuration.tinted()
-                bcfg.title = model.vision.displayName
-                bcfg.cornerStyle = .capsule
-                bcfg.baseForegroundColor = model.vision == .supported ? SFDesignTokens.brandText : .secondaryLabel
-                bcfg.baseBackgroundColor = model.vision == .supported ? SFDesignTokens.selectionFill : SFDesignTokens.subtleFill
-                badge.configuration = bcfg
-                badge.showsMenuAsPrimaryAction = true
-                var menuChildren: [UIMenuElement] = SFAIVisionCapability.allCases.map { cap in
-                    UIAction(title: cap.displayName, state: model.vision == cap ? .on : .off) { [weak self] _ in
-                        self?.updateModelVision(profileID: profile.id, modelID: model.id, vision: cap)
-                    }
+                let selected = selection == SFAISelection(profileID: profile.id, modelEntryID: model.id)
+                let choose = SFGlassComponents.action(model.displayName, icon: selected ? "checkmark.circle.fill" : "circle") { [weak self] in
+                    guard let self, self.unchanged() else { return }
+                    let next = SFAISelection(profileID: profile.id, modelEntryID: model.id)
+                    SFAIModelCatalogStore.saveSelection(next)
+                    self.finish()
                 }
-                menuChildren.append(UIMenu(options: .displayInline, children: [
-                    UIAction(title: "删除此模型", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                        guard let self, let pIdx = self.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
-                        self.profiles[pIdx].models.removeAll { $0.id == model.id }
-                        SFAIModelCatalogStore.saveProfiles(self.profiles)
-                        self.reload()
-                        self.onChanged?()
+                choose.accessibilityLabel = "选择模型 \(model.displayName)"
+                choose.accessibilityValue = selected ? "已选中" : "未选中"
+                let badge = SFDesignTokens.button(configuration: .tinted())
+                badge.configuration?.title = model.vision.displayName
+                badge.accessibilityLabel = "\(model.displayName) 识图能力"
+                badge.accessibilityValue = model.vision.displayName
+                badge.showsMenuAsPrimaryAction = true
+                badge.menu = UIMenu(children: SFAIVisionCapability.allCases.map { capability in
+                    UIAction(title: capability.displayName, state: capability == model.vision ? .on : .off) { [weak self] _ in
+                        guard let self, self.unchanged(),
+                              let i = self.profiles.firstIndex(where: { $0.id == profile.id }),
+                              let j = self.profiles[i].models.firstIndex(where: { $0.id == model.id }) else { return }
+                        self.profiles[i].models[j].vision = capability
+                        self.persist()
                     }
-                ]))
-                badge.menu = UIMenu(title: "识图能力与操作", children: menuChildren)
-                let selectBtn = SFDesignTokens.button()
-                selectBtn.setImage(UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle"), for: .normal)
-                selectBtn.tintColor = isSelected ? SFDesignTokens.brandAccent : .tertiaryLabel
-                selectBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-                selectBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-                selectBtn.accessibilityLabel = "选择模型 \(model.displayName)"
-                selectBtn.addAction(UIAction { [weak self] _ in
-                    self?.selection = SFAISelection(profileID: profile.id, modelEntryID: model.id)
-                    SFAIModelCatalogStore.saveSelection(self?.selection)
-                    self?.reload()
-                    self?.onChanged?()
-                }, for: .touchUpInside)
-
-                let tail = UIStackView(arrangedSubviews: [badge, selectBtn])
-                tail.alignment = .center
-                tail.spacing = 6
-                rows.append(SFGlassComponents.row(model.displayName, icon: "cpu", subtitle: model.modelID, accessory: tail))
+                })
+                badge.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+                let editModel = SFGlassComponents.action("编辑模型") { [weak self] in self?.editModel(model, in: profile) }
+                let actions = UIStackView(arrangedSubviews: [badge, editModel])
+                actions.distribution = .fillEqually
+                actions.spacing = 6
+                let line = SFGlassComponents.vertical([
+                    choose, SFGlassComponents.label(model.modelID, .footnote, color: .secondaryLabel), actions
+                ], gap: 5)
+                rows.append(SFGlassComponents.padded(line, top: 10, bottom: 10))
             }
-
-            let addModelBtn = SFGlassComponents.action("添加模型", icon: "plus") { [weak self] in
-                self?.promptAddModel(to: profile)
-            }
-            rows.append(SFGlassComponents.padded(addModelBtn, top: 8, bottom: 10))
+            let add = SFGlassComponents.action("添加模型", icon: "plus") { [weak self] in self?.editModel(nil, in: profile) }
+            rows.append(SFGlassComponents.padded(add, top: 8, bottom: 10))
             listStack.addArrangedSubview(SFGlassComponents.card(rows, separatorLeading: 16))
         }
     }
 
-    private func updateModelVision(profileID: String, modelID: String, vision: SFAIVisionCapability) {
-        guard let pIdx = profiles.firstIndex(where: { $0.id == profileID }),
-              let mIdx = profiles[pIdx].models.firstIndex(where: { $0.id == modelID }) else { return }
-        profiles[pIdx].models[mIdx].vision = vision
-        SFAIModelCatalogStore.saveProfiles(profiles)
-        reload()
-        onChanged?()
-    }
-
-    private func showSettingsError(_ message: String) {
-        let alert = SFGlassDialog(title: "设置未保存", message: message, preferredStyle: .alert)
-        alert.addAction(SFDialogAction(title: "确定", style: .default))
-        present(alert, animated: true)
-    }
-
-    private func promptEditProfile(_ existing: SFAIServiceProfile?) {
-        let alert = SFGlassDialog(title: existing == nil ? "新增服务档案" : "编辑服务档案", message: "支持 HTTPS 或可信局域网 HTTP。更换端点时需单独配置密钥。", preferredStyle: .alert)
-        alert.addTextField {
-            $0.placeholder = "服务别名（如：OpenAI / 校内模型）"
-            $0.text = existing?.alias
-        }
-        alert.addTextField {
-            $0.placeholder = "HTTPS Chat Completions 地址"
-            $0.text = existing?.endpoint
-            $0.autocapitalizationType = .none
-        }
-        alert.addTextField {
-            $0.placeholder = "新 API Key（留空沿用该地址已有密钥）"
-            $0.isSecureTextEntry = true
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
-        }
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        if let existing, !SFAIModelCatalogStore.apiKey(for: existing.endpoint).isEmpty {
-            alert.addAction(SFDialogAction(title: "清除原地址密钥", style: .destructive) { [weak self] _ in
-                guard SFAIModelCatalogStore.saveAPIKey("", for: existing.endpoint) else {
-                    self?.showSettingsError("无法清除密钥，请解锁设备后重试")
+    private func editProfile(_ existing: SFAIServiceProfile?) {
+        begin(existing == nil ? "新增服务档案" : "编辑服务档案")
+        let alias = form.field("服务别名", existing?.alias ?? "")
+        let url = form.field("完整 Chat Completions 地址", existing?.endpoint ?? "")
+        url.keyboardType = .URL
+        let secret = form.field("新 API Key（留空保留目标地址密钥）", secure: true)
+        url.addAction(UIAction { [weak secret] _ in secret?.text = nil }, for: .editingChanged)
+        form.message("支持 HTTPS 或可信本地 HTTP。改址后需重新确认模型识图能力。")
+        form.action("保存服务") { [weak self] in
+            guard let self, self.unchanged() else { return }
+            let name = (alias.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let endpoint = (url.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = secret.text ?? ""
+            guard !name.isEmpty, SFAIServiceProfile.validatedURL(endpoint) != nil else {
+                self.form.message("请检查别名和地址，不允许账户、查询参数或片段。")
+                return
+            }
+            if !key.isEmpty {
+                guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      SFAIModelCatalogStore.saveAPIKey(key, for: endpoint) else {
+                    self.form.message("请检查密钥格式并确认设备已解锁。")
                     return
                 }
-                self?.reload()
-                self?.onChanged?()
-            })
-        }
-        if let existing, !existing.id.hasPrefix("preset-") {
-            alert.addAction(SFDialogAction(title: "删除", style: .destructive) { [weak self] _ in
-                guard let self else { return }
-                self.profiles.removeAll { $0.id == existing.id }
-                SFAIModelCatalogStore.saveProfiles(self.profiles)
-                self.reload()
-                self.onChanged?()
-            })
-        }
-        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
-            guard let self, let alert else { return }
-            let alias = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let endpoint = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let key = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let candidate = SFAIServiceProfile(alias: alias, endpoint: endpoint)
-            guard !alias.isEmpty, candidate.hasValidEndpoint else {
-                self.showSettingsError("请填写别名和有效的服务地址，不要在地址中包含密钥或查询参数")
-                return
             }
-            if !key.isEmpty, !SFAIModelCatalogStore.saveAPIKey(key, for: endpoint) {
-                self.showSettingsError("请检查密钥格式并确认设备已解锁")
-                return
-            }
-            if let existing, let idx = self.profiles.firstIndex(where: { $0.id == existing.id }) {
-                self.profiles[idx].alias = alias
-                self.profiles[idx].endpoint = endpoint
+            if let existing, let i = self.profiles.firstIndex(where: { $0.id == existing.id }) {
+                self.profiles[i].alias = name
+                self.profiles[i].endpoint = endpoint
+                if endpoint != existing.endpoint {
+                    for j in self.profiles[i].models.indices { self.profiles[i].models[j].vision = .unknown }
+                }
             } else {
-                self.profiles.append(SFAIServiceProfile(alias: alias, endpoint: endpoint))
+                self.profiles.append(SFAIServiceProfile(alias: name, endpoint: endpoint))
             }
-            SFAIModelCatalogStore.saveProfiles(self.profiles)
-            self.reload()
-            self.onChanged?()
-        })
-        present(alert, animated: true)
+            self.persist()
+        }
+        if let existing {
+            form.confirm("清除原地址密钥（同地址档案共用）") { [weak self] in
+                guard let self, self.unchanged() else { return }
+                guard SFAIModelCatalogStore.saveAPIKey("", for: existing.endpoint) else {
+                    self.form.message("无法清除密钥，请解锁设备后重试。")
+                    return
+                }
+                self.finish()
+            }
+            if !existing.id.hasPrefix("preset-") {
+                form.confirm("删除服务档案") { [weak self] in
+                    guard let self, self.unchanged() else { return }
+                    self.profiles.removeAll { $0.id == existing.id }
+                    self.persist()
+                }
+            }
+        }
+        form.action("取消") { [weak self] in self?.reload() }
     }
 
-    private func promptAddModel(to profile: SFAIServiceProfile) {
-        let alert = SFGlassDialog(
-            title: "添加模型 · \(profile.alias)",
-            message: "支持直接填官方模型 ID 或火山方舟推理接入点（ep-...）",
-            preferredStyle: .alert
-        )
-        alert.addTextField { $0.placeholder = "模型标识（如 gpt-4o-mini）"; $0.autocapitalizationType = .none }
-        alert.addTextField { $0.placeholder = "显示名称（可选）" }
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "添加", style: .default) { [weak self, weak alert] _ in
-            guard let self, let alert,
-                  let idx = self.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
-            let modelID = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let display = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !modelID.isEmpty else { return }
-            let entry = SFAIModelEntry(modelID: modelID, displayName: display.isEmpty ? modelID : display, vision: .unknown)
-            self.profiles[idx].models.append(entry)
-            self.selection = SFAISelection(profileID: profile.id, modelEntryID: entry.id)
-            SFAIModelCatalogStore.saveProfiles(self.profiles)
-            SFAIModelCatalogStore.saveSelection(self.selection)
-            self.reload()
-            self.onChanged?()
-        })
-        present(alert, animated: true)
+    private func editModel(_ model: SFAIModelEntry?, in profile: SFAIServiceProfile) {
+        begin("\(model == nil ? "添加" : "编辑")模型 · \(profile.alias)")
+        let id = form.field("模型 ID", model?.modelID ?? "")
+        let display = form.field("显示名称（选填）", model?.displayName ?? "")
+        form.message("新建或更改模型 ID 后，识图能力默认为未确认。")
+        form.action("保存模型") { [weak self] in
+            guard let self, self.unchanged(),
+                  let i = self.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+            let value = (id.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (display.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, !profile.models.contains(where: { $0.id != model?.id && $0.modelID == value }) else {
+                self.form.message("模型 ID 不能为空或与同服务下的其他模型重复。")
+                return
+            }
+            if let model, let j = profile.models.firstIndex(where: { $0.id == model.id }) {
+                self.profiles[i].models[j] = SFAIModelEntry(id: model.id, modelID: value, displayName: name,
+                                                            vision: model.modelID == value ? model.vision : .unknown)
+            } else {
+                let entry = SFAIModelEntry(modelID: value, displayName: name)
+                self.profiles[i].models.append(entry)
+                self.selection = SFAISelection(profileID: profile.id, modelEntryID: entry.id)
+            }
+            self.persist()
+        }
+        if let model {
+            form.confirm("删除此模型") { [weak self] in
+                guard let self, self.unchanged(),
+                      let i = self.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+                self.profiles[i].models.removeAll { $0.id == model.id }
+                self.persist()
+            }
+        }
+        form.action("取消") { [weak self] in self?.reload() }
     }
 }
