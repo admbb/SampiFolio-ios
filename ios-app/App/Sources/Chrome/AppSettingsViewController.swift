@@ -1101,7 +1101,18 @@ final class AppSettingsViewController: UIViewController {
             if let sound { Prefs.setSoundEnabled(sound.isOn, defaults: defaults) }
         }, for: .valueChanged)
 
-        let controls: [UIControl] = [themes, variant, guides, sound]
+        let preview = SFDesignTokens.button()
+        preview.accessibilityIdentifier = "settings.launch.preview"
+        preview.setTitle("立即预览启动动画", for: .normal)
+        preview.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
+        preview.titleLabel?.numberOfLines = 0
+        preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        preview.addAction(UIAction { [weak self] _ in
+            guard let window = self?.viewIfLoaded?.window else { return }
+            SFLaunchSplashView.present(in: window, isPreview: true, defaults: defaults)
+        }, for: .touchUpInside)
+
+        let controls: [UIControl] = [themes, variant, guides, sound, preview]
         func refresh(_ active: Bool) {
             for control in controls {
                 control.isEnabled = active
@@ -1114,17 +1125,6 @@ final class AppSettingsViewController: UIViewController {
             Prefs.setEnabled(enabled.isOn, defaults: defaults)
             refresh(enabled.isOn)
         }, for: .valueChanged)
-
-        let preview = SFDesignTokens.button()
-        preview.accessibilityIdentifier = "settings.launch.preview"
-        preview.setTitle("立即预览启动动画", for: .normal)
-        preview.setTitleColor(SFDesignTokens.brandAccent, for: .normal)
-        preview.titleLabel?.numberOfLines = 0
-        preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-        preview.addAction(UIAction { [weak self] _ in
-            guard let window = self?.viewIfLoaded?.window else { return }
-            SFLaunchSplashView.present(in: window, isPreview: true, defaults: defaults)
-        }, for: .touchUpInside)
 
         page.addArrangedSubview(card([row("启用启动动画", icon: "sparkles", accessory: enabled)]))
         page.addArrangedSubview(card([

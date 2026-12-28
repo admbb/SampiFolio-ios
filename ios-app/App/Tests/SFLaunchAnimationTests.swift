@@ -86,21 +86,61 @@ final class SFLaunchAnimationTests: XCTestCase {
 
     @MainActor func testDrawingBothVariantsAndEarlyRemoval() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 512))
+        window.overrideUserInterfaceStyle = .dark
         let defaults = try isolatedDefaults()
+        Prefs.setTheme(.obsidian, defaults: defaults)
+        Prefs.setShowGuides(false, defaults: defaults)
+
+        // Sample the central mark at 1 px/pt, independent of display scale and gamut.
+        let side = 128
+        func pixels(_ splash: SFLaunchSplashView, at time: Double) throws -> [UInt8] {
+            splash.render(at: time)
+            splash.layoutIfNeeded()
+            splash.layer.sublayers?.forEach { $0.displayIfNeeded() }
+            let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                                 bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: format))
+            context.translateBy(x: CGFloat(side) / 2 - splash.bounds.midX,
+                                y: CGFloat(side) / 2 + splash.bounds.midY)
+            context.scaleBy(x: 1, y: -1)
+            splash.layer.render(in: context)
+            let data = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            // The opaque obsidian palette separates bright ink from dark paper in red alone.
+            return (0..<(side * side)).map { data[$0 * 4] }
+        }
+
+        func changed(_ a: [UInt8], _ b: [UInt8]) -> Int {
+            zip(a, b).filter { abs(Int($0.0) - Int($0.1)) > 64 }.count
+        }
+
+        var marks: [SFLaunchSymbolVariant: [UInt8]] = [:]
         for variant in SFLaunchSymbolVariant.allCases {
             Prefs.setSymbolVariant(variant, defaults: defaults)
             let splash = SFLaunchSplashView.present(in: window, reduceMotion: false, defaults: defaults)
+            defer { splash.removeFromSuperview() }
             window.layoutIfNeeded()
             XCTAssertEqual(splash.frame, window.bounds)
-            let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
-            for t: Double in [0, 100, 220, 340, 440, 535, 700, 820] {
-                splash.render(at: t)
-                let image = renderer.image { splash.layer.render(in: $0.cgContext) }
-                XCTAssertNotNil(image.cgImage)
+            let anchor = try pixels(splash, at: 0)
+            for t: Double in [100, 220] { _ = try pixels(splash, at: t) }
+            let partial = try pixels(splash, at: 320)
+            for t: Double in [340, 440] { _ = try pixels(splash, at: t) }
+            marks[variant] = try pixels(splash, at: 480)
+            let complete = try pixels(splash, at: 540)
+            for frame in [anchor, partial, complete] {
+                XCTAssertGreaterThan(frame.filter { $0 > 150 }.count, 30, "\(variant) missing ink")
+                XCTAssertGreaterThan(frame.filter { $0 < 80 }.count, 1000, "\(variant) missing paper")
             }
+            XCTAssertGreaterThan(changed(anchor, partial), 150)
+            XCTAssertGreaterThan(changed(partial, complete), 40)
+            XCTAssertGreaterThan(changed(anchor, complete), 200)
+            for t: Double in [700, 820] { _ = try pixels(splash, at: t) }
             splash.removeFromSuperview()
             XCTAssertFalse(splash.displayLinkIsActive)
         }
+        let math = try XCTUnwrap(marks[.sampi900])
+        let archaic = try XCTUnwrap(marks[.archaic])
+        XCTAssertGreaterThan(changed(math, archaic), 300)
     }
 
     @MainActor func testLaunchControlsPersistDisableAndPreview() throws {
@@ -136,7 +176,8 @@ final class SFLaunchAnimationTests: XCTestCase {
         sound.sendActions(for: .valueChanged)
         enabled.isOn = false
         enabled.sendActions(for: .valueChanged)
-        for control in [theme, variant, guides, sound] {
+        let dependents: [UIControl] = [theme, variant, guides, sound, preview]
+        for control in dependents {
             XCTAssertFalse(control.isEnabled)
             XCTAssertEqual(control.alpha, 0.5)
         }
@@ -147,7 +188,10 @@ final class SFLaunchAnimationTests: XCTestCase {
         XCTAssertTrue(Prefs.soundEnabled(defaults: defaults))
         enabled.isOn = true
         enabled.sendActions(for: .valueChanged)
-        XCTAssertTrue(theme.isEnabled)
+        for control in dependents {
+            XCTAssertTrue(control.isEnabled)
+            XCTAssertEqual(control.alpha, 1)
+        }
         XCTAssertEqual(variant.selectedSegmentIndex, 1)
         sound.isOn = false
         sound.sendActions(for: .valueChanged)
