@@ -5,6 +5,62 @@ import SFStorage
 
 @MainActor
 final class StickerAssetHubTests: XCTestCase {
+    func testAssetColumnsAtRegularAndNarrowWidths() {
+        for width: CGFloat in [300, 320, 339, 340, 380, 420] {
+            let narrow = width < 340
+            for tab in SFAssetHubTab.allCases {
+                let expected = tab == .emoji ? (narrow ? 5 : 6) : (narrow ? 4 : 5)
+                XCTAssertEqual(StickerAndAssetHubViewController.columnCount(for: tab, width: width),
+                               expected, "\(tab) at \(width)")
+            }
+            XCTAssertEqual(ExcalidrawLibraryViewController.elementColumns(for: width), narrow ? 4 : 5)
+            XCTAssertEqual(ExcalidrawLibraryViewController.marketColumns(for: width), narrow ? 1 : 2)
+        }
+    }
+
+    func testEmbeddedLibraryUsesHubTitleAndSearchStyle() throws {
+        let hub = StickerAndAssetHubViewController()
+        hub.select(.excalidraw)
+        hub.loadViewIfNeeded()
+        XCTAssertEqual(hub.title, "素材库")
+        let library = try XCTUnwrap(hub.children.first as? ExcalidrawLibraryViewController)
+        XCTAssertTrue(library.isEmbedded)
+        XCTAssertEqual(library.title, "素材库")
+        XCTAssertEqual(library.view.backgroundColor, .clear)
+        let search = try XCTUnwrap(library.guideTargets.first as? UISearchTextField)
+        XCTAssertTrue(search.constraints.contains {
+            $0.isActive && $0.firstAttribute == .height && $0.relation == .equal &&
+                $0.secondItem == nil && $0.constant == 34
+        })
+        XCTAssertEqual(search.clearButtonMode, .whileEditing)
+        XCTAssertEqual(search.placeholder, "搜索元件…")
+    }
+
+    func testElementSourceChipsPreserveLocalSearchAndImport() throws {
+        let library = ExcalidrawLibraryViewController()
+        library.isEmbedded = true
+        library.loadViewIfNeeded()
+        func controls(in view: UIView) -> [UIControl] {
+            if let control = view as? UIControl { return [control] }
+            return view.subviews.flatMap { controls(in: $0) }
+        }
+        let all = controls(in: library.view)
+        let search = try XCTUnwrap(all.compactMap { $0 as? UISearchTextField }.first)
+        let mine = try XCTUnwrap(all.first { $0.accessibilityLabel == "我的元件" })
+        let bundled = try XCTUnwrap(all.first { $0.accessibilityLabel == "本地内置" })
+        let mirror = try XCTUnwrap(all.first { $0.accessibilityLabel == "使用 jsDelivr 镜像" })
+        let importButton = try XCTUnwrap(all.first { $0.accessibilityLabel?.contains(".excalidrawlib") == true })
+        XCTAssertTrue(mirror.superview?.isHidden == true)
+        XCTAssertFalse(importButton.superview?.isHidden == true)
+        search.text = "圆"
+        mine.sendActions(for: .touchUpInside)
+        XCTAssertTrue(mine.accessibilityTraits.contains(.selected))
+        XCTAssertTrue(mirror.superview?.isHidden == true)
+        XCTAssertTrue(search.text?.isEmpty == true)
+        bundled.sendActions(for: .touchUpInside)
+        XCTAssertEqual(search.text, "圆")
+    }
+
     func testOfficialEmptyManifestShowsPlaceholder() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "manifest", withExtension: "json", subdirectory: "stickers/official"))
         XCTAssertTrue(try JSONDecoder().decode(SFStickerManifest.self, from: Data(contentsOf: url)).items.isEmpty)

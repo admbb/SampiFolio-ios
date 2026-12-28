@@ -1873,7 +1873,7 @@ final class MathToolboxHubViewController: UIViewController {
         let calcCard = makeCompactCard(title: "科学计算器", symbol: "plus.slash.minus", active: false) { [weak self] in
             self?.dispatch(.openScientificCalc)
         }
-        let excalCard = makeCompactCard(title: "贴纸与元件", symbol: "square.on.circle", active: false) { [weak self] in
+        let excalCard = makeCompactCard(title: "素材库", symbol: "square.on.circle", active: false) { [weak self] in
             self?.dispatch(.openExcalidraw)
         }
         let browserCard = makeCompactCard(title: "内置浏览器", symbol: "globe", active: browserActive) { [weak self] in

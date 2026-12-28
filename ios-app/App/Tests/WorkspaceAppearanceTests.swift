@@ -593,7 +593,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
                 let rightTab1 = SFFloatingEdgeTabView(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .excalidraw),
-                    title: "数学元件库",
+                    title: "素材库",
                     symbol: "square.on.circle",
                     side: .right
                 )
@@ -1047,7 +1047,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(tbButtons.contains("GeoGebra"))
         XCTAssertTrue(tbButtons.contains("随堂草稿纸"))
         XCTAssertTrue(tbButtons.contains("科学计算器"))
-        XCTAssertTrue(tbButtons.contains("贴纸与元件"))
+        XCTAssertTrue(tbButtons.contains("素材库"))
         XCTAssertTrue(tbButtons.contains("Slidev 演示"))
         XCTAssertTrue(tbButtons.contains("Python 演算"))
         XCTAssertEqual(toolbox.preferredContentSize.width, 360)
@@ -1058,7 +1058,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         tbCompact.loadViewIfNeeded()
         XCTAssertEqual(tbCompact.preferredContentSize.height, 434)
         let tbCompactButtons = descendants(tbCompact.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
-        XCTAssertTrue(tbCompactButtons.contains("贴纸与元件"))
+        XCTAssertTrue(tbCompactButtons.contains("素材库"))
         XCTAssertTrue(tbCompactButtons.contains("资料预览"))
         XCTAssertTrue(tbCompactButtons.contains("添加书签"))
         XCTAssertTrue(tbCompactButtons.contains("Slidev 演示"))

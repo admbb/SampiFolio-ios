@@ -98,9 +98,9 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     // MARK: - UI Controls
 
-    private let tabSeg = UISegmentedControl(items: ["本地内置", "我的元件", "官方市场"])
-    var guideTargets: [UIView] { [searchField, marketToolbar] }
-    private let searchField = UITextField()
+    private let sourceStrip = AssetChipStrip(["本地内置", "我的元件", "官方市场"])
+    var guideTargets: [UIView] { [searchField, sourceStrip] }
+    private let searchField = UISearchTextField()
 
     private let marketToolbar = UIStackView()
     private let mirrorSwitch = UISwitch()
@@ -182,8 +182,12 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Excalidraw 数学元件库"
-        SFDesignTokens.styleForm(view)
+        title = "素材库"
+        if isEmbedded {
+            view.backgroundColor = .clear
+        } else {
+            SFDesignTokens.styleForm(view)
+        }
 
         bundledItems = ExcalidrawMarketStore.loadBundledMathLibrary()
         installedLibs = ExcalidrawMarketStore.loadInstalled()
@@ -201,7 +205,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.bounds.width
-        guard width > 0, abs(width - lastObservedWidth) > 1 else { return }
+        guard width > 0, width != lastObservedWidth else { return }
         lastObservedWidth = width
 
         let nextElementCols = Self.elementColumns(for: width)
@@ -221,33 +225,18 @@ final class ExcalidrawLibraryViewController: UIViewController {
     // MARK: - UI Setup
 
     private func configureControls() {
-        tabSeg.selectedSegmentIndex = 0
-        tabSeg.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        tabSeg.addAction(UIAction { [weak self] _ in
-            guard let self, let next = Tab(rawValue: self.tabSeg.selectedSegmentIndex) else { return }
-            self.switchTab(to: next)
-        }, for: .valueChanged)
-
-        searchField.placeholder = Tab.bundled.searchPlaceholder
-        searchField.font = .systemFont(ofSize: 14, weight: .regular)
-        searchField.textColor = .label
-        searchField.backgroundColor = SFDesignTokens.recessed
-        searchField.layer.cornerRadius = 10
-        searchField.layer.cornerCurve = .continuous
-        searchField.layer.borderWidth = 1
-        SFDesignTokens.setBorder(searchField, color: SFDesignTokens.hairlineBorder, width: searchField.layer.borderWidth)
-        let searchIconWrap = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 36))
-        let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)))
-        searchIcon.tintColor = .secondaryLabel
-        searchIcon.frame = CGRect(x: 10, y: 10, width: 16, height: 16)
-        searchIconWrap.addSubview(searchIcon)
-        searchField.leftView = searchIconWrap
-        searchField.leftViewMode = .always
+        sourceStrip.onSelect = { [weak self] index in
+            guard let next = Tab(rawValue: index) else { return }
+            self?.switchTab(to: next)
+        }
+        searchField.addAction(UIAction { [weak self] _ in
+            self?.searchField.resignFirstResponder()
+        }, for: .editingDidEndOnExit)
         searchField.clearButtonMode = .whileEditing
         searchField.autocapitalizationType = .none
         searchField.autocorrectionType = .no
         searchField.returnKeyType = .search
-        searchField.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        searchField.heightAnchor.constraint(equalToConstant: 34).isActive = true
         searchField.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.searchTexts[self.currentTab] = self.searchField.text ?? ""
@@ -278,8 +267,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
         }, for: .valueChanged)
 
         var importConfig = UIButton.Configuration.tinted()
-        importConfig.title = "导入文件"
-        importConfig.image = UIImage(systemName: "doc.badge.arrow.up")
+        importConfig.title = "导入"
+        importConfig.image = UIImage(systemName: "plus")
         importConfig.imagePadding = 5
         importConfig.cornerStyle = .capsule
         importConfig.baseBackgroundColor = SFDesignTokens.selectionFill
@@ -294,14 +283,16 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
         var refreshConfig = UIButton.Configuration.gray()
         refreshConfig.title = "刷新"
-        refreshConfig.image = UIImage(systemName: "arrow.counterclockwise")
+        refreshConfig.image = UIImage(systemName: "arrow.clockwise")
         refreshConfig.imagePadding = 5
         refreshConfig.cornerStyle = .capsule
         refreshConfig.baseForegroundColor = .label
         refreshConfig.buttonSize = .small
         refreshBtn.configuration = refreshConfig
         refreshBtn.accessibilityLabel = "刷新官方市场目录"
-        refreshBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        let refreshHeight = refreshBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        refreshHeight.priority = .init(999)
+        refreshHeight.isActive = true
         refreshBtn.addAction(UIAction { [weak self] _ in
             self?.fetchOfficialCatalog()
         }, for: .touchUpInside)
@@ -309,7 +300,6 @@ final class ExcalidrawLibraryViewController: UIViewController {
         marketToolbar.addArrangedSubview(mirrorLabel)
         marketToolbar.addArrangedSubview(mirrorSwitch)
         marketToolbar.addArrangedSubview(UIView())
-        marketToolbar.addArrangedSubview(importMarketBtn)
         marketToolbar.addArrangedSubview(refreshBtn)
         marketToolbar.isHidden = true
 
@@ -317,7 +307,9 @@ final class ExcalidrawLibraryViewController: UIViewController {
         chipScrollView.showsHorizontalScrollIndicator = true
         chipScrollView.alwaysBounceHorizontal = true
         chipScrollView.isHidden = false
-        chipScrollView.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        let chipHeight = chipScrollView.heightAnchor.constraint(equalToConstant: 44)
+        chipHeight.priority = .init(999)
+        chipHeight.isActive = true
         chipStack.axis = .horizontal
         chipStack.alignment = .center
         chipStack.spacing = 8
@@ -421,10 +413,13 @@ final class ExcalidrawLibraryViewController: UIViewController {
     }
 
     private func layoutUI() {
-        let horizontalInset: CGFloat = isEmbedded ? 12 : 16
-        let headerStack = UIStackView(arrangedSubviews: [tabSeg, searchField, marketToolbar, chipScrollView, statusContainer])
+        let horizontalInset: CGFloat = isEmbedded ? 0 : 16
+        let sources = UIStackView(arrangedSubviews: [sourceStrip, importMarketBtn])
+        sources.spacing = 6
+        importMarketBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let headerStack = UIStackView(arrangedSubviews: [searchField, sources, marketToolbar, chipScrollView, statusContainer])
         headerStack.axis = .vertical
-        headerStack.spacing = 10
+        headerStack.spacing = isEmbedded ? 5 : 10
         headerStack.translatesAutoresizingMaskIntoConstraints = false
 
         bundledHintLabel.text = "轻点或拖拽元件即可插入画布"
@@ -440,7 +435,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
         view.addSubview(toastLabel)
 
         NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            headerStack.topAnchor.constraint(equalTo: isEmbedded ? view.topAnchor : view.safeAreaLayoutGuide.topAnchor, constant: isEmbedded ? 0 : 10),
             headerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: horizontalInset),
             headerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -horizontalInset),
 
@@ -464,35 +459,17 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     // MARK: - Responsive Column Calculation
 
-    private static func marketColumns(for width: CGFloat) -> Int {
-        if width < 360 { return 1 }
-        if width > 560 { return 3 }
-        return 2
+    static func marketColumns(for width: CGFloat) -> Int {
+        width < 340 ? 1 : 2
     }
 
-    private static func elementColumns(for width: CGFloat) -> Int {
-        let desired: Int
-        if width < 360 {
-            desired = 2
-        } else if width > 960 {
-            desired = 6
-        } else if width > 800 {
-            desired = 5
-        } else if width > 560 {
-            desired = 4
-        } else {
-            desired = 3
-        }
-        // Constrain by minimum card width so touch targets stay comfortably >= 44pt.
-        let available = max(120, width - 32)
-        let spacing: CGFloat = 10
-        let maxByMinWidth = max(2, Int((available + spacing) / (104 + spacing)))
-        return min(desired, maxByMinWidth)
+    static func elementColumns(for width: CGFloat) -> Int {
+        StickerAndAssetHubViewController.columnCount(for: .excalidraw, width: width)
     }
 
     private func makeLayout(for tab: Tab) -> UICollectionViewLayout {
-        let horizontalInset: CGFloat = isEmbedded ? 12 : 16
-        let spacing: CGFloat = 10
+        let horizontalInset: CGFloat = isEmbedded ? 0 : 16
+        let spacing: CGFloat = 6
         return UICollectionViewCompositionalLayout { [weak self] _, env in
             let containerWidth = env.container.effectiveContentSize.width
             let activeTab = self?.currentTab ?? tab
@@ -512,13 +489,13 @@ final class ExcalidrawLibraryViewController: UIViewController {
                 group.interItemSpacing = .fixed(spacing)
                 let section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = spacing
-                section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: horizontalInset, bottom: 28, trailing: horizontalInset)
+                section.contentInsets = NSDirectionalEdgeInsets(top: horizontalInset == 0 ? 0 : 6, leading: horizontalInset, bottom: 28, trailing: horizontalInset)
                 return section
 
             case .bundled, .mine:
                 let cols = Self.elementColumns(for: containerWidth)
                 let cardWidth = floor((containerWidth - horizontalInset * 2 - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-                let cardHeight = max(124, cardWidth + (activeTab == .mine ? 46 : 36))
+                let cardHeight = max(44, cardWidth + (activeTab == .mine ? 31 : 18))
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
                     heightDimension: .fractionalHeight(1.0)
@@ -532,7 +509,7 @@ final class ExcalidrawLibraryViewController: UIViewController {
                 group.interItemSpacing = .fixed(spacing)
                 let section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = spacing
-                section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: horizontalInset, bottom: 16, trailing: horizontalInset)
+                section.contentInsets = NSDirectionalEdgeInsets(top: horizontalInset == 0 ? 0 : 6, leading: horizontalInset, bottom: 16, trailing: horizontalInset)
                 return section
             }
         }
@@ -544,12 +521,12 @@ final class ExcalidrawLibraryViewController: UIViewController {
         guard next != currentTab else { return }
         searchTexts[currentTab] = searchField.text ?? ""
         scrollOffsets[currentTab] = collectionView.contentOffset
-        tabSeg.selectedSegmentIndex = next.rawValue
         applyTabState(to: next, restoreScroll: true)
     }
 
     private func applyTabState(to tab: Tab, restoreScroll: Bool) {
         currentTab = tab
+        sourceStrip.select(tab.rawValue)
         searchField.text = searchTexts[tab] ?? ""
         searchField.placeholder = tab.searchPlaceholder
 
@@ -808,8 +785,6 @@ final class ExcalidrawLibraryViewController: UIViewController {
             let chip = makeChip(
                 title: title,
                 selected: activeBundledCategory == cat,
-                icon: nil,
-                isImport: false,
                 ownerLibForUninstall: nil
             ) { [weak self] in
                 self?.activeBundledCategory = cat
@@ -826,8 +801,6 @@ final class ExcalidrawLibraryViewController: UIViewController {
         let allChip = makeChip(
             title: "全部",
             selected: activeMineFilter == .all,
-            icon: nil,
-            isImport: false,
             ownerLibForUninstall: nil
         ) { [weak self] in
             self?.activeMineFilter = .all
@@ -839,8 +812,6 @@ final class ExcalidrawLibraryViewController: UIViewController {
         let builtInChip = makeChip(
             title: "本地内置 (\(bundledItems.count))",
             selected: activeMineFilter == .bundled,
-            icon: nil,
-            isImport: false,
             ownerLibForUninstall: nil
         ) { [weak self] in
             self?.activeMineFilter = .bundled
@@ -854,8 +825,6 @@ final class ExcalidrawLibraryViewController: UIViewController {
             let chip = makeChip(
                 title: "\(lib.name) (\(count))",
                 selected: activeMineFilter == .library(id: lib.id),
-                icon: nil,
-                isImport: false,
                 ownerLibForUninstall: lib
             ) { [weak self] in
                 self?.activeMineFilter = .library(id: lib.id)
@@ -864,63 +833,19 @@ final class ExcalidrawLibraryViewController: UIViewController {
             }
             chipStack.addArrangedSubview(chip)
         }
-
-        let importChip = makeChip(
-            title: "导入 .excalidrawlib",
-            selected: false,
-            icon: "plus",
-            isImport: true,
-            ownerLibForUninstall: nil
-        ) { [weak self] in
-            self?.presentDocumentPicker()
-        }
-        chipStack.addArrangedSubview(importChip)
     }
 
     private func makeChip(
         title: String,
         selected: Bool,
-        icon: String?,
-        isImport: Bool,
         ownerLibForUninstall: ExcalidrawMarketStore.InstalledLibrary?,
         onTap: @escaping () -> Void
     ) -> UIButton {
-        var config = UIButton.Configuration.filled()
-        config.cornerStyle = .capsule
-        config.title = title
-        config.image = icon.flatMap { UIImage(systemName: $0) }
-        config.imagePadding = 4
-        config.contentInsets = .init(top: 4, leading: 12, bottom: 4, trailing: 12)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .systemFont(ofSize: 12, weight: .semibold)
-            return out
-        }
-
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        if selected {
-            config.baseBackgroundColor = isDark
-                ? SFDesignTokens.brandAccent.withAlphaComponent(0.24)
-                : UIColor(red: 0.910, green: 0.937, blue: 0.980, alpha: 1.0)
-            config.baseForegroundColor = SFDesignTokens.brandAccent
-            config.background.strokeColor = SFDesignTokens.brandAccent.withAlphaComponent(0.35)
-            config.background.strokeWidth = 0.75
-        } else if isImport {
-            config.baseBackgroundColor = .clear
-            config.baseForegroundColor = SFDesignTokens.brandAccent
-            config.background.strokeColor = SFDesignTokens.brandAccent.withAlphaComponent(0.45)
-            config.background.strokeWidth = 1
-        } else {
-            config.baseBackgroundColor = SFDesignTokens.surfaceElevated
-            config.baseForegroundColor = .secondaryLabel
-            config.background.strokeColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection)
-            config.background.strokeWidth = 1
-        }
-
+        let config = AssetChipStrip.configuration(title, selected: selected)
         let button = LibraryFilterChipButton(configuration: config, primaryAction: UIAction { _ in onTap() })
         SFDesignTokens.applyNoPlatterHover(to: button)
         button.uninstallLibrary = ownerLibForUninstall
-        button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.accessibilityTraits = selected ? [.button, .selected] : [.button]
 
@@ -1639,8 +1564,6 @@ private final class LibraryFilterChipButton: UIButton {
 private final class ElementGridCell: UICollectionViewCell {
     static let reuseID = "ExcalidrawElementGridCell"
 
-    private let previewBox = UIView()
-    private let gridLayer = CAShapeLayer()
     private let previewView = UIImageView()
     private let nameLabel = UILabel()
     private let sourceLabel = UILabel()
@@ -1648,32 +1571,16 @@ private final class ElementGridCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.backgroundColor = SFDesignTokens.surfaceElevated
-        contentView.layer.cornerRadius = 14
+        contentView.backgroundColor = .secondarySystemFill
+        contentView.layer.cornerRadius = 10
         contentView.layer.cornerCurve = .continuous
-        contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        contentView.layer.shadowColor = UIColor.black.cgColor
-        contentView.layer.shadowOpacity = 0.04
-        contentView.layer.shadowRadius = 4
-        contentView.layer.shadowOffset = CGSize(width: 0, height: 1.5)
 
         highlightOverlay.backgroundColor = SFDesignTokens.selectionFill
         highlightOverlay.alpha = 0
-        highlightOverlay.layer.cornerRadius = 14
+        highlightOverlay.layer.cornerRadius = 10
         highlightOverlay.layer.cornerCurve = .continuous
         highlightOverlay.isUserInteractionEnabled = false
         highlightOverlay.translatesAutoresizingMaskIntoConstraints = false
-
-        previewBox.clipsToBounds = true
-        previewBox.layer.cornerRadius = 10
-        previewBox.layer.cornerCurve = .continuous
-        previewBox.layer.borderWidth = 0.5
-        previewBox.translatesAutoresizingMaskIntoConstraints = false
-
-        gridLayer.fillColor = UIColor.clear.cgColor
-        gridLayer.lineWidth = 0.5
-        previewBox.layer.addSublayer(gridLayer)
 
         previewView.contentMode = .scaleAspectFit
         previewView.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1681,9 +1588,8 @@ private final class ElementGridCell: UICollectionViewCell {
         previewView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         previewView.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.addSubview(previewView)
 
-        nameLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        nameLabel.font = .systemFont(ofSize: 10.5, weight: .medium)
         nameLabel.textColor = .label
         nameLabel.textAlignment = .center
         nameLabel.numberOfLines = 1
@@ -1703,7 +1609,7 @@ private final class ElementGridCell: UICollectionViewCell {
         textStack.translatesAutoresizingMaskIntoConstraints = false
 
         contentView.addSubview(highlightOverlay)
-        contentView.addSubview(previewBox)
+        contentView.addSubview(previewView)
         contentView.addSubview(textStack)
 
         NSLayoutConstraint.activate([
@@ -1712,23 +1618,15 @@ private final class ElementGridCell: UICollectionViewCell {
             highlightOverlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             highlightOverlay.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
 
-            previewBox.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            previewBox.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
-            previewBox.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            previewBox.heightAnchor.constraint(equalTo: previewBox.widthAnchor),
-
-            previewView.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 12),
-            previewView.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -12),
-            previewView.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 12),
-            previewView.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
-
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: previewBox.bottomAnchor, constant: 4),
-            textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
-            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
-            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7)
+            previewView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            previewView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 5),
+            previewView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
+            previewView.bottomAnchor.constraint(equalTo: textStack.topAnchor, constant: -3),
+            textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
+            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
         ])
 
-        updateColors()
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityHint = "轻点或拖拽插入图形到画布"
@@ -1737,48 +1635,12 @@ private final class ElementGridCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        updateColors()
-    }
-
-    private func updateColors() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        contentView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        previewBox.backgroundColor = isDark
-            ? UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
-            : UIColor(red: 0.98, green: 0.984, blue: 0.976, alpha: 1.0)
-        previewBox.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
-        gridLayer.strokeColor = (isDark ? UIColor.white : UIColor(red: 0.847, green: 0.867, blue: 0.886, alpha: 1.0))
-            .withAlphaComponent(isDark ? 0.08 : 0.45).cgColor
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let b = previewBox.bounds
-        let path = UIBezierPath()
-        let step: CGFloat = 12
-        var x: CGFloat = step
-        while x < b.width {
-            path.move(to: CGPoint(x: x, y: 0))
-            path.addLine(to: CGPoint(x: x, y: b.height))
-            x += step
-        }
-        var y: CGFloat = step
-        while y < b.height {
-            path.move(to: CGPoint(x: 0, y: y))
-            path.addLine(to: CGPoint(x: b.width, y: y))
-            y += step
-        }
-        gridLayer.path = path.cgPath
-    }
-
     override func prepareForReuse() {
         super.prepareForReuse()
         previewView.image = nil
         sourceLabel.isHidden = true
         highlightOverlay.alpha = 0
-        contentView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        contentView.layer.borderWidth = 0
         contentView.transform = .identity
     }
 
@@ -1807,8 +1669,7 @@ private final class ElementGridCell: UICollectionViewCell {
                 self.contentView.transform = .identity
                 self.highlightOverlay.alpha = 0
             } completion: { _ in
-                self.contentView.layer.borderWidth = 1
-                self.contentView.layer.borderColor = SFDesignTokens.hairlineBorder.resolvedColor(with: self.traitCollection).cgColor
+                self.contentView.layer.borderWidth = 0
             }
         }
     }
@@ -1899,11 +1760,11 @@ private final class MarketLibraryCell: UICollectionViewCell {
         let actionRow = UIStackView(arrangedSubviews: [statusCapsule, spinner, UIView(), cancelBtn])
         actionRow.axis = .horizontal
         actionRow.alignment = .center
-        actionRow.spacing = 6
+        actionRow.spacing = 3
 
         let stack = UIStackView(arrangedSubviews: [thumbContainer, titleLabel, descLabel, progressBar, actionRow])
         stack.axis = .vertical
-        stack.spacing = 8
+        stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
 
@@ -1913,7 +1774,7 @@ private final class MarketLibraryCell: UICollectionViewCell {
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
 
-            thumbContainer.heightAnchor.constraint(equalToConstant: 88),
+            thumbContainer.heightAnchor.constraint(equalToConstant: 64),
 
             thumbPlaceholder.centerXAnchor.constraint(equalTo: thumbContainer.centerXAnchor),
             thumbPlaceholder.centerYAnchor.constraint(equalTo: thumbContainer.centerYAnchor),

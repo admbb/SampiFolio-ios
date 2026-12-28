@@ -62,7 +62,7 @@ enum SFInsertCatalog {
         // Math & Science (9)
         .init(id: .formula, fullTitle: "LaTeX 公式", shortTitle: "公式", symbol: "sum", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "打开矢量公式编辑器"),
         .init(id: .geogebra, fullTitle: "GeoGebra", shortTitle: "几何", symbol: "globe", tint: .systemPurple, nativeSection: .math, hint: "打开离线动态几何浮窗"),
-        .init(id: .excalidraw, fullTitle: "贴纸与元件", shortTitle: "贴纸与元件", symbol: "square.on.circle", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "表情、图标和数学元件"),
+        .init(id: .excalidraw, fullTitle: "素材库", shortTitle: "素材库", symbol: "square.on.circle", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "表情、图标和数学元件"),
         .init(id: .scientificCalc, fullTitle: "科学计算器", shortTitle: "科学计算", symbol: "plus.slash.minus", tint: SFDesignTokens.brandAccent, nativeSection: .math, hint: "打开独立科学计算器浮窗"),
         .init(id: .formulaLibrary, fullTitle: "公式速查库", shortTitle: "速查库", symbol: "books.vertical", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "按学段检索常用公式并导入"),
         .init(id: .calculator, fullTitle: "计算与绘图", shortTitle: "绘图", symbol: "chart.xyaxis.line", tint: SFDesignTokens.accentIndigo, nativeSection: .math, hint: "函数绘图、求导与积分工作台"),

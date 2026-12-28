@@ -2,6 +2,7 @@ import UIKit
 import SFUIKitDesign
 
 final class StickerAndAssetHubViewController: UIViewController {
+    private static let hubTitle = "素材库"
     var onInsertAsset: ((SFDraggedAssetPayload) -> Void)?
     private let tabs = UISegmentedControl(items: SFAssetHubTab.allCases.map(\.title))
     private let host = UIView()
@@ -16,10 +17,14 @@ final class StickerAndAssetHubViewController: UIViewController {
         return [tabs, host]
     }
 
+    static func columnCount(for tab: SFAssetHubTab, width: CGFloat) -> Int {
+        (tab == .emoji ? 6 : 5) - (width < 340 ? 1 : 0)
+    }
+
     func attach(_ window: SFFloatingToolWindow) {
         shell = window
         let title = UILabel()
-        title.text = "贴纸与元件"
+        title.text = Self.hubTitle
         title.font = .systemFont(ofSize: 16, weight: .semibold)
         title.adjustsFontSizeToFitWidth = true
         badge.textAlignment = .center
@@ -41,6 +46,7 @@ final class StickerAndAssetHubViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        title = Self.hubTitle
         tabs.addAction(UIAction { [weak self] _ in
             guard let self, let tab = SFAssetHubTab(rawValue: self.tabs.selectedSegmentIndex) else { return }
             self.select(tab)
@@ -104,6 +110,70 @@ final class StickerAndAssetHubViewController: UIViewController {
     }
 }
 
+/// Shared by the emoji/icon filters and the element source picker.
+final class AssetChipStrip: UIScrollView {
+    private let row = UIStackView()
+    var onSelect: ((Int) -> Void)?
+
+    init(_ titles: [String]) {
+        super.init(frame: .zero)
+        showsHorizontalScrollIndicator = false
+        row.spacing = 5
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 44),
+            row.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor),
+            row.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor),
+            row.heightAnchor.constraint(equalTo: frameLayoutGuide.heightAnchor)
+        ])
+        for (index, title) in titles.enumerated() {
+            let button = SFDesignTokens.button()
+            button.accessibilityLabel = title
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.addAction(UIAction { [weak self] _ in
+                self?.select(index)
+                self?.onSelect?(index)
+            }, for: .touchUpInside)
+            row.addArrangedSubview(button)
+        }
+        select(0)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    static func configuration(_ title: String, selected: Bool) -> UIButton.Configuration {
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.cornerStyle = .capsule
+        config.contentInsets = .init(top: 0, leading: 9, bottom: 0, trailing: 9)
+        config.background.backgroundInsets = .init(top: 7, leading: 0, bottom: 7, trailing: 0)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            result.font = .systemFont(ofSize: 12, weight: .semibold)
+            return result
+        }
+        config.baseBackgroundColor = selected ? SFDesignTokens.selectionFill : .secondarySystemFill
+        config.baseForegroundColor = selected ? SFDesignTokens.brandText : .label
+        config.background.strokeColor = selected ? SFDesignTokens.brandAccent : SFDesignTokens.hairlineBorder
+        config.background.strokeWidth = 0.75
+        return config
+    }
+
+    func select(_ index: Int) {
+        for (i, view) in row.arrangedSubviews.enumerated() {
+            guard let button = view as? UIButton, let title = button.accessibilityLabel else { continue }
+            button.configuration = Self.configuration(title, selected: i == index)
+            button.accessibilityTraits = i == index ? [.button, .selected] : .button
+            if i == index, !button.bounds.isEmpty {
+                scrollRectToVisible(button.frame, animated: false)
+            }
+        }
+    }
+}
+
 private final class AssetCell: UICollectionViewCell {
     let art = UIImageView()
     let name = UILabel()
@@ -119,6 +189,7 @@ private final class AssetCell: UICollectionViewCell {
         name.adjustsFontSizeToFitWidth = true
         name.minimumScaleFactor = 0.75
         star.addAction(UIAction { [weak self] _ in self?.favorite?() }, for: .touchUpInside)
+        contentView.layer.cornerCurve = .continuous
         contentView.layer.cornerRadius = 10
         contentView.backgroundColor = .secondarySystemFill
         [art, name, star].forEach { contentView.addSubview($0) }
@@ -154,7 +225,7 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
     private var lastWidth: CGFloat = 0
     private var filter = 0
     private var records = [SFRecentAssetRecord]()
-    private var dots = [UIButton]()
+    private var dots: [(button: UIButton, ring: UIView)] = []
     private var hub: StickerAndAssetHubViewController? { parent as? StickerAndAssetHubViewController }
     private let empty = UILabel()
 
@@ -192,27 +263,56 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
             let row = UIStackView(arrangedSubviews: [weight, shape])
             row.spacing = 4
             row.distribution = .fillProportionally
-            stack.addArrangedSubview(row)
             let colors = UIStackView()
-            colors.distribution = .equalSpacing
+            colors.distribution = .fillEqually
+            colors.heightAnchor.constraint(equalToConstant: 44).isActive = true
             for (i, color) in PhosphorTTFRenderer.colors.enumerated() {
                 let dot = SFDesignTokens.button()
-                dot.backgroundColor = color
                 dot.accessibilityLabel = ["蓝", "红", "橙", "黄", "绿", "紫", "黑", "白"][i]
-                dot.layer.cornerRadius = 12
-                dot.layer.borderColor = UIColor.systemGray.cgColor
-                dot.widthAnchor.constraint(equalToConstant: 24).isActive = true
-                dot.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                let ring = UIView()
+                ring.isUserInteractionEnabled = false
+                ring.translatesAutoresizingMaskIntoConstraints = false
+                ring.layer.cornerRadius = 15
+                SFDesignTokens.setBorder(ring, color: SFDesignTokens.brandAccent, width: i == style.color ? 2 : 0)
+                let core = UIView(frame: CGRect(x: 5, y: 5, width: 20, height: 20))
+                core.backgroundColor = color
+                core.layer.cornerRadius = 10
+                SFDesignTokens.setBorder(core, color: SFDesignTokens.hairlineBorder, width: 0.5)
+                ring.addSubview(core)
+                dot.addSubview(ring)
+                NSLayoutConstraint.activate([
+                    ring.widthAnchor.constraint(equalToConstant: 30),
+                    ring.heightAnchor.constraint(equalToConstant: 30),
+                    ring.centerXAnchor.constraint(equalTo: dot.centerXAnchor),
+                    ring.centerYAnchor.constraint(equalTo: dot.centerYAnchor)
+                ])
                 dot.addAction(UIAction { [weak self] _ in self?.style.color = i; self?.refresh() }, for: .touchUpInside)
                 colors.addArrangedSubview(dot)
-                dots.append(dot)
+                dots.append((dot, ring))
             }
-            stack.addArrangedSubview(colors)
+            let card = UIStackView(arrangedSubviews: [row, colors])
+            card.axis = .vertical
+            card.spacing = 10
+            card.isLayoutMarginsRelativeArrangement = true
+            card.directionalLayoutMargins = .init(top: 10, leading: 10, bottom: 10, trailing: 10)
+            card.backgroundColor = .secondarySystemFill
+            card.layer.cornerRadius = 12
+            card.layer.cornerCurve = .continuous
+            stack.addArrangedSubview(card)
         }
         if assetTab == .icon || assetTab == .emoji {
             let labels = assetTab == .icon ? ["全部", "高频学业", "理科符号", "批注箭头", "时间打卡", "收藏"] :
                 ["全部", "开心鼓励", "思考困惑", "疲惫崩溃", "爱心点赞"]
-            stack.addArrangedSubview(segments(labels) { [weak self] in self?.filter = $0 })
+            let filters = AssetChipStrip(labels)
+            filters.onSelect = { [weak self] in
+                self?.filter = $0
+                self?.refresh()
+            }
+            stack.addArrangedSubview(filters)
+        }
+        if let layout = grid.collectionViewLayout as? UICollectionViewFlowLayout {
+            layout.minimumInteritemSpacing = 6
+            layout.minimumLineSpacing = 6
         }
         grid.backgroundColor = .clear
         grid.keyboardDismissMode = .onDrag
@@ -264,13 +364,13 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
             }.map { SFRecentAssetRecord(tab: assetTab, item: $0, style: style) }
         }
         for (index, dot) in dots.enumerated() {
-            dot.layer.borderWidth = index == style.color ? 3 : 0.5
-            dot.accessibilityTraits = index == style.color ? [.button, .selected] : .button
+            dot.ring.layer.borderWidth = index == style.color ? 2 : 0
+            dot.button.accessibilityTraits = index == style.color ? [.button, .selected] : .button
         }
         empty.isHidden = !records.isEmpty
         empty.layer.sublayers?.filter { $0.name == "placeholder" }.forEach { $0.removeFromSuperlayer() }
         empty.text = search.isHidden ? "\n\n\nSampiFolio 官方贴纸预留位" :
-            (assetTab == .recent && query.isEmpty ? "插入的贴纸与元件会出现在这里" : "没有匹配的素材")
+            (assetTab == .recent && query.isEmpty ? "插入的素材会出现在这里" : "没有匹配的素材")
         grid.reloadData()
         view.setNeedsLayout()
     }
@@ -298,8 +398,8 @@ private final class AssetGridController: UIViewController, UICollectionViewDataS
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let count: CGFloat = assetTab == .emoji ? 5 : (assetTab == .official && grid.bounds.width < 340 ? 3 : 4)
-        let w = max(1, floor((grid.bounds.width - (count - 1) * 10) / count))
+        let count = CGFloat(StickerAndAssetHubViewController.columnCount(for: assetTab, width: grid.bounds.width))
+        let w = max(1, floor((grid.bounds.width - (count - 1) * 6) / count))
         return CGSize(width: w, height: w + (assetTab == .icon || assetTab == .recent ? 18 : 0))
     }
 

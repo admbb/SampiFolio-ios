@@ -21,7 +21,7 @@ extension SFContextualTipID {
         case .lassoSelectionActions: return (SFGuidePage("套索选区", "圈住笔迹后，可移动、缩放、识别公式或交给助教。"), .套索)
         case .cardResizeAndRotate: return (SFGuidePage("卡片排版", "拖动角点缩放，使用旋转手柄调整角度。"), .插入)
         case .imageCropAndMark: return (SFGuidePage("图片裁剪", "选中图片，打开裁剪，只保留需要讲解的题目。"), .插入)
-        case .excalidrawLibrary: return (SFGuidePage("贴纸与元件", "切换表情、图标或元件，轻点插入，也可以拖到纸面。"), .mini(.excalidrawLibrary))
+        case .excalidrawLibrary: return (SFGuidePage("素材库", "切换表情、图标或元件，轻点插入，也可以拖到纸面。"), .mini(.excalidrawLibrary))
         case .handwritingScratchpad: return (SFGuidePage("临时演算", "在草稿纸试算，正式板书保持原样。"), .mini(.scratchpadWindow))
         case .maskTapeReveal: return (SFGuidePage("胶带复习", "圈住答案添加遮盖胶带，轻点揭晓。"), .插入)
         case .geoGebraReopenEdit: return (SFGuidePage("重新编辑图形", "选中图形卡片，重新打开独立副本继续作图。"), .mini(.geoGebraEditor))
@@ -89,7 +89,7 @@ extension SFMiniTourID {
             return ("科学计算器", [SFGuidePage("输入算式", "选择计算模式，输入表达式。"),
                 SFGuidePage("使用结果", "检查计算结果，按需插入笔记。")])
         case .excalidrawLibrary:
-            return ("贴纸与元件", [SFGuidePage("查找素材", "切换分类，搜索表情、图标或数学元件。"),
+            return ("素材库", [SFGuidePage("查找素材", "切换分类，搜索表情、图标或数学元件。"),
                 SFGuidePage("放到纸面", "轻点插入或长按拖到纸面。元件页还支持市场与本地导入。")])
         case .floatingBrowser:
             return ("浏览器", [SFGuidePage("查找资料", "在地址栏输入网址或打开书签。"),

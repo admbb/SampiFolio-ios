@@ -99,7 +99,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
         case .aiTutor: return "AI"
         case .formulaEditor: return "公式编辑"
         case .formulaLibrary: return "公式速查"
-        case .excalidraw: return "数学元件库"
+        case .excalidraw: return "素材库"
         case .modelManager: return "OCR 模型"
         case .problemBank: return "题库与错题"
         case .resourceCenter: return "资源中心"

@@ -262,7 +262,7 @@ enum SFBrushQuickAction: String, CaseIterable, Codable {
         case .calculator: return "科学计算器"
         case .aiTutor: return "AI"
         case .scratchpad: return "随堂草稿纸"
-        case .excalidraw: return "Excalidraw 素材库"
+        case .excalidraw: return "素材库"
         }
     }
 
