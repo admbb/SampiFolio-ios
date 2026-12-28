@@ -28,6 +28,7 @@ enum PresentationContentSource: String, CaseIterable {
     case splitClean = "纯净分屏（Slidev + 画布）"
     case slidevFullscreen = "仅投 Slidev 全屏"
     case geogebraFullscreen = "仅投 GeoGebra 全屏"
+    case browserFullscreen = "仅投内置浏览器"
     case countdown = "练习倒计时"
 }
 
@@ -67,12 +68,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         return web
     }
     var projectedGeometry: WKWebView? { geoWindowView?.projectionWebView }
+    var projectedBrowser: WKWebView? { browserWindowView?.projectionWebView }
     var projectedWebContentRevision: UInt64 {
         switch presentationContentSource {
         case .slidevFullscreen, .splitClean:
             return slidevSession.contentRevision
         case .geogebraFullscreen:
             return geoWindowView?.contentRevision ?? 0
+        case .browserFullscreen:
+            return browserWindowView?.contentRevision ?? 0
         default:
             return 0
         }
@@ -2438,6 +2442,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func refreshBrowserProjection() {
+        guard presentationContentSource == .browserFullscreen, presentationMode == .live else { return }
+        NotificationCenter.default.post(name: .sfProjectionChanged, object: self)
+    }
+
     func selectProjection(_ command: ProjectionCommand) {
         switch command {
         case .source(let source):
@@ -2460,7 +2469,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         NotificationCenter.default.post(name: .sfProjectionChanged, object: self)
         if case .source(.splitClean) = command, presentationContentSource == .canvasOnly { return }
-        if !PresentationSceneDelegate.hasConnectedExternalDisplay {
+        let connected = PresentationSceneDelegate.hasConnectedExternalDisplay
+        if case .source(.browserFullscreen) = command, projectedBrowser == nil {
+            showToast(connected ? "等待内置浏览器加载网页，加载后将自动投影" : "未连接外接显示器，已保存设置。连接并加载内置浏览器网页后将自动投影")
+        } else if !connected {
             showToast("未连接外接显示器（已保存投影设置）")
         } else {
             switch command {
@@ -5068,7 +5080,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             title: "浏览器",
             defaultFrame: initial,
             minSize: CGSize(width: 340, height: 320),
-            onCloseCleanup: { [weak self] _ in self?.browserWindowView = nil },
+            onCloseCleanup: { [weak self] _ in
+                self?.browserWindowView = nil
+                self?.refreshBrowserProjection()
+            },
             onShellCreated: { shell, vc in
                 (vc.view as? FloatingBrowserWindowView)?.attachHeader(to: shell)
             }
@@ -5076,6 +5091,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let controller = UIViewController()
             let bv = FloatingBrowserWindowView(initialURL: initialURL, frame: .zero)
             self.browserWindowView = bv
+            bv.onProjectionContentChanged = { [weak self] in self?.refreshBrowserProjection() }
             bv.onRequestPresenter = { [weak self] in self }
             self.bindWebCapture(to: bv)
             controller.view = bv

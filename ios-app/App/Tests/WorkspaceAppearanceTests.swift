@@ -1013,6 +1013,14 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(panel.isHidden)
     }
 
+    func testBrowserProjectionCanBeSelectedBeforeOpeningBrowser() {
+        let workspace = WorkspaceViewController()
+        workspace.selectProjection(.source(.browserFullscreen))
+        XCTAssertEqual(workspace.presentationContentSource, .browserFullscreen)
+        XCTAssertNil(workspace.projectedBrowser)
+        XCTAssertEqual(workspace.projectedWebContentRevision, 0)
+    }
+
     func testV15MoreHubToolboxReferenceShelfAndProjection() throws {
         // 1. Math Toolbox on WorkspaceTopRightPill uses custom glass hub (NO native UIMenu, V16 §I)
         let topRight = WorkspaceTopRightPill()
@@ -1149,6 +1157,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let projSections = try XCTUnwrap(moreNoTape.projectionMenuForTesting).children.compactMap { $0 as? UIMenu }
         XCTAssertEqual(projSections.map(\.title), ["投影内容", "画面状态", "投影比例"])
         XCTAssertEqual(projSections[0].children.map(\.title), PresentationContentSource.allCases.map(\.rawValue))
+        XCTAssertEqual(projSections[0].children.suffix(2).map(\.title), ["仅投内置浏览器", "练习倒计时"])
         XCTAssertEqual(projSections[1].children.map(\.title), ["实时同步", "冻结画面", "黑屏"])
         XCTAssertEqual(projSections[2].children.map(\.title), ["完整适配", "铺满裁切"])
         // Verify migrated duplicate entries are gone
