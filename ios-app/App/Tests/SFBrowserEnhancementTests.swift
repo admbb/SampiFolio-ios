@@ -273,6 +273,16 @@ final class SFBrowserEnhancementTests: XCTestCase {
         try await waitForPage(in: browser, web: popup, url: blank)
         XCTAssertFalse(popup.isHidden)
         XCTAssertFalse(popup.isLoading)
+
+        // Cancelling the first navigation away from about:blank restores the visible popup.
+        browser.webView(popup, didStartProvisionalNavigation: nil)
+        XCTAssertNil(browser.projectionWebView)
+        let beforeBlankCancellation = browser.contentRevision
+        browser.webView(popup, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
+        XCTAssertGreaterThan(browser.contentRevision, beforeBlankCancellation)
+        XCTAssertEqual(popup.url, blank)
+        XCTAssertTrue(browser.projectionWebView === popup)
+
         let popupNavigation = try await loadPage(in: browser, web: popup, url: url.appendingPathComponent("popup"))
         browser.webView(popup, didStartProvisionalNavigation: popupNavigation)
         XCTAssertNil(browser.projectionWebView)

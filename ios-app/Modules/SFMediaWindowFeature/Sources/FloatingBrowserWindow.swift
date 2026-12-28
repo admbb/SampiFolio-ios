@@ -1339,7 +1339,12 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         let page = webView === self.webView ? mainPage : popupPage
-        updateProjectionState(for: webView, .loading(navigation, hasCommittedPage: page.hasCommittedPage))
+        var canRestorePage = page.hasCommittedPage
+        if case .initialPopup = page {
+            // The initial document can be visible without WebKit ever sending didCommit.
+            canRestorePage = !webView.isHidden && webView.url?.absoluteString == "about:blank"
+        }
+        updateProjectionState(for: webView, .loading(navigation, hasCommittedPage: canRestorePage))
         if webView === self.webView {
             setCropMode(false)
             settingsPanel?.dismiss(animated: false)
@@ -1384,7 +1389,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         guard isCurrentNavigation(navigation, in: webView) else { return }
         if (error as NSError).code == NSURLErrorCancelled {
             let page = webView === self.webView ? mainPage : popupPage
-            let canResume = page.hasCommittedPage && !webView.isLoading && webView.url != nil
+            let canResume = page.hasCommittedPage && !webView.isHidden && !webView.isLoading && webView.url != nil
             updateProjectionState(for: webView, canResume ? .ready : .unavailable)
             return
         }
