@@ -262,7 +262,7 @@ public final class AIPromptSettingsViewController: UIViewController {
     private let status = SFGlassComponents.label("", .footnote, color: .secondaryLabel)
     private var baseline: [String] = []
     private var conflicted = false
-    private lazy var discard = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in
+    private lazy var discard: UIButton = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in
         self?.loadValues()
     }
 

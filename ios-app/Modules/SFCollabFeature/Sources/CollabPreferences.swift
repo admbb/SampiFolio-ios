@@ -66,14 +66,14 @@ public final class CollabPreferencesView: UIStackView {
     private var dirty = false
     private var conflict = false
     private var generation = 0
-    private lazy var clear = SFGlassComponents.action("清除该地址的 Token") { [weak self] in
+    private lazy var clear: UIButton = SFGlassComponents.action("清除该地址的 Token") { [weak self] in
         self?.confirm.isHidden = false
     }
-    private lazy var confirm = SFGlassComponents.vertical([
+    private lazy var confirm: UIStackView = SFGlassComponents.vertical([
         SFGlassComponents.action("确认清除") { [weak self] in self?.save(clear: true) },
         SFGlassComponents.action("取消") { [weak self] in self?.confirm.isHidden = true }
     ], gap: 6)
-    private lazy var reloadButton = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in self?.reload() }
+    private lazy var reloadButton: UIButton = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in self?.reload() }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)

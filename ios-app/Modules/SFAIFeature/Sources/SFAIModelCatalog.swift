@@ -366,7 +366,7 @@ public final class AIServiceSettingsViewController: UIViewController {
     private let form = AISettingsForm()
     private let notice = SFGlassComponents.label("", .footnote, color: .secondaryLabel)
     private let presetScroll = UIScrollView()
-    private lazy var addBtn = SFGlassComponents.action("新增服务档案", icon: "plus") { [weak self] in
+    private lazy var addBtn: UIButton = SFGlassComponents.action("新增服务档案", icon: "plus") { [weak self] in
         self?.editProfile(nil)
     }
 
@@ -382,7 +382,9 @@ public final class AIServiceSettingsViewController: UIViewController {
         form.accessibilityIdentifier = "settings.ai.form"
         addBtn.accessibilityIdentifier = "settings.ai.addProfile"
         presetScroll.showsHorizontalScrollIndicator = true
-        presetScroll.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        let presetHeight = presetScroll.heightAnchor.constraint(equalToConstant: 48)
+        presetHeight.priority = .defaultHigh
+        presetHeight.isActive = true
         let presetRow = UIStackView()
         presetRow.axis = .horizontal
         presetRow.spacing = 8
@@ -438,6 +440,7 @@ public final class AIServiceSettingsViewController: UIViewController {
         ])
 
         let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .interactive
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
 
@@ -447,10 +450,8 @@ public final class AIServiceSettingsViewController: UIViewController {
 
         let hint = SFGlassComponents.label("密钥按端点隔离存储在 Keychain 中；未知识图能力的模型默认不发送图片。", .caption1, color: .secondaryLabel)
         let root = UIStackView(arrangedSubviews: [
-            SFDesignTokens.sectionLabel("快速添加服务预设"),
-            presetScroll,
-            hint,
-            notice, form, listStack, addBtn
+            form, SFDesignTokens.sectionLabel("快速添加服务预设"), presetScroll,
+            hint, notice, listStack, addBtn
         ])
         root.axis = .vertical
         root.spacing = 12
@@ -496,7 +497,7 @@ public final class AIServiceSettingsViewController: UIViewController {
 
     private func finish() {
         reload()
-        notice.text = "已保存"
+        notice.text = selection == nil ? "已保存，请重新选择模型。" : "已保存"
         UIAccessibility.post(notification: .announcement, argument: notice.text)
         NotificationCenter.default.post(name: .sfAIModelsChanged, object: self)
         onChanged?()
@@ -504,9 +505,11 @@ public final class AIServiceSettingsViewController: UIViewController {
 
     private func begin(_ title: String) {
         notice.text = nil
-        listStack.isHidden = true
-        addBtn.isHidden = true
-        presetScroll.isHidden = true
+        listStack.isUserInteractionEnabled = false
+        addBtn.isEnabled = false
+        presetScroll.isUserInteractionEnabled = false
+        listStack.alpha = 0.45
+        presetScroll.alpha = 0.45
         form.begin(title)
     }
 
@@ -525,9 +528,11 @@ public final class AIServiceSettingsViewController: UIViewController {
 
     private func reload() {
         form.close()
-        listStack.isHidden = false
-        addBtn.isHidden = false
-        presetScroll.isHidden = false
+        listStack.isUserInteractionEnabled = true
+        addBtn.isEnabled = true
+        presetScroll.isUserInteractionEnabled = true
+        listStack.alpha = 1
+        presetScroll.alpha = 1
         profiles = SFAIModelCatalogStore.loadProfiles()
         selection = Self.currentSelection()
         notice.text = selection == nil ? "请先添加或选择模型。" : nil

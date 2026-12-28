@@ -303,7 +303,7 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         for preset in ["gemini", "openai", "deepseek", "doubao"] {
             XCTAssertNotNil(find("settings.ai.preset-" + preset, in: page))
         }
-        try XCTUnwrap(find("settings.ai.addProfile", in: page) as? UIButton).sendActions(for: .touchUpInside)
+        try XCTUnwrap(find("settings.ai.addProfile", in: page) as? UIButton).sendActions(for: .primaryActionTriggered)
         let form = try XCTUnwrap(find("settings.ai.form", in: page))
         XCTAssertFalse(form.isHidden)
         let fields = views(form).compactMap { $0 as? UITextField }

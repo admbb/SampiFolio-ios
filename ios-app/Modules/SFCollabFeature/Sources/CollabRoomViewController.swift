@@ -145,6 +145,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private let preferences = CollabPreferences()
     private var joinEdited = false
     private var hostEdited = false
+    private var joinTokenEdited = false
+    private var hostTokenEdited = false
     private var pendingDefaults = false
     private let qSeg = UISegmentedControl(items: CollabViewerQuality.allCases.map(\.displayName))
     private let endpointField = UITextField()
@@ -824,7 +826,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         tokenField.autocapitalizationType = .none
         tokenField.autocorrectionType = .no
         tokenField.inputAccessoryView = keyboardBar
-        tokenField.addAction(UIAction { [weak self] _ in self?.joinEdited = true; self?.refreshTokenStatus() }, for: .editingChanged)
+        tokenField.addAction(UIAction { [weak self] _ in self?.joinEdited = true; self?.joinTokenEdited = true; self?.refreshTokenStatus() }, for: .editingChanged)
         tokenField.translatesAutoresizingMaskIntoConstraints = false
         tokenInputContainer.isHidden = true
         tokenInputContainer.addSubview(tokenField)
@@ -1062,7 +1064,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostTokenField.autocapitalizationType = .none
         hostTokenField.autocorrectionType = .no
         hostTokenField.inputAccessoryView = makeKeyboardToolbar()
-        hostTokenField.addAction(UIAction { [weak self] _ in self?.hostEdited = true; self?.refreshTokenStatus() }, for: .editingChanged)
+        hostTokenField.addAction(UIAction { [weak self] _ in self?.hostEdited = true; self?.hostTokenEdited = true; self?.refreshTokenStatus() }, for: .editingChanged)
         hostTokenField.translatesAutoresizingMaskIntoConstraints = false
         hostTokenInputContainer.isHidden = true
         hostTokenInputContainer.addSubview(hostTokenField)
@@ -1310,6 +1312,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     private func loadScopedToken(for address: String, into field: UITextField) {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if field === hostTokenField { hostTokenEdited = false } else { joinTokenEdited = false }
         field.text = try? preferences.token(for: trimmed)
     }
 
@@ -1519,6 +1522,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         guard !sessionState.isActive else { return }
         cancelResolution()
         lastSelectedBonjourService = service
+        joinEdited = true
+        joinTokenEdited = false
         endpointField.text = nil
         tokenField.text = nil
         if service.name.hasPrefix("SampiFolio-"), service.name.count == 17 {
@@ -1752,6 +1757,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         }
         cancelResolution()
         lastSelectedBonjourService = nil
+        joinEdited = true
         endpointField.text = parsed.wsURL
         roomCodeField.text = parsed.room
         tokenField.text = nil
@@ -1790,13 +1796,16 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         }
         do {
             let value = token ?? ""
-            let edited = allowCreate ? hostEdited : joinEdited
+            let edited = allowCreate ? hostTokenEdited : joinTokenEdited
             // An unavailable or stale prefill must never implicitly delete the original token.
             if !edited, scheme == "wss", (try preferences.token(for: raw) ?? "") != value {
+                loadScopedToken(for: raw, into: allowCreate ? hostTokenField : tokenField)
+                refreshTokenStatus()
                 showStatus("服务器凭据已更改，请重新确认后连接。")
                 return
             }
-            try preferences.save(address: raw, edit: value.isEmpty ? .clear : .replace(value))
+            let edit: CollabPreferences.TokenEdit = edited ? (value.isEmpty ? .clear : .replace(value)) : .keep
+            try preferences.save(address: raw, edit: edit)
         } catch {
             showStatus(error.localizedDescription)
             return
@@ -1812,7 +1821,13 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         retryToken = scheme == "wss" ? token : nil
         permitRoomEdits = allowCreate && hostAllowEdits.isOn
         roomCode = code
-        if allowCreate { hostEdited = false } else { joinEdited = false }
+        if allowCreate {
+            hostEdited = false
+            hostTokenEdited = false
+        } else {
+            joinEdited = false
+            joinTokenEdited = false
+        }
         refreshTokenStatus()
         sessionState = allowCreate ? .creating : .connecting
         NotificationCenter.default.post(name: .sfCollabPreferencesChanged, object: self)

@@ -335,15 +335,15 @@ public final class OnlineOcrSettingsViewController: UIViewController {
     private var generation = 0
     private let keyStatus = SFGlassComponents.label("", .footnote, color: .secondaryLabel)
     private let saveBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("保存设置", role: .primary))
-    private lazy var clearBtn = SFGlassComponents.action("清除原地址密钥") { [weak self] in
+    private lazy var clearBtn: UIButton = SFGlassComponents.action("清除原地址密钥") { [weak self] in
         self?.confirm.isHidden = false
     }
-    private lazy var confirm = SFGlassComponents.vertical([
+    private lazy var confirm: UIStackView = SFGlassComponents.vertical([
         SFGlassComponents.label("确认清除该服务商已保存的密钥？", .body),
         SFGlassComponents.action("确认清除") { [weak self] in self?.commit(clear: true) },
         SFGlassComponents.action("取消") { [weak self] in self?.confirm.isHidden = true }
     ], gap: 6)
-    private lazy var reloadBtn = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in
+    private lazy var reloadBtn: UIButton = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in
         self?.loadCurrent()
     }
     private let providerSeg = UISegmentedControl(items: SFOnlineOCRProvider.allCases.map(\.displayName))
