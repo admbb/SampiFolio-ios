@@ -116,7 +116,7 @@ final class SFBrowserEnhancementTests: XCTestCase {
         return (browser, navigation, url)
     }
 
-    func testBrowserProjectionIgnoresCancelledAndSupersededNavigations() async throws {
+    func testBrowserProjectionIgnoresSupersededNavigations() async throws {
         let (browser, previous, url) = try await makeLoadedBrowser()
         let main = browser.webViewForTesting
         let current = try await loadPage(in: browser, web: main, url: url.appendingPathComponent("current"))
@@ -132,12 +132,85 @@ final class SFBrowserEnhancementTests: XCTestCase {
         browser.webView(main, didCommit: previous)
         browser.webView(main, didFinish: previous)
         browser.webView(main, didFailProvisionalNavigation: previous, withError: URLError(.timedOut))
-        browser.webView(main, didFail: current, withError: URLError(.cancelled))
+        browser.webView(main, didFail: previous, withError: URLError(.cancelled))
         XCTAssertEqual(browser.contentRevision, afterStart)
         XCTAssertNil(browser.projectionWebView)
         browser.webView(main, didCommit: current)
         browser.webView(main, didFinish: current)
         XCTAssertTrue(browser.projectionWebView === main)
+    }
+
+    func testBrowserProjectionAcceptsNilTerminalOnlyDuringNavigation() async throws {
+        let (browser, navigation, _) = try await makeLoadedBrowser()
+        let main = browser.webViewForTesting
+        XCTAssertFalse(main.isLoading)
+        let idle = browser.contentRevision
+        browser.webView(main, didFinish: nil)
+        browser.webView(main, didFailProvisionalNavigation: nil, withError: URLError(.timedOut))
+        XCTAssertEqual(browser.contentRevision, idle)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        browser.webView(main, didStartProvisionalNavigation: navigation)
+        XCTAssertNil(browser.projectionWebView)
+        let loading = browser.contentRevision
+        browser.webView(main, didFinish: nil)
+        XCTAssertGreaterThan(browser.contentRevision, loading)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        browser.webView(main, didStartProvisionalNavigation: navigation)
+        let beforeFailure = browser.contentRevision
+        browser.webView(main, didFail: nil, withError: URLError(.timedOut))
+        XCTAssertGreaterThan(browser.contentRevision, beforeFailure)
+        let failed = browser.contentRevision
+        browser.webView(main, didFinish: navigation)
+        XCTAssertEqual(browser.contentRevision, failed)
+        XCTAssertNil(browser.projectionWebView)
+    }
+
+    func testBrowserProjectionRestoresCommittedPageAfterStop() async throws {
+        let (browser, previous, url) = try await makeLoadedBrowser()
+        let main = browser.webViewForTesting
+        let current = try await loadPage(in: browser, web: main, url: url.appendingPathComponent("next"))
+        browser.webView(main, didStartProvisionalNavigation: current)
+        XCTAssertNil(browser.projectionWebView)
+        let loading = browser.contentRevision
+        browser.webView(main, didFailProvisionalNavigation: current, withError: URLError(.cancelled))
+        XCTAssertGreaterThan(browser.contentRevision, loading)
+        XCTAssertTrue(browser.projectionWebView === main)
+        let stopped = browser.contentRevision
+        browser.webView(main, didFail: current, withError: URLError(.timedOut))
+        browser.webView(main, didFail: previous, withError: URLError(.cancelled))
+        XCTAssertEqual(browser.contentRevision, stopped)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        // Commit supplies the missing identity, so a stale cancellation must not end this load.
+        browser.webView(main, didStartProvisionalNavigation: nil)
+        let anonymousStart = browser.contentRevision
+        browser.webView(main, didFail: previous, withError: URLError(.cancelled))
+        XCTAssertEqual(browser.contentRevision, anonymousStart)
+        browser.webView(main, didCommit: current)
+        let committed = browser.contentRevision
+        browser.webView(main, didFail: previous, withError: URLError(.cancelled))
+        XCTAssertEqual(browser.contentRevision, committed)
+        XCTAssertNil(browser.projectionWebView)
+        browser.webView(main, didFail: nil, withError: URLError(.cancelled))
+        XCTAssertGreaterThan(browser.contentRevision, committed)
+        XCTAssertTrue(browser.projectionWebView === main)
+    }
+
+    func testBrowserProjectionStopWithoutCommittedPageStaysUnavailable() throws {
+        let browser = FloatingBrowserWindowView()
+        let main = browser.webViewForTesting
+        browser.loadURL(try XCTUnwrap(URL(string: "https://example.invalid/first")))
+        main.stopLoading()
+        browser.webView(main, didStartProvisionalNavigation: nil)
+        let loading = browser.contentRevision
+        browser.webView(main, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
+        XCTAssertGreaterThan(browser.contentRevision, loading)
+        let stopped = browser.contentRevision
+        browser.webView(main, didFinish: nil)
+        XCTAssertEqual(browser.contentRevision, stopped)
+        XCTAssertNil(browser.projectionWebView)
     }
 
     func testBrowserProjectionRevisesOnAddressEditingTransitions() async throws {
@@ -203,6 +276,9 @@ final class SFBrowserEnhancementTests: XCTestCase {
         let popupNavigation = try await loadPage(in: browser, web: popup, url: url.appendingPathComponent("popup"))
         browser.webView(popup, didStartProvisionalNavigation: popupNavigation)
         XCTAssertNil(browser.projectionWebView)
+        browser.webView(popup, didFail: popupNavigation, withError: URLError(.cancelled))
+        XCTAssertTrue(browser.projectionWebView === popup)
+        browser.webView(popup, didStartProvisionalNavigation: popupNavigation)
         let beforeFailure = browser.contentRevision
         browser.webView(popup, didFail: popupNavigation, withError: URLError(.cannotConnectToHost))
         XCTAssertGreaterThan(browser.contentRevision, beforeFailure)
