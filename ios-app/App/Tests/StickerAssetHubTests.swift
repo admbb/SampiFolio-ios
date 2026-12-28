@@ -14,7 +14,7 @@ final class StickerAssetHubTests: XCTestCase {
                                expected, "\(tab) at \(width)")
             }
             XCTAssertEqual(ExcalidrawLibraryViewController.elementColumns(for: width), narrow ? 4 : 5)
-            XCTAssertEqual(ExcalidrawLibraryViewController.marketColumns(for: width), narrow ? 1 : 2)
+            XCTAssertEqual(ExcalidrawLibraryViewController.marketColumns(for: width), 2)
         }
     }
 

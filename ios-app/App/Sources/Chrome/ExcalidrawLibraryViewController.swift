@@ -459,8 +459,8 @@ final class ExcalidrawLibraryViewController: UIViewController {
 
     // MARK: - Responsive Column Calculation
 
-    static func marketColumns(for width: CGFloat) -> Int {
-        width < 340 ? 1 : 2
+    static func marketColumns(for _: CGFloat) -> Int {
+        2
     }
 
     static func elementColumns(for width: CGFloat) -> Int {
