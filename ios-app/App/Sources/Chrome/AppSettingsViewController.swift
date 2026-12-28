@@ -867,6 +867,7 @@ final class AppSettingsViewController: UIViewController {
             self?.compactDetail = false
             self?.view.setNeedsLayout()
         }, for: .touchUpInside)
+        back.setContentHuggingPriority(.required, for: .horizontal)
         back.setContentCompressionResistancePriority(.required, for: .horizontal)
         let header = UIStackView(arrangedSubviews: [back, vertical([heading, subtitle], gap: 3)])
         header.alignment = .center
@@ -886,6 +887,14 @@ final class AppSettingsViewController: UIViewController {
         separator.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)).isActive = true
         detail.addArrangedSubview(separator)
         detail.addArrangedSubview(detailScroll)
+        detailScroll.accessibilityIdentifier = "settings.detailScroll"
+        // A center-aligned horizontal stack has no intrinsic vertical hugging.
+        // Give remaining space to the scroll viewport, allowing multiline headings to grow.
+        let compactHeader = header.heightAnchor.constraint(equalToConstant: 44 + 2 * 14)
+        compactHeader.priority = UILayoutPriority(749)
+        let viewport = detailScroll.heightAnchor.constraint(greaterThanOrEqualTo: detail.heightAnchor, multiplier: 0.5)
+        viewport.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([compactHeader, viewport])
         for (_, modules) in SettingsModule.sections {
             for module in modules where module.pages.contains(where: { $0.0 == selected }) {
                 expandedModules.insert(module.id)

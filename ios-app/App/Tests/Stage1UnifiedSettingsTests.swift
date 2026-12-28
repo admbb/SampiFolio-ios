@@ -348,6 +348,11 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
                 let page = try XCTUnwrap(find("settings.page." + id.rawValue, in: vc.view))
                 let detail = try XCTUnwrap(find("settings.detail", in: vc.view))
                 XCTAssertFalse(page.isHidden || detail.isHidden)
+                let viewport = try XCTUnwrap(find("settings.detailScroll", in: detail) as? UIScrollView)
+                let visible = page.convert(page.bounds, to: viewport).intersection(viewport.bounds)
+                XCTAssertGreaterThan(viewport.bounds.height, detail.bounds.height * 0.5, id.rawValue)
+                XCTAssertGreaterThan(visible.height, 150, id.rawValue)
+                XCTAssertGreaterThan(visible.width, 200, id.rawValue)
                 XCTAssertGreaterThan(page.bounds.width, 200)
                 XCTAssertLessThanOrEqual(page.bounds.width, detail.bounds.width + 1)
                 if id == .ai && width == 375 {

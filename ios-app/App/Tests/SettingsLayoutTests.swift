@@ -49,6 +49,8 @@ final class SettingsLayoutTests: XCTestCase {
                     controller.selectPage(id)
                     let page = try XCTUnwrap(find("settings.page.\(id.rawValue)", in: root))
                     XCTAssertFalse(page.isHidden)
+                    let scroll = try XCTUnwrap(find("settings.detailScroll", in: detail) as? UIScrollView)
+                    XCTAssertGreaterThan(scroll.bounds.height, detail.bounds.height * 0.5, id.rawValue)
                 }
             }
         }
