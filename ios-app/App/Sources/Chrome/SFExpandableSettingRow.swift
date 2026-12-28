@@ -3,15 +3,19 @@ import SFUIKitDesign
 
 /// Keep the editor alive across collapses so unsaved fields and scroll position survive.
 final class SFExpandableSettingRow: UIStackView {
-    let header = SFDesignTokens.button()
+    let header = SFDesignTokens.button(type: .custom)
     let contentView = UIStackView()
     private let arrow = UIImageView(image: UIImage(systemName: "chevron.right"))
     private let clip = UIView()
-    private var build: (() -> UIView)?
+    private var build: ((UIStackView) -> Void)?
     private(set) var isExpanded = false
 
-    init(_ title: String, content: @escaping () -> UIView) {
-        build = content
+    convenience init(_ title: String, content: @escaping () -> UIView) {
+        self.init(title, install: { $0.addArrangedSubview(content()) })
+    }
+
+    init(_ title: String, install: @escaping (UIStackView) -> Void) {
+        build = install
         super.init(frame: .zero)
         axis = .vertical
         let text = UILabel()
@@ -45,14 +49,14 @@ final class SFExpandableSettingRow: UIStackView {
         bottom.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             arrow.widthAnchor.constraint(equalToConstant: 12),
-            line.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 14),
-            line.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
+            line.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            line.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
             line.topAnchor.constraint(equalTo: header.topAnchor, constant: 12),
             line.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -12),
-            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
             contentView.topAnchor.constraint(equalTo: clip.topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: clip.leadingAnchor, constant: 8),
-            contentView.trailingAnchor.constraint(equalTo: clip.trailingAnchor, constant: -8), bottom
+            contentView.leadingAnchor.constraint(equalTo: clip.leadingAnchor, constant: 16),
+            contentView.trailingAnchor.constraint(equalTo: clip.trailingAnchor, constant: -16), bottom
         ])
     }
 
@@ -62,7 +66,7 @@ final class SFExpandableSettingRow: UIStackView {
     func setExpanded(_ expanded: Bool, animated: Bool = true) {
         guard isExpanded != expanded else { return }
         if expanded, let build {
-            contentView.addArrangedSubview(build())
+            build(contentView)
             self.build = nil
         }
         if !expanded { endEditing(true) }

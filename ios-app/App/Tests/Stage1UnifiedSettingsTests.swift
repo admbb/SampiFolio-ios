@@ -32,13 +32,18 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         XCTAssertEqual(groups.count, 3)
         XCTAssertTrue(groups.allSatisfy { $0.accessibilityValue == "已展开" })
         XCTAssertEqual(branches.count, 8)
-        XCTAssertTrue(branches.allSatisfy { $0.accessibilityValue == "已收起" })
-        XCTAssertNil(find("settings.link.brush", in: sidebar))
+        for branch in branches {
+            XCTAssertEqual(branch.accessibilityValue, branch.accessibilityIdentifier == "settings.module.brush" ? "已展开" : "已收起")
+        }
+        XCTAssertNotNil(find("settings.link.brush", in: sidebar))
         let search = try XCTUnwrap(find("settings.searchField", in: sidebar) as? UISearchTextField)
         search.text = "modal"
         search.sendActions(for: .editingChanged)
         XCTAssertEqual(find("settings.module.ai", in: sidebar)?.accessibilityValue, "已展开")
-        XCTAssertNotNil(find("settings.link.python", in: sidebar))
+        let match = try XCTUnwrap(find("settings.link.python", in: sidebar))
+        search.text = "modal token"
+        search.sendActions(for: .editingChanged)
+        XCTAssertTrue(match === find("settings.link.python", in: sidebar))
         XCTAssertNil(find("settings.module.system", in: sidebar))
         XCTAssertNil(find("settings.link.geogebra", in: sidebar))
         vc.selectPage(.paper)
@@ -69,6 +74,12 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         editor.onChanged = { count += 1 }
         try XCTUnwrap(find("settings.brush.slot.1", in: editor) as? UIButton).sendActions(for: .touchUpInside)
         XCTAssertEqual(editor.selectedSlot, 1)
+        let slot = try XCTUnwrap(find("settings.brush.slot.1", in: editor) as? UIButton)
+        XCTAssertTrue(slot.accessibilityTraits.contains(.selected))
+        XCTAssertFalse(slot.isSelected)
+        let rows = editor.arrangedSubviews.compactMap { $0 as? UIStackView }.dropFirst()
+        XCTAssertEqual(rows.map { $0.arrangedSubviews.count }, [3, 3])
+        XCTAssertTrue(rows.allSatisfy { $0.arrangedSubviews.allSatisfy { $0 is UIButton } })
         let note = expectation(forNotification: .sfBrushControlConfigDidChange, object: nil)
         try XCTUnwrap(find("settings.brush.action.aiTutor", in: editor) as? UIButton).sendActions(for: .touchUpInside)
         wait(for: [note], timeout: 1)
@@ -113,14 +124,14 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         vc.makePaletteEditor = { editor }
         vc.selectPage(.palette)
         let page = try XCTUnwrap(find("settings.page.palette", in: vc.view))
-        let row = try XCTUnwrap(views(page).compactMap { $0 as? SFExpandableSettingRow }.first)
-        row.setExpanded(true, animated: false)
+        XCTAssertFalse(views(page).contains { $0 is SFExpandableSettingRow })
         XCTAssertTrue(editor.parent === vc)
         XCTAssertTrue(editor.isInline)
         XCTAssertTrue(views(editor.view).contains { ($0 as? UILabel)?.text == "色位 3 / 6 · 当前笔色" })
 
         // Exercise the composed callback without a palette notification masking a missing refresh.
         let dots = try XCTUnwrap(find("settings.paletteDots", in: page) as? UIStackView)
+        XCTAssertEqual(dots.arrangedSubviews.count, 6)
         dots.arrangedSubviews[2].backgroundColor = .clear
         let result = SFInkPaletteCommitResult(version: SFInkPaletteStore.version(), oldSlots: slots,
                                               newSlots: slots, didResetDefaults: false)
@@ -172,19 +183,102 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
 
     @MainActor func testEditorsAreEmbeddedInsteadOfPresented() throws {
         let vc = settings()
+        let paper = UIViewController()
+        vc.makePaperEditor = { paper }
         for id in [SFSettingsPageID.palette, .dock, .quick, .paper, .appearance, .formula, .python, .webdav] {
+            let count = vc.children.count
             vc.selectPage(id)
             let page = try XCTUnwrap(find("settings.page.\(id.rawValue)", in: vc.view))
-            let disclosure = try XCTUnwrap(views(page).compactMap { $0 as? SFExpandableSettingRow }.first)
-            let count = vc.children.count
-            disclosure.setExpanded(true, animated: false)
-            XCTAssertEqual(vc.children.count, count + 1)
-            if id == .palette {
-                let editor = try XCTUnwrap(vc.children.last as? InkPaletteEditorViewController)
-                XCTAssertNotNil(editor.onSaved)
+            let disclosure = views(page).compactMap { $0 as? SFExpandableSettingRow }.first
+            if id == .quick || id == .formula {
+                XCTAssertEqual(vc.children.count, count)
+                try XCTUnwrap(disclosure).setExpanded(true, animated: false)
+            } else {
+                XCTAssertNil(disclosure)
             }
+            XCTAssertEqual(vc.children.count, count + 1)
+            let child = try XCTUnwrap(vc.children.last)
+            XCTAssertTrue(child.view.isDescendant(of: page))
+            XCTAssertFalse(child is UINavigationController)
+            if id == .paper { XCTAssertTrue(child === paper) }
+            if id == .appearance {
+                let font = try XCTUnwrap(child as? FontManagerViewController)
+                XCTAssertTrue(font.isInline)
+                XCTAssertTrue(views(font.view).contains { $0.accessibilityLabel == "下载推荐手写组" })
+            }
+            if id == .palette { XCTAssertNotNil((child as? InkPaletteEditorViewController)?.onSaved) }
             XCTAssertNil(vc.presentedViewController)
-            disclosure.setExpanded(false, animated: false)
+            disclosure?.setExpanded(false, animated: false)
+            vc.selectPage(.brush)
+            vc.selectPage(id)
+            XCTAssertEqual(vc.children.count, count + 1)
+        }
+    }
+
+    @MainActor func testEditorsSurviveDismissalAndPresentationOfSameSettingsInstance() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let vc = settings()
+        vc.modalPresentationStyle = .fullScreen
+        let paper = UIViewController()
+        vc.makePaperEditor = { paper }
+        let opened = expectation(description: "Settings presented")
+        host.present(vc, animated: false) { opened.fulfill() }
+        await fulfillment(of: [opened], timeout: 5)
+        vc.selectPage(.paper)
+        let paperPage = try XCTUnwrap(find("settings.page.paper", in: vc.view))
+        XCTAssertTrue(paper.parent === vc)
+        vc.selectPage(.quick)
+        let quickPage = try XCTUnwrap(find("settings.page.quick", in: vc.view))
+        let row = try XCTUnwrap(views(quickPage).compactMap { $0 as? SFExpandableSettingRow }.first)
+        row.setExpanded(true, animated: false)
+        let quick = try XCTUnwrap(vc.children.compactMap { $0 as? QuickToolsSettingsViewController }.first)
+        row.setExpanded(false, animated: false)
+
+        let closed = expectation(description: "Settings dismissed")
+        vc.dismiss(animated: false) { closed.fulfill() }
+        await fulfillment(of: [closed], timeout: 5)
+        XCTAssertNil(host.presentedViewController)
+        let reopened = expectation(description: "Same settings presented again")
+        host.present(vc, animated: false) { reopened.fulfill() }
+        await fulfillment(of: [reopened], timeout: 5)
+        vc.selectPage(.paper)
+        XCTAssertTrue(paper.parent === vc)
+        XCTAssertTrue(paper.view.isDescendant(of: paperPage))
+        vc.selectPage(.quick)
+        row.setExpanded(true, animated: false)
+        XCTAssertTrue(quick.parent === vc)
+        XCTAssertTrue(quick.view.isDescendant(of: row.contentView))
+        XCTAssertEqual(vc.children.count, 2)
+        host.dismiss(animated: false)
+    }
+
+    @MainActor func testPaperWithoutFactoryAndDirectForms() throws {
+        let vc = settings()
+        for id in [SFSettingsPageID.paper, .browser, .ai] {
+            vc.selectPage(id)
+            let page = try XCTUnwrap(find("settings.page.\(id.rawValue)", in: vc.view))
+            XCTAssertFalse(views(page).contains { $0 is SFExpandableSettingRow })
+            if id == .paper { XCTAssertNotNil(find("settings.paperUnavailable", in: page)) }
+            else { XCTAssertTrue(views(page).contains { $0 is UITextField }) }
+        }
+        XCTAssertTrue(vc.children.isEmpty)
+    }
+
+    @MainActor func testWheelSettingsBelongToTheirOwnPages() throws {
+        let vc = AppSettingsViewController(state: .init(brushWheelPinned: false, brushLayout: .quarterWheel,
+            quickWheelPinned: false, quickWheelLabels: true, quickToolsLayout: .wheel,
+            pencilOnlyMode: false, showPerfHUD: false))
+        for (id, title) in [("brush", "左下画笔圆盘大小"), ("quick", "右侧快捷圆盘大小")] {
+            let page = try XCTUnwrap(find("settings.page.\(id)", in: vc.view))
+            let card = try XCTUnwrap(find("settings.wheelScaleCard", in: page))
+            XCTAssertFalse(card.isHidden)
+            XCTAssertEqual(views(card).compactMap { ($0 as? UISlider)?.accessibilityLabel }, [title + "百分比"])
         }
     }
 

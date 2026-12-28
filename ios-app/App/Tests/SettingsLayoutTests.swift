@@ -37,11 +37,11 @@ final class SettingsLayoutTests: XCTestCase {
                 XCTAssertEqual(sidebar.bounds.width, 292, accuracy: 1)
                 XCTAssertFalse(detail.isHidden)
                 XCTAssertGreaterThan(detail.frame.minX, sidebar.frame.maxX)
-                controller.selectPage(.dock)
+                controller.selectPage(.formula)
                 detail.layoutIfNeeded()
                 let close = try XCTUnwrap(find("settings.detailClose", in: detail))
-                let dock = try XCTUnwrap(find("settings.page.dock", in: detail))
-                let arrow = try XCTUnwrap(find("settings.valueChevron", in: dock))
+                let formula = try XCTUnwrap(find("settings.page.formula", in: detail))
+                let arrow = try XCTUnwrap(find("settings.valueChevron", in: formula))
                 XCTAssertEqual(close.bounds.width, 44, accuracy: 1)
                 XCTAssertEqual(arrow.bounds.width, 12, accuracy: 1)
                 XCTAssertLessThan(detail.bounds.maxX - close.convert(close.bounds, to: detail).maxX, 24)
@@ -104,7 +104,10 @@ final class SettingsLayoutTests: XCTestCase {
         root.frame = CGRect(x: 0, y: 0, width: 1152, height: 834)
         root.setNeedsLayout()
         root.layoutIfNeeded()
-        XCTAssertTrue(try XCTUnwrap(find("settings.wheelScaleCard", in: root)).isHidden)
+        for page in ["brush", "quick"] {
+            let container = try XCTUnwrap(find("settings.page.\(page)", in: root))
+            XCTAssertTrue(try XCTUnwrap(find("settings.wheelScaleCard", in: container)).isHidden)
+        }
         let search = try XCTUnwrap(find("settings.searchField", in: root) as? UISearchTextField)
         let queries: [(String, SFSettingsPageID)] = [
             ("公式", .formula), ("Modal", .python), ("状态栏", .appearance), ("图标", .icons),
@@ -117,18 +120,25 @@ final class SettingsLayoutTests: XCTestCase {
             XCTAssertFalse(try XCTUnwrap(find("settings.page.\(id.rawValue)", in: root)).isHidden)
             XCTAssertEqual(search.text, "")
         }
-        let grid = try XCTUnwrap(find("settings.appIcons", in: root))
-        let primary = try XCTUnwrap(find("settings.icon.primary", in: grid) as? UIButton)
+        let grid = try XCTUnwrap(find("settings.appIcons", in: root) as? SFAppIconGrid)
         XCTAssertEqual(SFAppIconOption.allCases, [.primary, .gold, .archival])
         XCTAssertNil(SFAppIconOption.primary.alternateIconName)
         XCTAssertEqual(SFAppIconOption.allCases.compactMap(\.alternateIconName),
                        ["AppIconGold", "AppIconArchival"])
         for option in SFAppIconOption.allCases { XCTAssertNotNil(option.preview()) }
-        XCTAssertEqual(primary.isSelected, UIApplication.shared.alternateIconName == nil)
-        for option in SFAppIconOption.allCases where option != .primary {
+        var selections = 0
+        grid.onSelect = { _ in selections += 1 }
+        for option in SFAppIconOption.allCases {
             let slot = try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
-            XCTAssertEqual(slot.isSelected, UIApplication.shared.alternateIconName == option.alternateIconName)
-            XCTAssertEqual(slot.isEnabled, UIApplication.shared.supportsAlternateIcons && !slot.isSelected)
+            let current = UIApplication.shared.alternateIconName == option.alternateIconName
+            XCTAssertEqual(slot.accessibilityTraits.contains(.selected), current)
+            XCTAssertEqual(slot.accessibilityValue, current ? "当前图标" : nil)
+            XCTAssertEqual(slot.isEnabled, current || UIApplication.shared.supportsAlternateIcons)
+            if current {
+                XCTAssertEqual(slot.alpha, 1)
+                slot.sendActions(for: .touchUpInside)
+                XCTAssertEqual(selections, 0)
+            }
             XCTAssertFalse(slot.accessibilityElementsHidden)
         }
         controller.selectPage(.guide)

@@ -19,6 +19,7 @@ private final class FontPaper: UIView {
 }
 
 final class FontManagerViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    var isInline = false
     private let store = SFFontCatalogStore.shared
     private let table = UITableView(frame: .zero, style: .insetGrouped)
     private let sample = UITextField()
@@ -39,15 +40,18 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "笔记字体"
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
-            self?.dismiss(animated: true)
-        })
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "下载推荐手写组", primaryAction: UIAction { [weak self] _ in
+        let download = UIAction(title: "下载推荐手写组") { [weak self] _ in
             for item in SFFontCatalogStore.groups.flatMap({ $0 }) where ["手札体", "楷体", "Patrick Hand"].contains(item.displayName) {
                 self?.store.download(item)
             }
-        })
-        view.backgroundColor = .systemGroupedBackground
+        }
+        if !isInline {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+                self?.dismiss(animated: true)
+            })
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: download.title, primaryAction: download)
+        }
+        view.backgroundColor = isInline ? .clear : .systemGroupedBackground
         selected = store.ready.first { $0.id == store.defaultFontPostScriptName } ?? selected
         sample.text = "例题 01  求证 a² + b² ≥ 2ab"
         sample.returnKeyType = .done
@@ -74,6 +78,17 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
             control.addAction(UIAction { [weak self] _ in self?.preview() }, for: .valueChanged)
         }
         let stack = UIStackView(arrangedSubviews: [status, paper, controls, table, clean])
+        if isInline {
+            var config = UIButton.Configuration.gray()
+            config.cornerStyle = .capsule
+            config.title = download.title
+            config.titleLineBreakMode = .byWordWrapping
+            let button = SFDesignTokens.button(configuration: config, primaryAction: download)
+            button.accessibilityLabel = download.title
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            clean.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            stack.insertArrangedSubview(button, at: 0)
+        }
         stack.axis = .vertical
         stack.spacing = 7
         view.addSubview(stack)
@@ -81,8 +96,8 @@ final class FontManagerViewController: UIViewController, UITableViewDataSource, 
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
-            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: isInline ? 0 : 12),
+            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: isInline ? 0 : -12),
             stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
             paper.heightAnchor.constraint(equalToConstant: 56),
             sample.leadingAnchor.constraint(equalTo: paper.leadingAnchor, constant: 12),
