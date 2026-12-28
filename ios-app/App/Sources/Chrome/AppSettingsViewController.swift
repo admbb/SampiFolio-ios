@@ -552,7 +552,9 @@ final class AppSettingsViewController: UIViewController {
             },
             padded(vertical([label("纸张密度与整本 PDF 网格选项仅对当前笔记本生效。", .footnote, color: .secondaryLabel)], gap: 0), inset: 12),
             directEditor(.paper, height: 420, inset: true) { [weak self] in
-                self?.makePaperEditor?()
+                let editor = self?.makePaperEditor?()
+                (editor as? NotebookShelfViewController)?.isInline = true
+                return editor
             }
         ], separator: 16))
         iconGrid.onSelect = { [weak self] option in self?.selectIcon(option) }

@@ -303,7 +303,8 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         for preset in ["gemini", "openai", "deepseek", "doubao"] {
             XCTAssertNotNil(find("settings.ai.preset-" + preset, in: page))
         }
-        try XCTUnwrap(find("settings.ai.addProfile", in: page) as? UIButton).sendActions(for: .primaryActionTriggered)
+        let addProfile = try XCTUnwrap(find("settings.ai.addProfile", in: page) as? UIButton)
+        addProfile.sendActions(for: addProfile.allControlEvents)
         let form = try XCTUnwrap(find("settings.ai.form", in: page))
         XCTAssertFalse(form.isHidden)
         let fields = views(form).compactMap { $0 as? UITextField }
@@ -321,7 +322,72 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         XCTAssertTrue(vc.children.allSatisfy { $0.presentedViewController == nil })
     }
 
-    @MainActor func testSettingsReleasesVisitedEditors() {
+    @MainActor func testModelEditKeepsSelectionButRequiresNewVisionDecision() throws {
+        let defaults = UserDefaults.standard
+        let catalog = SFAIModelCatalogStore.self
+        let savedProfiles = defaults.object(forKey: catalog.profilesKey)
+        let savedSelection = defaults.object(forKey: catalog.selectionKey)
+        defer {
+            defaults.set(savedProfiles, forKey: catalog.profilesKey)
+            defaults.set(savedSelection, forKey: catalog.selectionKey)
+        }
+        let model = SFAIModelEntry(modelID: "before", vision: .supported)
+        let service = SFAIServiceProfile(alias: "Classroom", endpoint: "https://class.example/chat", models: [model])
+        catalog.saveProfiles([service])
+        catalog.saveSelection(SFAISelection(profileID: service.id, modelEntryID: model.id))
+        let vc = settings()
+        vc.selectPage(.ai)
+        let page = try XCTUnwrap(find("settings.page.ai", in: vc.view))
+        let summary = try XCTUnwrap(find("settings.ai.summary", in: page) as? UILabel)
+        XCTAssertTrue(summary.text?.contains("可识图") == true)
+        func press(_ name: String) throws {
+            let button = try XCTUnwrap(views(page).compactMap { $0 as? UIButton }.first {
+                ($0.configuration?.title ?? $0.currentTitle) == name
+            })
+            button.sendActions(for: button.allControlEvents)
+        }
+        try press("编辑模型")
+        let fields = views(page).compactMap { $0 as? UITextField }
+        try XCTUnwrap(fields.first { $0.accessibilityLabel == "模型 ID" }).text = "after"
+        try XCTUnwrap(fields.first { $0.accessibilityLabel == "显示名称（选填）" }).text = ""
+        try press("保存模型")
+        let current = try XCTUnwrap(catalog.resolveCurrent())
+        XCTAssertEqual(current.model.id, model.id)
+        XCTAssertEqual(current.model.modelID, "after")
+        XCTAssertEqual(current.model.vision, .unknown)
+        XCTAssertEqual(summary.text, "Classroom · after · 未确认")
+        XCTAssertNil(vc.presentedViewController)
+    }
+
+    @MainActor func testPromptSaveKeepsEditorAndUpdatesReopenedSettings() throws {
+        let defaults = UserDefaults.standard
+        let keys = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("sf.ai.") }
+        defer {
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("sf.ai.") && keys[key] == nil {
+                defaults.removeObject(forKey: key)
+            }
+            for (key, value) in keys { defaults.set(value, forKey: key) }
+        }
+        let vc = settings()
+        vc.selectPage(.aiPrompts)
+        let editor = try XCTUnwrap(vc.children.compactMap { $0 as? AIPromptSettingsViewController }.first)
+        var changes = 0
+        editor.onChanged = { changes += 1 }
+        let extra = try XCTUnwrap(find("settings.aiPrompts.extra", in: vc.view) as? UITextView)
+        let ocr = try XCTUnwrap(find("settings.aiPrompts.ocr", in: vc.view) as? UITextView)
+        extra.text = "分步骤讲解"
+        ocr.text = "只输出公式"
+        try XCTUnwrap(find("settings.aiPrompts.save", in: vc.view) as? UIButton).sendActions(for: .touchUpInside)
+        XCTAssertEqual(changes, 1)
+        XCTAssertTrue(editor.parent === vc)
+        XCTAssertEqual(SFAIPromptSettingsStore.customOcrPrompt, "只输出公式")
+        let next = settings()
+        next.selectPage(.aiPrompts)
+        XCTAssertEqual((find("settings.aiPrompts.extra", in: next.view) as? UITextView)?.text, "分步骤讲解")
+        XCTAssertEqual((find("settings.aiPrompts.ocr", in: next.view) as? UITextView)?.text, "只输出公式")
+    }
+
+    @MainActor func testSettingsReleasesVisitedEditors() async throws {
         weak var parent: AppSettingsViewController?
         weak var child: UIViewController?
         autoreleasepool {
@@ -330,6 +396,9 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
             for id in [SFSettingsPageID.ai, .aiPrompts, .ocr, .collaboration] { vc.selectPage(id) }
             child = vc.children.last
             XCTAssertNotNil(child)
+        }
+        for _ in 0..<100 where parent != nil || child != nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertNil(parent)
         XCTAssertNil(child)
@@ -368,6 +437,8 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         let vc = settings()
         vc.makePaperEditor = { paper }
         vc.selectPage(.paper)
+        XCTAssertTrue(paper.isInline)
+        XCTAssertEqual(views(vc.view).compactMap { $0 as? UISwitch }.filter { $0.accessibilityLabel == "纸张随系统深色模式" }.count, 1)
         let control = try XCTUnwrap(find("settings.paper.density", in: vc.view) as? UISegmentedControl)
         control.selectedSegmentIndex = 0
         control.sendActions(for: .valueChanged)
@@ -377,6 +448,14 @@ final class Stage1UnifiedSettingsTests: XCTestCase {
         grid.isOn = true
         grid.sendActions(for: .valueChanged)
         XCTAssertTrue(defaults.bool(forKey: "sf.paper.hideGridInPdf." + a))
+        paper.isCurrentNotebook = { false }
+        grid.isOn = false
+        grid.sendActions(for: .valueChanged)
+        control.selectedSegmentIndex = 2
+        control.sendActions(for: .valueChanged)
+        XCTAssertTrue(defaults.bool(forKey: "sf.paper.hideGridInPdf." + a))
+        XCTAssertEqual(defaults.float(forKey: "sf.paper.density." + a), 0.75)
+        XCTAssertEqual(density, 0.75)
         let other = NotebookShelfViewController()
         other.activeNotebookId = b
         XCTAssertFalse(try XCTUnwrap(find("settings.paper.hideGridInPdf", in: other.view) as? UISwitch).isOn)

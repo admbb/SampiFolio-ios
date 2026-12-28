@@ -5265,20 +5265,22 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
     private func makeNotebookShelf() -> NotebookShelfViewController {
         let vc = NotebookShelfViewController()
-        vc.activeNotebookId = activeNotebookId
+        let book = activeNotebookId
+        vc.activeNotebookId = book
+        vc.isCurrentNotebook = { [weak self] in self?.activeNotebookId == book }
         vc.currentStyle = paperStyle
         vc.currentTheme = paperTheme
         vc.currentOpacity = paperOpacity
         vc.currentMode = canvasMode
         vc.onSelectPaper = { [weak self] style, theme, opacity in
-            guard let self = self else { return }
+            guard let self, self.activeNotebookId == book else { return }
             self.paperStyle = style
             self.paperTheme = theme
             self.paperOpacity = opacity
             self.canvasView?.applyPaper(style: style, theme: theme, opacity: opacity, densityScale: self.density)
         }
         vc.onApplyWholeBook = { [weak self] style, theme, opacity in
-            guard let self = self, let eng = self.engine else { return }
+            guard let self, self.activeNotebookId == book, let eng = self.engine else { return }
             self.paperStyle = style
             self.paperTheme = theme
             self.paperOpacity = opacity
@@ -5294,9 +5296,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.canvasView?.wakeDisplayLink()
         }
         vc.onSelectMode = { [weak self] mode in
-            self?.canvasMode = mode
-            self?.canvasView?.applyCanvasMode(mode.rawValue)
-            self?.syncTopChrome()
+            guard let self, self.activeNotebookId == book else { return }
+            self.canvasMode = mode
+            self.canvasView?.applyCanvasMode(mode.rawValue)
+            self.syncTopChrome()
         }
         return vc
     }

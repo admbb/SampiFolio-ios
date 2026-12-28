@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import SFNetwork
 import SFAIFeature
 @testable import SFCollabFeature
@@ -54,6 +55,53 @@ final class SettingsPersistenceTests: XCTestCase {
             XCTAssertEqual(store.current, provider)
             XCTAssertEqual(store.load(provider).model, provider.rawValue)
         }
+    }
+
+    @MainActor func testOCRProviderDraftCommitsAndReopensInStandaloneEditor() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vault = Vault()
+        let storage = OnlineOcrClient.Preferences(defaults: defaults, credentials: vault.credentials)
+        let editor = OnlineOcrSettingsViewController()
+        editor.preferences = storage
+        editor.isInline = true
+        let provider = try XCTUnwrap(find("settings.ocr.provider", in: editor.view) as? UISegmentedControl)
+        let url = try XCTUnwrap(find("settings.ocr.url", in: editor.view) as? UITextField)
+        let model = try XCTUnwrap(find("settings.ocr.model", in: editor.view) as? UITextField)
+        let key = try XCTUnwrap(find("settings.ocr.key", in: editor.view) as? UITextField)
+        let save = try XCTUnwrap(find("settings.ocr.save", in: editor.view) as? UIButton)
+        key.text = "draft"
+        provider.selectedSegmentIndex = try XCTUnwrap(SFOnlineOCRProvider.allCases.firstIndex(of: .custom))
+        provider.sendActions(for: .valueChanged)
+        XCTAssertEqual(storage.current, .gemini)
+        XCTAssertTrue((key.text ?? "").isEmpty)
+        XCTAssertEqual(url.text, SFOnlineOCRProvider.custom.defaultBaseURL)
+        url.text = "https://ocr.example/v1/"
+        url.sendActions(for: .editingChanged)
+        model.text = "vision-test"
+        model.sendActions(for: .editingChanged)
+        let saved = expectation(description: "OCR save callback")
+        editor.onChanged = { saved.fulfill() }
+        for _ in 0..<100 where !save.isEnabled { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(save.isEnabled)
+        save.sendActions(for: .touchUpInside)
+        await fulfillment(of: [saved], timeout: 3)
+        XCTAssertEqual(storage.current, .custom)
+        XCTAssertNil(editor.presentedViewController)
+        let standalone = OnlineOcrSettingsViewController()
+        standalone.preferences = storage
+        XCTAssertEqual((find("settings.ocr.url", in: standalone.view) as? UITextField)?.text, "https://ocr.example/v1")
+        XCTAssertEqual((find("settings.ocr.model", in: standalone.view) as? UITextField)?.text, "vision-test")
+        XCTAssertTrue(vault.keys.isEmpty)
+    }
+
+    @MainActor private func find(_ id: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == id { return root }
+        for subview in root.subviews {
+            if let found = find(id, in: subview) { return found }
+        }
+        return nil
     }
 
     func testRoomTokenLegacyScopeAndFailure() throws {

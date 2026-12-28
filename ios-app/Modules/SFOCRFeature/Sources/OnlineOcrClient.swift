@@ -53,6 +53,8 @@ public enum OnlineOcrClient {
         configuration: .ephemeral, delegate: NoRedirectSessionDelegate(), delegateQueue: nil
     )
     static let configurationQueue = DispatchQueue(label: "sf.ocr.configuration", qos: .userInitiated)
+    // Process-local generation, accessed only on configurationQueue. Also tracks key-only changes.
+    fileprivate static var generation: UInt64 = 0
     private static let providerKey = "sf.ocr.online.provider"
     private static let baseURLKey = "sf.ocr.online.baseURL"
     private static let modelKey = "sf.ocr.online.model"
@@ -60,7 +62,13 @@ public enum OnlineOcrClient {
 
     public static var currentProvider: SFOnlineOCRProvider {
         get { Preferences().current }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: providerKey) }
+        set {
+            configurationQueue.sync {
+                let storage = Preferences()
+                let config = storage.load(newValue)
+                try? storage.save(config, url: config.url, model: config.model, key: "")
+            }
+        }
     }
 
     public static func baseURL(for provider: SFOnlineOCRProvider) -> String {
@@ -68,10 +76,10 @@ public enum OnlineOcrClient {
     }
 
     public static func setBaseURL(_ value: String, for provider: SFOnlineOCRProvider) {
-        let normalized = normalizeBaseURL(value)
-        UserDefaults.standard.set(normalized, forKey: "\(baseURLKey).\(provider.rawValue)")
-        if provider == currentProvider {
-            UserDefaults.standard.set(normalized, forKey: baseURLKey)
+        configurationQueue.sync {
+            let storage = Preferences()
+            let current = storage.load(provider)
+            try? storage.save(current, url: value, model: current.model, key: "", activate: false)
         }
     }
 
@@ -80,10 +88,10 @@ public enum OnlineOcrClient {
     }
 
     public static func setModel(_ value: String, for provider: SFOnlineOCRProvider) {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        UserDefaults.standard.set(trimmed, forKey: "\(modelKey).\(provider.rawValue)")
-        if provider == currentProvider {
-            UserDefaults.standard.set(trimmed, forKey: modelKey)
+        configurationQueue.sync {
+            let storage = Preferences()
+            let current = storage.load(provider)
+            try? storage.save(current, url: current.url, model: value, key: "", activate: false)
         }
     }
 
@@ -141,9 +149,10 @@ public enum OnlineOcrClient {
         func clear(_ original: Configuration) throws {
             guard load(original.provider) == original else { throw SFSettingsCredentials.Failure.stale }
             try credentials.replace(keychainKey(for: original.provider), with: nil)
+            if defaults === UserDefaults.standard { OnlineOcrClient.generation &+= 1 }
         }
 
-        func save(_ original: Configuration, url: String, model: String, key: String) throws {
+        func save(_ original: Configuration, url: String, model: String, key: String, activate: Bool = true) throws {
             let p = original.provider
             let address = normalizeBaseURL(url)
             let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,11 +179,14 @@ public enum OnlineOcrClient {
                 defaults.set(config.url, forKey: baseURLKey + "." + config.provider.rawValue)
                 defaults.set(config.model, forKey: modelKey + "." + config.provider.rawValue)
             }
-            if current != p { store(load(current)) } // Pin legacy values to the old provider.
+            if activate, current != p { store(load(current)) } // Pin legacy values to the old provider.
             store(Configuration(provider: p, url: address, model: name))
-            defaults.set(address, forKey: baseURLKey)
-            defaults.set(name, forKey: modelKey)
-            defaults.set(p.rawValue, forKey: providerKey)
+            if activate || current == p {
+                defaults.set(address, forKey: baseURLKey)
+                defaults.set(name, forKey: modelKey)
+                defaults.set(p.rawValue, forKey: providerKey)
+            }
+            if defaults === UserDefaults.standard { OnlineOcrClient.generation &+= 1 }
         }
     }
 
@@ -333,6 +345,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
     private var dirty = false
     private var busy = false
     private var generation = 0
+    private var loadedGeneration: UInt64?
     private let keyStatus = SFGlassComponents.label("", .footnote, color: .secondaryLabel)
     private let saveBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("保存设置", role: .primary))
     private lazy var clearBtn: UIButton = SFGlassComponents.action("清除原地址密钥") { [weak self] in
@@ -365,8 +378,6 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         ]
 
         if isInline { view.backgroundColor = .clear }
-        let cur = preferences.current
-        providerSeg.selectedSegmentIndex = SFOnlineOCRProvider.allCases.firstIndex(of: cur) ?? 1
         providerSeg.accessibilityLabel = "在线 OCR 服务商"
         providerSeg.accessibilityIdentifier = "settings.ocr.provider"
         providerSeg.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -420,8 +431,9 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         saveBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         saveBtn.addAction(UIAction { [weak self] _ in self?.commit(clear: false) }, for: .touchUpInside)
 
+        let providerScroll = UIScrollView()
         let stack = UIStackView(arrangedSubviews: [
-            SFDesignTokens.sectionLabel("服务商"), providerSeg,
+            SFDesignTokens.sectionLabel("服务商"), providerScroll,
             SFDesignTokens.sectionLabel("API Base URL（HTTPS）"), urlField,
             SFDesignTokens.sectionLabel("视觉模型名称"), modelField,
             SFDesignTokens.sectionLabel("API Key"), keyField,
@@ -429,11 +441,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
             SFGlassComponents.label("文字和公式共用此服务，仅手动点击在线识别才上传裁切图。请选择支持图片的模型。自定义提示词只用于公式。", .footnote, color: .secondaryLabel)
         ])
         stack.axis = .vertical
-        let providerScroll = UIScrollView()
         providerScroll.showsHorizontalScrollIndicator = true
-        stack.removeArrangedSubview(providerSeg)
-        providerSeg.removeFromSuperview()
-        stack.insertArrangedSubview(providerScroll, at: 1)
         providerSeg.translatesAutoresizingMaskIntoConstraints = false
         providerScroll.addSubview(providerSeg)
         NSLayoutConstraint.activate([
@@ -521,7 +529,9 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         keyStatus.text = "正在读取密钥状态…"
         clearBtn.isHidden = true
         saveBtn.isEnabled = false
-        OnlineOcrClient.configurationQueue.async {
+        loadedGeneration = nil
+        OnlineOcrClient.configurationQueue.async { [weak self] in
+            let version = OnlineOcrClient.generation
             let result = Result { try storage.hasKey(p) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == ticket else { return }
@@ -529,6 +539,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
                 case .success(let exists):
                     self.keyStatus.text = exists ? "原地址已存密钥 · 留空保留" : "未配置密钥，暂不能在线识别"
                     self.clearBtn.isHidden = !exists
+                    self.loadedGeneration = version
                     self.saveBtn.isEnabled = true
                 case .failure(let error):
                     self.keyStatus.text = error.localizedDescription
@@ -539,7 +550,7 @@ public final class OnlineOcrSettingsViewController: UIViewController {
     }
 
     private func commit(clear: Bool) {
-        guard let original, !busy else { return }
+        guard let original, let loadedGeneration, !busy else { return }
         let storage = preferences
         let url = urlField.text ?? ""
         let model = modelField.text ?? ""
@@ -548,8 +559,9 @@ public final class OnlineOcrSettingsViewController: UIViewController {
         view.endEditing(true)
         view.isUserInteractionEnabled = false
         confirm.isHidden = true
-        OnlineOcrClient.configurationQueue.async {
+        OnlineOcrClient.configurationQueue.async { [weak self] in
             let result = Result {
+                guard loadedGeneration == OnlineOcrClient.generation else { throw SFSettingsCredentials.Failure.stale }
                 if clear { try storage.clear(original) }
                 else { try storage.save(original, url: url, model: model, key: key) }
             }
