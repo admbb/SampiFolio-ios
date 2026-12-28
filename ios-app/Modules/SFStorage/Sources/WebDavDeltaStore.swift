@@ -9,22 +9,8 @@ public struct SFSyncAccountScope: Codable, Equatable, Hashable {
     public let username: String
     public let scopeKey: String
 
-    private static func normalizedEndpointKey(_ raw: String) -> String {
-        var trimmed = raw
-        while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        guard var parts = URLComponents(string: trimmed),
-              let scheme = parts.scheme?.lowercased(),
-              let host = parts.host, !host.isEmpty else { return trimmed }
-        parts.scheme = scheme
-        parts.host = host.lowercased()
-        if (scheme == "http" && parts.port == 80) || (scheme == "https" && parts.port == 443) {
-            parts.port = nil
-        }
-        return parts.string ?? trimmed
-    }
-
     public init(endpoint: URL, username: String) {
-        let normEndpoint = Self.normalizedEndpointKey(endpoint.absoluteString)
+        let normEndpoint = endpoint.absoluteString.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
         self.endpointString = normEndpoint
         self.username = normUser
