@@ -289,10 +289,72 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         didSet {
             if displayMode != oldValue {
                 applyDisplayMode()
+                bumpContentRevision()
             }
         }
     }
     public var isShowingHome: Bool { displayMode == .home }
+
+    public private(set) var contentRevision: UInt64 = 0
+    public var onProjectionContentChanged: (() -> Void)?
+    private enum ProjectionPage {
+        case unavailable, initialPopup, ready
+        // Only this case accepts navigation callbacks. Leaving it releases the active navigation.
+        case loading(WKNavigation?, hasCommittedPage: Bool)
+
+        var hasCommittedPage: Bool {
+            switch self {
+            case .ready: return true
+            case .loading(_, let committed): return committed
+            case .unavailable, .initialPopup: return false
+            }
+        }
+    }
+
+    private var mainPage: ProjectionPage = .unavailable
+    private var popupPage: ProjectionPage = .unavailable
+    private var popupURLObservation: NSKeyValueObservation?
+
+    public var projectionWebView: WKWebView? {
+        guard displayMode != .home, !(displayMode == .editingAddress && editingOrigin == .home) else { return nil }
+        // Never fall through to the underlying page while a popup is opening or failed.
+        let target = popupWebView ?? webView
+        let page = target === webView ? mainPage : popupPage
+        guard !target.isHidden, !target.isLoading, let url = target.url else { return nil }
+        switch page {
+        case .ready: return target
+        case .initialPopup: return url.absoluteString == "about:blank" ? target : nil
+        case .unavailable, .loading: return nil
+        }
+    }
+
+    private func bumpContentRevision() {
+        contentRevision &+= 1
+        onProjectionContentChanged?()
+    }
+
+    private func isCurrentNavigation(_ navigation: WKNavigation?, in target: WKWebView, committing: Bool = false) -> Bool {
+        guard target === webView || target === popupWebView else { return false }
+        let page = target === webView ? mainPage : popupPage
+        guard case .loading(let active, _) = page else { return false }
+        if let navigation {
+            // A start without an identity can acquire one at commit.
+            guard let active else { return committing }
+            return navigation === active
+        }
+        return active == nil || !target.isLoading
+    }
+
+    private func updateProjectionState(for target: WKWebView, _ page: ProjectionPage) {
+        if target === webView {
+            mainPage = page
+        } else if target === popupWebView {
+            popupPage = page
+        } else {
+            return
+        }
+        bumpContentRevision()
+    }
 
     private let homeView = BrowserHomeView()
     private let dropdownScrim = UIControl()
@@ -484,6 +546,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     public func loadURL(_ url: URL) {
         guard SFBrowserURLPolicy.isSafeHTTPURL(url) else { return }
+        let hasCommittedPage = mainPage.hasCommittedPage
+        updateProjectionState(for: webView, .unavailable)
         closePopupWebView()
         setCropMode(false)
         hasLoadedAnyPage = true
@@ -493,7 +557,15 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         displayMode = .browsing
         urlField.text = SFBrowserBookmark.shortHost(for: url.absoluteString)
         applyAgent(to: webView, host: url.host)
-        webView.load(URLRequest(url: url))
+        if let navigation = webView.load(URLRequest(url: url)) {
+            // A stop can arrive before didStartProvisionalNavigation.
+            mainPage = .loading(navigation, hasCommittedPage: hasCommittedPage)
+        }
+    }
+
+    private func navigateForward() {
+        webView.goForward()
+        bumpContentRevision()
     }
 
     public func submitInput(_ raw: String) {
@@ -509,12 +581,13 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func showHomePage() {
+        if displayMode == .home { bumpContentRevision() }
+        displayMode = .home
         closePopupWebView()
         webView.pauseAllMediaPlayback(completionHandler: nil)
         urlField.resignFirstResponder()
         homeView.searchField.resignFirstResponder()
         setCropMode(false)
-        displayMode = .home
         homeView.reload(bookmarks: store.bookmarks, history: store.history)
         hostShell?.titleText = "浏览器"
         refreshNavEnabledState()
@@ -658,11 +731,12 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
                 self.displayMode = .browsing
             } else {
                 self.webView.goBack()
+                self.bumpContentRevision()
             }
         }, for: .touchUpInside)
 
         configureNavBtn(forwardBtn, symbol: "chevron.right", label: "前进")
-        forwardBtn.addAction(UIAction { [weak self] _ in self?.webView.goForward() }, for: .touchUpInside)
+        forwardBtn.addAction(UIAction { [weak self] _ in self?.navigateForward() }, for: .touchUpInside)
 
         configureNavBtn(homeBtn, symbol: "house", label: "返回首页", activeColorProvider: { [weak self] in
             guard let self else { return .label }
@@ -811,6 +885,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
             DispatchQueue.main.async { self?.refreshNavEnabledState() }
         }
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
+            MainActor.assumeIsolated { self?.bumpContentRevision() }
             DispatchQueue.main.async {
                 guard let self, let url = wv.url, SFBrowserURLPolicy.isSafeHTTPURL(url) else { return }
                 self.committedURLString = url.absoluteString
@@ -1072,7 +1147,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         ]
         if forwardBtn.isHidden {
             navGroup.append(UIAction(title: "前进", image: UIImage(systemName: "chevron.right"), attributes: webView.canGoForward ? [] : [.disabled]) { [weak self] _ in
-                self?.webView.goForward()
+                self?.navigateForward()
             })
         }
         if reloadBtn.isHidden && hasPage {
@@ -1147,6 +1222,9 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     private func closePopupWebView() {
+        guard popupWebView != nil else { return }
+        popupURLObservation = nil
+        popupPage = .unavailable
         popupWebView?.navigationDelegate = nil
         popupWebView?.uiDelegate = nil
         popupWebView?.pauseAllMediaPlayback(completionHandler: nil)
@@ -1154,6 +1232,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         popupWebView?.removeFromSuperview()
         popupWebView = nil
         popupContainer.isHidden = true
+        bumpContentRevision()
     }
 
     private func findViewController() -> UIViewController? {
@@ -1168,7 +1247,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     // MARK: - UITextFieldDelegate
 
     public func textFieldDidBeginEditing(_ textField: UITextField) {
-        guard textField === urlField else { return }
+        guard textField === urlField, displayMode != .editingAddress else { return }
         editingOrigin = displayMode == .home ? .home : .browsing
         if displayMode == .home {
             displayMode = .editingAddress
@@ -1208,6 +1287,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
 
     @objc private func trimHiddenPage() {
         guard displayMode == .home, hasLoadedAnyPage, popupWebView == nil else { return }
+        mainPage = .unavailable
         hasLoadedAnyPage = false
         committedURLString = nil
         recoverableURL = nil
@@ -1238,6 +1318,7 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        updateProjectionState(for: webView, .unavailable)
         if webView === popupWebView {
             closePopupWebView()
             showToast("登录页面已关闭，请重新打开")
@@ -1257,6 +1338,13 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         loadURL(url)
     }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        let page = webView === self.webView ? mainPage : popupPage
+        var canRestorePage = page.hasCommittedPage
+        if case .initialPopup = page {
+            // The initial document can be visible without WebKit ever sending didCommit.
+            canRestorePage = webView.url?.absoluteString == "about:blank"
+        }
+        updateProjectionState(for: webView, .loading(navigation, hasCommittedPage: canRestorePage))
         if webView === self.webView {
             setCropMode(false)
             settingsPanel?.dismiss(animated: false)
@@ -1267,6 +1355,10 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard isCurrentNavigation(navigation, in: webView, committing: true) else { return }
+        let page = webView === self.webView ? mainPage : popupPage
+        guard case .loading(let active, _) = page else { return }
+        updateProjectionState(for: webView, .loading(active ?? navigation, hasCommittedPage: webView.url != nil))
         guard webView === self.webView else { return }
         applyZoom()
         settings.visit(webView.url?.host)
@@ -1274,6 +1366,8 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard isCurrentNavigation(navigation, in: webView) else { return }
+        updateProjectionState(for: webView, .ready)
         if webView === popupWebView {
             popupTitleLabel.text = webView.title?.isEmpty == false ? webView.title : (webView.url?.host ?? "安全登录")
             return
@@ -1292,11 +1386,21 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        let nsErr = error as NSError
-        if nsErr.code == NSURLErrorCancelled { return }
+        guard isCurrentNavigation(navigation, in: webView) else { return }
+        if (error as NSError).code == NSURLErrorCancelled {
+            let page = webView === self.webView ? mainPage : popupPage
+            let canResume = page.hasCommittedPage && !webView.isLoading && webView.url != nil
+            updateProjectionState(for: webView, canResume ? .ready : .unavailable)
+            return
+        }
+        updateProjectionState(for: webView, .unavailable)
         if webView === self.webView && displayMode != .home {
             showToast("网页加载失败，可点右上角 Safari 重试")
         }
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        self.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
 
     // MARK: - WKUIDelegate (OAuth Popups + JS Dialogs)
@@ -1324,10 +1428,16 @@ public final class FloatingBrowserWindowView: UIView, WKNavigationDelegate, WKUI
         )
         popupContainer.addSubview(child)
         popupWebView = child
+        // WebKit can expose an initial about:blank document without a navigation callback.
+        popupPage = .initialPopup
+        popupURLObservation = child.observe(\.url, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.bumpContentRevision() }
+        }
         popupTitleLabel.text = navigationAction.request.url?.host ?? "安全登录"
         popupContainer.isHidden = false
         bringSubviewToFront(popupContainer)
         setNeedsLayout()
+        bumpContentRevision()
         return child
     }
 

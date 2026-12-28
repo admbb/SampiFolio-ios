@@ -6,15 +6,17 @@ enum SFAppIconOption: String, CaseIterable {
     case dark = "AppIconDark"
     case chalkboard = "AppIconChalkboard"
     case ivory = "AppIconIvory"
+    case vermilion = "AppIconVermilion"
 
     var alternateIconName: String? { self == .primary ? nil : rawValue }
 
     var displayName: String {
         switch self {
-        case .primary: return "默认"
-        case .dark: return "暗夜黑"
-        case .chalkboard: return "黑板绿"
-        case .ivory: return "暖象牙"
+        case .primary: return "经典深海"
+        case .dark: return "墨韵暗夜"
+        case .chalkboard: return "黑板翠林"
+        case .ivory: return "象牙纸本"
+        case .vermilion: return "朱砂印章"
         }
     }
 
@@ -50,7 +52,7 @@ final class SFAppIconGrid: UIStackView {
         accessibilityIdentifier = "settings.appIcons"
         axis = .vertical
         spacing = 10
-        pairs.minimumHorizontalWidth = 360
+        pairs.minimumHorizontalWidth = 420
         pairs.distribution = .fillEqually
         pairs.spacing = 12
         addArrangedSubview(pairs)
@@ -83,7 +85,7 @@ final class SFAppIconGrid: UIStackView {
             caption.text = option == .primary || tile.image != nil ? option.displayName : nil
             caption.font = .preferredFont(forTextStyle: .caption1)
             caption.adjustsFontForContentSizeCategory = true
-            caption.adjustsFontSizeToFitWidth = true
+            caption.numberOfLines = 0
             caption.textAlignment = .center
             let children: [UIView] = [tile, badge, caption]
             for child in children {

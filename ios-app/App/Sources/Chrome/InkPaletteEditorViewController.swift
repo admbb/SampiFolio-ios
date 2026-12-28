@@ -5,7 +5,9 @@ import SFUIKitDesign
 /// Supports in-place slot replacement, drag & button reordering, HEX/RGB editing,
 /// UIColorPickerViewController draft sync, Reset Defaults, Save, and Cancel.
 final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewControllerDelegate, UITextFieldDelegate {
-    private let baseVersion: Int
+    var isInline = false
+    private var baseVersion: Int
+    private var inlinePicker: UIColorPickerViewController?
     private var draftSlots: [SFInkPaletteSlot]
     private var selectedIndex: Int
     private let currentBrushColorARGB: UInt32
@@ -240,6 +242,41 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
         ]
         [hexField, rField, gField, bField].forEach { $0.inputAccessoryView = toolbar }
 
+        if isInline {
+            view.accessibilityViewIsModal = false
+            backdrop.removeFromSuperview()
+            panel.removeFromSuperview()
+            cancelBtn.removeFromSuperview()
+            let picker = UIColorPickerViewController()
+            picker.delegate = self
+            picker.supportsAlpha = false
+            addChild(picker)
+            bodyStack.addArrangedSubview(picker.view)
+            let pickerHeight = picker.view.heightAnchor.constraint(equalToConstant: 440)
+            pickerHeight.priority = .defaultHigh
+            pickerHeight.isActive = true
+            picker.view.isHidden = true
+            picker.didMove(toParent: self)
+            inlinePicker = picker
+            view.addSubview(header)
+            view.addSubview(scroll)
+            NSLayoutConstraint.activate([
+                header.topAnchor.constraint(equalTo: view.topAnchor),
+                header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+                scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                bodyStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+                bodyStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+                bodyStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+                bodyStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+                bodyStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            ])
+            refreshUI()
+            return
+        }
         let safe = view.safeAreaLayoutGuide
         let widthC = panel.widthAnchor.constraint(equalToConstant: 500)
         widthC.priority = .defaultHigh
@@ -273,12 +310,13 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
     }
 
     override func accessibilityPerformEscape() -> Bool {
+        if isInline { return false }
         dismiss(animated: true)
         return true
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        [SFGlassComponents.escapeKeyCommand(action: #selector(handleEscape))]
+        isInline ? nil : [SFGlassComponents.escapeKeyCommand(action: #selector(handleEscape))]
     }
 
     @objc private func handleEscape() { dismiss(animated: true) }
@@ -437,6 +475,7 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
 
         let color = SFInkPaletteStore.color(from: currentSlot.colorARGB)
         swatchButton.backgroundColor = color
+        inlinePicker?.selectedColor = color
         SFDesignTokens.setBorder(swatchButton, color: UIColor.separator, width: swatchButton.layer.borderWidth)
 
         if !hasValidationError {
@@ -556,6 +595,14 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
     }
 
     private func openSystemColorPicker() {
+        if let picker = inlinePicker {
+            picker.view.isHidden.toggle()
+            if !picker.view.isHidden, let stack = picker.view.superview, let scroll = stack.superview as? UIScrollView {
+                scroll.layoutIfNeeded()
+                scroll.scrollRectToVisible(picker.view.convert(picker.view.bounds, to: scroll), animated: !UIAccessibility.isReduceMotionEnabled)
+            }
+            return
+        }
         let picker = UIColorPickerViewController()
         picker.delegate = self
         picker.supportsAlpha = false
@@ -600,7 +647,16 @@ final class InkPaletteEditorViewController: UIViewController, UIColorPickerViewC
                 didResetDefaults: didResetDraft
             )
             onSaved?(result, resolved.color, resolved.slotID)
-            dismiss(animated: true)
+            if isInline {
+                baseVersion = result.version
+                didResetDraft = false
+                activeSlotID = resolved.slotID
+                view.endEditing(true)
+                refreshUI()
+                UIAccessibility.post(notification: .announcement, argument: "已保存画笔色板")
+            } else {
+                dismiss(animated: true)
+            }
         } catch {
             showError(error.localizedDescription)
         }

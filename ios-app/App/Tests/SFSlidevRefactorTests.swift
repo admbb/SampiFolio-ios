@@ -572,7 +572,11 @@ final class SFSlidevRefactorTests: XCTestCase {
 @MainActor
 final class SFProjectionAndSplitTests: XCTestCase {
     func testProjectionSourcesAndPrivacyPriority() {
-        XCTAssertEqual(PresentationContentSource.allCases.count, 6)
+        XCTAssertEqual(PresentationContentSource.allCases.count, 7)
+        XCTAssertEqual(PresentationContentSource.browserFullscreen.rawValue, "仅投内置浏览器")
+        XCTAssertEqual(Array(PresentationContentSource.allCases.suffix(3)), [.geogebraFullscreen, .browserFullscreen, .countdown])
+        XCTAssertEqual(ProjectionPlan.resolve(mode: .live, source: .browserFullscreen, backdrop: false,
+                                               slidesAvailable: false), .live(.browserFullscreen))
         for source in PresentationContentSource.allCases {
             let countdown = source == .countdown
             for backdrop in [false, true] {
@@ -650,6 +654,27 @@ final class SFProjectionAndSplitTests: XCTestCase {
         XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-2", pageId: "pg-1", overlayRevision: rev, slideURL: slideURL, slideIndex: 1))
         XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-1", pageId: "pg-1", overlayRevision: UUID(), slideURL: slideURL, slideIndex: 1))
         XCTAssertFalse(origin.matches(workspaceId: "ws-1", notebookId: "nb-1", pageId: "pg-1", overlayRevision: rev, slideURL: URL(string: "http://127.0.0.1:3030/2"), slideIndex: 2))
+    }
+
+    func testBrowserSnapshotRequiresCurrentLivePage() {
+        func accepts(id: UInt64 = 1, revision: UInt64 = 2, source: PresentationContentSource = .browserFullscreen,
+                     active: Bool = true, sameWeb: Bool = true, sameWorkspace: Bool = true,
+                     mode: PresentationOutputMode = .live, loading: Bool = false) -> Bool {
+            PresentationSceneDelegate.shouldAcceptWebSnapshot(
+                capturedID: 1, currentID: id, capturedContentRevision: 2, currentContentRevision: revision,
+                capturedSource: .browserFullscreen, currentSource: source, isTimerActive: active,
+                isSameWebView: sameWeb, isSameWorkspace: sameWorkspace, mode: mode, isWebLoading: loading)
+        }
+        XCTAssertTrue(accepts())
+        XCTAssertFalse(accepts(id: 2))
+        XCTAssertFalse(accepts(revision: 3))
+        XCTAssertFalse(accepts(source: .geogebraFullscreen))
+        XCTAssertFalse(accepts(active: false))
+        XCTAssertFalse(accepts(sameWeb: false))
+        XCTAssertFalse(accepts(sameWorkspace: false))
+        XCTAssertFalse(accepts(mode: .frozen))
+        XCTAssertFalse(accepts(mode: .black))
+        XCTAssertFalse(accepts(loading: true))
     }
 
     func testWebSnapshotIgnoresEarlierSlide() {

@@ -21,6 +21,8 @@ public final class SFModalPythonSettingsViewController: UIViewController {
 
     deinit { connectionTest?.cancel() }
 
+    public var isInline = false
+
     public init(config: SFModalPythonConfig = .shared, executor: SFModalPythonExecutor? = nil) {
         self.config = config
         self.executor = executor ?? SFModalPythonExecutor(config: config)
@@ -45,7 +47,7 @@ public final class SFModalPythonSettingsViewController: UIViewController {
     }
 
     public override var keyCommands: [UIKeyCommand]? {
-        [SFGlassComponents.escapeKeyCommand(action: #selector(handleClose))]
+        isInline ? nil : [SFGlassComponents.escapeKeyCommand(action: #selector(handleClose))]
     }
 
     public override func viewDidLoad() {
@@ -264,11 +266,16 @@ public final class SFModalPythonSettingsViewController: UIViewController {
         }
         onConfigChanged?()
         onSaved?()
-        dismiss(animated: true)
+        if isInline {
+            setStatus("已保存", color: .label)
+            view.endEditing(true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 
     @objc private func handleClose() {
         cancelTest()
-        dismiss(animated: true)
+        if isInline { view.endEditing(true) } else { dismiss(animated: true) }
     }
 }

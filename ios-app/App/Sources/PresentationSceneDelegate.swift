@@ -152,7 +152,8 @@ private final class ProjectionController: UIViewController {
     private var plan: ProjectionPlan?
     private var cachedFitMode = 0
     private var lastImageTime: CFTimeInterval = 0
-    private var snapshotPending = false
+    private var pendingWebCaptureID: UInt64?
+    private var lastWebContentRevision: UInt64?
     private var rendering = false
 
     override func viewDidLoad() {
@@ -242,6 +243,7 @@ private final class ProjectionController: UIViewController {
             lastImageTime = 0
             lastSafeCaptureTime = 0
             currentWeb = nil
+            lastWebContentRevision = nil
             mirrorImageView.image = nil
             frozenSnapshotView.image = nil
             if source !== workspace {
@@ -267,7 +269,7 @@ private final class ProjectionController: UIViewController {
                 countdown.isHidden = false
             }
         case .live(let content):
-            guard workspace.presentationCanvas?.isSuspendedForExport != true else { return }
+            guard content == .browserFullscreen || workspace.presentationCanvas?.isSuspendedForExport != true else { return }
             switch content {
             case .canvasOnly:
                 renderCanvas(workspace, in: bounds)
@@ -284,6 +286,8 @@ private final class ProjectionController: UIViewController {
                 renderWeb(workspace.projectedSlides, in: target, fit: .scaleAspectFit, placeholder: "等待 Slidev 课件…")
             case .geogebraFullscreen:
                 renderWeb(workspace.projectedGeometry, in: bounds, fit: fit, placeholder: "等待 GeoGebra 视图…")
+            case .browserFullscreen:
+                renderWeb(workspace.projectedBrowser, in: bounds, fit: fit, placeholder: "等待内置浏览器页面…")
             case .countdown: break
             }
         }
@@ -291,7 +295,7 @@ private final class ProjectionController: UIViewController {
 
     private func renderMirror(_ workspace: WorkspaceViewController) {
         let now = CACurrentMediaTime()
-        guard now - lastImageTime >= 1.0 / 18, !snapshotPending,
+        guard now - lastImageTime >= 1.0 / 18, pendingWebCaptureID != captureID,
               let screen = workspace.viewIfLoaded, !screen.bounds.isEmpty else { return }
         lastImageTime = now
         let format = UIGraphicsImageRendererFormat()
@@ -308,7 +312,9 @@ private final class ProjectionController: UIViewController {
     }
 
     private func renderWeb(_ web: WKWebView?, in area: CGRect, fit: UIView.ContentMode, placeholder: String) {
-        if currentWeb !== web || (web == nil && mirrorImageView.image != nil) {
+        let contentRev = source?.projectedWebContentRevision ?? 0
+        if currentWeb !== web || lastWebContentRevision != contentRev || (web == nil && mirrorImageView.image != nil) {
+            lastWebContentRevision = contentRev
             captureID &+= 1
             currentWeb = web
             mirrorImageView.image = nil
@@ -321,19 +327,19 @@ private final class ProjectionController: UIViewController {
         mirrorImageView.contentMode = fit
         mirrorImageView.isHidden = mirrorImageView.image == nil
         let now = CACurrentMediaTime()
-        guard let web, !web.bounds.isEmpty, !snapshotPending, now - lastImageTime >= 1.0 / 15 else { return }
-        snapshotPending = true
+        guard let web, !web.bounds.isEmpty, pendingWebCaptureID != captureID, now - lastImageTime >= 1.0 / 15 else { return }
+        pendingWebCaptureID = captureID
         lastImageTime = now
         let id = captureID
-        let contentRev = source?.projectedWebContentRevision ?? 0
         let capturedSource = source?.presentationContentSource ?? .canvasOnly
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = false
         config.snapshotWidth = NSNumber(value: Double(min(area.width, 1920 / max(web.contentScaleFactor, 1))))
         web.takeSnapshot(with: config) { [weak self, weak web] image, _ in
             guard let self else { return }
-            self.snapshotPending = false
+            if self.pendingWebCaptureID == id { self.pendingWebCaptureID = nil }
             guard let web, let workspace = self.source,
+                  capturedSource != .browserFullscreen || workspace.projectedBrowser === web,
                   PresentationSceneDelegate.shouldAcceptWebSnapshot(
                       capturedID: id,
                       currentID: self.captureID,

@@ -3,6 +3,7 @@ import SFModel
 import SFUIKitDesign
 
 final class ToolDockSettingsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    var isInline = false
     private var config = SFDockPreferences.layoutConfig()
     private let table = UITableView(frame: .zero, style: .insetGrouped)
     private let colors = UISwitch()
@@ -17,11 +18,15 @@ final class ToolDockSettingsViewController: UIViewController, UITableViewDataSou
     required init?(coder: NSCoder) { fatalError() }
 
     override var keyCommands: [UIKeyCommand]? {
-        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))]
+        isInline ? nil : [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close))]
     }
 
-    @objc private func close() { dismiss(animated: true) }
-    override func accessibilityPerformEscape() -> Bool { close(); return true }
+    @objc private func close() { if !isInline { dismiss(animated: true) } }
+    override func accessibilityPerformEscape() -> Bool {
+        guard !isInline else { return false }
+        close()
+        return true
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -82,6 +87,22 @@ final class ToolDockSettingsViewController: UIViewController, UITableViewDataSou
         body.axis = .vertical
         body.spacing = 8
         body.translatesAutoresizingMaskIntoConstraints = false
+        if isInline {
+            view.accessibilityViewIsModal = false
+            shade.removeFromSuperview()
+            panel.removeFromSuperview()
+            [header, option, done].forEach { $0.removeFromSuperview() }
+            view.addSubview(body)
+            NSLayoutConstraint.activate([
+                body.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                body.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                body.topAnchor.constraint(equalTo: view.topAnchor),
+                body.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                reset.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            ])
+            NotificationCenter.default.addObserver(self, selector: #selector(syncLayout), name: .sfDockLayoutDidChange, object: nil)
+            return
+        }
         panel.contentView.addSubview(body)
         let safe = view.safeAreaLayoutGuide
         let width = panel.widthAnchor.constraint(equalToConstant: 560)

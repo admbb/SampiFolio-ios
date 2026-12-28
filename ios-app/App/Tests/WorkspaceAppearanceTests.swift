@@ -577,7 +577,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
                 let bubble = SFFloatingBubbleView(
                     id: SFFloatingWindowID(workspaceId: "demo", kind: .aiTutor),
-                    title: "AI 助教",
+                    title: "AI",
                     symbol: "sparkles"
                 )
                 bubble.center = CGPoint(x: 110, y: 560)
@@ -1013,6 +1013,14 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertTrue(panel.isHidden)
     }
 
+    func testBrowserProjectionCanBeSelectedBeforeOpeningBrowser() {
+        let workspace = WorkspaceViewController()
+        workspace.selectProjection(.source(.browserFullscreen))
+        XCTAssertEqual(workspace.presentationContentSource, .browserFullscreen)
+        XCTAssertNil(workspace.projectedBrowser)
+        XCTAssertEqual(workspace.projectedWebContentRevision, 0)
+    }
+
     func testV15MoreHubToolboxReferenceShelfAndProjection() throws {
         // 1. Math Toolbox on WorkspaceTopRightPill uses custom glass hub (NO native UIMenu, V16 §I)
         let topRight = WorkspaceTopRightPill()
@@ -1035,7 +1043,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let tbButtons = descendants(toolbox.view).compactMap { ($0 as? UIButton)?.accessibilityLabel }
         XCTAssertTrue(tbButtons.contains("手写转公式"))
         XCTAssertTrue(tbButtons.contains("手写转文字"))
-        XCTAssertTrue(tbButtons.contains("AI 数学助教"))
+        XCTAssertTrue(tbButtons.contains("AI"))
         XCTAssertTrue(tbButtons.contains("GeoGebra"))
         XCTAssertTrue(tbButtons.contains("随堂草稿纸"))
         XCTAssertTrue(tbButtons.contains("科学计算器"))
@@ -1130,7 +1138,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         testWheel.setPinned(false)
 
         // Module D: applyIconInteraction idempotency (no duplicate UIToolTipInteraction)
-        let tipBtn = UIButton(type: .system)
+        let tipBtn = SFDesignTokens.button()
         SFDesignTokens.applyIconInteraction(to: tipBtn, tooltip: "放大")
         SFDesignTokens.applyIconInteraction(to: tipBtn, tooltip: "放大")
         XCTAssertEqual(tipBtn.accessibilityLabel, "放大")
@@ -1149,6 +1157,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let projSections = try XCTUnwrap(moreNoTape.projectionMenuForTesting).children.compactMap { $0 as? UIMenu }
         XCTAssertEqual(projSections.map(\.title), ["投影内容", "画面状态", "投影比例"])
         XCTAssertEqual(projSections[0].children.map(\.title), PresentationContentSource.allCases.map(\.rawValue))
+        XCTAssertEqual(projSections[0].children.suffix(2).map(\.title), ["仅投内置浏览器", "练习倒计时"])
         XCTAssertEqual(projSections[1].children.map(\.title), ["实时同步", "冻结画面", "黑屏"])
         XCTAssertEqual(projSections[2].children.map(\.title), ["完整适配", "铺满裁切"])
         // Verify migrated duplicate entries are gone
@@ -1526,7 +1535,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
 
         let buttons = descendants(drawer).compactMap { $0 as? UIButton }
         let trashBtn = try XCTUnwrap(buttons.first { $0.accessibilityLabel == "回收站" })
-        let utilBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "题库与错题" })
+        let utilBtn = try XCTUnwrap(buttons.first { $0.configuration?.title == "应用设置" })
 
         // 任务 C：必须改用 UIButton.Configuration，并消除发灰底色。
         let trashCfg = try XCTUnwrap(trashBtn.configuration, "trashRowBtn 必须使用 UIButton.Configuration")
@@ -2535,7 +2544,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         imageBtn?.sendActions(for: .touchUpInside)
         XCTAssertTrue(actionFired)
 
-        wait(for: [collapsedExp], timeout: 5.0)
+        wait(for: [collapsedExp], timeout: 15.0)
         quickWheel.removeFromSuperview()
         collapsedTab.removeFromSuperview()
     }

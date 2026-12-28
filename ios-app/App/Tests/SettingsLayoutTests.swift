@@ -27,25 +27,27 @@ final class SettingsLayoutTests: XCTestCase {
             XCTAssertFalse(sidebar.isHidden)
             if width == 375 {
                 XCTAssertTrue(detail.isHidden)
-                try tap("settings.category.1", in: root)
+                controller.selectPage(.paper)
+                root.layoutIfNeeded()
                 XCTAssertTrue(sidebar.isHidden)
                 XCTAssertFalse(detail.isHidden)
                 try tap("settings.back", in: root)
                 XCTAssertFalse(sidebar.isHidden)
             } else {
-                XCTAssertEqual(sidebar.bounds.width, 236, accuracy: 1)
+                XCTAssertEqual(sidebar.bounds.width, 292, accuracy: 1)
                 XCTAssertFalse(detail.isHidden)
                 XCTAssertGreaterThan(detail.frame.minX, sidebar.frame.maxX)
-                try tap("settings.category.0", in: root)
+                controller.selectPage(.dock)
                 detail.layoutIfNeeded()
                 let close = try XCTUnwrap(find("settings.detailClose", in: detail))
-                let arrow = try XCTUnwrap(find("settings.valueChevron", in: detail))
+                let dock = try XCTUnwrap(find("settings.page.dock", in: detail))
+                let arrow = try XCTUnwrap(find("settings.valueChevron", in: dock))
                 XCTAssertEqual(close.bounds.width, 44, accuracy: 1)
                 XCTAssertEqual(arrow.bounds.width, 12, accuracy: 1)
                 XCTAssertLessThan(detail.bounds.maxX - close.convert(close.bounds, to: detail).maxX, 24)
-                for index in 0..<6 {
-                    try tap("settings.category.\(index)", in: root)
-                    let page = try XCTUnwrap(find("settings.page.\(index)", in: root))
+                for id in SFSettingsPageID.allCases {
+                    controller.selectPage(id)
+                    let page = try XCTUnwrap(find("settings.page.\(id.rawValue)", in: root))
                     XCTAssertFalse(page.isHidden)
                 }
             }
@@ -80,37 +82,30 @@ final class SettingsLayoutTests: XCTestCase {
         root.layoutIfNeeded()
         XCTAssertTrue(try XCTUnwrap(find("settings.wheelScaleCard", in: root)).isHidden)
         let search = try XCTUnwrap(find("settings.searchField", in: root) as? UISearchTextField)
-        let results = try XCTUnwrap(find("settings.results", in: root) as? UIStackView)
-        for (query, index) in [("公式", 2), ("Modal", 2), ("状态栏", 1), ("图标", 1)] {
+        let queries: [(String, SFSettingsPageID)] = [
+            ("公式", .formula), ("Modal", .python), ("状态栏", .appearance), ("图标", .icons),
+            ("桌面图标", .icons), ("icon", .icons), ("AppIcon", .icons)
+        ]
+        for (query, id) in queries {
             search.text = query
             search.sendActions(for: .editingChanged)
-            let first = try XCTUnwrap(results.arrangedSubviews.first as? UIButton)
-            XCTAssertTrue(first.accessibilityLabel?.contains(query) == true)
-            first.sendActions(for: .touchUpInside)
-            XCTAssertFalse(try XCTUnwrap(find("settings.page.\(index)", in: root)).isHidden)
-            XCTAssertTrue(results.isHidden)
-        }
-        for alias in ["桌面图标", "icon", "AppIcon"] {
-            search.text = alias
-            search.sendActions(for: .editingChanged)
-            let match = try XCTUnwrap(results.arrangedSubviews.first as? UIButton)
-            XCTAssertEqual(match.accessibilityLabel, "应用图标，书写与外观")
-            match.sendActions(for: .touchUpInside)
+            try tap("settings.link.\(id.rawValue)", in: root)
+            XCTAssertFalse(try XCTUnwrap(find("settings.page.\(id.rawValue)", in: root)).isHidden)
+            XCTAssertEqual(search.text, "")
         }
         let grid = try XCTUnwrap(find("settings.appIcons", in: root))
         let primary = try XCTUnwrap(find("settings.icon.primary", in: grid) as? UIButton)
         XCTAssertNil(SFAppIconOption.primary.alternateIconName)
-        XCTAssertTrue(primary.isSelected)
+        XCTAssertEqual(primary.isSelected, UIApplication.shared.alternateIconName == nil)
         XCTAssertNotNil(SFAppIconOption.primary.preview())
-        XCTAssertFalse(primary.isEnabled)
         for option in SFAppIconOption.allCases where option != .primary {
             let slot = try XCTUnwrap(find("settings.icon.\(option.rawValue)", in: grid) as? UIButton)
-            XCTAssertNil(option.preview())
-            XCTAssertFalse(slot.isSelected)
-            XCTAssertFalse(slot.isEnabled)
-            XCTAssertTrue(slot.accessibilityElementsHidden)
+            XCTAssertNotNil(option.preview())
+            XCTAssertEqual(slot.isSelected, UIApplication.shared.alternateIconName == option.alternateIconName)
+            XCTAssertEqual(slot.isEnabled, UIApplication.shared.supportsAlternateIcons && !slot.isSelected)
+            XCTAssertFalse(slot.accessibilityElementsHidden)
         }
-        try tap("settings.category.4", in: root)
+        controller.selectPage(.guide)
         let prefs = try XCTUnwrap(find("settings.preferences", in: root))
         XCTAssertTrue(prefs.isHidden)
         try tap("settings.managePreferences", in: root)
@@ -140,14 +135,7 @@ final class SettingsLayoutTests: XCTestCase {
         search.text = "Modal"
         search.sendActions(for: .editingChanged)
         let sidebar = try XCTUnwrap(find("settings.sidebar", in: root))
-        func match(_ view: UIView) -> UIButton? {
-            if let button = view as? UIButton, button.accessibilityLabel?.contains("Modal") == true { return button }
-            for child in view.subviews {
-                if let result = match(child) { return result }
-            }
-            return nil
-        }
-        try XCTUnwrap(match(sidebar)).sendActions(for: .touchUpInside)
+        try tap("settings.link.python", in: root)
         root.layoutIfNeeded()
         XCTAssertTrue(sidebar.isHidden)
         try tap("settings.back", in: root)

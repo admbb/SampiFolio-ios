@@ -39,7 +39,19 @@ public enum SFOnlineOCRProvider: String, CaseIterable, Codable {
     }
 }
 
+/// Never replay the image or credentials at a redirect target, including for 307/308.
+private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public enum OnlineOcrClient {
+    private static let noRedirectSession = URLSession(
+        configuration: .ephemeral, delegate: NoRedirectSessionDelegate(), delegateQueue: nil
+    )
     private static let providerKey = "sf.ocr.online.provider"
     private static let baseURLKey = "sf.ocr.online.baseURL"
     private static let modelKey = "sf.ocr.online.model"
@@ -189,12 +201,13 @@ public enum OnlineOcrClient {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         try Task.checkCancellation()
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        let (bytes, resp) = try await noRedirectSession.bytes(for: req)
         defer { bytes.task.cancel() }
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
             let message: String
             switch code {
+            case 300...399: message = "服务端返回重定向，已拒绝转发请求"
             case 401, 403: message = "请检查 API Key 和模型访问权限"
             case 429: message = "调用过于频繁或额度不足"
             case 500...599: message = "服务暂时不可用，请稍后重试"

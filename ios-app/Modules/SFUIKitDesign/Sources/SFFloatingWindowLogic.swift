@@ -96,7 +96,7 @@ public enum SFFloatingWindowKind: String, Codable, CaseIterable {
         case .browser: return "浏览器"
         case .refPDF: return "参考 PDF"
         case .ocrResult: return "识别结果"
-        case .aiTutor: return "AI 助教"
+        case .aiTutor: return "AI"
         case .formulaEditor: return "公式编辑"
         case .formulaLibrary: return "公式速查"
         case .excalidraw: return "数学元件库"

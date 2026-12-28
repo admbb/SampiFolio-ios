@@ -28,6 +28,7 @@ enum PresentationContentSource: String, CaseIterable {
     case splitClean = "纯净分屏（Slidev + 画布）"
     case slidevFullscreen = "仅投 Slidev 全屏"
     case geogebraFullscreen = "仅投 GeoGebra 全屏"
+    case browserFullscreen = "仅投内置浏览器"
     case countdown = "练习倒计时"
 }
 
@@ -67,12 +68,15 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         return web
     }
     var projectedGeometry: WKWebView? { geoWindowView?.projectionWebView }
+    var projectedBrowser: WKWebView? { browserWindowView?.projectionWebView }
     var projectedWebContentRevision: UInt64 {
         switch presentationContentSource {
         case .slidevFullscreen, .splitClean:
             return slidevSession.contentRevision
         case .geogebraFullscreen:
             return geoWindowView?.contentRevision ?? 0
+        case .browserFullscreen:
+            return browserWindowView?.contentRevision ?? 0
         default:
             return 0
         }
@@ -1664,9 +1668,6 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.picking = .mathnote
             self?.openFilePicker(types: [UTType(importedAs: "org.sampifolio.mathnote", conformingTo: .json), .json])
         }
-        bookshelfDrawer.onOpenProblemBank = { [weak self] in self?.presentProblemBank() }
-        bookshelfDrawer.onOpenWebDav = { [weak self] in self?.presentWebDav() }
-        bookshelfDrawer.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         bookshelfDrawer.onOpenAppSettings = { [weak self] in self?.presentAppSettings() }
         bookshelfDrawer.onRequestAlert = { [weak self] alert in self?.present(alert, animated: true) }
         bookshelfDrawer.onDockedWidthChanged = { [weak self] _ in
@@ -2120,6 +2121,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentPaletteEditor(initialSlotIndex: Int?) {
+        present(makeConfiguredPaletteEditor(initialSlotIndex: initialSlotIndex), animated: true)
+    }
+
+    private func makeConfiguredPaletteEditor(initialSlotIndex: Int?) -> InkPaletteEditorViewController {
         let editor = InkPaletteEditorViewController(
             initialSlotIndex: initialSlotIndex,
             currentBrushColorARGB: brush.colorARGB,
@@ -2139,7 +2144,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.brushBar.reloadPalette()
             self.syncBrushControls()
         }
-        present(editor, animated: true)
+        return editor
     }
 
     private func handleQuickWheelBrushIntent(_ intent: QuickActionWheelView.BrushIntent) {
@@ -2438,6 +2443,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
     }
 
+    private func refreshBrowserProjection() {
+        guard presentationContentSource == .browserFullscreen, presentationMode == .live else { return }
+        NotificationCenter.default.post(name: .sfProjectionChanged, object: self)
+    }
+
     func selectProjection(_ command: ProjectionCommand) {
         switch command {
         case .source(let source):
@@ -2460,7 +2470,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
         }
         NotificationCenter.default.post(name: .sfProjectionChanged, object: self)
         if case .source(.splitClean) = command, presentationContentSource == .canvasOnly { return }
-        if !PresentationSceneDelegate.hasConnectedExternalDisplay {
+        let connected = PresentationSceneDelegate.hasConnectedExternalDisplay
+        if case .source(.browserFullscreen) = command, projectedBrowser == nil {
+            showToast(connected ? "等待内置浏览器加载网页，加载后将自动投影" : "未连接外接显示器，已保存设置。连接并加载内置浏览器网页后将自动投影")
+        } else if !connected {
             showToast("未连接外接显示器（已保存投影设置）")
         } else {
             switch command {
@@ -2819,7 +2832,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
 
         let id = floatingWindows.openOrRecall(
             kind: .aiTutor,
-            title: "AI 数学助教",
+            title: "AI",
             minSize: CGSize(width: 280, height: 220),
             onCloseCleanup: { controller in
                 (controller as? AITutorViewController)?.cancelPendingRequest()
@@ -3595,6 +3608,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentWebDav() {
+        presentSheet(makeWebDav())
+    }
+
+    private func makeWebDav() -> WebDavSettingsViewController {
         let wv = WebDavSettingsViewController()
         wv.currentDeviceID = deviceID.uuidString
         let currentMeta = library.loadNotebooks().first(where: { $0.id == activeNotebookId })
@@ -3810,7 +3827,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
                 }
             } catch { return "下载失败：\(error.localizedDescription)" }
         }
-        presentSheet(wv)
+        return wv
     }
 
     override var prefersHomeIndicatorAutoHidden: Bool { focusMode }
@@ -5068,7 +5085,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             title: "浏览器",
             defaultFrame: initial,
             minSize: CGSize(width: 340, height: 320),
-            onCloseCleanup: { [weak self] _ in self?.browserWindowView = nil },
+            onCloseCleanup: { [weak self] _ in
+                self?.browserWindowView = nil
+                self?.refreshBrowserProjection()
+            },
             onShellCreated: { shell, vc in
                 (vc.view as? FloatingBrowserWindowView)?.attachHeader(to: shell)
             }
@@ -5076,6 +5096,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             let controller = UIViewController()
             let bv = FloatingBrowserWindowView(initialURL: initialURL, frame: .zero)
             self.browserWindowView = bv
+            bv.onProjectionContentChanged = { [weak self] in self?.refreshBrowserProjection() }
             bv.onRequestPresenter = { [weak self] in self }
             self.bindWebCapture(to: bv)
             controller.view = bv
@@ -5200,6 +5221,11 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self.perfHUD.setVisible(enabled)
             self.view.bringSubviewToFront(self.perfHUD)
         }
+        vc.makePaletteEditor = { [weak self] in
+            self?.makeConfiguredPaletteEditor(initialSlotIndex: nil) ?? InkPaletteEditorViewController()
+        }
+        vc.makePaperEditor = { [weak self] in self?.makeNotebookShelf() }
+        vc.makeWebDavEditor = { [weak self] in self?.makeWebDav() }
         vc.onOpenPaperSettings = { [weak self] in self?.presentNotebookShelf() }
         vc.onOpenToolDockSettings = { [weak vc] in vc?.present(ToolDockSettingsViewController(), animated: true) }
         vc.onOpenFormulaModels = { [weak self] mirrors in
@@ -5234,6 +5260,10 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     }
 
     private func presentNotebookShelf() {
+        presentSheet(makeNotebookShelf())
+    }
+
+    private func makeNotebookShelf() -> NotebookShelfViewController {
         let vc = NotebookShelfViewController()
         vc.activeNotebookId = activeNotebookId
         vc.currentStyle = paperStyle
@@ -5268,7 +5298,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
             self?.canvasView?.applyCanvasMode(mode.rawValue)
             self?.syncTopChrome()
         }
-        presentSheet(vc)
+        return vc
     }
 
     private func presentPageManager() {
@@ -6594,7 +6624,7 @@ extension WorkspaceViewController {
         [
             .init(page: SFGuidePage("从这里开始书写", "再次轻点画笔调整笔锋和粗细。长按工具栏边缘可以移动。"),
                   anchor: { [weak self] in self?.dock.toolsAnchorView }, shape: .pill, allowsCutoutPassThrough: true),
-            .init(page: SFGuidePage("圈选笔迹", "套索圈选后可以移动、缩放、识别公式，或交给 AI 助教。"),
+            .init(page: SFGuidePage("圈选笔迹", "套索圈选后可以移动、缩放、识别公式，或交给 AI。"),
                   anchor: { [weak self] in self?.dock.toolAnchorView(for: .lasso) ?? self?.dock.toolsAnchorView }, shape: .circle, allowsCutoutPassThrough: true),
             .init(page: SFGuidePage("丰富数学笔记", "轻点加号，插入图片、公式、文本或互动课件。"),
                   anchor: { [weak self] in self?.dock.insertAnchorView }, shape: .circle, allowsCutoutPassThrough: true),
