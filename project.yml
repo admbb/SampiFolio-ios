@@ -373,12 +373,11 @@ targets:
     sources:
       - path: ios-app/App/Tests
     dependencies:
-      # BUNDLE_LOADER resolves SFPythonFeature from SampiFolioApp. Linking the
-      # static feature again lets -ObjC pull a second CPython bridge into XCTest.
+      # Resolve SFModel and static AI, Collab, OCR, Notebook and Python features
+      # via BUNDLE_LOADER. Duplicate type metadata breaks controller and error
+      # casts, typed notification payloads and CPython bridge identity.
       - target: SampiFolioApp
       - target: SFUIKitDesign
-        embed: false
-      - target: SFModel
         embed: false
       - target: SFInkCanvas
         embed: false
@@ -389,10 +388,6 @@ targets:
       - target: SFStorage
         embed: false
       - target: SFNetwork
-        embed: false
-      - target: SFAIFeature
-        embed: false
-      - target: SFCollabFeature
         embed: false
       - target: SFCalculatorFeature
         embed: false

@@ -256,7 +256,15 @@ public enum SFAIPromptSettingsStore {
 
 /// Pure UIKit settings editor for AI custom stage names & system prompts, quick templates, OCR prompt, and note background.
 public final class AIPromptSettingsViewController: UIViewController {
+    public var isInline = false
     public var onChanged: (() -> Void)?
+    private let form = AISettingsForm()
+    private let status = SFGlassComponents.label("", .footnote, color: .secondaryLabel)
+    private var baseline: [String] = []
+    private var conflicted = false
+    private lazy var discard: UIButton = SFGlassComponents.action("放弃草稿并重新载入") { [weak self] in
+        self?.loadValues()
+    }
 
     private let bgSeg = UISegmentedControl(items: ["无背景", "纯白", "暖黄", "淡蓝"])
     private let bgKeys = ["none", "white", "ivory", "blue"]
@@ -271,6 +279,10 @@ public final class AIPromptSettingsViewController: UIViewController {
         super.viewDidLoad()
         title = "提示词与阶段设置"
         SFDesignTokens.styleForm(view)
+        if isInline { view.backgroundColor = .clear }
+        status.accessibilityIdentifier = "settings.aiPrompts.status"
+        discard.isHidden = true
+        NotificationCenter.default.addObserver(self, selector: #selector(externalEdit(_:)), name: .sfAIPromptsChanged, object: nil)
 
         let toolbar = UIToolbar()
         toolbar.sizeToFit()
@@ -279,25 +291,30 @@ public final class AIPromptSettingsViewController: UIViewController {
             UIBarButtonItem(title: "收起键盘", style: .done, target: self, action: #selector(dismissKeyboard))
         ]
 
+        bgSeg.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         bgSeg.selectedSegmentIndex = bgKeys.firstIndex(of: SFAIPromptSettingsStore.aiNoteBackground) ?? 0
         bgSeg.accessibilityLabel = "插入笔记卡片背景"
         bgSeg.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             SFAIPromptSettingsStore.aiNoteBackground = self.bgKeys[max(0, min(3, self.bgSeg.selectedSegmentIndex))]
-            self.onChanged?()
+            self.publish()
         }, for: .valueChanged)
 
         styleEditor(extraField, text: SFAIPromptSettingsStore.extraSystemPrompt, label: "全局附加教学要求", toolbar: toolbar)
         extraField.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
 
-        styleEditor(ocrField, text: SFAIPromptSettingsStore.customOcrPrompt, label: "在线 OCR 自定义系统提示词", toolbar: toolbar)
+        styleEditor(ocrField, text: SFAIPromptSettingsStore.customOcrPrompt, label: "在线公式 OCR 提示词（不影响纯文本识别）", toolbar: toolbar)
         ocrField.heightAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
 
         stagesStack.axis = .vertical
         stagesStack.spacing = 10
         rebuildStageCards(toolbar: toolbar)
 
-        let saveBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("保存全部设置", role: .primary))
+        baseline = values()
+        let saveBtn = SFDesignTokens.button(configuration: SFDesignTokens.actionConfiguration("保存阶段与提示词", role: .primary))
+        saveBtn.accessibilityIdentifier = "settings.aiPrompts.save"
+        extraField.accessibilityIdentifier = "settings.aiPrompts.extra"
+        ocrField.accessibilityIdentifier = "settings.aiPrompts.ocr"
         saveBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         saveBtn.addAction(UIAction { [weak self] _ in self?.savePrompts() }, for: .touchUpInside)
 
@@ -307,14 +324,14 @@ public final class AIPromptSettingsViewController: UIViewController {
         SFDesignTokens.styleActionButton(addTplBtn)
         addTplBtn.backgroundColor = SFDesignTokens.subtleFill
         addTplBtn.setTitleColor(.label, for: .normal)
-        addTplBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        addTplBtn.addAction(UIAction { [weak self] _ in self?.promptAddTemplate() }, for: .touchUpInside)
+        addTplBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        addTplBtn.addAction(UIAction { [weak self] _ in self?.editTemplate(nil) }, for: .touchUpInside)
 
         let resetBtn = SFDesignTokens.button()
         resetBtn.setTitle("恢复全部默认设置", for: .normal)
         SFDesignTokens.styleActionButton(resetBtn)
         resetBtn.setTitleColor(.systemRed, for: .normal)
-        resetBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        resetBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         resetBtn.addAction(UIAction { [weak self] _ in self?.confirmResetAll() }, for: .touchUpInside)
 
         quickStack.axis = .vertical
@@ -322,12 +339,13 @@ public final class AIPromptSettingsViewController: UIViewController {
         reloadTemplates()
 
         let stack = UIStackView(arrangedSubviews: [
+            SFGlassComponents.label("阶段与提示词需保存，关闭后未保存的编辑将丢失。卡片背景、快捷追问及恢复默认即时生效。", .footnote, color: .secondaryLabel),
             SFDesignTokens.sectionLabel("插入笔记卡片背景"), bgSeg,
             SFDesignTokens.sectionLabel("阶段名称与系统提示词（支持双自定义）"), stagesStack,
             SFDesignTokens.sectionLabel("全局附加教学要求"), extraField,
-            SFDesignTokens.sectionLabel("在线 OCR 自定义系统提示词"), ocrField,
-            saveBtn,
-            SFDesignTokens.sectionLabel("自定义快捷追问"), addTplBtn, quickStack,
+            SFDesignTokens.sectionLabel("在线公式 OCR 提示词（不影响纯文本识别）"), ocrField,
+            saveBtn, status, discard,
+            SFDesignTokens.sectionLabel("自定义快捷追问"), addTplBtn, form, quickStack,
             resetBtn
         ])
         stack.axis = .vertical
@@ -377,7 +395,7 @@ public final class AIPromptSettingsViewController: UIViewController {
             nameField.inputAccessoryView = toolbar
             nameField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 32))
             nameField.leftViewMode = .always
-            nameField.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            nameField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 
             let resetOneBtn = SFDesignTokens.button()
             var rcfg = UIButton.Configuration.plain()
@@ -405,11 +423,16 @@ public final class AIPromptSettingsViewController: UIViewController {
             promptView.heightAnchor.constraint(equalToConstant: 64).isActive = true
 
             resetOneBtn.addAction(UIAction { [weak self] _ in
+                guard let self, !self.conflicted else { return }
                 SFAIPromptSettingsStore.setCustomStageName("", for: stage)
                 SFAIPromptSettingsStore.setCustomStagePrompt("", for: stage)
                 nameField.text = stage.rawValue
                 promptView.text = SFAIPromptSettingsStore.defaultStagePrompt(for: stage)
-                self?.onChanged?()
+                if let index = SFTeachingStage.allCases.firstIndex(of: stage) {
+                    self.baseline[2 + 2 * index] = stage.rawValue
+                    self.baseline[3 + 2 * index] = SFAIPromptSettingsStore.defaultStagePrompt(for: stage)
+                }
+                self.publish()
             }, for: .touchUpInside)
 
             let inner = UIStackView(arrangedSubviews: [header, promptView])
@@ -444,7 +467,50 @@ public final class AIPromptSettingsViewController: UIViewController {
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
     }
 
+    private func values() -> [String] {
+        var result = [extraField.text ?? "", ocrField.text ?? ""]
+        for stage in SFTeachingStage.allCases {
+            result.append(stageNameFields[stage]?.text ?? "")
+            result.append(stagePromptFields[stage]?.text ?? "")
+        }
+        return result
+    }
+
+    private func loadValues() {
+        form.close()
+        extraField.text = SFAIPromptSettingsStore.extraSystemPrompt
+        ocrField.text = SFAIPromptSettingsStore.customOcrPrompt
+        bgSeg.selectedSegmentIndex = bgKeys.firstIndex(of: SFAIPromptSettingsStore.aiNoteBackground) ?? 0
+        for stage in SFTeachingStage.allCases {
+            stageNameFields[stage]?.text = SFAIPromptSettingsStore.displayName(for: stage)
+            let saved = SFAIPromptSettingsStore.customStagePrompt(for: stage)
+            stagePromptFields[stage]?.text = saved.isEmpty ? SFAIPromptSettingsStore.defaultStagePrompt(for: stage) : saved
+        }
+        baseline = values()
+        conflicted = false
+        discard.isHidden = true
+        status.text = nil
+        reloadTemplates()
+    }
+
+    private func publish() {
+        onChanged?()
+        NotificationCenter.default.post(name: .sfAIPromptsChanged, object: self)
+    }
+
+    @objc private func externalEdit(_ note: Notification) {
+        guard note.object as? AIPromptSettingsViewController !== self else { return }
+        if values() == baseline && form.isHidden { loadValues(); return }
+        conflicted = true
+        discard.isHidden = false
+        status.text = "其他窗口已修改设置，草稿仍保留，请重新载入后再编辑。"
+        form.message(status.text ?? "")
+        reloadTemplates()
+    }
+
     private func savePrompts() {
+        guard !conflicted else { return }
+        view.endEditing(true)
         SFAIPromptSettingsStore.extraSystemPrompt = extraField.text ?? ""
         SFAIPromptSettingsStore.customOcrPrompt = ocrField.text ?? ""
         for stage in SFTeachingStage.allCases {
@@ -455,31 +521,24 @@ public final class AIPromptSettingsViewController: UIViewController {
                 SFAIPromptSettingsStore.setCustomStagePrompt(pv.text ?? "", for: stage)
             }
         }
-        onChanged?()
-        dismiss(animated: true)
+        baseline = values()
+        publish()
+        status.text = "已保存阶段与提示词"
+        UIAccessibility.post(notification: .announcement, argument: status.text)
+        if !isInline { dismiss(animated: true) }
     }
 
     private func confirmResetAll() {
-        let dialog = SFGlassDialog(
-            title: "恢复全部默认设置？",
-            message: "将清空所有自定义阶段名称、提示词、全局教学要求、OCR 提示词及快捷追问。",
-            preferredStyle: .alert
-        )
-        dialog.addAction(SFDialogAction(title: "取消", style: .cancel))
-        dialog.addAction(SFDialogAction(title: "恢复默认", style: .destructive) { [weak self] _ in
-            guard let self else { return }
+        guard !conflicted else { return }
+        form.begin("恢复全部默认设置？")
+        form.message("将清空自定义阶段名称、提示词、全局教学要求、公式 OCR 提示词、卡片背景与快捷追问。")
+        form.action("确认恢复默认") { [weak self] in
+            guard let self, !self.conflicted else { return }
             SFAIPromptSettingsStore.resetAll()
-            self.extraField.text = ""
-            self.ocrField.text = ""
-            self.bgSeg.selectedSegmentIndex = 0
-            for stage in SFTeachingStage.allCases {
-                self.stageNameFields[stage]?.text = stage.rawValue
-                self.stagePromptFields[stage]?.text = SFAIPromptSettingsStore.defaultStagePrompt(for: stage)
-            }
-            self.reloadTemplates()
-            self.onChanged?()
-        })
-        present(dialog, animated: true)
+            self.loadValues()
+            self.publish()
+        }
+        form.action("取消") { [weak self] in self?.form.close() }
     }
 
     private func reloadTemplates() {
@@ -509,34 +568,49 @@ public final class AIPromptSettingsViewController: UIViewController {
             del.widthAnchor.constraint(equalToConstant: 44).isActive = true
             del.heightAnchor.constraint(equalToConstant: 44).isActive = true
             del.addAction(UIAction { [weak self] _ in
-                var list = SFAIPromptSettingsStore.loadQuickPrompts()
-                guard let idx = list.firstIndex(where: { $0.id == item.id }) else { return }
-                list.remove(at: idx)
-                SFAIPromptSettingsStore.saveQuickPrompts(list)
-                self?.reloadTemplates()
-                self?.onChanged?()
+                guard let self, !self.conflicted else { return }
+                self.form.begin("删除快捷追问「\(item.title)」？")
+                self.form.action("确认删除") { [weak self] in
+                    guard let self, !self.conflicted else { return }
+                    let list = SFAIPromptSettingsStore.loadQuickPrompts().filter { $0.id != item.id }
+                    SFAIPromptSettingsStore.saveQuickPrompts(list)
+                    self.form.close()
+                    self.reloadTemplates()
+                    self.publish()
+                }
+                self.form.action("取消") { [weak self] in self?.form.close() }
             }, for: .touchUpInside)
+            lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             row.addArrangedSubview(lbl)
+            row.addArrangedSubview(SFGlassComponents.action("编辑") { [weak self] in self?.editTemplate(item) })
             row.addArrangedSubview(del)
             quickStack.addArrangedSubview(row)
         }
     }
 
-    private func promptAddTemplate() {
-        let alert = SFGlassDialog(title: "新增快捷追问", message: nil, preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "短标题（如：画示意图）" }
-        alert.addTextField { $0.placeholder = "完整提问内容" }
-        alert.addAction(SFDialogAction(title: "取消", style: .cancel))
-        alert.addAction(SFDialogAction(title: "保存", style: .default, allowsCommandReturn: true) { [weak self, weak alert] _ in
-            let t = (alert?.textFields?[0].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let p = (alert?.textFields?[1].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty, !p.isEmpty else { return }
+    private func editTemplate(_ item: SFCustomQuickPrompt?) {
+        guard !conflicted else { return }
+        form.begin(item == nil ? "新增快捷追问" : "编辑快捷追问")
+        let title = form.field("短标题", item?.title ?? "")
+        let prompt = form.field("完整提问内容", item?.prompt ?? "")
+        form.action("保存快捷追问") { [weak self] in
+            guard let self, !self.conflicted else { return }
+            let name = (title.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = (prompt.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !body.isEmpty else { self.form.message("请填写标题和提问内容。"); return }
             var list = SFAIPromptSettingsStore.loadQuickPrompts()
-            list.append(SFCustomQuickPrompt(title: t, prompt: p))
+            if let item {
+                guard let i = list.firstIndex(where: { $0.id == item.id }) else { return }
+                list[i].title = name
+                list[i].prompt = body
+            } else {
+                list.append(SFCustomQuickPrompt(title: name, prompt: body))
+            }
             SFAIPromptSettingsStore.saveQuickPrompts(list)
-            self?.reloadTemplates()
-            self?.onChanged?()
-        })
-        present(alert, animated: true)
+            self.form.close()
+            self.reloadTemplates()
+            self.publish()
+        }
+        form.action("取消") { [weak self] in self?.form.close() }
     }
 }

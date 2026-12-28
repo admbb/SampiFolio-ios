@@ -441,6 +441,8 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
         buildHeader()
         buildBody()
+        NotificationCenter.default.addObserver(self, selector: #selector(syncModelSettings), name: .sfAIModelsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncPromptSettings), name: .sfAIPromptsChanged, object: nil)
         restoreLatestConversation()
         rebuildQuickPrompts()
         refreshStageMenu()
@@ -1063,6 +1065,25 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     // MARK: - Model Menu & Attachment Chip
 
+    @objc private func syncPromptSettings() {
+        rebuildQuickPrompts()
+        refreshStageMenu()
+    }
+
+    @objc private func syncModelSettings() {
+        let previous = displayedService
+        refreshModelMenu()
+        if attachedSnapshot != nil, userWantsAttachment,
+           previous?.profile.id != displayedService?.profile.id ||
+           previous?.profile.endpoint != displayedService?.profile.endpoint ||
+           previous?.model != displayedService?.model {
+            userWantsAttachment = false
+            showTransientBanner("服务或模型已变更。如需发送截图，请重新选择附件。")
+        }
+        refreshAttachmentUI()
+        updateSendStopButton()
+    }
+
     private func refreshModelMenu() {
         let profiles = SFAIModelCatalogStore.loadProfiles()
         let current = SFAIModelCatalogStore.resolveCurrent()
@@ -1098,9 +1119,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
                         return
                     }
                     SFAIModelCatalogStore.saveSelection(SFAISelection(profileID: profile.id, modelEntryID: entry.id))
-                    self.refreshModelMenu()
-                    self.refreshAttachmentUI()
-                    self.updateSendStopButton()
+                    NotificationCenter.default.post(name: .sfAIModelsChanged, object: self)
                 }
             }
             menuSections.append(UIMenu(title: profile.alias, options: .displayInline, children: actions))
@@ -1245,9 +1264,7 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
         guard displayedService?.profile.id == current.profile.id,
               displayedService?.profile.endpoint == current.profile.endpoint,
               displayedService?.model == current.model else {
-            refreshModelMenu()
-            refreshAttachmentUI()
-            updateSendStopButton()
+            syncModelSettings()
             showTransientBanner("服务或模型已变更，请确认附件后重新发送")
             return
         }
@@ -1440,20 +1457,11 @@ public final class AITutorViewController: UIViewController, UITextViewDelegate {
 
     private func presentPromptSettings() {
         let vc = AIPromptSettingsViewController()
-        vc.onChanged = { [weak self] in
-            self?.rebuildQuickPrompts()
-            self?.refreshStageMenu()
-        }
         present(SFGlassPanelController(root: vc), animated: true)
     }
 
     private func presentServiceSettings() {
         let vc = AIServiceSettingsViewController()
-        vc.onChanged = { [weak self] in
-            self?.refreshModelMenu()
-            self?.refreshAttachmentUI()
-            self?.updateSendStopButton()
-        }
         present(SFGlassPanelController(root: vc), animated: true)
     }
 

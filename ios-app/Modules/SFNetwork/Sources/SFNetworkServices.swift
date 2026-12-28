@@ -91,6 +91,11 @@ public enum KeychainStore {
     }
 
     public static func read(key: String, service: String = "com.sampifolio.ipad") -> String? {
+        try? readChecked(key: key, service: service)
+    }
+
+    /// Only a missing item is an empty credential. A locked keychain must fail closed.
+    public static func readChecked(key: String, service: String = "com.sampifolio.ipad") throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -99,11 +104,13 @@ public enum KeychainStore {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
-            return nil
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
+            throw SFSettingsCredentials.Failure.unavailable
         }
-        return String(data: data, encoding: .utf8)
+        return value
     }
 
     @discardableResult

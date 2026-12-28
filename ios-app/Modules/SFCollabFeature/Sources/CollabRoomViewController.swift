@@ -115,6 +115,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         didSet {
             if sessionState != oldValue {
                 applySessionState()
+                if isViewLoaded { applyPendingDefaults() }
                 updatePreferredHeight()
                 onSessionStateChanged?(sessionState)
             }
@@ -141,6 +142,13 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     private let hostContainer = UIStackView()
 
     // Join controls
+    private let preferences = CollabPreferences()
+    private var joinEdited = false
+    private var hostEdited = false
+    private var joinTokenEdited = false
+    private var hostTokenEdited = false
+    private var pendingDefaults = false
+    private let qSeg = UISegmentedControl(items: CollabViewerQuality.allCases.map(\.displayName))
     private let endpointField = UITextField()
     private let roomCodeField = UITextField()
     private let tokenRowBtn = SFDesignTokens.button()
@@ -480,6 +488,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public override func viewDidLoad() {
         super.viewDidLoad()
         viewLoadedOnce = true
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshQuality), name: .sfCollabViewerQualityDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged(_:)), name: .sfCollabPreferencesChanged, object: nil)
         title = "局域网协作"
         let isInNavSheet = navigationController != nil
         SFDesignTokens.styleForm(view)
@@ -614,6 +624,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         isPanelVisible = true
+        refreshQuality()
+        applyPendingDefaults()
         updateTransferTimer()
         // Restore active role tab when reopening while connected
         if case .connectedHost = sessionState {
@@ -743,7 +755,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         configureCard(manualCard)
         endpointField.placeholder = "wss://teacher.local:8787/"
         endpointField.accessibilityLabel = "服务器地址"
-        endpointField.text = UserDefaults.standard.string(forKey: "sf.collab.endpoint") ?? ""
+        endpointField.text = preferences.address
         endpointField.borderStyle = .none
         endpointField.autocapitalizationType = .none
         endpointField.autocorrectionType = .no
@@ -755,6 +767,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
             guard let self else { return }
             self.cancelResolution()
             self.lastSelectedBonjourService = nil
+            self.joinEdited = true
             self.tokenField.text = nil
             self.loadScopedToken(for: self.endpointField.text ?? "", into: self.tokenField)
             self.refreshTokenStatus()
@@ -813,7 +826,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         tokenField.autocapitalizationType = .none
         tokenField.autocorrectionType = .no
         tokenField.inputAccessoryView = keyboardBar
-        tokenField.addAction(UIAction { [weak self] _ in self?.refreshTokenStatus() }, for: .editingChanged)
+        tokenField.addAction(UIAction { [weak self] _ in self?.joinEdited = true; self?.joinTokenEdited = true; self?.refreshTokenStatus() }, for: .editingChanged)
         tokenField.translatesAutoresizingMaskIntoConstraints = false
         tokenInputContainer.isHidden = true
         tokenInputContainer.addSubview(tokenField)
@@ -983,7 +996,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         let modeRow = makeFormRow(label: "开房方式", control: hostModeBtn)
 
         hostRelayEndpointField.placeholder = "wss://relay.example.com:8787/"
-        hostRelayEndpointField.text = UserDefaults.standard.string(forKey: "sf.collab.endpoint") ?? ""
+        hostRelayEndpointField.text = preferences.address
         hostRelayEndpointField.borderStyle = .none
         hostRelayEndpointField.textAlignment = .right
         hostRelayEndpointField.font = .systemFont(ofSize: 14)
@@ -992,6 +1005,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostRelayEndpointField.inputAccessoryView = makeKeyboardToolbar()
         hostRelayEndpointField.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            self.hostEdited = true
             self.hostTokenField.text = nil
             self.loadScopedToken(for: self.hostRelayEndpointField.text ?? "", into: self.hostTokenField)
             self.refreshTokenStatus()
@@ -1050,7 +1064,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         hostTokenField.autocapitalizationType = .none
         hostTokenField.autocorrectionType = .no
         hostTokenField.inputAccessoryView = makeKeyboardToolbar()
-        hostTokenField.addAction(UIAction { [weak self] _ in self?.refreshTokenStatus() }, for: .editingChanged)
+        hostTokenField.addAction(UIAction { [weak self] _ in self?.hostEdited = true; self?.hostTokenEdited = true; self?.refreshTokenStatus() }, for: .editingChanged)
         hostTokenField.translatesAutoresizingMaskIntoConstraints = false
         hostTokenInputContainer.isHidden = true
         hostTokenInputContainer.addSubview(hostTokenField)
@@ -1080,12 +1094,11 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         let editRow = makeFormRow(label: "允许其他成员修改笔记", control: hostAllowEdits)
 
         // Quality selector
-        let qSeg = UISegmentedControl(items: CollabViewerQuality.allCases.map(\.displayName))
         qSeg.selectedSegmentIndex = CollabViewerQuality.current.rawValue
         qSeg.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        qSeg.addAction(UIAction { [weak qSeg] _ in
+        qSeg.addAction(UIAction { [weak qSeg = self.qSeg] _ in
             guard let qSeg, let quality = CollabViewerQuality(rawValue: qSeg.selectedSegmentIndex) else { return }
-            CollabViewerQuality.current = quality
+            if quality != CollabViewerQuality.current { CollabViewerQuality.current = quality }
         }, for: .valueChanged)
         let qTitle = UILabel()
         qTitle.text = "浏览器观看画质"
@@ -1276,14 +1289,31 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
 
     // MARK: - Keychain Token Status (§38.1 item 4)
 
+    @objc private func refreshQuality() { qSeg.selectedSegmentIndex = CollabViewerQuality.current.rawValue }
+
+    @objc private func defaultsChanged(_ note: Notification) {
+        pendingDefaults = true
+        applyPendingDefaults()
+    }
+
+    private func applyPendingDefaults() {
+        guard pendingDefaults, !sessionState.isActive else { return }
+        pendingDefaults = false
+        if !joinEdited {
+            endpointField.text = preferences.address
+            loadScopedToken(for: preferences.address, into: tokenField)
+        }
+        if !hostEdited {
+            hostRelayEndpointField.text = preferences.address
+            loadScopedToken(for: preferences.address, into: hostTokenField)
+        }
+        refreshTokenStatus()
+    }
+
     private func loadScopedToken(for address: String, into field: UITextField) {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let saved = KeychainStore.read(key: "collab-token." + trimmed) ??
-            (UserDefaults.standard.string(forKey: "sf.collab.endpoint") == trimmed &&
-             !UserDefaults.standard.bool(forKey: "sf.collab.endpoint.scoped") ? KeychainStore.read(key: "collab-token") : nil) {
-            field.text = saved
-        }
+        if field === hostTokenField { hostTokenEdited = false } else { joinTokenEdited = false }
+        field.text = try? preferences.token(for: trimmed)
     }
 
     private func refreshTokenStatus() {
@@ -1492,6 +1522,8 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         guard !sessionState.isActive else { return }
         cancelResolution()
         lastSelectedBonjourService = service
+        joinEdited = true
+        joinTokenEdited = false
         endpointField.text = nil
         tokenField.text = nil
         if service.name.hasPrefix("SampiFolio-"), service.name.count == 17 {
@@ -1725,6 +1757,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         }
         cancelResolution()
         lastSelectedBonjourService = nil
+        joinEdited = true
         endpointField.text = parsed.wsURL
         roomCodeField.text = parsed.room
         tokenField.text = nil
@@ -1746,10 +1779,7 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         guard !sessionState.isActive else { return }
         let raw = (overrideEndpoint ?? endpointField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let token = (allowCreate ? hostTokenField.text : tokenField.text)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: raw),
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              let scheme = url.scheme?.lowercased(),
-              CollabSecurityPolicy.isAllowedEndpoint(url),
+        guard let url = CollabPreferences.validated(raw), let scheme = url.scheme?.lowercased(),
               scheme == "wss" || (token ?? "").isEmpty else {
             statusLabel.text = "请输入有效的 wss:// 地址（或无 Token 的可信局域网 ws:// 地址）"
             hostStatusLabel.text = statusLabel.text
@@ -1764,14 +1794,21 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
                 return
             }
         }
-        if scheme == "wss" {
-            let key = "collab-token." + raw
+        do {
             let value = token ?? ""
-            let stored = value.isEmpty ? KeychainStore.delete(key: key) : KeychainStore.save(key: key, value: value)
-            guard stored else {
-                showStatus("无法更新钥匙串，请解锁设备后重试。")
+            let edited = allowCreate ? hostTokenEdited : joinTokenEdited
+            // An unavailable or stale prefill must never implicitly delete the original token.
+            if !edited, scheme == "wss", (try preferences.token(for: raw) ?? "") != value {
+                loadScopedToken(for: raw, into: allowCreate ? hostTokenField : tokenField)
+                refreshTokenStatus()
+                showStatus("服务器凭据已更改，请重新确认后连接。")
                 return
             }
+            let edit: CollabPreferences.TokenEdit = edited ? (value.isEmpty ? .clear : .replace(value)) : .keep
+            try preferences.save(address: raw, edit: edit)
+        } catch {
+            showStatus(error.localizedDescription)
+            return
         }
         if allowCreate { lastSelectedBonjourService = nil }
         if let service = lastSelectedBonjourService,
@@ -1784,10 +1821,16 @@ public final class CollabRoomViewController: UIViewController, NetServiceDelegat
         retryToken = scheme == "wss" ? token : nil
         permitRoomEdits = allowCreate && hostAllowEdits.isOn
         roomCode = code
-        UserDefaults.standard.set(true, forKey: "sf.collab.endpoint.scoped")
-        UserDefaults.standard.set(raw, forKey: "sf.collab.endpoint")
+        if allowCreate {
+            hostEdited = false
+            hostTokenEdited = false
+        } else {
+            joinEdited = false
+            joinTokenEdited = false
+        }
         refreshTokenStatus()
         sessionState = allowCreate ? .creating : .connecting
+        NotificationCenter.default.post(name: .sfCollabPreferencesChanged, object: self)
         if client.connect(to: url, authToken: scheme == "wss" ? token : nil) {
             lastConnectedEndpoint = url
         } else {

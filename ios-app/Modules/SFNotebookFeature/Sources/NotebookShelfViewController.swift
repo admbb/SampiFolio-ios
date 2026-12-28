@@ -9,6 +9,9 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
     private var paperGrid: UICollectionView!
     private var paperGridHeight: NSLayoutConstraint!
     private var lastGridWidth: CGFloat = 0
+    public var isInline = false
+    public var isCurrentNotebook: (() -> Bool)?
+    private weak var darkSwitch: UISwitch?
     public var activeNotebookId: String = "default-ipad-notebook"
     public var currentStyle: SFPaperStyle = .grid
     public var currentTheme: SFPaperTheme = .warmIvory
@@ -25,6 +28,9 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         super.viewDidLoad()
         title = "纸张与画布"
         SFDesignTokens.styleForm(view)
+        if isInline { view.backgroundColor = .clear }
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshPaperAppearance),
+                                               name: .sfPaperFollowSystemDarkDidChange, object: nil)
         currentOpacity = min(100, currentOpacity)
         let densityKey = "sf.paper.density.\(activeNotebookId)"
         let storedDensity = UserDefaults.standard.object(forKey: densityKey) as? Float ?? 1.0
@@ -129,13 +135,15 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         stack.addArrangedSubview(makeHeader("纸张密度"))
         let density = UISegmentedControl(items: ["紧凑", "标准", "宽松"])
         let values: [Float] = [0.75, 1.0, 1.25]
+        density.accessibilityIdentifier = "settings.paper.density"
+        density.accessibilityLabel = "纸张密度"
         density.selectedSegmentIndex = values.enumerated().min(by: { abs($0.element - storedDensity) < abs($1.element - storedDensity) })?.offset ?? 1
         density.addAction(UIAction { [weak self, weak density] _ in
-            guard let density else { return }
+            guard let self, let density, self.isCurrentNotebook?() != false else { return }
             guard values.indices.contains(density.selectedSegmentIndex) else { return }
             let value = values[density.selectedSegmentIndex]
             UserDefaults.standard.set(value, forKey: densityKey)
-            self?.onDensityChanged?(value)
+            self.onDensityChanged?(value)
         }, for: .valueChanged)
         stack.addArrangedSubview(density)
 
@@ -150,36 +158,38 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
         stack.addArrangedSubview(makeHeader("纸张作用范围"))
         stack.addArrangedSubview(scopeSeg)
 
-        let followDarkLabel = UILabel()
-        followDarkLabel.text = "纸张随系统深色模式"
-        followDarkLabel.font = .preferredFont(forTextStyle: .body)
-        followDarkLabel.adjustsFontForContentSizeCategory = true
-        followDarkLabel.numberOfLines = 0
-        let followDarkSwitch = UISwitch()
-        followDarkSwitch.onTintColor = SFDesignTokens.switchTint
-        followDarkSwitch.accessibilityLabel = "纸张随系统深色模式"
-        followDarkSwitch.isOn = SFPaperAppearance.followSystemDark()
-        followDarkSwitch.addAction(UIAction { [weak self, weak followDarkSwitch] _ in
-            guard let followDarkSwitch else { return }
-            SFPaperAppearance.setFollowSystemDark(followDarkSwitch.isOn)
-            self?.refreshThemeSwatches()
-            self?.paperGrid?.reloadData()
-        }, for: .valueChanged)
-        let followDarkRow = UIStackView(arrangedSubviews: [followDarkLabel, UIView(), followDarkSwitch])
-        followDarkRow.alignment = .center
-        stack.addArrangedSubview(followDarkRow)
+        if !isInline {
+            let followDarkLabel = UILabel()
+            followDarkLabel.text = "纸张随系统深色模式"
+            followDarkLabel.font = .preferredFont(forTextStyle: .body)
+            followDarkLabel.adjustsFontForContentSizeCategory = true
+            followDarkLabel.numberOfLines = 0
+            let followDarkSwitch = UISwitch()
+            followDarkSwitch.onTintColor = SFDesignTokens.switchTint
+            followDarkSwitch.accessibilityLabel = "纸张随系统深色模式"
+            followDarkSwitch.isOn = SFPaperAppearance.followSystemDark()
+            darkSwitch = followDarkSwitch
+            followDarkSwitch.addAction(UIAction { [weak followDarkSwitch] _ in
+                guard let followDarkSwitch else { return }
+                SFPaperAppearance.setFollowSystemDark(followDarkSwitch.isOn)
+            }, for: .valueChanged)
+            let followDarkRow = UIStackView(arrangedSubviews: [followDarkLabel, UIView(), followDarkSwitch])
+            followDarkRow.alignment = .center
+            stack.addArrangedSubview(followDarkRow)
+        }
 
         let hideGridLabel = UILabel()
-        hideGridLabel.text = "导出 PDF 时隐藏辅助网格"
+        hideGridLabel.text = "导出整本 PDF 时隐藏辅助网格"
         hideGridLabel.font = .preferredFont(forTextStyle: .body)
         hideGridLabel.adjustsFontForContentSizeCategory = true
         hideGridLabel.numberOfLines = 0
         let hideGridSwitch = UISwitch()
         hideGridSwitch.onTintColor = SFDesignTokens.switchTint
-        hideGridSwitch.accessibilityLabel = "导出 PDF 时隐藏辅助网格"
+        hideGridSwitch.accessibilityLabel = "导出整本 PDF 时隐藏辅助网格"
+        hideGridSwitch.accessibilityIdentifier = "settings.paper.hideGridInPdf"
         hideGridSwitch.isOn = UserDefaults.standard.bool(forKey: hideGridKey)
-        hideGridSwitch.addAction(UIAction { [weak hideGridSwitch] _ in
-            guard let hideGridSwitch else { return }
+        hideGridSwitch.addAction(UIAction { [weak self, weak hideGridSwitch] _ in
+            guard let self, let hideGridSwitch, self.isCurrentNotebook?() != false else { return }
             UserDefaults.standard.set(hideGridSwitch.isOn, forKey: hideGridKey)
         }, for: .valueChanged)
         let hideGridRow = UIStackView(arrangedSubviews: [hideGridLabel, UIView(), hideGridSwitch])
@@ -212,6 +222,12 @@ public final class NotebookShelfViewController: UIViewController, UICollectionVi
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
+    }
+
+    @objc private func refreshPaperAppearance() {
+        darkSwitch?.isOn = SFPaperAppearance.followSystemDark()
+        refreshThemeSwatches()
+        paperGrid?.reloadData()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
