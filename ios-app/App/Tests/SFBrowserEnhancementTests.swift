@@ -198,6 +198,22 @@ final class SFBrowserEnhancementTests: XCTestCase {
         XCTAssertTrue(browser.projectionWebView === main)
     }
 
+    func testBrowserProjectionRestoresPageCancelledWhileHiddenOnHome() async throws {
+        let (browser, navigation, _) = try await makeLoadedBrowser()
+        let main = browser.webViewForTesting
+        browser.webView(main, didStartProvisionalNavigation: navigation)
+        browser.showHomePage()
+        XCTAssertTrue(main.isHidden)
+        browser.webView(main, didFailProvisionalNavigation: navigation, withError: URLError(.cancelled))
+        XCTAssertTrue(browser.isShowingHome)
+        XCTAssertNil(browser.projectionWebView)
+
+        let back = try XCTUnwrap(browser.headerView.subviews.first { $0.accessibilityLabel == "后退" } as? UIButton)
+        back.sendActions(for: .touchUpInside)
+        XCTAssertFalse(main.isHidden)
+        XCTAssertTrue(browser.projectionWebView === main)
+    }
+
     func testBrowserProjectionStopWithoutCommittedPageStaysUnavailable() throws {
         let browser = FloatingBrowserWindowView()
         let main = browser.webViewForTesting
