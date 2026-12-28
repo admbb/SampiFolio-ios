@@ -81,6 +81,80 @@ final class SFBrowserEnhancementTests: XCTestCase {
         }
     }
 
+    func testBrowserProjectionTracksVisiblePageAndPopup() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let browser = FloatingBrowserWindowView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 420),
+            store: SFBrowserBookmarkStore(defaults: defaults), settings: SFBrowserSettingsStore(defaults: defaults))
+        let main = browser.webViewForTesting
+        let pill = try XCTUnwrap(browser.headerView.subviews.first { $0.accessibilityIdentifier == "browser.addressPill" })
+        let field = try XCTUnwrap(pill.subviews.compactMap { $0 as? UITextField }.first)
+        XCTAssertNil(browser.projectionWebView)
+
+        func loadPage(_ web: WKWebView, url: URL) async throws {
+            let before = browser.contentRevision
+            web.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<html><body>Projection</body></html>")
+            let deadline = Date().addingTimeInterval(5)
+            while browser.projectionWebView !== web && Date() < deadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertGreaterThan(browser.contentRevision, before)
+            XCTAssertTrue(browser.projectionWebView === web)
+        }
+
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/main"))
+        browser.loadURL(url)
+        XCTAssertNil(browser.projectionWebView)
+        main.stopLoading()
+        try await loadPage(main, url: url)
+        let beforeFragment = browser.contentRevision
+        _ = try await main.evaluateJavaScript("location.hash = 'next'")
+        let deadline = Date().addingTimeInterval(3)
+        while browser.contentRevision == beforeFragment && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertGreaterThan(browser.contentRevision, beforeFragment)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        let beforePopup = browser.contentRevision
+        _ = try await main.evaluateJavaScript("window.open('about:blank', '_blank') !== null")
+        let popup = try XCTUnwrap(browser.subviews.flatMap { $0.subviews }.compactMap { $0 as? WKWebView }.first)
+        XCTAssertGreaterThan(browser.contentRevision, beforePopup)
+        XCTAssertNil(browser.projectionWebView)
+        try await loadPage(popup, url: url.appendingPathComponent("popup"))
+        let beforeFailure = browser.contentRevision
+        browser.webView(popup, didFail: nil, withError: URLError(.cannotConnectToHost))
+        XCTAssertGreaterThan(browser.contentRevision, beforeFailure)
+        XCTAssertNil(browser.projectionWebView)
+        let beforeClose = browser.contentRevision
+        browser.webViewDidClose(popup)
+        XCTAssertGreaterThan(browser.contentRevision, beforeClose)
+        XCTAssertTrue(browser.projectionWebView === main)
+
+        browser.textFieldDidBeginEditing(field)
+        XCTAssertTrue(browser.projectionWebView === main)
+        let beforeHome = browser.contentRevision
+        browser.showHomePage()
+        XCTAssertGreaterThan(browser.contentRevision, beforeHome)
+        XCTAssertNil(browser.projectionWebView)
+        browser.textFieldDidBeginEditing(field)
+        XCTAssertEqual(browser.displayMode, .editingAddress)
+        browser.textFieldDidBeginEditing(field)
+        XCTAssertNil(browser.projectionWebView)
+
+        browser.showHomePage()
+        let back = try XCTUnwrap(browser.headerView.subviews.first { $0.accessibilityLabel == "后退" } as? UIButton)
+        back.sendActions(for: .touchUpInside)
+        XCTAssertTrue(browser.projectionWebView === main)
+        let beforeTermination = browser.contentRevision
+        browser.webViewWebContentProcessDidTerminate(main)
+        XCTAssertGreaterThan(browser.contentRevision, beforeTermination)
+        XCTAssertNil(browser.projectionWebView)
+        main.stopLoading()
+    }
+
     func testHeaderModesAndUserAgent() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
