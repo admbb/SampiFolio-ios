@@ -3949,7 +3949,7 @@ final class WorkspaceViewController: UIViewController, UIDocumentPickerDelegate,
     private func presentExcalidrawLibrary() { presentAssetHub(.excalidraw) }
 
     private func presentAssetHub(_ tab: SFAssetHubTab = .recent) {
-        let id = floatingWindows.openOrRecall(kind: .excalidraw, title: "贴纸与元件", onShellCreated: { window, vc in
+        let id = floatingWindows.openOrRecall(kind: .excalidraw, title: "素材库", onShellCreated: { window, vc in
             (vc as? StickerAndAssetHubViewController)?.attach(window)
         }) { [weak self] in
             let hub = StickerAndAssetHubViewController()

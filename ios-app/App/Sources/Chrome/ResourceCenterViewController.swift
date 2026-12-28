@@ -5,7 +5,7 @@ import SFStorage
 import SFUIKitDesign
 
 /// Unified 9-category Resource Center mirroring Android `ResourceCenter.kt`:
-/// 最近 / 全部笔记 / 我的收藏 / 题型错题库 / 教学课件 / PDF 讲义 / GeoGebra / 元件库 / 视频资源.
+/// 最近 / 全部笔记 / 我的收藏 / 题型错题库 / 教学课件 / PDF 讲义 / GeoGebra / 素材库 / 视频资源.
 final class ResourceCenterViewController: UIViewController, UIDropInteractionDelegate, UIScrollViewDelegate {
     enum Category: Int, CaseIterable {
         case recent = 0
@@ -27,7 +27,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
             case .courses: return "教学课件"
             case .pdf: return "PDF 讲义"
             case .geogebra: return "GeoGebra"
-            case .library: return "元件库"
+            case .library: return "素材库"
             case .video: return "视频"
             }
         }
@@ -476,7 +476,7 @@ final class ResourceCenterViewController: UIViewController, UIDropInteractionDel
                 self?.invokeAction { $0.onOpenGeoGebra?() }
             }
         case .library:
-            addShortcutCard(title: "浏览 Excalidraw 元件库与官方市场", subtitle: "本地数学元件 + 在线市场镜像预览安装", icon: "square.grid.2x2", tint: SFDesignTokens.accentIndigo) { [weak self] in
+            addShortcutCard(title: "浏览 Excalidraw 素材库与官方市场", subtitle: "本地数学元件 + 在线市场镜像预览安装", icon: "square.grid.2x2", tint: SFDesignTokens.accentIndigo) { [weak self] in
                 self?.invokeAction { $0.onOpenLibrary?() }
             }
         case .video:
